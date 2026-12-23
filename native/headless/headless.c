@@ -746,6 +746,49 @@ static void run_cmd(const char *line) {
     fputs("{\"ok\":true}\n", stdout);
     goto done;
   }
+  if (!strcmp(cmd, "key")) {
+    uint32_t mods = 0;
+    const char *p = arg;
+    while (*p == ' ') p++;
+    for (;;) {
+      const char *plus = strchr(p, '+');
+      if (!plus || plus == p) break;
+      size_t ml = (size_t)(plus - p);
+      char mbuf[16] = {0};
+      if (ml >= sizeof mbuf) break;
+      for (size_t k = 0; k < ml; k++) mbuf[k] = (char)tolower((uint8_t)p[k]);
+      if (!strcmp(mbuf, "mod") || !strcmp(mbuf, "primary")) {
+#ifdef __APPLE__
+        mods |= KMOD_META | KMOD_PRIMARY;
+#else
+        mods |= KMOD_CTRL | KMOD_PRIMARY;
+#endif
+      } else if (!strcmp(mbuf, "ctrl") || !strcmp(mbuf, "control")) {
+        mods |= KMOD_CTRL;
+#ifndef __APPLE__
+        mods |= KMOD_PRIMARY;
+#endif
+      } else if (!strcmp(mbuf, "cmd") || !strcmp(mbuf, "meta")) {
+        mods |= KMOD_META;
+#ifdef __APPLE__
+        mods |= KMOD_PRIMARY;
+#endif
+      } else if (!strcmp(mbuf, "alt") || !strcmp(mbuf, "opt")) {
+        mods |= KMOD_ALT;
+      } else if (!strcmp(mbuf, "shift")) {
+        mods |= KMOD_SHIFT;
+      } else break;
+      p = plus + 1;
+    }
+    char kname[32] = {0};
+    snprintf(kname, sizeof kname, "%s", p);
+    if (kname[0] >= 'A' && kname[0] <= 'Z' && kname[1] == 0) kname[0] = (char)(kname[0] - 'A' + 'a');
+    bool handled = core_key(kname, mods);
+    hl_render();
+    hl_pump(25);
+    fprintf(stdout, "{\"ok\":true,\"handled\":%s,\"field\":%u}\n", handled ? "true" : "false", g_field);
+    goto done;
+  }
   if (!strcmp(cmd, "type") || !strcmp(cmd, "newline") || !strcmp(cmd, "mark") || !strcmp(cmd, "clear")) {
     if (!g_field && hl_kind(K_INPUT)) field_enter(hl_kind(K_INPUT));
     if (!g_field) { fputs("{\"ok\":false}\n", stdout); goto done; }

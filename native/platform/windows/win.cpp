@@ -340,7 +340,10 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   SetWindowPos(g_edit, nullptr, b.left, b.top, b.right - b.left, b.bottom - b.top, SWP_NOZORDER | SWP_NOACTIVATE);
   bool part = !EqualRect(&b, &v);
   SetWindowRgn(g_edit, part ? CreateRectRgn(v.left - b.left, v.top - b.top, v.right - b.left, v.bottom - b.top) : nullptr, TRUE);
-  if (!IsWindowVisible(g_edit)) ShowWindow(g_edit, SW_SHOWNA);
+  if (!IsWindowVisible(g_edit)) {
+    ShowWindow(g_edit, SW_SHOWNA);
+    if (GetFocus() != g_edit) SetFocus(g_edit);
+  }
   return true;
 }
 void plat_edit_hide(void) {
@@ -361,7 +364,47 @@ static void enter(uint32_t id, const POINT *at) { // at：点击位置，光标�
   } else r.cpMin = r.cpMax = GetWindowTextLengthW(g_edit);
   SendMessageW(g_edit, EM_EXSETSEL, 0, (LPARAM)&r);
 }
+static uint32_t win_mods(void) {
+  uint32_t m = 0;
+  if (GetKeyState(VK_CONTROL) < 0) m |= KMOD_CTRL | KMOD_PRIMARY;
+  if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) m |= KMOD_META;
+  if (GetKeyState(VK_MENU) < 0) m |= KMOD_ALT;
+  if (GetKeyState(VK_SHIFT) < 0) m |= KMOD_SHIFT;
+  return m;
+}
+static const char *win_vk_name(WPARAM w, char buf[16]) {
+  switch (w) {
+  case VK_TAB: return "Tab";
+  case VK_RETURN: return "Enter";
+  case VK_ESCAPE: return "Escape";
+  case VK_SPACE: return "Space";
+  case VK_BACK: return "Backspace";
+  case VK_DELETE: return "Delete";
+  case VK_UP: return "ArrowUp";
+  case VK_DOWN: return "ArrowDown";
+  case VK_LEFT: return "ArrowLeft";
+  case VK_RIGHT: return "ArrowRight";
+  case VK_PRIOR: return "PageUp";
+  case VK_NEXT: return "PageDown";
+  case VK_HOME: return "Home";
+  case VK_END: return "End";
+  case VK_OEM_2: case VK_DIVIDE: return "/";
+  case VK_OEM_PERIOD: case VK_DECIMAL: return ".";
+  case VK_OEM_COMMA: return ",";
+  case VK_OEM_MINUS: case VK_SUBTRACT: return "-";
+  case VK_OEM_PLUS: case VK_ADD: return "=";
+  }
+  if (w >= VK_F1 && w <= VK_F12) {
+    snprintf(buf, 16, "F%u", (unsigned)(w - VK_F1 + 1));
+    return buf;
+  }
+  if (w >= 'A' && w <= 'Z') { buf[0] = (char)(w - 'A' + 'a'); buf[1] = 0; return buf; }
+  if (w >= '0' && w <= '9') { buf[0] = (char)w; buf[1] = 0; return buf; }
+  return nullptr;
+}
+static void relayout(void);
 static WNDPROC g_edit_proc;
+static bool g_swallow_char;
 static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
   case WM_IME_STARTCOMPOSITION:
@@ -375,19 +418,21 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (g_field && g_nodes[g_field].hlen) InvalidateRect(h, nullptr, FALSE);
     return r;
   }
-  case WM_KEYDOWN:
-    if (w == VK_TAB) {
-      uint32_t n = core_next_field(g_field, GetKeyState(VK_SHIFT) < 0);
-      if (n) enter(n, nullptr);
+  case WM_KEYDOWN: {
+    g_swallow_char = false;
+    char kb[16];
+    const char *kn = win_vk_name(w, kb);
+    uint32_t mods = win_mods();
+    if (kn && core_key(kn, mods)) {
+      g_swallow_char = true;
+      relayout();
       return 0;
     }
     if (w == VK_RETURN && h != g_edit_multi) return 0;
-    if (w == VK_ESCAPE) {
-      field_leave(true);
-      return 0;
-    }
     break;
+  }
   case WM_CHAR:
+    if (g_swallow_char) { g_swallow_char = false; return 0; }
     if (w == '\t' || w == 27) return 0;
     if ((w == '\r' || w == '\n') && h != g_edit_multi) return 0; // 单行框收到回车会响一声；多行框放行换行
     break;
@@ -1466,13 +1511,15 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     relayout();
     return 0;
   }
-  case WM_KEYDOWN:
-    if (w == VK_TAB) {
-      uint32_t n = core_next_field(0, GetKeyState(VK_SHIFT) < 0);
-      if (n) enter(n, nullptr);
+  case WM_KEYDOWN: {
+    char kb[16];
+    const char *kn = win_vk_name(w, kb);
+    if (kn && core_key(kn, win_mods())) {
+      relayout();
       return 0;
     }
     break;
+  }
   case WM_DESTROY: PostQuitMessage(0); return 0;
   }
   return DefWindowProcW(h, m, w, l);

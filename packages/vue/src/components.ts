@@ -1,15 +1,18 @@
 // 内置组件。View / Text / Button / Input / ScrollView / Svg 就是原生标签，没有组件开销；Icon、Split 和两个虚拟列表是轻量 Vue 组件。
 import {
   Comment, computed, defineComponent, Fragment, h, isVNode, onBeforeUnmount, shallowRef, watch,
-  type DefineSetupFnComponent, type FunctionalComponent, type PropType, type SlotsType, type VNode, type VNodeChild,
+  type DefineSetupFnComponent, type FunctionalComponent, type PropType, type SlotsType, type VNode, type VNodeChild, type VNodeRef,
 } from '@vue/runtime-core';
 import { alloc, batch, f, FLAG, hold, KIND, OP, release, sidOf, SLOT, type StyleProps } from '@kuaw/runtime';
+import type { KeyEvent } from './hotkeys.ts';
 import type { HostNode } from './renderer.ts';
 
 export type AriaRole = 'none' | 'text' | 'button' | 'input' | 'image' | 'splitter';
 export interface ClickEvent { type: 'click'; stopPropagation(): void }
 export interface ContextEvent { type: 'contextmenu'; x: number; y: number; stopPropagation(): void }
 export interface BaseProps {
+  key?: string | number | symbol;
+  ref?: VNodeRef;
   class?: any;
   style?: StyleProps;
   hoverClass?: string;
@@ -29,6 +32,8 @@ export interface BaseProps {
   onMouseEnter?: () => void;
   onMouseleave?: () => void;
   onMouseLeave?: () => void;
+  onKeydown?: (e: KeyEvent) => void;
+  onKeyDown?: (e: KeyEvent) => void;
 }
 export interface ViewProps extends BaseProps {}
 export interface TextProps extends BaseProps {}
@@ -39,6 +44,13 @@ export interface ScrollViewProps extends BaseProps {
   /** 用户滚轮或拖拽滚动条时回调当前偏移 */
   onScroll?: (scrollTop: number) => void;
 }
+export interface InputHandle {
+  readonly id: number;
+  /** 编程式将系统原生输入框焦点切入当前 <Input> */
+  focus(): Promise<boolean>;
+  /** 编程式收起当前获焦的系统原生输入框 */
+  blur(): Promise<boolean>;
+}
 export interface InputProps extends Omit<BaseProps, 'onClick'> {
   /** v-model，或 .tsx 里的 modelValue + onUpdate:modelValue */
   modelValue?: string;
@@ -46,6 +58,8 @@ export interface InputProps extends Omit<BaseProps, 'onClick'> {
   /** 简写：value + onInput，和上面是同一套防吞字逻辑 */
   value?: string;
   onInput?: (v: string) => void;
+  /** 单行输入框在非输入法拼音组词态下敲击回车时回调当前文本 */
+  onEnter?: (v: string) => void;
   /** 为空时的占位提示语（获焦且未输入时同样保留显示，敲字或拼音预编辑瞬间隐藏） */
   placeholder?: string;
   /** 密码遮罩态（圆点显示，系统级阻断明文复制） */
@@ -78,7 +92,15 @@ export const ScrollView = 'scroll' as unknown as Native<ScrollViewProps>;
 export const Svg = 'svg' as unknown as FunctionalComponent<SvgProps>;
 export const Input = 'input' as unknown as FunctionalComponent<
   InputProps,
-  { 'update:modelValue': (v: string) => void; input: (v: string) => void; contextmenu: (e: ContextEvent) => void; mouseenter: () => void; mouseleave: () => void }
+  {
+    'update:modelValue': (v: string) => void;
+    input: (v: string) => void;
+    enter: (v: string) => void;
+    keydown: (e: KeyEvent) => void;
+    contextmenu: (e: ContextEvent) => void;
+    mouseenter: () => void;
+    mouseleave: () => void;
+  }
 >;
 
 /** 内置高频桌面工作台 24×24 矢量图标路径（零外部图标包体积开销，全部走硬件矢量光栅化） */
@@ -133,6 +155,8 @@ export const Icon: FunctionalComponent<IconProps> = (p, { attrs }) => {
 Icon.props = ['name', 'path', 'size', 'strokeWidth', 'fill', 'class', 'style', 'hoverClass', 'hoverStyle', 'ariaLabel', 'ariaHidden', 'role', 'onClick', 'onContextmenu'] as any;
 
 export interface SplitProps {
+  key?: string | number | symbol;
+  ref?: VNodeRef;
   /** 分栏方向：horizontal 左右分栏（默认），vertical 上下分栏 */
   direction?: 'horizontal' | 'vertical';
   /** 受控第一栏宽/高（支持 v-model:size）；0 或不传则默认 50/50 对半平分 */

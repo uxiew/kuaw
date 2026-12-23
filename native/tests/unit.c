@@ -628,6 +628,33 @@ static void m5_mobile_touch_and_insets(void) {
   sc_cmd(&hf, 88, CMD_HTTP, 5000, 0, "GET /v1/health\n\n");
   bool hcmd_ok = !fb_apply(&hf) && cmd_last[0] == 88 && cmd_last[1] == CMD_HTTP && cmd_last[2] == 5000;
   ok("HTTP/1.1 响应头与 RFC 9112 chunked 跨块 UTF-8 解码（截断流严密拒收）及 CMD_HTTP 协议放行", wire_ok && chk_reject && hcmd_ok);
+
+  // 7. 跨平台键盘焦点环、拼音预编辑回车保护、编程式 CMD_FOCUS 与快捷键/工作台导航派发
+  core_reset();
+  scene_m2();
+  core_layout(640, 320);
+  ev_n = 0;
+  Fb ff = {0};
+  sc_cmd(&ff, 91, CMD_FOCUS, SC_M2_IN_HINT, 0, "");
+  bool focus_cmd_ok = !fb_apply(&ff) && g_field == SC_M2_IN_HINT && ev_last[0] == EV_REPLY && ev_last[1] == 91 && ev_last[2] == 1;
+  ed_composing = true;
+  ev_n = 0;
+  bool ime_guards = !core_key("Enter", 0) && !core_key("Escape", 0) && !core_key("Tab", 0) && g_field == SC_M2_IN_HINT && ev_n == 0;
+  ed_composing = false;
+  type("查询词");
+  ev_n = 0;
+  bool enter_single = core_key("Enter", 0) && ev_n == 1 && ev_last[0] == EV_KEY && ev_last[1] == SC_M2_IN_HINT && !strcmp(ev_text, "Enter");
+  bool native_clip_kept = !core_key("c", KMOD_PRIMARY | KMOD_META) && !core_key("v", KMOD_PRIMARY | KMOD_CTRL);
+  ev_n = 0;
+  bool chord_in_input = core_key("k", KMOD_PRIMARY | KMOD_META) && ev_n == 1 && ev_last[0] == EV_KEY && ev_last[1] == SC_M2_IN_HINT && (ev_last[2] & KMOD_PRIMARY) && !strcmp(ev_text, "k");
+  bool tab_next = core_key("Tab", 0) && g_field == SC_M2_IN_PASS;
+  bool tab_multi = core_key("Tab", 0) && g_field == SC_M2_IN_MULTI && !core_key("Enter", 0); // 多行输入框单按 Enter 留给原生换行
+  ev_n = 0;
+  bool esc_blurs = core_key("Escape", 0) && g_field == 0 && ev_n == 1 && ev_last[0] == EV_KEY && ev_last[1] == SC_M2_IN_MULTI && !strcmp(ev_text, "Escape");
+  ev_n = 0;
+  bool nav_unfocused = core_key("ArrowDown", 0) && ev_n == 1 && ev_last[0] == EV_KEY && ev_last[1] == 0 && !strcmp(ev_text, "ArrowDown");
+  ok("core_key 与 CMD_FOCUS：编程式获焦、拼音组词期禁抢键、单/多行回车分流、原生复制粘贴放行与导航键派发全准确",
+     focus_cmd_ok && ime_guards && enter_single && native_clip_kept && chord_in_input && tab_next && tab_multi && esc_blurs && nav_unfocused);
   core_reset();
 }
 

@@ -61,9 +61,17 @@ enum {
   EV_ROW_CTX, // 右键 VirtualTable 某一行：seq 为行号，payload 为 "x,y"
   EV_REPLY,   // OP_CMD 原生桌面能力异步结果：node 为 req_id，seq 为状态（1=成功/选中，0=取消/空），payload 为 UTF-8 结果
   EV_VIEWPORT,// 视口尺寸 / DPI 缩放 / 安全区变化：payload 为 "w,h,scale,top,right,bottom,left"
+  EV_KEY,     // 键盘快捷键与工作台导航：node 为当前输入框 ID（无则 0），seq 为 KMOD_* 掩码，payload 为标准键名
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
+};
+enum {
+  KMOD_CTRL = 1,
+  KMOD_META = 2,
+  KMOD_ALT = 4,
+  KMOD_SHIFT = 8,
+  KMOD_PRIMARY = 16 // 跨平台主快捷键修饰符：macOS/iOS 为 Command(⌘)，Windows/Linux/Android 为 Ctrl
 };
 enum { CUR_ARROW = 0, CUR_IBEAM = 1, CUR_COL_RESIZE = 2, CUR_ROW_RESIZE = 3 };
 enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3 };
@@ -76,6 +84,7 @@ enum {
   CMD_OPEN_FILE = 4, // 系统原生打开文件/目录对话框（NSOpenPanel / IFileOpenDialog）
   CMD_SAVE_FILE = 5, // 系统原生保存文件对话框（NSSavePanel / IFileSaveDialog）
   CMD_HTTP = 6,      // 跨平台系统原生异步 HTTP/HTTPS 请求（驱动嵌入式 QuickJS globalThis.fetch）
+  CMD_FOCUS = 7,     // 编程式输入框焦点控制：arg_a 为目标 K_INPUT 节点 ID（0 = 收起焦点 blur）
   CMD_MAX
 };
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
@@ -217,6 +226,7 @@ bool core_box(uint32_t id, float box[4], float clip[4]);                      //
 bool core_single(const Node *n);                                              // 这段文字是不是只排一行
 void core_inner(const Node *n, float *x, float *y, float *w, float *h);       // 去掉边框和内边距后的内容区
 uint32_t core_next_field(uint32_t from, bool back);                           // Tab 顺序 = 树的顺序
+bool core_key(const char *key, uint32_t mods);                                // 统一键盘焦点环、输入法安全回车/Esc 与快捷键派发
 char *core_mask_alloc(const char *s, uint32_t len, const char *glyph, uint32_t *out_len); // 按 UTF-8 码点数生成密码掩码串（调用方 free）
 Svg *svg_compile(const char *src, uint32_t len, uint32_t mode, float vw, float vh, float sw); // 编译 SVG 路径或 <svg> 片段为三次贝塞尔指令流
 void svg_free(Svg *sv);

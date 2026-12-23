@@ -969,6 +969,19 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       if (!p[0] || !p[1] || p[1] >= CMD_MAX) return "系统桌面命令不合法";
       if (p[1] == CMD_MENU && ((p[2] != 0xffffffffu && !size_ok(p[2])) || (p[3] != 0xffffffffu && !size_ok(p[3])))) return "菜单坐标不合法";
       STR(p[4], p[5]);
+      if (p[1] == CMD_FOCUS) {
+        bool ok = false;
+        if (!p[2]) {
+          field_leave(true);
+          ok = true;
+        } else if (alive(p[2]) && g_nodes[p[2]].kind == K_INPUT && !(g_nodes[p[2]].flags & NF_HIDE)) {
+          field_enter(p[2]);
+          ok = g_field == p[2];
+        }
+        host_emit(EV_REPLY, p[0], ok ? 1u : 0u, "", 0);
+        p += 6;
+        break;
+      }
       plat_cmd(p[0], p[1], p[2], p[3], pool + p[4], p[5]);
       p += 6;
       break;
@@ -1694,6 +1707,47 @@ uint32_t core_next_field(uint32_t from, bool back) {
     if (id) id = g_nodes[id].next;
   }
   return back ? (prev ? prev : last) : (next ? next : first);
+}
+
+static bool is_native_edit_chord(const char *key, uint32_t mods) {
+  if (!(mods & KMOD_PRIMARY) || (mods & KMOD_ALT) || !key || key[1] != 0) return false;
+  char c = key[0];
+  return c == 'a' || c == 'c' || c == 'v' || c == 'x' || c == 'z' || c == 'y';
+}
+
+bool core_key(const char *key, uint32_t mods) {
+  if (!key || !key[0]) return false;
+  uint32_t klen = (uint32_t)strlen(key);
+  if (g_field && plat_edit_composing()) return false; // 拼音预编辑期间绝不抢夺回车/Esc/Tab/候选键
+  if (!strcmp(key, "Tab") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {
+    uint32_t n = core_next_field(g_field, (mods & KMOD_SHIFT) != 0);
+    if (n) field_enter(n);
+    return n != 0;
+  }
+  if (g_field && alive(g_field)) {
+    if (!strcmp(key, "Escape") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {
+      uint32_t was = g_field;
+      field_leave(true);
+      host_emit(EV_KEY, was, mods, "Escape", 6);
+      return true;
+    }
+    if (!strcmp(key, "Enter") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {
+      if (is_multi_input(&g_nodes[g_field])) return false;
+      field_changed();
+      host_emit(EV_KEY, g_field, mods, "Enter", 5);
+      return true;
+    }
+    if (is_native_edit_chord(key, mods)) return false; // 获焦输入框内的全选/复制/粘贴/撤销交还系统原生控件
+    bool is_fn = key[0] == 'F' && key[1] >= '1' && key[1] <= '9' && (key[2] == 0 || (key[2] >= '0' && key[2] <= '2' && key[3] == 0));
+    if ((mods & (KMOD_PRIMARY | KMOD_CTRL | KMOD_META | KMOD_ALT)) || is_fn) {
+      field_changed();
+      host_emit(EV_KEY, g_field, mods, key, klen);
+      return true;
+    }
+    return false;
+  }
+  host_emit(EV_KEY, 0, mods, key, klen);
+  return true;
 }
 
 // ---------- 跨平台统一无障碍树 ----------

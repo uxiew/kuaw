@@ -106,12 +106,14 @@ const inspBundle = (await bundleApp(readApp(APP), join(TMP, `hl-insp-${process.p
     fld.marked && fld.value === '图片jie kou' && await has('已匹配 6666 / 共 20000 条'),
     fld);
   await c('clear');
-  await c(`wait ${60 * slow}`);
+  await c('frame 3');
+  await c(`wait ${80 * slow}`);
   await c('type 接口');
   await c('frame 3');
   await c(`wait ${120 * slow}`);
   check('无头输入法选字上屏：精确匹配 6667 条', await has('已匹配 6667 / 共 20000 条'), (await h.text()).slice(0, 8));
   await c('clear');
+  await c('frame 3');
   await c(`wait ${80 * slow}`);
 
   // 2 万行无头极限快甩 + 右键菜单 + 文件导入导出 + axpress
@@ -334,4 +336,70 @@ createApp(App).mount();
     { liveNet, txt, lastPost, rejects: d.rejects, err: h.err });
 }
 
+// 6. 问数工作台（examples/inspector）跨平台键盘快捷键（Mod+K / / 编程式获焦、拼音组词期回车防误触、@enter 跳首行、
+//    ↑/↓/PageDown/End/Home 2 万行游标滚动、Mod+C 复制 cURL 与 Escape 清除通知）端到端回归
+{
+  const h = launch(macBuild.out, ['--size', '960x600', inspBundle]), c = h.cmd;
+  const has = async s => (await h.text()).some(x => x.includes(s));
+  await c('start');
+  await c(`wait ${80 * slow}`);
+
+  // Mod+K 编程式激活搜索框焦点（CMD_FOCUS）
+  await c('key Mod+k');
+  await c(`wait ${50 * slow}`);
+  const f1 = await c('field');
+  check('Mod+K 快捷键通过 CMD_FOCUS 编程式激活过滤搜索框焦点', f1.on > 0 && f1.hint === '过滤请求 URL…', f1);
+
+  // 拼音预编辑期间按 Enter 绝不抢键、不失焦、不误触 @enter
+  await c('mark pin yin');
+  const kIme = await c('key Enter');
+  const fIme = await c('field');
+  await c('clear');
+  await c(`wait ${40 * slow}`);
+  await c('type /v1/items/42');
+  await c('frame 3');
+  await c(`wait ${60 * slow}`);
+  const kCommit = await c('key Enter');
+  await c(`wait ${80 * slow}`);
+  const fAfterEnter = await c('field');
+  check('搜索框拼音预编辑期禁抢回车，上屏后敲回车触发 @enter 自动选中首条匹配并收起输入焦点',
+    kIme.handled === false && fIme.on === f1.on && fIme.marked === true &&
+    kCommit.handled === true && fAfterEnter.on === 0 && await has('概览 #0'),
+    { kIme, fIme, kCommit, fAfterEnter });
+
+  // 清空过滤词后用 / 聚焦再 Esc 退出，随后用 ArrowDown / PageDown / End 在 2 万行大表中全键盘翻阅 + Mod+C 复制 cURL
+  await c('key /');
+  await c(`wait ${50 * slow}`);
+  await c('clear');
+  await c('frame 3');
+  await c(`wait ${80 * slow}`);
+  await c('key Escape');
+  await c(`wait ${50 * slow}`);
+  await c('key Home');
+  await c('key ArrowDown');
+  await c('key PageDown');
+  await c(`wait ${80 * slow}`);
+  const vlMid = await c('kindbox 4 0');
+  const midOk = await has('概览 #13') && vlMid.scroll > 200;
+  await c('key End');
+  await c(`wait ${80 * slow}`);
+  const vlEnd = await c('kindbox 4 0');
+  const endOk = await has('概览 #19999') && vlEnd.scroll > 500000;
+  await c('key Mod+c');
+  await c(`wait ${80 * slow}`);
+  const cp = await c('clip');
+  const noteShown = await has('已复制 #19999 cURL 到剪贴板');
+  await c('key Escape');
+  await c(`wait ${50 * slow}`);
+  const noteCleared = !(await has('已复制 #19999 cURL 到剪贴板'));
+  const d = await c('dump');
+  await h.quit();
+  check('2 万行大表全键盘游标导航（Home/↓/PageDown/End 自动滚入视口）+ Mod+C 复制 cURL + Escape 清除提示全通过',
+    midOk && endOk && cp.text.includes('curl -X ') && cp.text.includes('/19999') && noteShown && noteCleared &&
+    d.rejects === 0 && h.err === '',
+    { midOk, endOk, scrollMid: vlMid.scroll, scrollEnd: vlEnd.scroll, clip: cp.text, noteShown, noteCleared, rejects: d.rejects, err: h.err });
+}
+
+rmSync(inspBundle, { force: true });
+rmSync(mixBundle, { force: true });
 finish();

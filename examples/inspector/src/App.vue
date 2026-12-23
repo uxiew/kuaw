@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, provide, ref } from 'vue'
 import {
   Button, clipboard, defineTheme, fs, Icon, Input, openFilesDialog,
-  saveFileDialog, setTheme, showMenu, Split, Text, useViewport, View, VirtualTable, type Column,
+  saveFileDialog, setTheme, showMenu, Split, Text, useHotkey, useViewport, View, VirtualTable,
+  type Column, type InputHandle, type VirtualTableHandle,
 } from '@kuaw/vue'
 import { append, clear, formatCurl, formatPayload, packets, parseCaptureJson, replacePackets, type Packet } from './packets'
 import { pausedKey } from './keys'
@@ -13,6 +14,8 @@ defineTheme('light', { ok: '#15803d', bad: '#dc2626', warn: '#d97706', select: '
 defineTheme('dark', { ok: '#4ade80', bad: '#f87171', warn: '#fbbf24', select: '#1e3a5f' })
 
 const vp = useViewport()
+const searchInput = ref<InputHandle | null>(null)
+const tableRef = ref<VirtualTableHandle<Packet> | null>(null)
 const keyword = ref(''), paused = ref(false), dark = ref(false), picked = ref(-1)
 const splitWidth = ref(600), splitHeight = ref(340), ctxNote = ref(''), onlyErr = ref(false), live = ref(false)
 const splitSize = computed({
@@ -112,6 +115,37 @@ async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number 
   else if (act === 'export-one') await exportCapture([row], `packet-${row.id}.json`)
   else if (act === 'export-all') await exportCapture(shown.value, 'capture-export.json')
 }
+
+function selectRow(next: number) {
+  const len = shown.value.length
+  if (!len) { picked.value = -1; return }
+  const idx = Math.max(0, Math.min(len - 1, next))
+  picked.value = idx
+  tableRef.value?.scrollTo(Math.max(0, idx - 3))
+}
+function onFilterEnter() {
+  if (shown.value.length > 0 && (picked.value < 0 || picked.value >= shown.value.length)) {
+    selectRow(0)
+  }
+  void searchInput.value?.blur()
+}
+
+// 工作台键盘快捷键与 2 万行大表全键盘游标导航（⌘K/Ctrl+K 或 / 聚焦搜索，↑/↓/PgUp/PgDn/Home/End 翻阅，⌘C 复制 cURL，Esc 清除）
+useHotkey(['Mod+K', '/'], () => { void searchInput.value?.focus() })
+useHotkey('ArrowDown', () => selectRow(picked.value < 0 ? 0 : picked.value + 1))
+useHotkey('ArrowUp', () => selectRow(picked.value <= 0 ? 0 : picked.value - 1))
+useHotkey('PageDown', () => selectRow(picked.value < 0 ? 10 : picked.value + 12))
+useHotkey('PageUp', () => selectRow(picked.value < 0 ? 0 : picked.value - 12))
+useHotkey('Home', () => selectRow(0))
+useHotkey('End', () => selectRow(shown.value.length - 1))
+useHotkey('Mod+C', () => {
+  const row = picked.value >= 0 ? shown.value[picked.value] : undefined
+  if (row) void copyCurl(row)
+})
+useHotkey('Escape', () => {
+  if (ctxNote.value) ctxNote.value = ''
+  else if (picked.value >= 0) picked.value = -1
+}, { allowInInput: true })
 </script>
 
 <template>
@@ -121,10 +155,12 @@ async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number 
         <View :class="vp.compact ? 'row wrap items-center gap-6' : 'row items-center gap-8'">
           <Icon name="search" :size="15" class="text-muted" aria-label="搜索图标" />
           <Input
+            ref="searchInput"
             v-model="keyword"
             placeholder="过滤请求 URL…"
             aria-label="过滤请求 URL"
             :class="vp.compact ? 'w-180 grow h-28 rounded-6 bg-field border-line' : 'w-260 h-28 rounded-6 bg-field border-line'"
+            @enter="onFilterEnter"
           />
           <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="toggle">{{ paused ? '继续' : '暂停' }}</Button>
           <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="append(100)">再来 100 条</Button>
@@ -176,6 +212,7 @@ async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number 
           <Text class="w-72 text-12 text-muted bold">耗时</Text>
         </View>
         <VirtualTable
+          ref="tableRef"
           class="grow bg-panel"
           :columns="columns" :rows="shown" :row-height="26"
           :selected="picked" selected-class="bg-select"

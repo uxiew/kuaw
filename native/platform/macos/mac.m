@@ -361,26 +361,89 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
   if (core_wheel(p.x, p.y, -d)) mac_render();
   else [super scrollWheel:e];
 }
+static uint32_t mac_mods(NSEventModifierFlags f) {
+  uint32_t m = 0;
+  if (f & NSEventModifierFlagControl) m |= KMOD_CTRL;
+  if (f & NSEventModifierFlagCommand) m |= KMOD_META | KMOD_PRIMARY;
+  if (f & NSEventModifierFlagOption) m |= KMOD_ALT;
+  if (f & NSEventModifierFlagShift) m |= KMOD_SHIFT;
+  return m;
+}
+static const char *mac_key_name(NSEvent *e, char buf[16]) {
+  switch (e.keyCode) {
+  case 48: return "Tab";
+  case 36: case 76: return "Enter";
+  case 53: return "Escape";
+  case 49: return "Space";
+  case 51: return "Backspace";
+  case 117: return "Delete";
+  case 126: return "ArrowUp";
+  case 125: return "ArrowDown";
+  case 123: return "ArrowLeft";
+  case 124: return "ArrowRight";
+  case 116: return "PageUp";
+  case 121: return "PageDown";
+  case 115: return "Home";
+  case 119: return "End";
+  case 122: return "F1";
+  case 120: return "F2";
+  case 99: return "F3";
+  case 118: return "F4";
+  case 96: return "F5";
+  case 97: return "F6";
+  case 98: return "F7";
+  case 100: return "F8";
+  case 101: return "F9";
+  case 109: return "F10";
+  case 103: return "F11";
+  case 111: return "F12";
+  }
+  NSString *s = e.charactersIgnoringModifiers.lowercaseString;
+  if (s.length == 1) {
+    unichar ch = [s characterAtIndex:0];
+    if (ch > 0x20 && ch < 0x7f) {
+      buf[0] = (char)ch;
+      buf[1] = 0;
+      return buf;
+    }
+  }
+  return NULL;
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+  if (!(e.modifierFlags & NSEventModifierFlagCommand)) return [super performKeyEquivalent:e];
+  char buf[16];
+  const char *k = mac_key_name(e, buf);
+  if (!k) return [super performKeyEquivalent:e];
+  // 保留系统应用级菜单热键（⌘Q/⌘W/⌘H/⌘M），以及输入框获焦态下的系统编辑热键（⌘A/C/V/X/Z）
+  if (k[1] == 0 && (k[0] == 'q' || k[0] == 'w' || k[0] == 'h' || k[0] == 'm')) return [super performKeyEquivalent:e];
+  if (g_field && k[1] == 0 && (k[0] == 'a' || k[0] == 'c' || k[0] == 'v' || k[0] == 'x' || k[0] == 'z')) return [super performKeyEquivalent:e];
+  if (core_key(k, mac_mods(e.modifierFlags))) {
+    mac_render();
+    return YES;
+  }
+  return [super performKeyEquivalent:e];
+}
 - (void)keyDown:(NSEvent *)e {
-  if (e.keyCode != 48) return; // 只管 Tab；其余按键不传下去，否则系统会响一声
-  uint32_t n = core_next_field(0, (e.modifierFlags & NSEventModifierFlagShift) != 0);
-  if (n) field_enter(n);
+  char buf[16];
+  const char *k = mac_key_name(e, buf);
+  if (k && core_key(k, mac_mods(e.modifierFlags))) mac_render();
+  // 未消费的按键不传给 super，避免 AppKit 触发系统提示音
 }
 // ---------- 输入框代理 ----------
 - (void)controlTextDidChange:(NSNotification *)x { field_changed(); }
 - (void)controlTextDidEndEditing:(NSNotification *)x { if (!g_switching) field_leave(true); }
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)t doCommandBySelector:(SEL)s {
   if (s == @selector(insertTab:) || s == @selector(insertBacktab:)) {
-    uint32_t n = core_next_field(g_field, s == @selector(insertBacktab:));
-    if (n) field_enter(n);
+    if (core_key("Tab", s == @selector(insertBacktab:) ? KMOD_SHIFT : 0)) mac_render();
     return YES;
   }
   if (s == @selector(cancelOperation:)) {
-    field_leave(true);
+    if (core_key("Escape", 0)) mac_render();
     return YES;
   }
   if (s == @selector(insertNewline:)) {
     if (g_field && is_multi_input(&g_nodes[g_field])) [t insertNewlineIgnoringFieldEditor:nil];
+    else if (core_key("Enter", 0)) mac_render();
     return YES;
   }
   return NO;

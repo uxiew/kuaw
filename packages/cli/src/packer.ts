@@ -5,8 +5,9 @@
 // - macOS Mach-O 64：注入 __LINKEDIT 段并由纯 JS 生成 Apple Silicon 兼容的 CS_SuperBlob + CS_CodeDirectory (SHA-256 4KB 页哈希) ad-hoc 签名，
 //   全程零 clang、零 zig、零 ld、零 /usr/bin/codesign 依赖，耗时 < 0.3 秒。
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { audit, buildNative } from '../../../native/scripts/build-native.mjs';
 import { bundleApp, readApp } from './compiler.ts';
 import { BUILD_DIR, DIST } from './workspace.ts';
@@ -166,6 +167,49 @@ function resolveArch(target: PackTarget, arch?: TargetArch): TargetArch {
   return process.arch === 'arm64' ? 'arm64' : 'x64';
 }
 
+function verifyStubBytes(target: PackTarget, buf: Buffer, expectedSha256?: string) {
+  if (expectedSha256) {
+    const got = createHash('sha256').update(buf).digest('hex').toLowerCase();
+    if (got !== expectedSha256.trim().toLowerCase()) {
+      throw Error(`预编译基底 SHA-256 校验失败：期望 ${expectedSha256}，实际 ${got}`);
+    }
+  }
+  if (target === 'windows') {
+    if (buf.length < 64 || buf.toString('latin1', 0, 2) !== 'MZ') throw Error('获取的基底不是合法的 Windows PE64 可执行文件');
+  } else if (target === 'linux') {
+    if (buf.length < 64 || buf.readUInt32BE(0) !== 0x7f454c46 || buf[4] !== 2) throw Error('获取的基底不是合法的 Linux ELF64 可执行文件');
+  } else {
+    if (buf.length < 32 || buf.readUInt32LE(0) !== 0xfeedfacf) throw Error('获取的基底不是合法的 macOS Mach-O 64 可执行文件');
+  }
+}
+
+async function fetchPrebuiltStub(mirror: string, name: string, target: PackTarget, dest: string, log: (s: string) => void): Promise<string> {
+  const cleanBase = mirror.replace(/\/+$/, '');
+  const full = `${cleanBase}/${name}`;
+  log(`从镜像获取预编译空壳基底 ${full} …`);
+  let bytes: Buffer;
+  if (full.startsWith('file:')) {
+    const localPath = fileURLToPath(full);
+    if (!existsSync(localPath)) throw Error(`本地镜像不存在基底文件：${localPath}`);
+    bytes = readFileSync(localPath);
+  } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(full)) {
+    const res = await fetch(full, { redirect: 'follow' });
+    if (!res.ok) throw Error(`拉取预编译基底失败（HTTP ${res.status}）：${full}`);
+    bytes = Buffer.from(await res.arrayBuffer());
+  } else {
+    const localPath = resolve(cleanBase, name);
+    if (!existsSync(localPath)) throw Error(`镜像目录不存在基底文件：${localPath}`);
+    bytes = readFileSync(localPath);
+  }
+  verifyStubBytes(target, bytes, process.env.KUAW_STUB_SHA256);
+  mkdirSync(dirname(dest), { recursive: true });
+  const tmp = `${dest}.tmp-${process.pid}`;
+  writeFileSync(tmp, bytes);
+  if (target === 'macos' || target === 'linux') chmodSync(tmp, 0o755);
+  renameSync(tmp, dest);
+  return dest;
+}
+
 export async function ensureStub(target: PackTarget, explicitStub?: string, log: (s: string) => void = console.log, arch?: TargetArch): Promise<string> {
   if (explicitStub) {
     const p = resolve(explicitStub);
@@ -177,6 +221,8 @@ export async function ensureStub(target: PackTarget, explicitStub?: string, log:
   const name = target === 'windows' ? 'kuaw-stub-windows-x64.exe' : `kuaw-stub-${target}-${a}`;
   const p = join(stubDir, name);
   if (existsSync(p)) return p;
+  const mirror = process.env.KUAW_STUB_URL?.trim();
+  if (mirror) return fetchPrebuiltStub(mirror, name, target, p, log);
   log(`首次初始化 ${target}-${a} 预编译空壳基底 ${p}（后续 kuaw pack 无需 C 编译器）…`);
   await buildNative({ target, arch: a, kind: 'stub', out: p, log });
   return p;

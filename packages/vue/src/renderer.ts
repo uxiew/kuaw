@@ -5,7 +5,8 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, drop, EV, f, FLAG, hold, KIND, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, drop, EV, f, FLAG, focusNode, hold, KIND, KMOD, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type StyleProps } from '@kuaw/runtime';
+import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import { updateViewportFromNative } from './viewport.ts';
 
 type Handler = ((...a: any[]) => void) | ((...a: any[]) => void)[];
@@ -50,6 +51,8 @@ export interface HostNode {
   row?: number;
   svg?: SvgState;
   aria?: AriaState;
+  focus(): Promise<boolean>;
+  blur(): Promise<boolean>;
 }
 const STR = -1;
 const TAGS: Record<string, number> = {
@@ -62,7 +65,11 @@ const leaf = (n: HostNode | null) => !!n && (n.kind === KIND.TEXT || n.kind === 
 const boolAttr = (v: unknown) => v === '' || (!!v && v !== 'false');
 
 const byId: (HostNode | undefined)[] = [];
-const make = (id: number, kind: number, tag = '', str = ''): HostNode => ({
+const hostProto = {
+  focus(this: HostNode): Promise<boolean> { return this.id ? focusNode(this.id) : Promise.resolve(false); },
+  blur(): Promise<boolean> { return blurField(); },
+};
+const make = (id: number, kind: number, tag = '', str = ''): HostNode => Object.assign(Object.create(hostProto) as HostNode, {
   id, kind, tag, str, parent: null, prev: null, next: null, first: null, last: null,
   sid: 0, hsid: 0, flags: 0, cls: null, style: null, hcls: null, hstyle: null, sent: undefined, hint: undefined, seq: 0, on: null,
 });
@@ -388,6 +395,30 @@ kuaw.onevent = (kind, id, seq, text) => {
       case EV.SCROLL: return call(n?.on?.onScroll, +text);
       case EV.REPLY: return resolveCmdReply(id, seq, text);
       case EV.VIEWPORT: return updateViewportFromNative(text);
+      case EV.KEY: {
+        let stop = false;
+        const e: KeyEvent = {
+          type: 'keydown',
+          key: text,
+          mods: seq,
+          ctrlKey: (seq & KMOD.CTRL) !== 0,
+          metaKey: (seq & KMOD.META) !== 0,
+          altKey: (seq & KMOD.ALT) !== 0,
+          shiftKey: (seq & KMOD.SHIFT) !== 0,
+          modKey: (seq & KMOD.PRIMARY) !== 0,
+          inputFocused: id !== 0,
+          stopPropagation: () => { stop = true; },
+        };
+        if (n && n.kind === KIND.INPUT && text === 'Enter' && (seq & (KMOD.CTRL | KMOD.META | KMOD.ALT)) === 0) {
+          call(n.on?.onEnter, n.sent ?? '');
+        }
+        for (let t = n; t && !stop; t = t.parent ?? undefined) {
+          if (t.on?.onKeydown) call(t.on.onKeydown, e);
+          if (!stop && t.on?.onKeyDown) call(t.on.onKeyDown, e);
+        }
+        if (!stop) dispatchGlobalKey(e, () => stop);
+        return;
+      }
       case EV.BLOCK: { const end = kuaw.now() + seq * 1e6; while (kuaw.now() < end); return; }
       case EV.MEM: return kuaw.log(`JS堆 ${kuaw.mem()}`);
       case EV.TEST: return testHooks[id]?.(seq, text);

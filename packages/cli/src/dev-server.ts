@@ -132,8 +132,10 @@ export async function dev(dir: string, { port = 9229, host: given }: { port?: nu
   const log = (s: string) => console.error(`${color(36, '[kuaw]')} ${s}`), ms = (n: number) => `${n.toFixed(1)} ms`;
   mkdirSync(out, { recursive: true });
   const es = await esbuild(), g = new Graph(es, app, out);
+  const hostTarget = process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'macos';
+  const hostBin = process.platform === 'win32' ? 'kuaw-host.exe' : 'kuaw-host';
   const [host] = await Promise.all([
-    given ?? buildNative({ target: process.platform === 'win32' ? 'windows' : 'macos', kind: 'host', out: join(BUILD_DIR, 'bin', process.platform === 'win32' ? 'kuaw-host.exe' : 'kuaw-host'), log }).then(r => { if (r.compiled) log(`原生宿主编译了 ${r.compiled} 个文件，${ms(r.compileMs + r.linkMs)}`); return r.out; }),
+    given ?? buildNative({ target: hostTarget, kind: 'host', out: join(BUILD_DIR, 'bin', hostBin), log }).then(r => { if (r.compiled) log(`原生宿主编译了 ${r.compiled} 个文件，${ms(r.compileMs + r.linkMs)}`); return r.out; }),
     g.vendor(),
   ]);
 

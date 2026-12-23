@@ -4,8 +4,10 @@
 // 3. 用系统 /usr/bin/codesign -vvv --strict 校验纯 JS 生成的 Mach-O SHA-256 代码签名；
 // 4. 验证重复封包幂等性（二进制体积不膨胀），并直接运行封包产物（无任何命令行参数）验证 pack_load() 自解压执行与窗口元数据。
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { audit, buildNative } from '../native/scripts/build-native.mjs';
 import { ensureStub } from '../packages/cli/src/packer.ts';
 import { APP, BUILD_DIR, check, finish, launch, note, ROOT, TMP } from './lib.mjs';
@@ -135,6 +137,32 @@ check('生产级 GUI 封包单文件（kuaw-stub-macos）无参启动并完成 Q
   rGui.ok && proof?.ok === true && proof?.engine === 'quickjs-pack',
   [rGui.out, proof]);
 
+// 6. 无编译器沙箱通过 KUAW_STUB_URL 镜像拉取预编译基底 + KUAW_STUB_SHA256 完整性校验（含篡改拦截）
+const mirrorDir = join(TMP, `pack-mirror-${process.pid}`);
+const freshStubDir = join(TMP, `pack-fresh-stubs-${process.pid}`);
+const mirrorPacked = join(TMP, `packed-from-mirror-${process.pid}`);
+mkdirSync(mirrorDir, { recursive: true });
+cpSync(macStub, join(mirrorDir, basename(macStub)));
+const macSha = createHash('sha256').update(readFileSync(macStub)).digest('hex');
+const rBadSha = spawnSync(join(bareBin, 'node'), [cli, 'pack', miniDir, '--target', 'macos', '--out', mirrorPacked], {
+  env: { ...bareEnv, KUAW_STUB_DIR: freshStubDir, KUAW_STUB_URL: pathToFileURL(mirrorDir).href, KUAW_STUB_SHA256: '0'.repeat(64) },
+  cwd: ROOT, encoding: 'utf8',
+});
+check('KUAW_STUB_SHA256 摘要不匹配时严密拒收预编译基底且不落盘污染缓存',
+  rBadSha.status !== 0 && !existsSync(join(freshStubDir, basename(macStub))),
+  `${rBadSha.stdout}${rBadSha.stderr}`.trim());
+
+const rGoodSha = spawnSync(join(bareBin, 'node'), [cli, 'pack', miniDir, '--target', 'macos', '--out', mirrorPacked], {
+  env: { ...bareEnv, KUAW_STUB_DIR: freshStubDir, KUAW_STUB_URL: pathToFileURL(mirrorDir).href, KUAW_STUB_SHA256: macSha },
+  cwd: ROOT, encoding: 'utf8',
+});
+check('无编译器沙箱在不传 --stub 时通过 KUAW_STUB_URL + SHA-256 自动拉取预编译基底并完成封包',
+  rGoodSha.status === 0 && existsSync(join(freshStubDir, basename(macStub))) && existsSync(mirrorPacked),
+  `${rGoodSha.stdout}${rGoodSha.stderr}`.trim());
+
+rmSync(mirrorDir, { recursive: true, force: true });
+rmSync(freshStubDir, { recursive: true, force: true });
+rmSync(mirrorPacked, { force: true });
 rmSync(bareBin, { recursive: true, force: true });
 rmSync(miniDir, { recursive: true, force: true });
 rmSync(proofFile, { force: true });

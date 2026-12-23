@@ -37,10 +37,28 @@ enum {
   GTK_FILE_CHOOSER_ACTION_SAVE_K = 1,
   GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER_K = 2,
   GTK_RESPONSE_ACCEPT_K = -3,
+  GDK_KEY_BackSpace_K = 0xff08,
   GDK_KEY_Tab_K = 0xff09,
-  GDK_KEY_ISO_Left_Tab_K = 0xfe20,
+  GDK_KEY_Return_K = 0xff0d,
   GDK_KEY_Escape_K = 0xff1b,
-  GDK_SHIFT_MASK_K = 1 << 0
+  GDK_KEY_Home_K = 0xff50,
+  GDK_KEY_Left_K = 0xff51,
+  GDK_KEY_Up_K = 0xff52,
+  GDK_KEY_Right_K = 0xff53,
+  GDK_KEY_Down_K = 0xff54,
+  GDK_KEY_Page_Up_K = 0xff55,
+  GDK_KEY_Page_Down_K = 0xff56,
+  GDK_KEY_End_K = 0xff57,
+  GDK_KEY_KP_Enter_K = 0xff8d,
+  GDK_KEY_F1_K = 0xffbe,
+  GDK_KEY_F12_K = 0xffc9,
+  GDK_KEY_Delete_K = 0xffff,
+  GDK_KEY_ISO_Left_Tab_K = 0xfe20,
+  GDK_SHIFT_MASK_K = 1 << 0,
+  GDK_CONTROL_MASK_K = 1 << 2,
+  GDK_ALT_MASK_K = 1 << 3,
+  GDK_SUPER_MASK_K = 1 << 26,
+  GDK_META_MASK_K = 1 << 28
 };
 
 typedef struct Gtk4Api {

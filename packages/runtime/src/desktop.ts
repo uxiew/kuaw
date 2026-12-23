@@ -98,6 +98,15 @@ export const fs = {
   writeText: (path: string, content: string): boolean => kuaw.writeFile(path, content),
 };
 
+/** 编程式将系统原生输入焦点切入指定 <Input> 节点（nodeId = 0 时收起当前输入框焦点） */
+export async function focusNode(nodeId: number): Promise<boolean> {
+  const r = await sendCmd(CMD.FOCUS, Math.max(0, nodeId | 0) >>> 0, 0, '');
+  return r.ok;
+}
+
+/** 编程式收起当前获焦的系统原生输入框（软键盘/光标失焦并提交未决输入） */
+export const blurField = (): Promise<boolean> => focusNode(0);
+
 export interface HttpRequestOptions {
   url: string;
   method?: string;

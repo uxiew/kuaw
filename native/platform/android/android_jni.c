@@ -564,6 +564,14 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeBlurInput(JNIEnv *env, jobje
   if (g_field) field_leave(true);
 }
 
+JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeKey(JNIEnv *env, jobject thiz, jstring key, jint mods) {
+  bind_view(env, thiz);
+  const char *u = key ? (*env)->GetStringUTFChars(env, key, NULL) : "";
+  bool handled = u && u[0] ? core_key(u, (uint32_t)mods) : false;
+  if (key && u) (*env)->ReleaseStringUTFChars(env, key, u);
+  return handled ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeCollectAx(JNIEnv *env, jobject thiz, jobject directBuf) {
   bind_view(env, thiz);
   uint8_t *ptr = (uint8_t *)(*env)->GetDirectBufferAddress(env, directBuf);

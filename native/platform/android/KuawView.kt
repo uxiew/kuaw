@@ -93,6 +93,17 @@ class KuawView(
     setPadding(0, 0, 0, 0)
     visibility = View.GONE
     imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
+    setOnEditorActionListener { _, actionId, _ ->
+      if (activeMode != 2 && (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO)) {
+        val composing = text?.let { BaseInputConnection.getComposingSpanStart(it) != -1 } ?: false
+        if (!composing) {
+          nativeKey("Enter", 0)
+          nativeBlurInput()
+          postInvalidateOnAnimation()
+        }
+        true
+      } else false
+    }
     addTextChangedListener(object : TextWatcher {
       override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
       override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -626,6 +637,39 @@ class KuawView(
     }
   }
 
+  override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+    val k = when (keyCode) {
+      android.view.KeyEvent.KEYCODE_TAB -> "Tab"
+      android.view.KeyEvent.KEYCODE_ENTER, android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> "Enter"
+      android.view.KeyEvent.KEYCODE_ESCAPE -> "Escape"
+      android.view.KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"
+      android.view.KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"
+      android.view.KeyEvent.KEYCODE_DPAD_LEFT -> "ArrowLeft"
+      android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> "ArrowRight"
+      android.view.KeyEvent.KEYCODE_PAGE_UP -> "PageUp"
+      android.view.KeyEvent.KEYCODE_PAGE_DOWN -> "PageDown"
+      android.view.KeyEvent.KEYCODE_MOVE_HOME -> "Home"
+      android.view.KeyEvent.KEYCODE_MOVE_END -> "End"
+      android.view.KeyEvent.KEYCODE_SLASH -> "/"
+      else -> {
+        val ch = event.unicodeChar
+        if (ch in 0x21..0x7e) ch.toChar().lowercaseChar().toString() else null
+      }
+    }
+    if (k != null) {
+      var mods = 0
+      if (event.isCtrlPressed) mods = mods or 1 or 16
+      if (event.isMetaPressed) mods = mods or 2
+      if (event.isAltPressed) mods = mods or 4
+      if (event.isShiftPressed) mods = mods or 8
+      if (nativeKey(k, mods)) {
+        postInvalidateOnAnimation()
+        return true
+      }
+    }
+    return super.onKeyDown(keyCode, event)
+  }
+
   override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = axProvider
 
   private external fun nativeInit(jsPath: String, scale: Float)
@@ -636,6 +680,7 @@ class KuawView(
   private external fun nativeLongPress(x: Float, y: Float): Boolean
   private external fun nativeOnInput(text: String, composing: Boolean)
   private external fun nativeBlurInput()
+  private external fun nativeKey(key: String, mods: Int): Boolean
   private external fun nativeCollectAx(directBuf: ByteBuffer): Int
   private external fun nativeAxPress(id: Int): Boolean
   private external fun nativeTakePendingCmd(): String?

@@ -831,16 +831,41 @@ static int on_scroll(void *ctrl, double dx, double dy, void *ud) {
   }
   return 0;
 }
+static const char *gdk_key_name(unsigned int kv, char buf[16]) {
+  switch (kv) {
+  case GDK_KEY_Tab_K: case GDK_KEY_ISO_Left_Tab_K: return "Tab";
+  case GDK_KEY_Return_K: case GDK_KEY_KP_Enter_K: return "Enter";
+  case GDK_KEY_Escape_K: return "Escape";
+  case GDK_KEY_BackSpace_K: return "Backspace";
+  case GDK_KEY_Delete_K: return "Delete";
+  case GDK_KEY_Up_K: return "ArrowUp";
+  case GDK_KEY_Down_K: return "ArrowDown";
+  case GDK_KEY_Left_K: return "ArrowLeft";
+  case GDK_KEY_Right_K: return "ArrowRight";
+  case GDK_KEY_Page_Up_K: return "PageUp";
+  case GDK_KEY_Page_Down_K: return "PageDown";
+  case GDK_KEY_Home_K: return "Home";
+  case GDK_KEY_End_K: return "End";
+  case ' ': return "Space";
+  }
+  if (kv >= GDK_KEY_F1_K && kv <= GDK_KEY_F12_K) {
+    snprintf(buf, 16, "F%u", kv - GDK_KEY_F1_K + 1u);
+    return buf;
+  }
+  if (kv >= 'A' && kv <= 'Z') { buf[0] = (char)(kv - 'A' + 'a'); buf[1] = 0; return buf; }
+  if (kv > 0x20 && kv < 0x7f) { buf[0] = (char)kv; buf[1] = 0; return buf; }
+  return NULL;
+}
 static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int state, void *ud) {
   (void)ctrl; (void)keycode; (void)ud;
-  if (keyval == GDK_KEY_Tab_K || keyval == GDK_KEY_ISO_Left_Tab_K) {
-    bool back = keyval == GDK_KEY_ISO_Left_Tab_K || (state & GDK_SHIFT_MASK_K) != 0;
-    uint32_t next = core_next_field(g_field, back);
-    if (next) { field_enter(next); lx_relayout(); }
-    return 1;
-  }
-  if (keyval == GDK_KEY_Escape_K && g_field) {
-    field_leave(true);
+  uint32_t mods = 0;
+  if (state & GDK_CONTROL_MASK_K) mods |= KMOD_CTRL | KMOD_PRIMARY;
+  if (state & (GDK_SUPER_MASK_K | GDK_META_MASK_K)) mods |= KMOD_META;
+  if (state & GDK_ALT_MASK_K) mods |= KMOD_ALT;
+  if ((state & GDK_SHIFT_MASK_K) || keyval == GDK_KEY_ISO_Left_Tab_K) mods |= KMOD_SHIFT;
+  char buf[16];
+  const char *kn = gdk_key_name(keyval, buf);
+  if (kn && core_key(kn, mods)) {
     lx_relayout();
     return 1;
   }
@@ -853,6 +878,10 @@ static void on_preedit(void *ed, const char *preedit, void *ud) {
 static void on_ed_changed(void *ed, void *ud) {
   (void)ed; (void)ud;
   field_changed();
+}
+static void on_ed_activate(void *ed, void *ud) {
+  (void)ed; (void)ud;
+  if (core_key("Enter", 0)) lx_relayout();
 }
 static void on_resize(void *area, int w, int h, void *ud) {
   (void)area; (void)ud;
@@ -895,7 +924,10 @@ bool kuaw_linux_open(const char *title, int w, int h) {
     G.gtk_widget_set_visible(eds[i], 0);
     G.gtk_fixed_put(g_fixed, eds[i], 0, 0);
     G.g_signal_connect_data(eds[i], "preedit-changed", (GCallback)on_preedit, NULL, NULL, 0);
-    if (i < 2) G.g_signal_connect_data(eds[i], "changed", (GCallback)on_ed_changed, NULL, NULL, 0);
+    if (i < 2) {
+      G.g_signal_connect_data(eds[i], "changed", (GCallback)on_ed_changed, NULL, NULL, 0);
+      G.g_signal_connect_data(eds[i], "activate", (GCallback)on_ed_activate, NULL, NULL, 0);
+    }
   }
   G.g_signal_connect_data(g_ed_buf, "changed", (GCallback)on_ed_changed, NULL, NULL, 0);
 

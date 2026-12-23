@@ -609,6 +609,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)tf {
   (void)tf;
+  if (!plat_edit_composing()) core_key("Enter", 0);
   field_leave(true);
   [self renderNow];
   return YES;

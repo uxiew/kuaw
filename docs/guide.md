@@ -51,7 +51,9 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `KUAW_BUILD_DIR` | macOS/Linux `/tmp/kuaw-build`，Windows `%TEMP%\kuaw-build` | 存放 Yoga/QuickJS 锁定源码、`.o` 缓存、Zig 缓存与 `dist/` 产物（仓库内零构建残留） |
-| `KUAW_STUB_DIR` | `${KUAW_BUILD_DIR}/stub` | 指向 CI 预编译好的 `kuaw-stub-*` 目录，供无编译器的机器直接运行 `kuaw pack` |
+| `KUAW_STUB_DIR` | `${KUAW_BUILD_DIR}/stub` | 指向 CI 预编译好的 `kuaw-stub-*` 缓存目录，供无编译器的机器直接运行 `kuaw pack` |
+| `KUAW_STUB_URL` | 未设置 | 无编译器机器首次 `kuaw pack` 时的预编译基底拉取镜像地址（支持本地镜像目录、`file:` 或远程地址） |
+| `KUAW_STUB_SHA256` | 未设置 | 配合 `KUAW_STUB_URL` 对拉取的预编译基底执行严格 SHA-256 摘要校验（篡改立即拒收不落盘） |
 | `ANDROID_NDK_HOME` | 未设置 | 执行 `kuaw build --target android` 时定位 Android NDK Clang 工具链 |
 | `KUAW_HIDDEN` | 未设置 | 设为 `1` 时以隐藏窗口模式运行 GUI 自检（`--self-test`） |
 
@@ -64,14 +66,14 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
 
 ## 3. 内置原生组件参考（`@kuaw/vue`）
 
-所有组件均从 `@kuaw/vue` 导出（在 `.vue` `<template>` 中无需显式 `import` 也可直接使用），共享基础属性 `BaseProps`（`class`、`style`、`hoverClass`、`hoverStyle`、`ariaLabel` / `aria-label`、`ariaHidden` / `aria-hidden`、`role`、`onClick`、`onContextmenu`、`onMouseenter`、`onMouseleave`）。
+所有组件均从 `@kuaw/vue` 导出（在 `.vue` `<template>` 中无需显式 `import` 也可直接使用），共享基础属性 `BaseProps`（`key`、`ref`、`class`、`style`、`hoverClass`、`hoverStyle`、`ariaLabel` / `aria-label`、`ariaHidden` / `aria-hidden`、`role`、`onClick`、`onContextmenu`、`onMouseenter`、`onMouseleave`、`onKeydown`）。
 
 | 组件 | 底层节点类型 | 核心属性与行为说明 |
 | --- | --- | --- |
 | `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。绑定 `@click` 且内部无子交互控件时，无障碍树自动将其子文本合成为单颗 `AX_BUTTON`。 |
 | `<Text>` | `K_TEXT` | 原生硬件排版文本（CoreText / DirectWrite / Pango / StaticLayout）。支持多段插值自动合并、`wrap` 中英文折行与 `ellipsis` 单行省略号。 |
 | `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中。 |
-| `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`placeholder`、`multiline`（多行文本域，回车换行）、`password` 或 `type="password"`（按真实 UTF-8 码点生成圆点掩码，读屏树严格脱敏）。 |
+| `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`@enter="(v: string) => void"`（单行框非拼音组词期回车提交）、`placeholder`、`multiline`、`password` / `type="password"`；模板 `ref`（`InputHandle`）提供编程式 `await inputRef.value?.focus()` 与 `blur()`。 |
 | `<ScrollView>` | `K_SCROLL` | 双 Yoga 根通用滚动容器（内部纵向子项绝不被压缩，内置自绘可拖拽滚动条，支持桌面滚轮与移动端触屏嵌套触底冒泡）。属性：`scrollTop?: number`、`@scroll="(top: number) => void"`。 |
 | `<Split>` | `K_SPLIT` | C 主线程 120Hz 可拖拽双栏容器。属性：`direction?: 'horizontal' \| 'vertical'`（动态热切时自动归位交叉轴）、`v-model:size`、`defaultSize`、`min`（首栏下限，默认 `80`）、`minSecond`（次栏下限，默认 `80`）、`barSize`（默认 `4`，桌面带 `±4 DIP` 热区与缩放光标，触屏带 `±12 DIP` 宽热区）。 |
 | `<Svg>` | `K_SVG` | 硬件加速三次贝塞尔矢量图（默认 `16×16` 且 `flexShrink=0` 防挤压，颜色自动跟随 `text-*` 与主题热切）。属性：`d`（W3C SVG Path，含 `A/Q/T` 曲线）、`content`（完整 `<svg viewBox>` 片段）、`viewBox`、`strokeWidth`、`fill`、`stroke`、`evenOdd`。 |
@@ -149,6 +151,24 @@ const vp = useViewport();
 - **零代码安全区避让**：iOS（`safeAreaInsetsDidChange`）与 Android（`WindowInsets`）宿主已自动调用 `core_safe_insets` 为根容器 `1` 号节点注入四边安全区内边距，业务页面无需手写顶部刘海占位即可天然避让。
 - **桌面与手机一套代码自适应**：推荐在 `vp.compact` 为 `true` 时为工具栏开启 `row wrap`，并将 `<Split>` 的 `:direction` 从 `'horizontal'` 切为 `'vertical'`。
 
+### 5.1 跨平台快捷键与工作台键盘导航（`useHotkey()` + `InputHandle`）
+
+C 微内核 `core_key` 统一处理 Tab 焦点环、输入法拼音组词期按键保护（拼音未上屏时绝不误触 `@enter` / `Escape` / `Tab`）与系统编辑框原生 `⌘A/C/V/X/Z`（或 `Ctrl+A/C/V/X/Z/Y`）放行，并将工作台快捷键通过 `EV_KEY` 派发给 `@kuaw/vue` 的 `useHotkey()`（组件卸载时自动清理）：
+
+```ts
+import { ref } from 'vue';
+import { useHotkey, type InputHandle, type VirtualTableHandle } from '@kuaw/vue';
+
+const searchInput = ref<InputHandle | null>(null);
+const tableRef = ref<VirtualTableHandle<Row> | null>(null);
+
+// Mod 自动在 macOS/iOS 映射 ⌘ Command，在 Windows/Linux/Android 映射 Ctrl；
+// 无修饰符的 '/'、'ArrowDown' 等在 <Input> 获焦打字时自动静默，零输入干扰
+useHotkey(['Mod+K', '/'], () => { void searchInput.value?.focus(); });
+useHotkey('ArrowDown', () => { tableRef.value?.scrollTo(nextIndex); });
+useHotkey('Escape', () => { clearSelection(); }, { allowInInput: true });
+```
+
 ## 6. 原生系统服务与嵌入式 Web 标准网络栈
 
 ### 6.1 嵌入式 Web 标准全局对象（开发态与单文件发布态 100% 同构）
@@ -212,7 +232,8 @@ C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility
 | `dump` / `node <文本>` / `kindbox <kind> <idx>` | 导出可见文本数组（密码框自动圆点脱敏）与活跃节点统计、查询节点包围盒与颜色 |
 | `click <文本>` / `clickasync <文本>` / `rclick <文本>` | 鼠标左键点击（同步等帧 / 异步不等帧）、右键触发上下文菜单 |
 | `hover <文本>` / `move <x> <y>` / `leave` / `drag <x0> <y0> <x1> <y1>` | 悬停样式与光标检测、鼠标按住拖拽 `<Split>` 分栏条或滚动条 |
-| `focus [idx]` / `type <文本>` / `mark <拼音>` / `clear` / `field` | 聚焦输入框、输入文本、模拟输入法未上屏拼音预编辑、清空与读取当前编辑器状态 |
+| `focus [idx]` / `blur` / `type <文本>` / `mark <拼音>` / `clear` / `field` | 聚焦/收起输入框、输入文本、模拟输入法未上屏拼音预编辑、清空与读取当前编辑器状态 |
+| `key <combo>` | 触发跨平台按键与组合快捷键（如 `key Mod+k`、`key Enter`、`key Escape`、`key ArrowDown`、`key PageDown`、`key Mod+c`） |
 | `wheel <x> <y> <dy>` / `scroll <step> <n>` | 滚轮滚动（支持嵌套冒泡）、高速连续滚动并统计每步耗时与白屏行数（`worstBlank`） |
 | `size <w> <h>` / `scale <dpi>` / `insets <t> <r> <b> <l>` | 动态改变窗口宽高、DPI 缩放或移动端安全区（实时触发 `EV_VIEWPORT` 与 `useViewport()`） |
 | `touchtap <文本或坐标>` / `touchpan ...` / `touchfling <x> <y> <vy> <frames>` | 移动端触屏轻点、跟手滑动与 120Hz 帧率无关指数衰减惯性飞滚基准压测 |
