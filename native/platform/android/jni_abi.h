@@ -1,0 +1,76 @@
+// Android JNI 标准 C ABI 声明与单帧 DirectByteBuffer 绘制指令流协议：
+// - 在 Android NDK 下直接复用系统 <jni.h>；在桌面无 NDK 环境下提供二进制兼容的最小 JNIEnv 函数表定义，
+//   便于在 macOS / Linux CI 上直接以 ASan + UBSan 全覆盖编译并单测 android_jni.c 的每一条路径。
+// - C 微内核每帧将全部绘制命令编码进一块 DirectByteBuffer，使每帧 JNI 跨界从数千次降至 1 次。
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(__ANDROID__) || defined(KUAW_HAVE_JNI_H)
+#include <jni.h>
+#else
+typedef uint8_t jboolean;
+typedef int32_t jint;
+typedef int64_t jlong;
+typedef float jfloat;
+typedef void *jobject;
+typedef jobject jclass;
+typedef jobject jstring;
+typedef jobject jfloatArray;
+typedef struct _jmethodID *jmethodID;
+typedef const struct JNINativeInterface *JNIEnv;
+typedef const struct JNIInvokeInterface *JavaVM;
+
+#define JNI_FALSE 0
+#define JNI_TRUE 1
+#define JNI_OK 0
+#define JNI_VERSION_1_6 0x00010006
+#define JNIEXPORT __attribute__((visibility("default")))
+#define JNICALL
+
+struct JNINativeInterface {
+  jclass (*GetObjectClass)(JNIEnv *env, jobject obj);
+  jmethodID (*GetMethodID)(JNIEnv *env, jclass clazz, const char *name, const char *sig);
+  jobject (*NewGlobalRef)(JNIEnv *env, jobject obj);
+  void (*DeleteGlobalRef)(JNIEnv *env, jobject globalRef);
+  void (*DeleteLocalRef)(JNIEnv *env, jobject localRef);
+  jstring (*NewStringUTF)(JNIEnv *env, const char *bytes);
+  const char *(*GetStringUTFChars)(JNIEnv *env, jstring str, jboolean *isCopy);
+  void (*ReleaseStringUTFChars)(JNIEnv *env, jstring str, const char *utf);
+  jfloatArray (*NewFloatArray)(JNIEnv *env, jint length);
+  void (*GetFloatArrayRegion)(JNIEnv *env, jfloatArray array, jint start, jint len, jfloat *buf);
+  void (*CallVoidMethod)(JNIEnv *env, jobject obj, jmethodID methodID, ...);
+  void *(*GetDirectBufferAddress)(JNIEnv *env, jobject buf);
+  jlong (*GetDirectBufferCapacity)(JNIEnv *env, jobject buf);
+};
+struct JNIInvokeInterface {
+  jint (*GetEnv)(JavaVM *vm, void **env, jint version);
+};
+#endif
+
+enum {
+  KDL_MAGIC = 0x4C44574Bu, // 'KWDL'
+  KDL_END = 0,
+  KDL_CLEAR = 1,     // rgba(u32)
+  KDL_RRECT = 2,     // x, y, w, h, rad, bw (6×f32), bg(u32), border(u32)
+  KDL_TEXT = 3,      // x, y, w, h, fontSize (5×f32), fg(u32), flags(u32: bit0=bold, bit1=single, bit2=ellipsis, bit3=center, bit4=vcenter), byteLen(u32), utf8 + 4B pad
+  KDL_SVG = 4,       // ox, oy, scale, strokeW (4×f32), fg(u32), mode(u32), ncmd(u32), ncmd×{op(u32), p[6](6×f32)}
+  KDL_CLIP_PUSH = 5, // x, y, w, h, scrollY (5×f32)
+  KDL_CLIP_POP = 6,  // 无附加字
+  KDL_EDIT_SYNC = 7  // visible(u32), nodeId(u32), mode(u32: 0=plain,1=pass,2=multi), dirtyText(u32), x,y,w,h,fontSize(5×f32), fg(u32), textLen(u32), hintLen(u32), text+hint+pad
+};
+
+enum {
+  KAX_MAGIC = 0x5841574Bu // 'KWAX'：TalkBack 虚拟无障碍树单缓冲区魔数
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap);
+size_t kuaw_android_encode_ax(uint8_t *buf, size_t cap);
+uint32_t kuaw_android_measure_cache_hits(void);
+#ifdef __cplusplus
+}
+#endif

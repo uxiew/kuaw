@@ -129,6 +129,16 @@ int main(int ac, char **av) {
     if (!rnd(10)) core_wheel(mx, my, (float)(int)(rnd(400) - 200));
     if (!rnd(12)) core_context(mx, my);
     if (!rnd(12)) (void)core_cursor(mx, my);
+    if (!rnd(14)) {
+      uint64_t t_ns = (uint64_t)(i + 1) * 8333333ull;
+      int tk = rnd(5);
+      if (tk == 0) core_touch_down(mx, my, t_ns, &out_id);
+      else if (tk == 1) core_touch_move(mx, my, t_ns, &nl);
+      else if (tk == 2) (void)core_touch_up(mx, my, t_ns);
+      else if (tk == 3) (void)core_fling_tick(t_ns);
+      else core_touch_cancel();
+    }
+    if (!rnd(80)) core_safe_insets((float)rnd(64), (float)rnd(16), (float)rnd(40), (float)rnd(16));
     uint32_t h = core_hit(mx, my, &l);
     if (h && !rnd(5)) core_row(h, &row), core_press(h);
     if (h && !rnd(8)) field_enter(h);

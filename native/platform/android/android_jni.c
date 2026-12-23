@@ -1,0 +1,604 @@
+// Android 原生宿主 JNI 桥接层（零 JIT QuickJS-NG + 512 槽位文字测量缓存 + 单 DirectByteBuffer 帧绘制指令编码）：
+// - 每帧仅需 1 次 JNI 调用（nativeStep）即可在 C 微内核内完成业务帧消费、120Hz 指数衰减惯性步进、Yoga 增量排版，
+//   并将整帧可见节点的圆角矩形、文字、三次贝塞尔 <Svg>、滚动裁剪区与三态 EditText 同步指令一次性写入 DirectByteBuffer；
+// - C 侧维护 512 槽位 FNV-1a 文字度量缓存，命中时零 JNI 开销，未命中时回调 Kotlin StaticLayout.Builder 精确测量中日韩折行；
+// - 完整支持 BaseInputConnection 拼音预编辑防吞字（composing 门控）、灵动挖孔/手势导航栏安全区、剪贴板/菜单/SAF 文件框与 TalkBack。
+#define _POSIX_C_SOURCE 200809L
+#include "jni_abi.h"
+#include "kuaw.h"
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static JavaVM *g_jvm;
+static JNIEnv *g_ui_env;
+static jobject g_view_ref;
+static jmethodID g_mid_measure;
+static float g_win_w = 390.f, g_win_h = 844.f, g_scale = 3.f;
+static FrameInfo g_fi;
+static uint32_t g_frames, g_rejects, g_draws;
+
+// ---------- 512 槽位 C 侧文字测量缓存 + Kotlin StaticLayout 回调与 UTF-8 兜底 ----------
+typedef struct {
+  uint64_t key;
+  uint32_t len;
+  float size, maxw, w, h;
+  bool bold, used;
+  char sample[48];
+} MeasSlot;
+static MeasSlot g_mcache[512];
+static uint32_t g_mcache_hits;
+
+uint32_t kuaw_android_measure_cache_hits(void) { return g_mcache_hits; }
+
+static uint64_t fnv1a_meas(const char *s, uint32_t n, float size, bool bold, float maxw) {
+  uint64_t h = 14695981039346656037ull;
+  for (uint32_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 1099511628211ull;
+  uint32_t sq = (uint32_t)lroundf(size * 16.f);
+  uint32_t mq = maxw > 0 ? (uint32_t)lroundf(maxw * 4.f) : 0u;
+  h = (h ^ sq) * 1099511628211ull;
+  h = (h ^ mq) * 1099511628211ull;
+  h = (h ^ (uint32_t)bold) * 1099511628211ull;
+  return h ? h : 1ull;
+}
+
+static uint32_t u8_next(const char *s, uint32_t n, uint32_t *i) {
+  uint8_t c = (uint8_t)s[(*i)++];
+  if (c < 0x80) return c;
+  int extra = (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : 0;
+  uint32_t cp = c & (0x3f >> extra);
+  while (extra-- > 0 && *i < n && ((uint8_t)s[*i] & 0xc0) == 0x80) cp = (cp << 6) | ((uint8_t)s[(*i)++] & 0x3f);
+  return cp;
+}
+static void fallback_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+  float lh = ceilf(size * 1.35f);
+  if (!s || !n) { *w = 0.f; *h = lh; return; }
+  float cur = 0.f, best = 0.f;
+  int lines = 1;
+  uint32_t i = 0;
+  while (i < n) {
+    uint32_t cp = u8_next(s, n, &i);
+    if (cp == '\r') continue;
+    if (cp == '\n') { if (cur > best) best = cur; cur = 0.f; lines++; continue; }
+    float adv = cp == ' ' ? size * 0.34f : cp < 0x80 ? size * (bold ? 0.60f : 0.56f) : cp >= 0x2E80 ? size * (bold ? 1.03f : 1.0f) : size * 0.66f;
+    if (maxw > 0 && cur > 0 && cur + adv > maxw) {
+      if (cur > best) best = cur;
+      cur = 0.f;
+      lines++;
+      if (cp == ' ') continue;
+    }
+    cur += adv;
+  }
+  if (cur > best) best = cur;
+  *w = ceilf(maxw > 0 ? fminf(best, maxw) : best);
+  *h = ceilf((float)lines * lh);
+}
+
+void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+  if (!s || !n) {
+    *w = 0.f;
+    *h = ceilf(size * 1.35f);
+    return;
+  }
+  uint64_t key = fnv1a_meas(s, n, size, bold, maxw);
+  MeasSlot *sl = &g_mcache[key & 511u];
+  uint32_t cmp_len = n < sizeof sl->sample ? n : (uint32_t)sizeof sl->sample;
+  if (sl->used && sl->key == key && sl->len == n && sl->bold == bold &&
+      fabsf(sl->size - size) < 0.05f && fabsf(sl->maxw - (maxw > 0 ? maxw : 0.f)) < 0.25f &&
+      !memcmp(sl->sample, s, cmp_len)) {
+    g_mcache_hits++;
+    *w = sl->w;
+    *h = sl->h;
+    return;
+  }
+  if (g_ui_env && g_view_ref && g_mid_measure) {
+    JNIEnv *env = g_ui_env;
+    char *tmp = malloc(n + 1);
+    memcpy(tmp, s, n);
+    tmp[n] = 0;
+    jstring jstr = (*env)->NewStringUTF(env, tmp);
+    free(tmp);
+    jfloatArray jout = (*env)->NewFloatArray(env, 2);
+    (*env)->CallVoidMethod(env, g_view_ref, g_mid_measure, jstr, size, (jboolean)(bold ? JNI_TRUE : JNI_FALSE), maxw, jout);
+    jfloat pair[2] = {0.f, 0.f};
+    (*env)->GetFloatArrayRegion(env, jout, 0, 2, pair);
+    (*env)->DeleteLocalRef(env, jout);
+    (*env)->DeleteLocalRef(env, jstr);
+    *w = ceilf(pair[0]);
+    *h = ceilf(pair[1] > 0 ? pair[1] : size * 1.35f);
+  } else {
+    fallback_measure(s, n, size, bold, maxw, w, h);
+  }
+  sl->used = true;
+  sl->key = key;
+  sl->len = n;
+  sl->size = size;
+  sl->maxw = maxw > 0 ? maxw : 0.f;
+  sl->bold = bold;
+  sl->w = *w;
+  sl->h = *h;
+  memcpy(sl->sample, s, cmp_len);
+}
+
+// ---------- 三态共享 EditText 同步状态机 ----------
+static bool g_ed_shown, g_ed_composing, g_ed_dirty_set;
+static uint32_t g_ed_node, g_ed_mode, g_ed_fg;
+static float g_ed_box[4], g_ed_font = 13.f;
+static char *g_ed_buf;
+static uint32_t g_ed_len;
+
+static void ed_store(const char *s, uint32_t n) {
+  char *cpy = malloc(n + 1);
+  if (n && s) memcpy(cpy, s, n);
+  cpy[n] = 0;
+  free(g_ed_buf);
+  g_ed_buf = cpy;
+  g_ed_len = n;
+}
+bool plat_edit_composing(void) { return g_ed_composing; }
+void plat_edit_end_composition(bool commit) {
+  (void)commit;
+  g_ed_composing = false;
+}
+char *plat_edit_get(uint32_t *n) {
+  if (n) *n = g_ed_len;
+  return strdup(g_ed_buf ? g_ed_buf : "");
+}
+void plat_edit_set(const char *s, uint32_t n) {
+  g_ed_composing = false;
+  ed_store(s ? s : "", n);
+  g_ed_dirty_set = true;
+}
+bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle) {
+  (void)restyle;
+  float x0 = fmaxf(0.f, fmaxf(box[0], clip[0])), y0 = fmaxf(0.f, fmaxf(box[1], clip[1]));
+  float x1 = fminf(g_win_w, fminf(box[0] + box[2], clip[0] + clip[2]));
+  float y1 = fminf(g_win_h, fminf(box[1] + box[3], clip[1] + clip[3]));
+  if (x1 <= x0 || y1 <= y0) return false;
+  Node *n = &g_nodes[id];
+  const KStyle *s = style_of(n);
+  float ix, iy, iw, ih;
+  core_inner(n, &ix, &iy, &iw, &ih);
+  if (!g_ed_shown || g_ed_node != id) {
+    ed_store(n->text ? n->text : "", n->len);
+    g_ed_composing = false;
+    g_ed_dirty_set = true;
+  }
+  g_ed_shown = true;
+  g_ed_node = id;
+  g_ed_mode = is_pass_input(n) ? 1u : is_multi_input(n) ? 2u : 0u;
+  g_ed_box[0] = ix;
+  g_ed_box[1] = iy + (box[1] - n->y);
+  g_ed_box[2] = iw;
+  g_ed_box[3] = ih;
+  g_ed_font = font_of(s);
+  g_ed_fg = s->fg;
+  return true;
+}
+void plat_edit_hide(void) {
+  g_ed_shown = false;
+  g_ed_composing = false;
+}
+void plat_destroy(uint32_t id) { (void)id; }
+void plat_damage(uint32_t id) { (void)id; }
+
+// ---------- 业务帧队列与原生平台能力队列（剪贴板 / PopupMenu / SAF 文件选择器）----------
+typedef struct Q {
+  struct Q *next;
+  size_t n;
+  uint8_t b[];
+} Q;
+static Q *qh, **qt = &qh;
+static pthread_mutex_t q_mu = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct CmdItem {
+  struct CmdItem *next;
+  uint32_t req, cmd, a, b, len;
+  char s[];
+} CmdItem;
+static CmdItem *ch, **ct = &ch;
+static char *g_and_clip;
+
+void host_submit(const uint8_t *b, size_t n) {
+  Q *q = malloc(sizeof *q + n);
+  q->next = NULL;
+  q->n = n;
+  if (n) memcpy(q->b, b, n);
+  pthread_mutex_lock(&q_mu);
+  *qt = q;
+  qt = &q->next;
+  pthread_mutex_unlock(&q_mu);
+}
+
+void host_emit(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+  js_event(kind, node, seq, s, n);
+}
+
+void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  if (cmd == CMD_CLIP_SET) {
+    free(g_and_clip);
+    g_and_clip = malloc(len + 1);
+    if (len && s) memcpy(g_and_clip, s, len);
+    g_and_clip[len] = 0;
+  }
+  if (!g_view_ref) {
+    if (cmd == CMD_CLIP_SET) host_emit(EV_REPLY, req_id, 1, "", 0);
+    else if (cmd == CMD_CLIP_GET) {
+      const char *u = g_and_clip ? g_and_clip : "";
+      uint32_t ul = (uint32_t)strlen(u);
+      host_emit(EV_REPLY, req_id, ul > 0, u, ul);
+    } else host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  CmdItem *ci = malloc(sizeof *ci + len + 1);
+  ci->next = NULL;
+  ci->req = req_id; ci->cmd = cmd; ci->a = a; ci->b = b; ci->len = len;
+  if (len && s) memcpy(ci->s, s, len);
+  ci->s[len] = 0;
+  pthread_mutex_lock(&q_mu);
+  *ct = ci;
+  ct = &ci->next;
+  pthread_mutex_unlock(&q_mu);
+}
+
+static bool drain_frames_android(void) {
+  bool any = false;
+  for (;;) {
+    pthread_mutex_lock(&q_mu);
+    Q *q = qh;
+    if (q && !(qh = q->next)) qt = &qh;
+    pthread_mutex_unlock(&q_mu);
+    if (!q) break;
+    FrameInfo f;
+    memset(&f, 0, sizeof f);
+    uint64_t t = kuaw_now();
+    const char *e = core_apply(q->b, q->n, &f);
+    f.decode_ms = (double)(kuaw_now() - t) / 1e6;
+    g_fi = f;
+    g_frames++;
+    if (e) {
+      fprintf(stderr, "拒收一帧: %s\n", e);
+      g_rejects++;
+    }
+    free(q);
+    any = true;
+  }
+  return any;
+}
+
+// ---------- 单缓冲区二进制显示列表（Display List）编码器 ----------
+typedef struct {
+  uint8_t *b;
+  size_t len, cap;
+  bool oom;
+} DlBuf;
+
+static void dl_u32(DlBuf *d, uint32_t v) {
+  if (d->len + 4 > d->cap) { d->oom = true; return; }
+  memcpy(d->b + d->len, &v, 4);
+  d->len += 4;
+}
+static void dl_f32(DlBuf *d, float v) {
+  uint32_t u = 0;
+  memcpy(&u, &v, 4);
+  dl_u32(d, u);
+}
+static void dl_bytes(DlBuf *d, const char *s, uint32_t n) {
+  uint32_t pad = (4u - (n & 3u)) & 3u;
+  dl_u32(d, n);
+  if (d->len + n + pad > d->cap) { d->oom = true; return; }
+  if (n && s) memcpy(d->b + d->len, s, n);
+  d->len += n;
+  if (pad) {
+    memset(d->b + d->len, 0, pad);
+    d->len += pad;
+  }
+}
+
+static void dl_emit_rrect(DlBuf *d, float x, float y, float w, float h, float rad, float bw, uint32_t bg, uint32_t border) {
+  if (w <= 0.f || h <= 0.f || (!(bg & 255u) && !(bw > 0.f && (border & 255u)))) return;
+  dl_u32(d, KDL_RRECT);
+  dl_f32(d, x); dl_f32(d, y); dl_f32(d, w); dl_f32(d, h); dl_f32(d, rad); dl_f32(d, bw);
+  dl_u32(d, bg); dl_u32(d, border);
+}
+static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, bool center) {
+  if (!s_ptr || !s_len || !(fg & 255u)) return;
+  const KStyle *s = style_of(n);
+  float x, y, w, h;
+  core_inner(n, &x, &y, &w, &h);
+  if (w <= 0.f || h <= 0.f) return;
+  uint32_t flags = ((s->flags & S_BOLD) ? 1u : 0u)
+                 | (core_single(n) ? 2u : 0u)
+                 | ((s->flags & S_ELLIPSIS) ? 4u : 0u)
+                 | (center ? 8u : 0u)
+                 | ((n->kind != K_TEXT && !is_multi_input(n)) ? 16u : 0u);
+  dl_u32(d, KDL_TEXT);
+  dl_f32(d, x); dl_f32(d, y); dl_f32(d, w); dl_f32(d, h); dl_f32(d, font_of(s));
+  dl_u32(d, fg); dl_u32(d, flags);
+  dl_bytes(d, s_ptr, s_len);
+}
+static void dl_emit_svg(DlBuf *d, Node *n) {
+  Svg *sv = n->svg;
+  const KStyle *s = style_of(n);
+  if (!sv || !sv->ncmd || sv->vw <= 0.f || sv->vh <= 0.f || !(s->fg & 255u)) return;
+  float x, y, w, h;
+  core_inner(n, &x, &y, &w, &h);
+  if (w <= 0.f || h <= 0.f) return;
+  float sc = fminf(w / sv->vw, h / sv->vh);
+  float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc;
+  float oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
+  dl_u32(d, KDL_SVG);
+  dl_f32(d, ox); dl_f32(d, oy); dl_f32(d, sc); dl_f32(d, fmaxf(0.75f, sv->sw * sc));
+  dl_u32(d, s->fg); dl_u32(d, sv->mode); dl_u32(d, sv->ncmd);
+  for (uint32_t i = 0; i < sv->ncmd; i++) {
+    const SvgCmd *m = &sv->cmds[i];
+    dl_u32(d, m->op);
+    for (int k = 0; k < 6; k++) dl_f32(d, m->p[k]);
+  }
+}
+static void dl_walk(DlBuf *d, uint32_t id, float top, float bot) {
+  Node *n = &g_nodes[id];
+  if ((n->flags & NF_HIDE) || n->y >= bot || n->y + n->h <= top) return;
+  const KStyle *s = style_of(n);
+  float bw = border_of(s), rad = radius_of(s);
+  dl_emit_rrect(d, n->x, n->y, n->w, n->h, rad, bw, s->bg, (n->kind == K_INPUT && id == g_field) ? 0x0067c0ffu : s->border);
+  if (n->kind == K_BUTTON && id == g_down_node) {
+    dl_emit_rrect(d, n->x, n->y, n->w, n->h, rad, 0.f, 0x00000022u, 0u);
+  }
+  if (n->kind == K_TEXT || n->kind == K_BUTTON) {
+    dl_emit_str(d, n, n->text, n->len, s->fg, n->kind == K_BUTTON);
+  } else if (n->kind == K_INPUT && id != g_field) {
+    if (n->len > 0) {
+      if (is_pass_input(n)) {
+        uint32_t ml = 0;
+        char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
+        dl_emit_str(d, n, m, ml, s->fg, false);
+        free(m);
+      } else dl_emit_str(d, n, n->text, n->len, s->fg, false);
+    } else if (n->hlen > 0) {
+      dl_emit_str(d, n, n->hint, n->hlen, hint_color_of(s), false);
+    }
+  }
+  if (n->kind == K_SVG) dl_emit_svg(d, n);
+  if (!n->vl && !n->sc) {
+    for (uint32_t c = n->first; c; c = g_nodes[c].next) dl_walk(d, c, top, bot);
+    return;
+  }
+  float sc = n->vl ? n->vl->scroll : n->sc->scroll;
+  float inset = n->sc ? bw : 0.f;
+  dl_u32(d, KDL_CLIP_PUSH);
+  dl_f32(d, n->x + inset);
+  dl_f32(d, n->y + inset);
+  dl_f32(d, fmaxf(0.f, n->w - 2.f * inset));
+  dl_f32(d, fmaxf(0.f, n->h - 2.f * inset));
+  dl_f32(d, sc);
+  float ctop = fmaxf(top, n->y + inset) + sc, cbot = fminf(bot, n->y + n->h - inset) + sc;
+  for (uint32_t c = n->first; c; c = g_nodes[c].next) dl_walk(d, c, ctop, cbot);
+  dl_u32(d, KDL_CLIP_POP);
+  float th[4];
+  bool act = false;
+  if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
+    dl_emit_rrect(d, th[0], th[1], th[2], th[3], th[2] * 0.5f, 0.f, act ? 0x808080c8u : 0x80808088u, 0u);
+  }
+}
+
+size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap) {
+  if (!buf || cap < 32 || !g_cap) return 0;
+  DlBuf d = {buf, 0, cap, false};
+  dl_u32(&d, KDL_MAGIC);
+  dl_u32(&d, 1u);
+  uint32_t bg = 0;
+  for (uint32_t k = g_nodes[1].first; k && !(bg & 255u); k = g_nodes[k].next) bg = style_of(&g_nodes[k])->bg;
+  dl_u32(&d, KDL_CLEAR);
+  dl_u32(&d, (bg & 255u) ? (bg | 255u) : 0xffffffffu);
+  dl_walk(&d, 1, 0.f, g_win_h);
+
+  dl_u32(&d, KDL_EDIT_SYNC);
+  dl_u32(&d, g_ed_shown ? 1u : 0u);
+  dl_u32(&d, g_ed_shown ? g_ed_node : 0u);
+  dl_u32(&d, g_ed_mode);
+  dl_u32(&d, g_ed_dirty_set ? 1u : 0u);
+  dl_f32(&d, g_ed_box[0]); dl_f32(&d, g_ed_box[1]); dl_f32(&d, g_ed_box[2]); dl_f32(&d, g_ed_box[3]);
+  dl_f32(&d, g_ed_font);
+  dl_u32(&d, g_ed_fg);
+  const char *txt = (g_ed_shown && g_ed_buf) ? g_ed_buf : "";
+  uint32_t tlen = (g_ed_shown && g_ed_buf) ? g_ed_len : 0u;
+  const char *hnt = (g_ed_shown && g_ed_node < g_cap && g_nodes[g_ed_node].hint) ? g_nodes[g_ed_node].hint : "";
+  uint32_t hlen = (g_ed_shown && g_ed_node < g_cap && g_nodes[g_ed_node].hint) ? g_nodes[g_ed_node].hlen : 0u;
+  dl_bytes(&d, txt, tlen);
+  dl_bytes(&d, hnt, hlen);
+
+  dl_u32(&d, KDL_END);
+  if (d.oom) return 0;
+  g_ed_dirty_set = false;
+  return d.len;
+}
+
+size_t kuaw_android_encode_ax(uint8_t *buf, size_t cap) {
+  if (!buf || cap < 16 || !g_cap) return 0;
+  AxItem *items = NULL;
+  uint32_t count = core_ax_collect(&items);
+  DlBuf d = {buf, 0, cap, false};
+  dl_u32(&d, KAX_MAGIC);
+  dl_u32(&d, count);
+  for (uint32_t i = 0; i < count; i++) {
+    const AxItem *it = &items[i];
+    uint32_t flags = (it->focused ? 1u : 0u) | (it->pass ? 2u : 0u) | (it->multi ? 4u : 0u);
+    dl_u32(&d, it->id);
+    dl_u32(&d, it->role);
+    dl_u32(&d, flags);
+    dl_f32(&d, it->x); dl_f32(&d, it->y); dl_f32(&d, it->w); dl_f32(&d, it->h);
+    dl_bytes(&d, it->label ? it->label : "", (uint32_t)strlen(it->label ? it->label : ""));
+    dl_bytes(&d, it->value ? it->value : "", (uint32_t)strlen(it->value ? it->value : ""));
+    dl_bytes(&d, it->hint ? it->hint : "", (uint32_t)strlen(it->hint ? it->hint : ""));
+  }
+  core_ax_free(items, count);
+  return d.oom ? 0 : d.len;
+}
+
+// ---------- JNI 导出入口（对应 package dev.kuaw; class KuawView）----------
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+  (void)reserved;
+  g_jvm = vm;
+  return JNI_VERSION_1_6;
+}
+
+static void bind_view(JNIEnv *env, jobject thiz) {
+  g_ui_env = env;
+  if (!thiz) return;
+  if (!g_view_ref) {
+    g_view_ref = (*env)->NewGlobalRef(env, thiz);
+    jclass cls = (*env)->GetObjectClass(env, thiz);
+    g_mid_measure = cls ? (*env)->GetMethodID(env, cls, "measureText", "(Ljava/lang/String;FZF[F)V") : NULL;
+    if (cls) (*env)->DeleteLocalRef(env, cls);
+  }
+}
+
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeInit(JNIEnv *env, jobject thiz, jstring jsPath, jfloat scale) {
+  bind_view(env, thiz);
+  memset(g_mcache, 0, sizeof g_mcache);
+  g_mcache_hits = 0;
+  core_reset();
+  g_scale = scale > 0.f ? scale : 3.f;
+  core_scale(g_scale);
+  const char *path = jsPath ? (*env)->GetStringUTFChars(env, jsPath, NULL) : NULL;
+#ifdef KUAW_BUNDLE
+  js_start((path && path[0]) ? path : NULL);
+#else
+  (void)path;
+#endif
+  if (jsPath && path) (*env)->ReleaseStringUTFChars(env, jsPath, path);
+}
+
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject thiz) {
+  (void)thiz;
+  if (g_view_ref && env) {
+    (*env)->DeleteGlobalRef(env, g_view_ref);
+    g_view_ref = NULL;
+    g_mid_measure = NULL;
+  }
+  g_ui_env = NULL;
+  free(g_ed_buf);
+  g_ed_buf = NULL;
+  g_ed_len = 0;
+  free(g_and_clip);
+  g_and_clip = NULL;
+}
+
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeResize(
+    JNIEnv *env, jobject thiz, jfloat w, jfloat h, jfloat scale, jfloat top, jfloat right, jfloat bottom, jfloat left) {
+  bind_view(env, thiz);
+  if (w > 0.f) g_win_w = w;
+  if (h > 0.f) g_win_h = h;
+  if (scale > 0.f && fabsf(scale - g_scale) > 0.01f) {
+    g_scale = scale;
+    core_scale(g_scale);
+    memset(g_mcache, 0, sizeof g_mcache);
+  }
+  core_safe_insets(top, right, bottom, left);
+}
+
+JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject thiz, jlong nowNs, jobject directBuf) {
+  bind_view(env, thiz);
+  drain_frames_android();
+  uint64_t ts = nowNs > 0 ? (uint64_t)nowNs : kuaw_now();
+  bool flinging = core_flinging() ? core_fling_tick(ts) : false;
+  uint64_t t0 = kuaw_now();
+  g_measured = 0;
+  g_fi.laid = core_layout(g_win_w, g_win_h);
+  g_fi.measured = g_measured;
+  field_sync();
+  g_fi.layout_ms = (double)(kuaw_now() - t0) / 1e6;
+
+  uint8_t *ptr = (uint8_t *)(*env)->GetDirectBufferAddress(env, directBuf);
+  jlong cap = (*env)->GetDirectBufferCapacity(env, directBuf);
+  uint64_t td = kuaw_now();
+  size_t n = (ptr && cap > 0) ? kuaw_android_encode_display_list(ptr, (size_t)cap) : 0;
+  g_fi.draw_ms = (double)(kuaw_now() - td) / 1e6;
+  g_draws++;
+  if (!n) return 0;
+  return (jint)((n & 0x3fffffffu) | (flinging ? (1u << 30) : 0u));
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeTouch(JNIEnv *env, jobject thiz, jint action, jfloat x, jfloat y, jlong timeNs) {
+  bind_view(env, thiz);
+  uint64_t ts = timeNs > 0 ? (uint64_t)timeNs : kuaw_now();
+  if (action == 0) {
+    uint32_t id = 0;
+    core_touch_down(x, y, ts, &id);
+    return JNI_TRUE;
+  }
+  if (action == 2) {
+    bool nl = false;
+    bool moved = core_touch_move(x, y, ts, &nl);
+    return (moved || nl) ? JNI_TRUE : JNI_FALSE;
+  }
+  if (action == 1) {
+    bool fling = core_touch_up(x, y, ts);
+    (void)fling;
+    return JNI_TRUE;
+  }
+  core_touch_cancel();
+  return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeLongPress(JNIEnv *env, jobject thiz, jfloat x, jfloat y) {
+  bind_view(env, thiz);
+  core_touch_cancel();
+  return core_context(x, y) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeOnInput(JNIEnv *env, jobject thiz, jstring text, jboolean composing) {
+  bind_view(env, thiz);
+  const char *u = text ? (*env)->GetStringUTFChars(env, text, NULL) : "";
+  ed_store(u ? u : "", (uint32_t)strlen(u ? u : ""));
+  if (text && u) (*env)->ReleaseStringUTFChars(env, text, u);
+  g_ed_composing = composing != JNI_FALSE;
+  field_changed();
+}
+
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeBlurInput(JNIEnv *env, jobject thiz) {
+  bind_view(env, thiz);
+  if (g_field) field_leave(true);
+}
+
+JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeCollectAx(JNIEnv *env, jobject thiz, jobject directBuf) {
+  bind_view(env, thiz);
+  uint8_t *ptr = (uint8_t *)(*env)->GetDirectBufferAddress(env, directBuf);
+  jlong cap = (*env)->GetDirectBufferCapacity(env, directBuf);
+  if (!ptr || cap <= 0) return 0;
+  return (jint)kuaw_android_encode_ax(ptr, (size_t)cap);
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeAxPress(JNIEnv *env, jobject thiz, jint id) {
+  bind_view(env, thiz);
+  return core_ax_press((uint32_t)id) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kuaw_KuawView_nativeTakePendingCmd(JNIEnv *env, jobject thiz) {
+  (void)thiz;
+  pthread_mutex_lock(&q_mu);
+  CmdItem *ci = ch;
+  if (ci && !(ch = ci->next)) ct = &ch;
+  pthread_mutex_unlock(&q_mu);
+  if (!ci) return NULL;
+  char hdr[96];
+  int hl = snprintf(hdr, sizeof hdr, "%u\t%u\t%u\t%u\n", ci->req, ci->cmd, ci->a, ci->b);
+  char *out = malloc((size_t)hl + ci->len + 1);
+  memcpy(out, hdr, (size_t)hl);
+  if (ci->len) memcpy(out + hl, ci->s, ci->len);
+  out[(size_t)hl + ci->len] = 0;
+  jstring jres = (*env)->NewStringUTF(env, out);
+  free(out);
+  free(ci);
+  return jres;
+}
+
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeReplyCmd(JNIEnv *env, jobject thiz, jint reqId, jint ok, jstring payload) {
+  (void)thiz;
+  const char *u = payload ? (*env)->GetStringUTFChars(env, payload, NULL) : "";
+  host_emit(EV_REPLY, (uint32_t)reqId, ok ? 1u : 0u, u ? u : "", (uint32_t)strlen(u ? u : ""));
+  if (payload && u) (*env)->ReleaseStringUTFChars(env, payload, u);
+}

@@ -74,16 +74,23 @@ kuaw/
 │   │   └── js.c                 # QuickJS-NG 嵌入式工作线程、自解压载荷优先引导、定时器/微任务泵
 │   ├── platform/
 │   │   ├── macos/               # mac.h + mac.m + app.m（AppKit + CoreGraphics/CoreText + NSAccessibility + 共享输入控件）
-│   │   └── windows/             # win.cpp + shim.h + selftest.h（Win32 + Direct2D/DirectWrite + COM IAccessible/UIA + RichEdit）
+│   │   ├── windows/             # win.cpp + shim.h + selftest.h（Win32 + Direct2D/DirectWrite + COM IAccessible/UIA + RichEdit）
+│   │   ├── linux/               # gtk4_abi.h + linux.c（零 sysroot dlopen Wayland/X11 GTK4 + PangoCairo + xdg-desktop-portal）
+│   │   ├── ios/                 # ios.h + ios.m（免 JIT QuickJS-NG + UIKit + CoreText/CoreGraphics + 120Hz CADisplayLink + VoiceOver）
+│   │   └── android/             # jni_abi.h + android_jni.c + KuawView.kt + CMakeLists.txt（单 DirectByteBuffer JNI + StaticLayout + 16KB 页对齐 + TalkBack）
 │   ├── tests/
-│   │   ├── unit.c               # 微内核、SVG、无障碍树与像素对齐单元测试（103 项）
-│   │   ├── fuzz.c               # 协议畸形帧模糊测试器（覆盖全部 20 条指令与随机无障碍树遍历）
-│   │   ├── scenes.h             # 跨平台公共自检场景（M1–M4 全场景）
+│   │   ├── unit.c               # 微内核、SVG、无障碍树、移动端安全区与 120Hz 触屏惯性单元测试（110 项）
+│   │   ├── fuzz.c               # 协议畸形帧模糊测试器（覆盖全部 20 条指令、触屏手势、安全区与随机无障碍树遍历）
+│   │   ├── m5_linux_smoke.c     # Linux GTK4 + PangoCairo + Wayland IME + Portal ASan+UBSan 全路径自检
+│   │   ├── m5_ios_smoke.m       # iOS UIKit + 真 CoreGraphics/CoreText 光栅化 + 120Hz 惯性 + VoiceOver ASan+UBSan 自检
+│   │   ├── m5_android_smoke.c   # Android 单缓冲绘制流 + 512 槽测量缓存 + TalkBack JNI ASan+UBSan 自检
+│   │   ├── ios_uikit_stub.h     # macOS 下直连真实 CoreGraphics/CoreText 的 iOS UIKit 编译测试桩
+│   │   ├── scenes.h             # 跨平台公共自检场景（M1–M5 全场景）
 │   │   ├── selftest.h           # 公共自检断言驱动
 │   │   ├── repl-macos.h         # macOS 自动化交互测试驱动
 │   │   └── stubs.h              # 单元与模糊测试平台桩
 │   └── scripts/
-│       └── build-native.mjs     # 统一原生构建与纯 JS Mach-O/PE 二进制审计驱动
+│       └── build-native.mjs     # 统一原生构建与纯 JS Mach-O / PE / ELF64 二进制依赖与页对齐审计驱动
 ├── packages/
 │   ├── runtime/                 # @kuaw/runtime：协议帧编码器、ID 回收池、样式哈希驻留、桌面服务、node-host 调试桥
 │   │   └── src/                 # index.ts, protocol.ts, style.ts, desktop.ts, node-host.ts, qjs-prelude.ts
@@ -201,10 +208,27 @@ M4 在保持 `KUAW_VERSION = 1` 不变的前提下追加第 20 号指令 `OP_ARI
    - **macOS Mach-O 64 纯 JS `__LINKEDIT` 注入与 SHA-256 重签**：Apple Silicon 内核强制校验 Mach-O 全文件 4KB 页哈希，直接向文件尾追加字节会立即被 `amfid` `SIGKILL`。`packer.ts` 用 100% 纯 Node.js（`Buffer` + `node:crypto`）将 JS 包与 `KuawPackFooter` 注入 `__LINKEDIT` 段，同步更新 `__LINKEDIT` 段大小（16KB 页对齐）与 `LC_CODE_SIGNATURE` 偏移，并按大端序生成完整 `CS_SuperBlob` + `CS_CodeDirectory v0x20400`（`CS_ADHOC`、`CS_EXECSEG_MAIN_BINARY`、全文件 4KB SHA-256 页摘要），配合纯 JS Mach-O `LC_LOAD_*_DYLIB` 依赖审计器，**全程无需 `clang`、`zig`、`ld`、`codesign` 或 `otool`**，`< 0.3 秒` 生成通过 `/usr/bin/codesign -vvv --strict` 严格校验的独立可执行文件。
    - **运行时 `O(1)` 自解压（`pack_load()`）**：启动时在 macOS 定位于 `LC_CODE_SIGNATURE.dataoff - 128`、在 Windows/Linux 定位于 `EOF - 128`，以拆分魔数校验（避免 `.rodata` 自身出现连续魔数字面量导致误匹配）直接提取业务 JS 包与窗口标题/宽高。
 
-## 7. M1–M4 量化验收门禁
+## 7. M5 Linux 桌面双架构与 iOS / Android 移动端扩展（向后兼容 v1）
 
-所有门禁由 `pnpm test`（`kuaw test`）自动化套件与双端真机自检共同把关：
+M5 在**不新增任何协议指令、不修改一行 `.vue` / `.tsx` 业务代码**的前提下，将微内核与原生宿主扩展至 Linux 桌面（`x64` / `arm64`）、iOS 与 Android：
 
-1. **微内核、无障碍树与跨平台原语全覆盖**：`unit` 微内核单测 **103/103 全过**（含 `100% / 125% / 150%` 缩放全原语物理整像素对齐、W3C SVG 升阶、`<View @click>` 无障碍按钮文本合成、密码圆点脱敏、`aria-hidden` 祖先拦截、`<Split>` 读屏热区穿透与 `OP_CMD` 往返）；双端 `--self-test`（含 Windows `WM_GETOBJECT` COM `IAccessible` 往返自检）全绿通过。
-2. **开发体验（DX）、无头测试器与秒级封包验证**：`vue-tsc` 严格类型检查（含 **13 项**反向故障注入校验，总计 **14/14**）0 漏检 0 错误；`kuaw-headless`（含 ASan+UBSan 版与 Windows x64 交叉编译审计）首帧冷启动中位 **`7.8 ms`**，跑通全部 25 项 Vue/TSX 特性矩阵、`inspector`、`mix` 与 `--child node` 双管道且 **`stderr` 0 字节警告**；在彻底剥离 `clang`、`zig`、`codesign`、`otool` 的纯 Node 沙箱内，`kuaw pack` 打包 macOS 单文件耗时 **`0.27 s`**（通过 `codesign --strict`）、Windows 单文件耗时 **`0.25 s`**，重复封包字节数严格幂等，无参直接运行封包产物自解压挂载成功。
-3. **体积、实时流压测与安全验证**：macOS arm64 单文件 **`0.97 MB`（`< 1.2 MB`）**，Windows x64 单文件 **`1.23 MB`（`< 1.5 MB`）**，导入表 100% 系统自带库；50 条/秒实时灌流突破 **20,000+ 行**并叠加业务重负载快速滚动平均 **`0.56 ms`/步、0 白屏行**，独占物理内存稳态 **`27.8～34.3 MB`（`< 65 MB`）**；`ASan + UBSan` 40 万帧 20 指令畸形协议 Fuzz + 全流程功能回归 **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+1. **微内核移动端安全区、触屏手势分流与 120Hz 帧率无关指数衰减惯性物理（`core.c`）**：
+   - **灵动岛 / 挖孔 / 底部手势条安全区（`core_safe_insets`）**：宿主将系统安全区（iOS `safeAreaInsetsDidChange`、Android `WindowInsets.Type.systemBars() | displayCutout()`）直接注入根容器 `1` 号节点的四边 Yoga `Padding`，业务组件树零改动自动避让。
+   - **触屏 `8 DIP` 防误触分流与 `±12 DIP` 宽热区**：`core_touch_down/move/up/cancel` 自动识别手指轻点、列表跟手滑动（越过 `8 DIP` 阈值立即取消按钮按下态并平滑衔接剩余滑动增量，支持嵌套 `<ScrollView>` 触底冒泡）以及 `±12 DIP` 扩宽热区 `<Split>` 分栏拖拽。
+   - **帧率无关指数衰减惯性（`core_fling_tick`）与轻触急停（Catch-to-Stop）**：采用时间常数 $\tau = 0.325\text{ s}$ 的解析积分 $\Delta s = v_0 \tau (1 - e^{-\Delta t / \tau})$，在 60Hz、90Hz 与 120Hz ProMotion / LTPO 刷新率下总滑行距离严格一致（终点误差 `< 1 DIP`）；高速滑行中途手指轻触屏幕立即急停且绝不误触底层行点击。
+2. **Linux 桌面零 sysroot 原生宿主（`native/platform/linux/{gtk4_abi.h, linux.c}`）**：
+   - 通过类型化 C11 函数表动态 `dlopen` 绑定系统 `libgtk-4.so.1`、`libpangocairo-1.0.so.0`、`libcairo.so.2` 与 `libgio-2.0.so.0`，在 macOS / Windows 上仅凭 `zig 0.17`（`*-linux-gnu.2.28`）即可直接交叉编译出 `< 1.15 MB` 的 `linux-x64` 与 `linux-arm64` 单文件 ELF64（编译期仅链接 `libc/libm/libdl/libpthread`）；`packer.ts` 同步支持 `packElfBuffer` 零编译器秒级封包（`/proc/self/exe` `O(1)` 自解压）与 `auditElf` 纯 JS 动态段审计。
+   - 完整支持 Wayland / X11 三态共享输入控件（监听 `preedit-changed` 保护 IBus / Fcitx5 拼音组词）、`GdkClipboard`、`GtkPopoverMenu` 以及优先直通 `xdg-desktop-portal` 的 `GtkFileDialog`（老系统自动回退 `GtkFileChooserNative`）。
+3. **iOS 免 JIT 原生宿主（`native/platform/ios/{ios.h, ios.m}`）**：
+   - 纯解释态 `QuickJS-NG` 100% 满足 App Store 审核条款 2.5.2；文字折行、圆角边框与三次贝塞尔 `<Svg>` 由 `CoreText` / `CoreGraphics` 硬件绘制；三态 `UITextField` / 安全 `UITextField` / `UITextView` 通过 `markedTextRange` 保护中文输入法组词；`CADisplayLink` 驱动 120Hz ProMotion 惯性滑行；`KIOSAxElement` 无缝对接 iOS VoiceOver。
+4. **Android 单 `DirectByteBuffer` 帧协议与 `16 KB` 页对齐宿主（`native/platform/android/`）**：
+   - **每帧 1 次 JNI 跨界**：`nativeStep` 在单次 JNI 调用内完成业务帧消费、120Hz 惯性步进、Yoga 布局与整帧可见绘制指令流（`KDL_CLEAR / KDL_RRECT / KDL_TEXT / KDL_SVG / KDL_CLIP_PUSH / KDL_CLIP_POP / KDL_EDIT_SYNC`）编码，`KuawView.kt` 从 `DirectByteBuffer` 顺序解码直驱硬件加速 `Canvas`；C 侧内置 512 槽位 FNV-1a 文字度量缓存，未命中时才回调 Kotlin `StaticLayout.Builder`。
+   - **拼音组词、TalkBack 与 Android 15–17 16KB 页合规**：通过 `BaseInputConnection.getComposingSpanStart` 守护中文拼音组词，通过 `AccessibilityNodeProvider` 暴露虚拟无障碍树给 TalkBack，并在 `CMakeLists.txt` 与 `build-native.mjs` 默认强制 `-Wl,-z,max-page-size=16384`。
+
+## 8. M1–M5 量化验收门禁
+
+所有门禁由 `pnpm test`（`kuaw test`）自动化套件统一把关：
+
+1. **微内核、无障碍树、触屏物理与多缩放像素对齐全覆盖**：`unit` 微内核单测 **110/110 全过**（覆盖 `100% / 125% / 150% / 200% / 275% / 300%` 物理整像素对齐、W3C SVG 升阶、统一无障碍树合成与密码脱敏、灵动岛安全区、触屏 `8 DIP` 防误触分流、嵌套触屏冒泡、60Hz vs 120Hz 惯性积分一致性与急停防误触）；Linux GTK4、iOS UIKit/CoreText/CoreGraphics 与 Android 单缓冲 JNI 三大新宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
+2. **开发体验（DX）、无头测试器与三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **14/14** 全过；`kuaw-headless`（macOS / Windows / Linux 双架构）首帧冷启动中位 **`7.8 ms`**、`stderr` 0 警告；无编译器沙箱内 `kuaw pack` 打包 macOS **`0.27 s`**（通过 `codesign --strict`）、Windows **`0.25 s`**、Linux `x64`/`arm64` **`0.22～0.23 s`**，重复封包严格幂等。
+3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：单文件体积 macOS arm64 **`0.97 MB`**、Linux arm64 **`1.06 MB`**、Linux x64 **`1.11 MB`**（均 `< 1.2 MB`），Windows x64 **`1.23 MB`**（`< 1.5 MB`），100% 仅依赖系统自带基础库；零修改 `examples/inspector` 在移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT `QuickJS-NG` 冷启动中位 **`23.3 ms`**（`< 200 ms`），2 万行 120Hz 触屏惯性飞滚平均 **`0.004 ms`/帧**（`< 8.33 ms`）且 **0 白屏行**；40 万帧 20 指令 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。

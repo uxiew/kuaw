@@ -1,0 +1,337 @@
+// iOS 原生宿主（native/platform/ios/ios.m）ASan + UBSan 真 CoreGraphics/CoreText 光栅化与手势/VoiceOver 冒烟测试
+#import "ios_uikit_stub.h"
+#import "../platform/ios/ios.h"
+#include "scenes.h"
+#include <stdio.h>
+#include <string.h>
+
+static CGContextRef g_test_cg;
+CGContextRef UIGraphicsGetCurrentContext(void) { return g_test_cg; }
+void KuawIOSSetTestContext(CGContextRef ctx) { g_test_cg = ctx; }
+
+@implementation UIColor {
+  CGColorRef _cg;
+}
++ (instancetype)colorWithRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a {
+  UIColor *c = [UIColor new];
+  CGFloat comp[4] = {r, g, b, a};
+  CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+  c->_cg = CGColorCreate(sp, comp);
+  CGColorSpaceRelease(sp);
+  return c;
+}
++ (UIColor *)clearColor { return [self colorWithRed:0 green:0 blue:0 alpha:0]; }
+- (CGColorRef)CGColor { return _cg; }
+- (void)dealloc { if (_cg) CGColorRelease(_cg); }
+@end
+
+@implementation UIFont
++ (UIFont *)systemFontOfSize:(CGFloat)size weight:(UIFontWeight)weight {
+  (void)weight;
+  CTFontRef ct = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, NULL);
+  if (!ct) ct = CTFontCreateWithName(CFSTR("Helvetica"), size, NULL);
+  return (__bridge_transfer UIFont *)ct;
+}
+@end
+
+@implementation UIScreen
++ (UIScreen *)mainScreen {
+  static UIScreen *s;
+  if (!s) {
+    s = [UIScreen new];
+    s.bounds = CGRectMake(0, 0, 390, 844);
+    s.scale = 3.0;
+  }
+  return s;
+}
+@end
+
+@implementation UIWindow
+@end
+
+@implementation UITouch
+- (CGPoint)locationInView:(UIView *)view { (void)view; return _pt; }
+@end
+
+@implementation UIEvent
+@end
+
+@implementation UIGestureRecognizer
+- (instancetype)initWithTarget:(id)target action:(SEL)action {
+  if ((self = [super init])) { _target = target; _action = action; }
+  return self;
+}
+- (CGPoint)locationInView:(UIView *)view { (void)view; return _mockPoint; }
+@end
+
+@implementation UILongPressGestureRecognizer
+@end
+
+@implementation KuawStubDisplayLink
++ (instancetype)displayLinkWithTarget:(id)target selector:(SEL)sel {
+  KuawStubDisplayLink *l = [KuawStubDisplayLink new];
+  l.target = target;
+  l.selector = sel;
+  return l;
+}
+- (void)addToRunLoop:(NSRunLoop *)runloop forMode:(NSRunLoopMode)mode { (void)runloop; (void)mode; }
+@end
+
+@implementation UIView
+- (instancetype)initWithFrame:(CGRect)frame {
+  if ((self = [super init])) {
+    _frame = frame;
+    _bounds = CGRectMake(0, 0, frame.size.width, frame.size.height);
+    _contentScaleFactor = 1.0;
+    _subviews = [NSMutableArray array];
+    _gestureRecognizers = [NSMutableArray array];
+  }
+  return self;
+}
+- (void)setFrame:(CGRect)frame {
+  _frame = frame;
+  _bounds = CGRectMake(0, 0, frame.size.width, frame.size.height);
+}
+- (void)addSubview:(UIView *)view { if (view) [_subviews addObject:view]; }
+- (void)addGestureRecognizer:(UIGestureRecognizer *)gr { if (gr) [_gestureRecognizers addObject:gr]; }
+- (void)setNeedsDisplay {}
+- (void)layoutSubviews {}
+- (void)safeAreaInsetsDidChange {}
+- (void)drawRect:(CGRect)rect { (void)rect; }
+- (BOOL)becomeFirstResponder { _isFirstResponder = YES; return YES; }
+- (BOOL)endEditing:(BOOL)force {
+  (void)force;
+  _isFirstResponder = NO;
+  for (UIView *sub in _subviews) [sub endEditing:force];
+  return YES;
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { (void)t; (void)e; }
+- (void)touchesMoved:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { (void)t; (void)e; }
+- (void)touchesEnded:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { (void)t; (void)e; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { (void)t; (void)e; }
+- (NSArray *)accessibilityElements { return nil; }
+@end
+
+@implementation UITextRange
+@end
+
+@implementation UITextField {
+  __weak id _chgTarget;
+  SEL _chgSel;
+}
+- (void)addTarget:(id)target action:(SEL)action forControlEvents:(UIControlEvents)controlEvents {
+  if (controlEvents & UIControlEventEditingChanged) {
+    _chgTarget = target;
+    _chgSel = action;
+  }
+}
+- (void)unmarkText { _markedTextRange = nil; }
+@end
+
+@implementation KuawStubTextContainer
+@end
+
+@implementation UITextView
+- (instancetype)initWithFrame:(CGRect)frame {
+  if ((self = [super initWithFrame:frame])) _textContainer = [KuawStubTextContainer new];
+  return self;
+}
+- (void)unmarkText { _markedTextRange = nil; }
+@end
+
+@implementation UIPasteboard
++ (UIPasteboard *)generalPasteboard {
+  static UIPasteboard *p;
+  if (!p) p = [UIPasteboard new];
+  return p;
+}
+@end
+
+@implementation UIPopoverPresentationController
+@end
+
+@implementation UIAlertAction
++ (instancetype)actionWithTitle:(NSString *)title style:(UIAlertActionStyle)style handler:(void (^)(UIAlertAction *))handler {
+  UIAlertAction *a = [UIAlertAction new];
+  a.title = title;
+  a.style = style;
+  a.enabled = YES;
+  a.handler = handler;
+  return a;
+}
+@end
+
+@implementation UIAlertController
++ (instancetype)alertControllerWithTitle:(NSString *)title message:(NSString *)msg preferredStyle:(UIAlertControllerStyle)style {
+  (void)title; (void)msg; (void)style;
+  UIAlertController *c = [UIAlertController new];
+  c->_actions = [NSMutableArray array];
+  c.popoverPresentationController = [UIPopoverPresentationController new];
+  return c;
+}
+- (void)addAction:(UIAlertAction *)action { if (action) [_actions addObject:action]; }
+@end
+
+@implementation UIViewController
+- (void)loadView { _view = [[UIView alloc] initWithFrame:UIScreen.mainScreen.bounds]; }
+- (void)viewDidLoad {}
+- (void)presentViewController:(id)vc animated:(BOOL)flag completion:(void (^)(void))comp {
+  (void)flag;
+  _presentedVC = vc;
+  if (comp) comp();
+}
+@end
+
+@implementation UIAccessibilityElement
+- (instancetype)initWithAccessibilityContainer:(id)container {
+  if ((self = [super init])) _accessibilityContainer = container;
+  return self;
+}
+- (BOOL)accessibilityActivate { return NO; }
+@end
+
+static uint32_t g_ios_ev[4];
+static char g_ios_payload[256];
+static int g_ios_ev_n;
+
+void js_start(const char *path) { (void)path; }
+void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+  g_ios_ev[0] = kind; g_ios_ev[1] = node; g_ios_ev[2] = seq; g_ios_ev[3] = n;
+  uint32_t c = n < sizeof g_ios_payload - 1 ? n : (uint32_t)sizeof g_ios_payload - 1;
+  if (c && s) memcpy(g_ios_payload, s, c);
+  g_ios_payload[c] = 0;
+  g_ios_ev_n++;
+}
+
+static void pump_main_queue(void) {
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+}
+
+int main(void) {
+  @autoreleasepool {
+    KuawIOSViewController *vc = kuaw_ios_make_root_controller("kuaw iOS ProMotion", NULL);
+    [vc loadView];
+    [vc viewDidLoad];
+    KuawIOSView *view = vc.kuawView;
+    view.safeAreaInsets = UIEdgeInsetsMake(59, 0, 34, 0); // iPhone 16 Pro 灵动岛 + 底部手势条
+    [view layoutSubviews];
+
+    // 1. 构建含中日韩文本、圆角按钮、输入框、SVG 图标与 300 行虚拟列表的帧，并在真实 CoreGraphics 位图上光栅化
+    Fb f = {0};
+    sc_style(&f, 1, 0, 390, 844, 12, 8, 0xf8fafcffu, SC_INK);
+    sc_style(&f, 2, S_BOLD | (8u << S_RADIUS), 160, 38, 10, 8, 0x2563ebffu, SC_WHITE);
+    sc_style(&f, 3, (1u << S_BORDER) | (6u << S_RADIUS), 260, 36, 8, 6, SC_WHITE, SC_INK);
+    sc_style(&f, 4, 0, 24, 24, 0, 0, 0, 0x0f172affu);
+    sc_style(&f, 5, 0, 366, 360, 0, 0, SC_WHITE, SC_INK);
+    sc_node(&f, 10, K_BOX, 1, 1, NULL);
+    FB_OP(&f, OP_CREATE, 11, K_BUTTON, 2 | (NF_CLICK << 16));
+    FB_OP(&f, OP_INSERT, 10, 11, 0);
+    sc_text(&f, 11, "开始抓包");
+    FB_OP(&f, OP_CREATE, 12, K_INPUT, 3);
+    FB_OP(&f, OP_INSERT, 10, 12, 0);
+    sc_text(&f, 12, "api");
+    sc_hint(&f, 12, "过滤域名…");
+    FB_OP(&f, OP_CREATE, 13, K_SVG, 4);
+    FB_OP(&f, OP_INSERT, 10, 13, 0);
+    sc_svg(&f, 13, SVG_STROKE | SVG_FILL, 24.f, 24.f, 2.f, "M4 12L10 18L20 6");
+    FB_OP(&f, OP_ARIA, 13, AX_IMAGE);
+    fb_s(&f, "校验通过图标");
+    FB_OP(&f, OP_CREATE, 14, K_VLIST, 5);
+    FB_OP(&f, OP_INSERT, 10, 14, 0);
+    FB_OP(&f, OP_VLIST, 14, 300, 32);
+    for (uint32_t r = 0; r < 14; r++) {
+      sc_node(&f, 100 + r, K_TEXT, 3, 14, "GET /v1/metrics/realtime 200 OK 9.8ms");
+      FB_OP(&f, OP_INDEX, 100 + r, r);
+    }
+
+    uint8_t *raw = NULL;
+    size_t raw_len = fb_raw(&f, &raw);
+    host_submit(raw, raw_len);
+    free(raw);
+    pump_main_queue();
+
+    // 验证灵动岛安全区内边距生效
+    if (g_nodes[10].y < 58.5f) {
+      fprintf(stderr, "iOS 灵动岛 top safeAreaInset 未生效: y=%.2f\n", g_nodes[10].y);
+      return 1;
+    }
+
+    // 在真实 CoreGraphics RGBA 位图上下文执行 drawRect，验证真实像素光栅化非空
+    int pw = 390, ph = 844;
+    uint8_t *pixels = calloc((size_t)(pw * ph * 4), 1);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef cg = CGBitmapContextCreate(pixels, (size_t)pw, (size_t)ph, 8, (size_t)(pw * 4), cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    CGContextTranslateCTM(cg, 0, ph);
+    CGContextScaleCTM(cg, 1, -1);
+    KuawIOSSetTestContext(cg);
+    [view drawRect:CGRectMake(0, 0, 390, 844)];
+    KuawIOSSetTestContext(NULL);
+
+    size_t painted_px = 0;
+    for (int i = 0; i < pw * ph * 4; i += 4) {
+      if (pixels[i] < 245 || pixels[i + 2] > 200) painted_px++;
+    }
+    CGContextRelease(cg);
+    free(pixels);
+    if (painted_px < 500) {
+      fprintf(stderr, "iOS CoreGraphics 位图未绘制出预期元素: painted=%zu\n", painted_px);
+      return 2;
+    }
+
+    // 2. UITextField markedTextRange 中文拼音预编辑保护
+    field_enter(12);
+    [view renderNow];
+    UITextField *tf = (UITextField *)view.subviews.firstObject.subviews.firstObject;
+    g_ios_ev_n = 0;
+    tf.markedTextRange = [UITextRange new];
+    tf.text = @"api_pin";
+    field_changed();
+    if (!plat_edit_composing() || g_ios_ev_n != 0) return 3;
+    [tf unmarkText];
+    tf.text = @"api_拼音";
+    field_changed();
+    if (plat_edit_composing() || g_ios_ev_n != 1 || g_ios_ev[0] != EV_INPUT || strcmp(g_ios_payload, "api_拼音") != 0) return 4;
+    field_leave(true);
+
+    // 3. 触屏快划触发 120Hz CADisplayLink 惯性滑行
+    UITouch *touch = [UITouch new];
+    NSSet *tset = [NSSet setWithObject:touch];
+    touch.pt = CGPointMake(180, 520);
+    touch.timestamp = 10.0;
+    [view touchesBegan:tset withEvent:nil];
+    for (int i = 1; i <= 5; i++) {
+      touch.pt = CGPointMake(180, 520 - i * 24);
+      touch.timestamp = 10.0 + i * (1.0 / 120.0);
+      [view touchesMoved:tset withEvent:nil];
+    }
+    touch.pt = CGPointMake(180, 400);
+    touch.timestamp = 10.0 + 6.0 / 120.0;
+    [view touchesEnded:tset withEvent:nil];
+    if (!core_flinging() || core_scroll_pos(14) <= 100.f) return 5;
+    for (int step = 1; core_flinging() && step < 180; step++) {
+      core_fling_tick((uint64_t)((10.05 + step * (1.0 / 120.0)) * 1e9));
+      [view renderNow];
+    }
+    if (core_scroll_pos(14) <= 300.f) return 6;
+
+    // 4. VoiceOver UIAccessibility 元素树与默认激活
+    NSArray *ax = [view accessibilityElements];
+    if (ax.count < 3) return 7;
+    UIAccessibilityElement *btnEl = ax.firstObject;
+    g_ios_ev_n = 0;
+    if (![btnEl accessibilityActivate] || g_ios_ev_n != 1 || g_ios_ev[0] != EV_PRESS || g_ios_ev[1] != 11) return 8;
+
+    // 5. UIPasteboard 剪贴板异步读写
+    plat_cmd(801, CMD_CLIP_SET, 0, 0, "iOS剪贴板测试", (uint32_t)strlen("iOS剪贴板测试"));
+    pump_main_queue();
+    plat_cmd(802, CMD_CLIP_GET, 0, 0, "", 0);
+    pump_main_queue();
+    if (g_ios_ev[0] != EV_REPLY || g_ios_ev[1] != 802 || strcmp(g_ios_payload, "iOS剪贴板测试") != 0) return 9;
+
+    core_reset();
+    printf("iOS UIKit/CoreText/CoreGraphics 宿主 ASan+UBSan 全路径自检通过（光栅化像素=%zu, VoiceOver 节点=%lu）\n",
+           painted_px, (unsigned long)ax.count);
+  }
+  return 0;
+}

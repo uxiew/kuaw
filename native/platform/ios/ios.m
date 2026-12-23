@@ -1,0 +1,628 @@
+// iOS 平台层与宿主（UIKit + CoreText + CoreGraphics + CADisplayLink + UIAccessibility）：
+// - 文字测量、折行、圆角边框与 <Svg>/<Icon> 三次贝塞尔矢量全部由 CoreText / CoreGraphics 硬件光栅化；
+// - 三态共享系统输入控件（UITextField / secureTextEntry UITextField / UITextView），通过 markedTextRange 严密保护中文拼音组词；
+// - 触屏按下/滑动/抬起接入微内核 core_touch_*，松手后由 CADisplayLink（60~120Hz ProMotion）驱动帧率无关指数衰减惯性滑行；
+// - 自动监听 safeAreaInsetsDidChange 同步灵动岛/刘海/底部手势条安全区内边距，UILongPressGestureRecognizer 对接原生 ActionSheet 菜单。
+#import "ios.h"
+#import <CoreText/CoreText.h>
+#import <QuartzCore/QuartzCore.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <pthread.h>
+#include <string.h>
+
+#ifdef KUAW_CONFIG
+#include KUAW_CONFIG
+#else
+#define KUAW_TITLE "kuaw"
+#endif
+
+static __weak KuawIOSView *g_ios_view;
+static __weak UIViewController *g_ios_vc;
+static UIView *g_ios_clip;
+static UITextField *g_tf_plain, *g_tf_pass;
+static UITextView *g_tv_multi;
+static bool g_ios_use_multi, g_ios_use_pass;
+static FrameInfo g_fi;
+static uint32_t g_frames, g_rejects, g_draws;
+static NSString *g_ios_mem_clip;
+
+// ---------- CoreText 文字与 CoreGraphics 矢量绘制 ----------
+static CTFontRef ios_font(float size, bool bold) {
+  static CTFontRef cache[2][128];
+  int i = MIN(127, MAX(1, (int)size));
+  if (!cache[bold][i]) {
+    UIFont *uf = [UIFont systemFontOfSize:i weight:bold ? UIFontWeightSemibold : UIFontWeightRegular];
+    cache[bold][i] = (CTFontRef)CFBridgingRetain(uf);
+  }
+  return cache[bold][i];
+}
+static UIColor *ios_uicolor(uint32_t c) {
+  return [UIColor colorWithRed:(c >> 24) / 255.0 green:((c >> 16) & 255) / 255.0 blue:((c >> 8) & 255) / 255.0 alpha:(c & 255) / 255.0];
+}
+static NSString *ios_str(const char *s, uint32_t n) {
+  return [[NSString alloc] initWithBytes:(s ? s : "") length:n encoding:NSUTF8StringEncoding] ?: @"\uFFFD";
+}
+static CFAttributedStringRef ios_attr(const char *s, uint32_t n, float size, bool bold, uint32_t c) {
+  CFStringRef t = (__bridge_retained CFStringRef)ios_str(s, n);
+  CGColorRef cg = ios_uicolor(c).CGColor;
+  const void *k[] = {kCTFontAttributeName, kCTForegroundColorAttributeName}, *v[] = {ios_font(size, bold), cg};
+  CFDictionaryRef d = CFDictionaryCreate(NULL, k, v, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CFAttributedStringRef a = CFAttributedStringCreate(NULL, t, d);
+  CFRelease(d);
+  CFRelease(t);
+  return a;
+}
+void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+  CFAttributedStringRef a = ios_attr(s, n, size, bold, 255);
+  if (maxw <= 0 && (!s || !memchr(s, '\n', n))) {
+    CTLineRef l = CTLineCreateWithAttributedString(a);
+    CGFloat u = 0, d = 0, g = 0;
+    *w = ceilf((float)CTLineGetTypographicBounds(l, &u, &d, &g));
+    *h = ceilf((float)(u + d + g));
+    CFRelease(l);
+  } else {
+    CTFramesetterRef f = CTFramesetterCreateWithAttributedString(a);
+    CGSize z = CTFramesetterSuggestFrameSizeWithConstraints(f, CFRangeMake(0, 0), NULL, CGSizeMake(maxw > 0 ? maxw : 1e6, CGFLOAT_MAX), NULL);
+    *w = ceilf((float)z.width);
+    *h = ceilf((float)z.height);
+    CFRelease(f);
+  }
+  CFRelease(a);
+}
+
+static void ios_fill(CGContextRef c, CGRect f, float rad, uint32_t bg, float bw, uint32_t line) {
+  if (bw > 0) f = CGRectInset(f, bw * 0.5, bw * 0.5);
+  if (f.size.width <= 0 || f.size.height <= 0 || (!(bg & 255) && !(bw > 0 && (line & 255)))) return;
+  CGFloat r = MIN(rad, MIN(f.size.width, f.size.height) * 0.5);
+  CGPathRef p = r > 0 ? CGPathCreateWithRoundedRect(f, r, r, NULL) : CGPathCreateWithRect(f, NULL);
+  if (bg & 255) {
+    CGContextSetFillColorWithColor(c, ios_uicolor(bg).CGColor);
+    CGContextAddPath(c, p);
+    CGContextFillPath(c);
+  }
+  if (bw > 0 && (line & 255)) {
+    CGContextSetStrokeColorWithColor(c, ios_uicolor(line).CGColor);
+    CGContextSetLineWidth(c, bw);
+    CGContextAddPath(c, p);
+    CGContextStrokePath(c);
+  }
+  CGPathRelease(p);
+}
+static void ios_draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, bool center) {
+  const KStyle *s = style_of(n);
+  float x, y, w, h;
+  core_inner(n, &x, &y, &w, &h);
+  if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
+  CFAttributedStringRef a = ios_attr(s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, fg);
+  CGContextSaveGState(c);
+  CGContextClipToRect(c, CGRectMake(x, y, w, h));
+  CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
+  CTLineRef l = CTLineCreateWithAttributedString(a);
+  CGFloat up = 0, down = 0, gap = 0, tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
+  if (!core_single(n) && (ceil(tw) > w || memchr(s_ptr, '\n', s_len))) {
+    CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(a);
+    CGPathRef p = CGPathCreateWithRect(CGRectMake(0, 0, w, h + 4), NULL);
+    CTFrameRef fr = CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), p, NULL);
+    CGContextSetTextMatrix(c, CGAffineTransformIdentity);
+    CGContextTranslateCTM(c, x, y + h + 4);
+    CGContextScaleCTM(c, 1, -1);
+    CTFrameDraw(fr, c);
+    CFRelease(fr);
+    CGPathRelease(p);
+    CFRelease(fs);
+  } else {
+    if ((s->flags & S_ELLIPSIS) && ceil(tw) > w) {
+      CFAttributedStringRef dots = ios_attr("…", 3, font_of(s), (s->flags & S_BOLD) != 0, fg);
+      CTLineRef d = CTLineCreateWithAttributedString(dots), cut = CTLineCreateTruncatedLine(l, w, kCTLineTruncationEnd, d);
+      if (cut) { CFRelease(l); l = cut; }
+      CFRelease(d);
+      CFRelease(dots);
+    }
+    float line = ceilf((float)(up + down + gap));
+    float top = (n->kind == K_TEXT || is_multi_input(n)) ? 0.f : roundf((h - line) * 0.5f);
+    CGContextSetTextPosition(c, center ? x + MAX(0, roundf((w - (float)tw) * 0.5f)) : x, y + top + up);
+    CTLineDraw(l, c);
+  }
+  CFRelease(l);
+  CFRelease(a);
+  CGContextRestoreGState(c);
+}
+static void ios_draw_svg(CGContextRef c, Node *n) {
+  Svg *sv = n->svg;
+  const KStyle *s = style_of(n);
+  if (!sv || !sv->ncmd || sv->vw <= 0 || sv->vh <= 0 || !(s->fg & 255)) return;
+  float x, y, w, h;
+  core_inner(n, &x, &y, &w, &h);
+  if (w <= 0 || h <= 0) return;
+  float sc = fminf(w / sv->vw, h / sv->vh);
+  float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc;
+  float oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
+  CGMutablePathRef path = CGPathCreateMutable();
+  for (uint32_t i = 0; i < sv->ncmd; i++) {
+    const SvgCmd *m = &sv->cmds[i];
+    if (m->op == SVG_M) CGPathMoveToPoint(path, NULL, ox + m->p[4] * sc, oy + m->p[5] * sc);
+    else if (m->op == SVG_L) CGPathAddLineToPoint(path, NULL, ox + m->p[4] * sc, oy + m->p[5] * sc);
+    else if (m->op == SVG_C) CGPathAddCurveToPoint(path, NULL, ox + m->p[0] * sc, oy + m->p[1] * sc, ox + m->p[2] * sc, oy + m->p[3] * sc, ox + m->p[4] * sc, oy + m->p[5] * sc);
+    else if (m->op == SVG_Z) CGPathCloseSubpath(path);
+  }
+  CGContextSaveGState(c);
+  CGColorRef col = ios_uicolor(s->fg).CGColor;
+  if (sv->mode & SVG_FILL) {
+    CGContextSetFillColorWithColor(c, col);
+    CGContextAddPath(c, path);
+    if (sv->mode & SVG_EVENODD) CGContextEOFillPath(c);
+    else CGContextFillPath(c);
+  }
+  if (sv->mode & SVG_STROKE) {
+    CGContextSetStrokeColorWithColor(c, col);
+    CGContextSetLineWidth(c, fmaxf(0.75f, sv->sw * sc));
+    CGContextSetLineCap(c, kCGLineCapRound);
+    CGContextSetLineJoin(c, kCGLineJoinRound);
+    CGContextAddPath(c, path);
+    CGContextStrokePath(c);
+  }
+  CGContextRestoreGState(c);
+  CGPathRelease(path);
+}
+static void ios_paint(CGContextRef c, uint32_t id, CGRect r) {
+  Node *n = &g_nodes[id];
+  CGRect f = CGRectMake(n->x, n->y, n->w, n->h);
+  if ((n->flags & NF_HIDE) || !CGRectIntersectsRect(f, r)) return;
+  const KStyle *s = style_of(n);
+  float bw = border_of(s), rad = radius_of(s);
+  ios_fill(c, f, rad, s->bg, bw, n->kind == K_INPUT && id == g_field ? 0x0067c0ffu : s->border);
+  if (n->kind == K_BUTTON && id == g_down_node) ios_fill(c, f, rad, 0x00000020u, 0, 0);
+  if (n->kind == K_TEXT || n->kind == K_BUTTON) {
+    ios_draw_str(c, n, n->text, n->len, s->fg, n->kind == K_BUTTON);
+  } else if (n->kind == K_INPUT && id != g_field) {
+    if (n->len > 0) {
+      if (is_pass_input(n)) {
+        uint32_t ml = 0;
+        char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
+        ios_draw_str(c, n, m, ml, s->fg, false);
+        free(m);
+      } else ios_draw_str(c, n, n->text, n->len, s->fg, false);
+    } else if (n->hlen > 0) {
+      ios_draw_str(c, n, n->hint, n->hlen, hint_color_of(s), false);
+    }
+  }
+  if (n->kind == K_SVG) ios_draw_svg(c, n);
+  bool scrollable = n->vl || n->sc;
+  if (scrollable) {
+    float sc = n->vl ? n->vl->scroll : n->sc->scroll;
+    float inset = n->sc ? bw : 0.f;
+    CGRect cf = CGRectInset(f, inset, inset);
+    CGContextSaveGState(c);
+    CGContextClipToRect(c, cf);
+    CGContextTranslateCTM(c, 0, -sc);
+    r = CGRectOffset(CGRectIntersection(r, cf), 0, sc);
+  }
+  for (uint32_t k = n->first; k; k = g_nodes[k].next) ios_paint(c, k, r);
+  if (!scrollable) return;
+  CGContextRestoreGState(c);
+  float th[4];
+  bool act = false;
+  if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
+    ios_fill(c, CGRectMake(th[0], th[1], th[2], th[3]), th[2] * 0.5f, 0x80808090u, 0, 0);
+  }
+}
+
+// ---------- 三态原生输入与 UIAccessibility ----------
+@interface KIOSAxElement : UIAccessibilityElement
+@property uint32_t node;
+@end
+@implementation KIOSAxElement
+- (BOOL)accessibilityActivate {
+  BOOL ok = core_ax_press(_node);
+  [g_ios_view renderNow];
+  return ok;
+}
+@end
+
+bool plat_edit_composing(void) {
+  if (g_ios_use_multi) return g_tv_multi && g_tv_multi.markedTextRange != nil;
+  UITextField *tf = g_ios_use_pass ? g_tf_pass : g_tf_plain;
+  return tf && tf.markedTextRange != nil;
+}
+void plat_edit_end_composition(bool commit) {
+  (void)commit;
+  if (g_ios_use_multi) [g_tv_multi unmarkText];
+  else [(g_ios_use_pass ? g_tf_pass : g_tf_plain) unmarkText];
+}
+char *plat_edit_get(uint32_t *n) {
+  NSString *t = g_ios_use_multi ? (g_tv_multi.text ?: @"") : ((g_ios_use_pass ? g_tf_pass : g_tf_plain).text ?: @"");
+  const char *u = t.UTF8String ?: "";
+  *n = (uint32_t)strlen(u);
+  return strdup(u);
+}
+void plat_edit_set(const char *s, uint32_t n) {
+  NSString *t = ios_str(s, n);
+  if (g_ios_use_multi) g_tv_multi.text = t;
+  else (g_ios_use_pass ? g_tf_pass : g_tf_plain).text = t;
+}
+bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle) {
+  KuawIOSView *v = g_ios_view;
+  if (!v || !g_ios_clip) return false;
+  CGRect c = CGRectIntersection(CGRectMake(box[0], box[1], box[2], box[3]), CGRectMake(clip[0], clip[1], clip[2], clip[3]));
+  if (CGRectIsEmpty(CGRectIntersection(c, v.bounds))) return false;
+  Node *n = &g_nodes[id];
+  const KStyle *s = style_of(n);
+  bool multi = is_multi_input(n), pass = is_pass_input(n);
+  if (multi != g_ios_use_multi || pass != g_ios_use_pass) {
+    g_ios_use_multi = multi;
+    g_ios_use_pass = pass;
+    g_tf_plain.hidden = multi || pass;
+    g_tf_pass.hidden = !pass;
+    g_tv_multi.hidden = !multi;
+    restyle = true;
+  }
+  UIFont *uf = [UIFont systemFontOfSize:font_of(s) weight:(s->flags & S_BOLD) ? UIFontWeightSemibold : UIFontWeightRegular];
+  UIColor *col = ios_uicolor(s->fg);
+  if (restyle) {
+    if (multi) {
+      g_tv_multi.font = uf;
+      g_tv_multi.textColor = col;
+    } else {
+      UITextField *tf = pass ? g_tf_pass : g_tf_plain;
+      tf.font = uf;
+      tf.textColor = col;
+      tf.placeholder = n->hlen ? ios_str(n->hint, n->hlen) : @"";
+    }
+  }
+  float ix, iy, iw, ih;
+  core_inner(n, &ix, &iy, &iw, &ih);
+  g_ios_clip.frame = c;
+  CGRect f = CGRectMake(ix - c.origin.x, box[1] + (iy - n->y) - c.origin.y, iw, ih);
+  UIView *ed = multi ? (UIView *)g_tv_multi : (UIView *)(pass ? g_tf_pass : g_tf_plain);
+  ed.frame = f;
+  g_ios_clip.hidden = NO;
+  if (!ed.isFirstResponder) [ed becomeFirstResponder];
+  return true;
+}
+void plat_edit_hide(void) {
+  if (g_ios_clip && !g_ios_clip.hidden) {
+    [g_ios_view endEditing:YES];
+    g_ios_clip.hidden = YES;
+  }
+}
+void plat_destroy(uint32_t id) { (void)id; }
+void plat_damage(uint32_t id) {
+  (void)id;
+  [g_ios_view setNeedsDisplay];
+}
+
+// ---------- 业务帧队列与平台命令（UIPasteboard / UIAlertController ActionSheet）----------
+typedef struct Q {
+  struct Q *next;
+  size_t n;
+  uint8_t b[];
+} Q;
+static Q *qh, **qt = &qh;
+static pthread_mutex_t q_mu = PTHREAD_MUTEX_INITIALIZER;
+static bool q_posted;
+
+static void ios_drain(void) {
+  bool any = false;
+  for (;;) {
+    pthread_mutex_lock(&q_mu);
+    Q *q = qh;
+    if (q && !(qh = q->next)) qt = &qh;
+    if (!q) q_posted = false;
+    pthread_mutex_unlock(&q_mu);
+    if (!q) break;
+    FrameInfo f = {0};
+    uint64_t t = kuaw_now();
+    const char *e = core_apply(q->b, q->n, &f);
+    f.decode_ms = (kuaw_now() - t) / 1e6;
+    g_fi = f;
+    g_frames++;
+    if (e) {
+      fprintf(stderr, "拒收一帧: %s\n", e);
+      g_rejects++;
+    }
+    free(q);
+    any = true;
+  }
+  if (any) [g_ios_view renderNow];
+}
+void host_submit(const uint8_t *b, size_t n) {
+  Q *q = malloc(sizeof *q + n);
+  q->next = NULL;
+  q->n = n;
+  if (n) memcpy(q->b, b, n);
+  pthread_mutex_lock(&q_mu);
+  *qt = q;
+  qt = &q->next;
+  bool post = !q_posted;
+  q_posted = true;
+  pthread_mutex_unlock(&q_mu);
+  if (post) dispatch_async(dispatch_get_main_queue(), ^{ ios_drain(); });
+}
+void host_emit(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+  js_event(kind, node, seq, s, n);
+}
+
+void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  NSString *payload = ios_str(s ?: "", len);
+  if (cmd == CMD_CLIP_SET) {
+    g_ios_mem_clip = payload;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      UIPasteboard.generalPasteboard.string = payload;
+      host_emit(EV_REPLY, req_id, 1, "", 0);
+    });
+    return;
+  }
+  if (cmd == CMD_CLIP_GET) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSString *val = UIPasteboard.generalPasteboard.string ?: g_ios_mem_clip ?: @"";
+      const char *u = val.UTF8String ?: "";
+      host_emit(EV_REPLY, req_id, val.length > 0, u, (uint32_t)strlen(u));
+    });
+    return;
+  }
+  if (cmd == CMD_MENU) {
+    float fx = 20.f, fy = 20.f;
+    if (a != 0xffffffffu) memcpy(&fx, &a, 4);
+    if (b != 0xffffffffu) memcpy(&fy, &b, 4);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      UIViewController *vc = g_ios_vc;
+      if (!vc) { host_emit(EV_REPLY, req_id, 0, "", 0); return; }
+      UIAlertController *sheet = [UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+      for (NSString *line in [payload componentsSeparatedByString:@"\n"]) {
+        if (!line.length) continue;
+        NSArray<NSString *> *parts = [line componentsSeparatedByString:@"\t"];
+        if (parts.count < 3) continue;
+        int fl = parts[1].intValue;
+        if (fl & MENU_SEP) continue;
+        NSString *itemId = parts[0], *title = (fl & MENU_CHECKED) ? [@"✓ " stringByAppendingString:parts[2]] : parts[2];
+        UIAlertAction *act = [UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+          (void)x;
+          const char *u = itemId.UTF8String ?: "";
+          host_emit(EV_REPLY, req_id, 1, u, (uint32_t)strlen(u));
+        }];
+        act.enabled = !(fl & MENU_DISABLED);
+        [sheet addAction:act];
+      }
+      [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) {
+        (void)x;
+        host_emit(EV_REPLY, req_id, 0, "", 0);
+      }]];
+      UIPopoverPresentationController *pop = sheet.popoverPresentationController;
+      if (pop && g_ios_view) {
+        pop.sourceView = g_ios_view;
+        pop.sourceRect = CGRectMake(fx, fy, 2, 2);
+      }
+      [vc presentViewController:sheet animated:YES completion:nil];
+    });
+    return;
+  }
+  host_emit(EV_REPLY, req_id, 0, "", 0);
+}
+
+// ---------- KuawIOSView 与 KuawIOSViewController 实现 ----------
+@implementation KuawIOSView {
+  CADisplayLink *_link;
+  NSArray *_axCache;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+  if ((self = [super initWithFrame:frame])) {
+    self.opaque = YES;
+    self.contentMode = UIViewContentModeRedraw;
+    self.multipleTouchEnabled = NO;
+    g_ios_view = self;
+
+    g_ios_clip = [[UIView alloc] initWithFrame:CGRectZero];
+    g_ios_clip.clipsToBounds = YES;
+    g_ios_clip.hidden = YES;
+
+    g_tf_plain = [[UITextField alloc] initWithFrame:CGRectZero];
+    g_tf_plain.borderStyle = UITextBorderStyleNone;
+    g_tf_plain.delegate = self;
+    [g_tf_plain addTarget:self action:@selector(onTextFieldChanged:) forControlEvents:UIControlEventEditingChanged];
+
+    g_tf_pass = [[UITextField alloc] initWithFrame:CGRectZero];
+    g_tf_pass.borderStyle = UITextBorderStyleNone;
+    g_tf_pass.secureTextEntry = YES;
+    g_tf_pass.hidden = YES;
+    g_tf_pass.delegate = self;
+    [g_tf_pass addTarget:self action:@selector(onTextFieldChanged:) forControlEvents:UIControlEventEditingChanged];
+
+    g_tv_multi = [[UITextView alloc] initWithFrame:CGRectZero];
+    g_tv_multi.backgroundColor = UIColor.clearColor;
+    g_tv_multi.textContainerInset = UIEdgeInsetsZero;
+    g_tv_multi.textContainer.lineFragmentPadding = 0;
+    g_tv_multi.hidden = YES;
+    g_tv_multi.delegate = self;
+
+    [g_ios_clip addSubview:g_tf_plain];
+    [g_ios_clip addSubview:g_tf_pass];
+    [g_ios_clip addSubview:g_tv_multi];
+    [self addSubview:g_ios_clip];
+
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onLongPress:)];
+    lp.minimumPressDuration = 0.48;
+    [self addGestureRecognizer:lp];
+  }
+  return self;
+}
+- (void)ensureDisplayLink:(BOOL)on {
+  if (on && !_link) {
+    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayLink:)];
+    [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+  }
+  if (_link) _link.paused = !on;
+}
+- (void)onDisplayLink:(CADisplayLink *)link {
+  uint64_t ts = (uint64_t)(link.timestamp * 1e9);
+  if (!core_fling_tick(ts ? ts : kuaw_now())) [self ensureDisplayLink:NO];
+  [self renderNow];
+}
+- (void)safeAreaInsetsDidChange {
+  [super safeAreaInsetsDidChange];
+  UIEdgeInsets in = self.safeAreaInsets;
+  core_safe_insets((float)in.top, (float)in.right, (float)in.bottom, (float)in.left);
+  [self renderNow];
+}
+- (void)layoutSubviews {
+  [super layoutSubviews];
+  CGFloat sc = self.window.screen.scale ?: UIScreen.mainScreen.scale;
+  if (sc > 0) {
+    self.contentScaleFactor = sc;
+    core_scale((float)sc);
+  }
+  UIEdgeInsets in = self.safeAreaInsets;
+  core_safe_insets((float)in.top, (float)in.right, (float)in.bottom, (float)in.left);
+  [self renderNow];
+}
+- (void)renderNow {
+  CGRect b = self.bounds;
+  if (!g_cap || b.size.width < 1 || b.size.height < 1) return;
+  uint64_t t = kuaw_now();
+  g_measured = 0;
+  g_fi.laid = core_layout((float)b.size.width, (float)b.size.height);
+  g_fi.measured = g_measured;
+  field_sync();
+  g_fi.layout_ms = (kuaw_now() - t) / 1e6;
+  _axCache = nil;
+  [self setNeedsDisplay];
+}
+- (void)drawRect:(CGRect)rect {
+  if (!g_cap) return;
+  uint64_t t = kuaw_now();
+  CGContextRef c = UIGraphicsGetCurrentContext();
+  uint32_t bg = 0;
+  for (uint32_t k = g_nodes[1].first; k && !(bg & 255); k = g_nodes[k].next) bg = style_of(&g_nodes[k])->bg;
+  ios_fill(c, rect, 0, (bg & 255) ? (bg | 255u) : 0xffffffffu, 0, 0);
+  ios_paint(c, 1, rect);
+  g_fi.draw_ms = (kuaw_now() - t) / 1e6;
+  g_draws++;
+}
+
+// ---------- 触屏与长按手势 ----------
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  (void)event;
+  UITouch *t = touches.anyObject;
+  if (!t) return;
+  [self ensureDisplayLink:NO];
+  CGPoint p = [t locationInView:self];
+  uint64_t ts = t.timestamp > 0 ? (uint64_t)(t.timestamp * 1e9) : kuaw_now();
+  core_touch_down((float)p.x, (float)p.y, ts, NULL);
+  [self setNeedsDisplay];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  (void)event;
+  UITouch *t = touches.anyObject;
+  if (!t) return;
+  CGPoint p = [t locationInView:self];
+  uint64_t ts = t.timestamp > 0 ? (uint64_t)(t.timestamp * 1e9) : kuaw_now();
+  bool nl = false;
+  if (core_touch_move((float)p.x, (float)p.y, ts, &nl) || nl) [self renderNow];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  (void)event;
+  UITouch *t = touches.anyObject;
+  if (!t) return;
+  CGPoint p = [t locationInView:self];
+  uint64_t ts = t.timestamp > 0 ? (uint64_t)(t.timestamp * 1e9) : kuaw_now();
+  bool fling = core_touch_up((float)p.x, (float)p.y, ts);
+  [self renderNow];
+  if (fling) [self ensureDisplayLink:YES];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  (void)touches; (void)event;
+  core_touch_cancel();
+  [self ensureDisplayLink:NO];
+  [self setNeedsDisplay];
+}
+- (void)onLongPress:(UILongPressGestureRecognizer *)gr {
+  if (gr.state == UIGestureRecognizerStateBegan) {
+    CGPoint p = [gr locationInView:self];
+    core_touch_cancel();
+    core_context((float)p.x, (float)p.y);
+    [self setNeedsDisplay];
+  }
+}
+
+// ---------- 输入框回调 ----------
+- (void)onTextFieldChanged:(UITextField *)tf {
+  (void)tf;
+  field_changed();
+}
+- (BOOL)textFieldShouldReturn:(UITextField *)tf {
+  (void)tf;
+  field_leave(true);
+  [self renderNow];
+  return YES;
+}
+- (void)textViewDidChange:(UITextView *)tv {
+  (void)tv;
+  field_changed();
+}
+
+// ---------- VoiceOver 无障碍 ----------
+- (BOOL)isAccessibilityElement { return NO; }
+- (NSArray *)accessibilityElements {
+  if (_axCache) return _axCache;
+  AxItem *items = NULL;
+  uint32_t count = core_ax_collect(&items);
+  NSMutableArray *arr = [NSMutableArray arrayWithCapacity:count];
+  for (uint32_t i = 0; i < count; i++) {
+    const AxItem *it = &items[i];
+    if (it->id == g_field && it->role == AX_INPUT && !g_ios_clip.hidden) {
+      UIView *ed = g_ios_use_multi ? (UIView *)g_tv_multi : (UIView *)(g_ios_use_pass ? g_tf_pass : g_tf_plain);
+      if (ed) [arr addObject:ed];
+      continue;
+    }
+    KIOSAxElement *el = [[KIOSAxElement alloc] initWithAccessibilityContainer:self];
+    el.node = it->id;
+    el.accessibilityLabel = ios_str(it->label ?: "", (uint32_t)strlen(it->label ?: ""));
+    if (it->value && it->value[0]) el.accessibilityValue = ios_str(it->value, (uint32_t)strlen(it->value));
+    if (it->hint && it->hint[0]) el.accessibilityHint = ios_str(it->hint, (uint32_t)strlen(it->hint));
+    el.accessibilityFrameInContainerSpace = CGRectMake(it->x, it->y, it->w, it->h);
+    switch (it->role) {
+    case AX_BUTTON: el.accessibilityTraits = UIAccessibilityTraitButton; break;
+    case AX_IMAGE: el.accessibilityTraits = UIAccessibilityTraitImage; break;
+    case AX_SPLITTER: el.accessibilityTraits = UIAccessibilityTraitAdjustable; break;
+    case AX_INPUT: el.accessibilityTraits = UIAccessibilityTraitNone; break;
+    default: el.accessibilityTraits = UIAccessibilityTraitStaticText; break;
+    }
+    [arr addObject:el];
+  }
+  core_ax_free(items, count);
+  return _axCache = arr;
+}
+- (NSInteger)accessibilityElementCount { return (NSInteger)self.accessibilityElements.count; }
+- (id)accessibilityElementAtIndex:(NSInteger)index {
+  NSArray *els = self.accessibilityElements;
+  return (index >= 0 && (NSUInteger)index < els.count) ? els[(NSUInteger)index] : nil;
+}
+- (NSInteger)indexOfAccessibilityElement:(id)element {
+  return (NSInteger)[self.accessibilityElements indexOfObject:element];
+}
+@end
+
+@implementation KuawIOSViewController
+- (void)loadView {
+  _kuawView = [[KuawIOSView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  self.view = _kuawView;
+}
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  g_ios_vc = self;
+}
+@end
+
+KuawIOSViewController *kuaw_ios_make_root_controller(const char *title, const char *js_path) {
+  core_reset();
+  CGFloat sc = UIScreen.mainScreen.scale;
+  core_scale(sc > 0 ? (float)sc : 3.0f);
+  KuawIOSViewController *vc = [KuawIOSViewController new];
+  vc.title = @(title ? title : KUAW_TITLE);
+#ifdef KUAW_BUNDLE
+  js_start(js_path);
+#else
+  (void)js_path;
+#endif
+  ios_drain();
+  return vc;
+}

@@ -1,4 +1,8 @@
 // QuickJS-NG 跑在自己的线程：业务卡住时，主线程照样能滚动、能打字。
+#ifndef _WIN32
+#define _DARWIN_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "kuaw.h"
 #include "quickjs.h"
 #include <math.h>
@@ -30,21 +34,43 @@ static FILE *open_utf8(const char *p, const char *mode) {
 }
 #else
 #include <pthread.h>
-#include <pthread/qos.h>
+#include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
-static void lock(void) { pthread_mutex_lock(&mu); }
+static pthread_cond_t cv;
+static pthread_once_t cv_once = PTHREAD_ONCE_INIT;
+static void init_cv(void) {
+  pthread_condattr_t ca;
+  pthread_condattr_init(&ca);
+#ifndef __APPLE__
+  pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+#endif
+  pthread_cond_init(&cv, &ca);
+  pthread_condattr_destroy(&ca);
+}
+static void lock(void) { pthread_once(&cv_once, init_cv); pthread_mutex_lock(&mu); }
 static void unlock(void) { pthread_mutex_unlock(&mu); }
-static void wake(void) { pthread_cond_signal(&cv); }
+static void wake(void) { pthread_once(&cv_once, init_cv); pthread_cond_signal(&cv); }
 static void nap(uint64_t until) {
   if (!until) {
     pthread_cond_wait(&cv, &mu);
     return;
   }
   uint64_t t = kuaw_now(), d = until > t ? until - t : 0;
+#ifdef __APPLE__
   struct timespec ts = {(time_t)(d / 1000000000u), (long)(d % 1000000000u)};
   pthread_cond_timedwait_relative_np(&cv, &mu, &ts);
+#else
+  struct timespec ts = {0, 0};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  uint64_t ns = (uint64_t)ts.tv_nsec + d;
+  ts.tv_sec += (time_t)(ns / 1000000000ull);
+  ts.tv_nsec = (long)(ns % 1000000000ull);
+  pthread_cond_timedwait(&cv, &mu, &ts);
+#endif
 }
 static void *thread(void *p);
 static void spawn_thread(void *p) {
@@ -238,7 +264,9 @@ static double call(const char *name, int n, JSValue *a) {
 static unsigned __stdcall thread(void *p) {
 #else
 static void *thread(void *p) {
+#ifdef __APPLE__
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 #endif
   if (!boot(p)) _exit(3);
   for (;;) {

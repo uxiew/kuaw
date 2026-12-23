@@ -1,0 +1,966 @@
+// Linux 桌面原生宿主（Wayland / X11 GTK4 + PangoCairo + Cairo 硬件/矢量路径 + xdg-desktop-portal）：
+// - 通过 dlopen 动态绑定系统 libgtk-4.so.1 / libpangocairo-1.0.so.0 / libcairo.so.2，构建期零 sysroot 依赖；
+// - 文字排版与中日韩折行由 PangoLayout 驱动，圆角边框、滚动条与 <Svg>/<Icon> 三次贝塞尔曲线由 Cairo 抗锯齿绘制；
+// - 三态共享原生输入框（GtkText 单行、GtkText 密码框、GtkTextView 多行框）原生接入 Wayland zwp_text_input_v3 / IBus / Fcitx5
+//   preedit-changed 预编辑信号，配合微内核 seq/ack 实现中文组词零吞字；
+// - 原生文件打开/保存对话框优先走 GTK 4.10+ GtkFileDialog（底层直通 org.freedesktop.portal.FileChooser xdg-desktop-portal），
+//   在老系统上自动回退 GtkFileChooserNative；同时支持 --child Node 调试双管道与 kuaw pack 自解压单文件运行。
+#define _DARWIN_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
+#include "gtk4_abi.h"
+#include "kuaw.h"
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <math.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifdef KUAW_CONFIG
+#include KUAW_CONFIG
+#else
+#define KUAW_TITLE "kuaw"
+#define KUAW_W 960
+#define KUAW_H 640
+#endif
+#define MAX_FRAME (64u << 20)
+#define PI_K 3.14159265358979323846
+
+#ifdef __APPLE__
+#include <crt_externs.h>
+static char **lx_environ(void) { return *_NSGetEnviron(); }
+#else
+extern char **environ;
+static char **lx_environ(void) { return environ; }
+#endif
+
+static Gtk4Api G;
+static bool g_gtk_loaded, g_quit, g_im_composing;
+static void *g_win, *g_fixed, *g_area, *g_ed_single, *g_ed_pass, *g_ed_multi, *g_ed_buf, *g_active_ed;
+static void *g_meas_surf, *g_meas_cr;
+static int g_win_w = KUAW_W, g_win_h = KUAW_H;
+static float g_scale = 1.0f;
+static uint32_t g_frames, g_rejects, g_draws;
+static FrameInfo g_fi;
+static char *g_mem_clip;
+static unsigned int g_fling_tick_id;
+
+#ifdef KUAW_TEST
+void kuaw_linux_inject_gtk(const Gtk4Api *mock) {
+  if (mock) {
+    G = *mock;
+    g_gtk_loaded = true;
+  }
+}
+void kuaw_linux_shutdown(void) {
+  if (g_meas_cr && G.cairo_destroy) { G.cairo_destroy(g_meas_cr); g_meas_cr = NULL; }
+  if (g_meas_surf && G.cairo_surface_destroy) { G.cairo_surface_destroy(g_meas_surf); g_meas_surf = NULL; }
+  free(g_mem_clip);
+  g_mem_clip = NULL;
+  core_reset();
+}
+#endif
+
+static void *sym_from(void *const *libs, int n, const char *name) {
+  for (int i = 0; i < n; i++) {
+    if (!libs[i]) continue;
+    void *p = dlsym(libs[i], name);
+    if (p) return p;
+  }
+  return dlsym(RTLD_DEFAULT, name);
+}
+
+static bool load_gtk4(void) {
+  if (g_gtk_loaded) return true;
+  static const char *const names[] = {
+    "libgtk-4.so.1", "libpangocairo-1.0.so.0", "libpango-1.0.so.0",
+    "libcairo.so.2", "libgio-2.0.so.0", "libgobject-2.0.so.0", "libglib-2.0.so.0"
+  };
+  void *libs[7] = {0};
+  for (int i = 0; i < 7; i++) libs[i] = dlopen(names[i], RTLD_LAZY | RTLD_LOCAL);
+  if (!libs[0] || !libs[1] || !libs[2] || !libs[3]) {
+    fprintf(stderr, "未找到系统 GTK4 运行库（需要 libgtk-4.so.1、libpangocairo-1.0.so.0、libcairo.so.2）。在无桌面服务器上请使用 kuaw-headless。\n");
+    return false;
+  }
+#define BIND(fn) G.fn = (__typeof__(G.fn))sym_from(libs, 7, #fn)
+#define REQ(fn) do { BIND(fn); if (!G.fn) { fprintf(stderr, "GTK4 缺少符号: %s\n", #fn); return false; } } while (0)
+  REQ(g_free); REQ(g_object_unref); REQ(g_signal_connect_data); REQ(g_idle_add);
+  REQ(g_menu_new); REQ(g_menu_append); REQ(g_menu_append_section);
+  REQ(g_simple_action_group_new); REQ(g_simple_action_new); REQ(g_simple_action_set_enabled); REQ(g_action_map_add_action);
+  REQ(g_file_get_path); REQ(g_list_model_get_n_items); REQ(g_list_model_get_item);
+
+  REQ(cairo_image_surface_create); REQ(cairo_surface_destroy); REQ(cairo_create); REQ(cairo_destroy);
+  REQ(cairo_save); REQ(cairo_restore); REQ(cairo_translate); REQ(cairo_rectangle); REQ(cairo_clip);
+  REQ(cairo_new_path); REQ(cairo_new_sub_path); REQ(cairo_move_to); REQ(cairo_line_to); REQ(cairo_curve_to);
+  REQ(cairo_arc); REQ(cairo_close_path); REQ(cairo_set_source_rgba); REQ(cairo_set_line_width);
+  REQ(cairo_set_line_cap); REQ(cairo_set_line_join); REQ(cairo_set_fill_rule); REQ(cairo_fill); REQ(cairo_stroke);
+
+  REQ(pango_cairo_create_layout); REQ(pango_cairo_show_layout);
+  REQ(pango_font_description_new); REQ(pango_font_description_set_family); REQ(pango_font_description_set_absolute_size);
+  REQ(pango_font_description_set_weight); REQ(pango_font_description_free);
+  REQ(pango_layout_set_font_description); REQ(pango_layout_set_text); REQ(pango_layout_set_width);
+  REQ(pango_layout_set_wrap); REQ(pango_layout_set_ellipsize); REQ(pango_layout_set_alignment); REQ(pango_layout_get_pixel_size);
+
+  REQ(gtk_init_check); REQ(g_main_context_default); REQ(g_main_context_iteration);
+  REQ(gtk_window_new); REQ(gtk_window_set_title); REQ(gtk_window_set_default_size);
+  REQ(gtk_window_set_child); REQ(gtk_window_present); REQ(gtk_window_destroy);
+  REQ(gtk_widget_get_scale_factor); REQ(gtk_widget_get_width); REQ(gtk_widget_get_height);
+  REQ(gtk_widget_queue_draw); REQ(gtk_widget_set_visible); REQ(gtk_widget_get_visible);
+  REQ(gtk_widget_set_size_request); REQ(gtk_widget_grab_focus); REQ(gtk_widget_set_cursor_from_name);
+  REQ(gtk_widget_add_controller); REQ(gtk_widget_insert_action_group); REQ(gtk_widget_set_parent);
+  REQ(gtk_widget_unparent); REQ(gtk_widget_add_tick_callback);
+  REQ(gtk_fixed_new); REQ(gtk_fixed_put); REQ(gtk_fixed_move);
+  REQ(gtk_drawing_area_new); REQ(gtk_drawing_area_set_draw_func);
+  REQ(gtk_event_controller_motion_new); REQ(gtk_gesture_click_new);
+  REQ(gtk_gesture_single_set_button); REQ(gtk_gesture_single_get_current_button);
+  REQ(gtk_event_controller_scroll_new); REQ(gtk_event_controller_key_new);
+  REQ(gtk_text_new); REQ(gtk_text_set_visibility); REQ(gtk_text_set_placeholder_text);
+  REQ(gtk_editable_get_text); REQ(gtk_editable_set_text);
+  REQ(gtk_text_view_new); REQ(gtk_text_view_get_buffer); REQ(gtk_text_buffer_set_text);
+  REQ(gtk_text_buffer_get_start_iter); REQ(gtk_text_buffer_get_end_iter); REQ(gtk_text_buffer_get_text);
+  REQ(gtk_widget_get_clipboard); REQ(gdk_clipboard_set_text);
+  REQ(gdk_clipboard_read_text_async); REQ(gdk_clipboard_read_text_finish);
+  REQ(gtk_popover_menu_new_from_model); REQ(gtk_popover_set_pointing_to);
+  REQ(gtk_popover_set_has_arrow); REQ(gtk_popover_popup);
+
+  BIND(gtk_file_dialog_new); BIND(gtk_file_dialog_set_title); BIND(gtk_file_dialog_set_initial_name);
+  BIND(gtk_file_dialog_open); BIND(gtk_file_dialog_open_finish);
+  BIND(gtk_file_dialog_open_multiple); BIND(gtk_file_dialog_open_multiple_finish);
+  BIND(gtk_file_dialog_select_folder); BIND(gtk_file_dialog_select_folder_finish);
+  BIND(gtk_file_dialog_save); BIND(gtk_file_dialog_save_finish);
+  BIND(gtk_file_chooser_native_new); BIND(gtk_native_dialog_show);
+  BIND(gtk_file_chooser_get_file); BIND(gtk_file_chooser_set_current_name);
+#undef REQ
+#undef BIND
+  g_gtk_loaded = true;
+  return true;
+}
+
+// ---------- Pango 文字测量与 Cairo 自绘 ----------
+static void ensure_measure_cr(void) {
+  if (!g_meas_cr && g_gtk_loaded) {
+    g_meas_surf = G.cairo_image_surface_create(CAIRO_FORMAT_ARGB32_K, 1, 1);
+    g_meas_cr = G.cairo_create(g_meas_surf);
+  }
+}
+static void *build_pango(void *cr, const char *s, uint32_t n, float size, bool bold, float maxw, bool wrap, bool ellip, bool center) {
+  void *lay = G.pango_cairo_create_layout(cr);
+  void *desc = G.pango_font_description_new();
+  G.pango_font_description_set_family(desc, "Sans");
+  G.pango_font_description_set_absolute_size(desc, (double)size * PANGO_SCALE_K);
+  G.pango_font_description_set_weight(desc, bold ? PANGO_WEIGHT_SEMIBOLD_K : PANGO_WEIGHT_NORMAL_K);
+  G.pango_layout_set_font_description(lay, desc);
+  G.pango_font_description_free(desc);
+  G.pango_layout_set_text(lay, s ? s : "", (int)n);
+  if (maxw > 0) {
+    G.pango_layout_set_width(lay, (int)ceilf(maxw * PANGO_SCALE_K));
+    if (wrap) G.pango_layout_set_wrap(lay, PANGO_WRAP_WORD_CHAR_K);
+    if (ellip) G.pango_layout_set_ellipsize(lay, PANGO_ELLIPSIZE_END_K);
+  } else {
+    G.pango_layout_set_width(lay, -1);
+  }
+  G.pango_layout_set_alignment(lay, center ? PANGO_ALIGN_CENTER_K : PANGO_ALIGN_LEFT_K);
+  return lay;
+}
+void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+  ensure_measure_cr();
+  if (!g_meas_cr) {
+    *w = ceilf((float)n * size * 0.55f);
+    *h = ceilf(size * 1.35f);
+    return;
+  }
+  bool has_nl = s && n && memchr(s, '\n', n) != NULL;
+  void *lay = build_pango(g_meas_cr, s, n, size, bold, maxw, maxw > 0 || has_nl, false, false);
+  int pw = 0, ph = 0;
+  G.pango_layout_get_pixel_size(lay, &pw, &ph);
+  G.g_object_unref(lay);
+  *w = (float)pw;
+  *h = (float)(ph > 0 ? ph : (int)ceilf(size * 1.35f));
+}
+
+static void set_rgba(void *cr, uint32_t c) {
+  G.cairo_set_source_rgba(cr, (c >> 24) / 255.0, ((c >> 16) & 255) / 255.0, ((c >> 8) & 255) / 255.0, (c & 255) / 255.0);
+}
+static void rounded_path(void *cr, double x, double y, double w, double h, double r) {
+  G.cairo_new_path(cr);
+  double m = fmin(w, h) * 0.5;
+  if (r > m) r = m;
+  if (r <= 0.0) {
+    G.cairo_rectangle(cr, x, y, w, h);
+    return;
+  }
+  G.cairo_new_sub_path(cr);
+  G.cairo_arc(cr, x + w - r, y + r, r, -PI_K * 0.5, 0.0);
+  G.cairo_arc(cr, x + w - r, y + h - r, r, 0.0, PI_K * 0.5);
+  G.cairo_arc(cr, x + r, y + h - r, r, PI_K * 0.5, PI_K);
+  G.cairo_arc(cr, x + r, y + r, r, PI_K, PI_K * 1.5);
+  G.cairo_close_path(cr);
+}
+static void fill_box(void *cr, double x, double y, double w, double h, double rad, uint32_t bg, double bw, uint32_t line) {
+  if (w <= 0 || h <= 0) return;
+  if (bw > 0) { x += bw * 0.5; y += bw * 0.5; w -= bw; h -= bw; }
+  if (w <= 0 || h <= 0) return;
+  if (bg & 255) {
+    rounded_path(cr, x, y, w, h, rad);
+    set_rgba(cr, bg);
+    G.cairo_fill(cr);
+  }
+  if (bw > 0 && (line & 255)) {
+    rounded_path(cr, x, y, w, h, rad);
+    set_rgba(cr, line);
+    G.cairo_set_line_width(cr, bw);
+    G.cairo_stroke(cr);
+  }
+}
+static void draw_str_cairo(void *cr, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, bool center) {
+  const KStyle *s = style_of(n);
+  float x, y, w, h;
+  core_inner(n, &x, &y, &w, &h);
+  if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
+  bool single = core_single(n);
+  bool ellip = (s->flags & S_ELLIPSIS) != 0;
+  void *lay = build_pango(cr, s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, w, !single, ellip, center);
+  int pw = 0, ph = 0;
+  G.pango_layout_get_pixel_size(lay, &pw, &ph);
+  float top = (n->kind == K_TEXT || is_multi_input(n)) ? 0.f : fmaxf(0.f, roundf((h - (float)ph) * 0.5f));
+  G.cairo_save(cr);
+  G.cairo_rectangle(cr, x, y, w, h);
+  G.cairo_clip(cr);
+  G.cairo_translate(cr, x, y + top);
+  set_rgba(cr, fg);
+  G.pango_cairo_show_layout(cr, lay);
+  G.cairo_restore(cr);
+  G.g_object_unref(lay);
+}
+static void draw_svg_cairo(void *cr, Node *n) {
+  Svg *sv = n->svg;
+  const KStyle *s = style_of(n);
+  if (!sv || !sv->ncmd || sv->vw <= 0 || sv->vh <= 0 || !(s->fg & 255)) return;
+  float x, y, w, h;
+  core_inner(n, &x, &y, &w, &h);
+  if (w <= 0 || h <= 0) return;
+  float sc = fminf(w / sv->vw, h / sv->vh);
+  float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc;
+  float oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
+  G.cairo_save(cr);
+  if (sv->mode & SVG_FILL) {
+    G.cairo_new_path(cr);
+    for (uint32_t i = 0; i < sv->ncmd; i++) {
+      const SvgCmd *m = &sv->cmds[i];
+      if (m->op == SVG_M) G.cairo_move_to(cr, ox + m->p[4] * sc, oy + m->p[5] * sc);
+      else if (m->op == SVG_L) G.cairo_line_to(cr, ox + m->p[4] * sc, oy + m->p[5] * sc);
+      else if (m->op == SVG_C) G.cairo_curve_to(cr, ox + m->p[0] * sc, oy + m->p[1] * sc, ox + m->p[2] * sc, oy + m->p[3] * sc, ox + m->p[4] * sc, oy + m->p[5] * sc);
+      else if (m->op == SVG_Z) G.cairo_close_path(cr);
+    }
+    G.cairo_set_fill_rule(cr, (sv->mode & SVG_EVENODD) ? CAIRO_FILL_RULE_EVEN_ODD_K : CAIRO_FILL_RULE_WINDING_K);
+    set_rgba(cr, s->fg);
+    G.cairo_fill(cr);
+  }
+  if (sv->mode & SVG_STROKE) {
+    G.cairo_new_path(cr);
+    for (uint32_t i = 0; i < sv->ncmd; i++) {
+      const SvgCmd *m = &sv->cmds[i];
+      if (m->op == SVG_M) G.cairo_move_to(cr, ox + m->p[4] * sc, oy + m->p[5] * sc);
+      else if (m->op == SVG_L) G.cairo_line_to(cr, ox + m->p[4] * sc, oy + m->p[5] * sc);
+      else if (m->op == SVG_C) G.cairo_curve_to(cr, ox + m->p[0] * sc, oy + m->p[1] * sc, ox + m->p[2] * sc, oy + m->p[3] * sc, ox + m->p[4] * sc, oy + m->p[5] * sc);
+      else if (m->op == SVG_Z) G.cairo_close_path(cr);
+    }
+    set_rgba(cr, s->fg);
+    G.cairo_set_line_width(cr, fmax(0.75, (double)(sv->sw * sc)));
+    G.cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND_K);
+    G.cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND_K);
+    G.cairo_stroke(cr);
+  }
+  G.cairo_restore(cr);
+}
+static void paint_node(void *cr, uint32_t id, float top, float bot) {
+  Node *n = &g_nodes[id];
+  if ((n->flags & NF_HIDE) || n->y >= bot || n->y + n->h <= top) return;
+  const KStyle *s = style_of(n);
+  float bw = border_of(s), rad = radius_of(s);
+  fill_box(cr, n->x, n->y, n->w, n->h, rad, s->bg, bw, n->kind == K_INPUT && id == g_field ? 0x0067c0ffu : s->border);
+  if (n->kind == K_BUTTON && n->hot) {
+    fill_box(cr, n->x, n->y, n->w, n->h, rad, id == g_down_node ? 0x00000024u : (!n->hsid ? 0x00000010u : 0u), 0, 0);
+  }
+  if (n->kind == K_TEXT || n->kind == K_BUTTON) {
+    draw_str_cairo(cr, n, n->text, n->len, s->fg, n->kind == K_BUTTON);
+  } else if (n->kind == K_INPUT && id != g_field) {
+    if (n->len > 0) {
+      if (is_pass_input(n)) {
+        uint32_t ml = 0;
+        char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
+        draw_str_cairo(cr, n, m, ml, s->fg, false);
+        free(m);
+      } else draw_str_cairo(cr, n, n->text, n->len, s->fg, false);
+    } else if (n->hlen > 0) {
+      draw_str_cairo(cr, n, n->hint, n->hlen, hint_color_of(s), false);
+    }
+  }
+  if (n->kind == K_SVG) draw_svg_cairo(cr, n);
+  if (!n->vl && !n->sc) {
+    for (uint32_t c = n->first; c; c = g_nodes[c].next) paint_node(cr, c, top, bot);
+    return;
+  }
+  float sc = n->vl ? n->vl->scroll : n->sc->scroll;
+  float inset = n->sc ? bw : 0.f;
+  G.cairo_save(cr);
+  G.cairo_rectangle(cr, n->x + inset, n->y + inset, fmaxf(0.f, n->w - 2 * inset), fmaxf(0.f, n->h - 2 * inset));
+  G.cairo_clip(cr);
+  G.cairo_translate(cr, 0, -sc);
+  float ctop = fmaxf(top, n->y + inset) + sc, cbot = fminf(bot, n->y + n->h - inset) + sc;
+  for (uint32_t c = n->first; c; c = g_nodes[c].next) paint_node(cr, c, ctop, cbot);
+  G.cairo_restore(cr);
+  float th[4];
+  bool act = false;
+  if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
+    fill_box(cr, th[0], th[1], th[2], th[3], th[2] * 0.5, act ? 0x808080c8u : 0x80808080u, 0, 0);
+  }
+}
+static uint32_t page_bg(void) {
+  uint32_t c = 0;
+  for (uint32_t k = g_nodes[1].first; k && !(c & 255); k = g_nodes[k].next) c = style_of(&g_nodes[k])->bg;
+  return (c & 255) ? (c | 255u) : 0xffffffffu;
+}
+static void on_draw(void *area, void *cr, int width, int height, void *ud) {
+  (void)area; (void)ud;
+  if (!g_cap || width <= 0 || height <= 0) return;
+  uint64_t t = kuaw_now();
+  fill_box(cr, 0, 0, width, height, 0, page_bg(), 0, 0);
+  paint_node(cr, 1, 0.f, (float)height);
+  g_fi.draw_ms = (double)(kuaw_now() - t) / 1e6;
+  g_draws++;
+}
+
+// ---------- 三态共享原生输入框与 Wayland IME 预编辑 ----------
+bool plat_edit_composing(void) { return g_im_composing; }
+void plat_edit_end_composition(bool commit) {
+  (void)commit;
+  g_im_composing = false;
+}
+char *plat_edit_get(uint32_t *n) {
+  if (!g_active_ed) { if (n) *n = 0; return strdup(""); }
+  if (g_active_ed == g_ed_multi) {
+    GtkTextIterBuf s0, s1;
+    G.gtk_text_buffer_get_start_iter(g_ed_buf, &s0);
+    G.gtk_text_buffer_get_end_iter(g_ed_buf, &s1);
+    char *raw = G.gtk_text_buffer_get_text(g_ed_buf, &s0, &s1, 0);
+    char *dup = strdup(raw ? raw : "");
+    if (raw) G.g_free(raw);
+    if (n) *n = (uint32_t)strlen(dup);
+    return dup;
+  }
+  const char *s = G.gtk_editable_get_text(g_active_ed);
+  char *dup = strdup(s ? s : "");
+  if (n) *n = (uint32_t)strlen(dup);
+  return dup;
+}
+void plat_edit_set(const char *s, uint32_t n) {
+  if (!g_active_ed) return;
+  g_im_composing = false;
+  char *tmp = malloc(n + 1);
+  if (n && s) memcpy(tmp, s, n);
+  tmp[n] = 0;
+  if (g_active_ed == g_ed_multi) G.gtk_text_buffer_set_text(g_ed_buf, tmp, (int)n);
+  else G.gtk_editable_set_text(g_active_ed, tmp);
+  free(tmp);
+}
+bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle) {
+  (void)restyle;
+  if (!g_fixed) return false;
+  float x0 = fmaxf(0.f, fmaxf(box[0], clip[0])), y0 = fmaxf(0.f, fmaxf(box[1], clip[1]));
+  float x1 = fminf((float)g_win_w, fminf(box[0] + box[2], clip[0] + clip[2]));
+  float y1 = fminf((float)g_win_h, fminf(box[1] + box[3], clip[1] + clip[3]));
+  if (x1 <= x0 || y1 <= y0) return false;
+  Node *n = &g_nodes[id];
+  void *want = is_pass_input(n) ? g_ed_pass : is_multi_input(n) ? g_ed_multi : g_ed_single;
+  if (want != g_active_ed) {
+    if (g_active_ed) G.gtk_widget_set_visible(g_active_ed, 0);
+    g_active_ed = want;
+  }
+  if (g_active_ed != g_ed_multi) G.gtk_text_set_placeholder_text(g_active_ed, n->hlen ? n->hint : "");
+  float ix, iy, iw, ih;
+  core_inner(n, &ix, &iy, &iw, &ih);
+  float dy = box[1] - n->y;
+  G.gtk_widget_set_size_request(g_active_ed, (int)ceilf(fmaxf(8.f, iw)), (int)ceilf(fmaxf(14.f, ih)));
+  G.gtk_fixed_move(g_fixed, g_active_ed, ix, iy + dy);
+  if (!G.gtk_widget_get_visible(g_active_ed)) {
+    G.gtk_widget_set_visible(g_active_ed, 1);
+    G.gtk_widget_grab_focus(g_active_ed);
+  }
+  return true;
+}
+void plat_edit_hide(void) {
+  g_im_composing = false;
+  if (g_active_ed) G.gtk_widget_set_visible(g_active_ed, 0);
+}
+void plat_destroy(uint32_t id) { (void)id; }
+void plat_damage(uint32_t id) {
+  (void)id;
+  if (g_area) G.gtk_widget_queue_draw(g_area);
+}
+
+static void lx_relayout(void) {
+  if (!g_area) return;
+  int sc = G.gtk_widget_get_scale_factor(g_area);
+  if (sc > 0 && (float)sc != g_scale) {
+    g_scale = (float)sc;
+    core_scale(g_scale);
+  }
+  int w = G.gtk_widget_get_width(g_area), h = G.gtk_widget_get_height(g_area);
+  if (w > 0) g_win_w = w;
+  if (h > 0) g_win_h = h;
+  G.gtk_widget_set_size_request(g_area, g_win_w, g_win_h);
+  uint64_t t = kuaw_now();
+  g_measured = 0;
+  g_fi.laid = core_layout((float)g_win_w, (float)g_win_h);
+  g_fi.measured = g_measured;
+  field_sync();
+  g_fi.layout_ms = (double)(kuaw_now() - t) / 1e6;
+  G.gtk_widget_queue_draw(g_area);
+}
+
+// ---------- 帧队列与 --child 双管道 IPC ----------
+typedef struct Q {
+  struct Q *next;
+  size_t n;
+  uint8_t b[];
+} Q;
+static Q *qh, **qt = &qh;
+static pthread_mutex_t q_mu = PTHREAD_MUTEX_INITIALIZER;
+static bool q_scheduled;
+static pid_t g_child_pid;
+static int g_evfd = -1, g_frfd = -1, g_child_gone;
+
+static int drain_idle(void *ud) {
+  (void)ud;
+  bool any = false;
+  for (;;) {
+    pthread_mutex_lock(&q_mu);
+    Q *q = qh;
+    if (q && !(qh = q->next)) qt = &qh;
+    if (!q) q_scheduled = false;
+    pthread_mutex_unlock(&q_mu);
+    if (!q) break;
+    FrameInfo f;
+    memset(&f, 0, sizeof f);
+    uint64_t t = kuaw_now();
+    const char *e = core_apply(q->b, q->n, &f);
+    f.decode_ms = (double)(kuaw_now() - t) / 1e6;
+    g_fi = f;
+    g_frames++;
+    if (e) {
+      fprintf(stderr, "拒收一帧: %s\n", e);
+      g_rejects++;
+    }
+    free(q);
+    any = true;
+  }
+  if (any) lx_relayout();
+  if (g_child_gone) g_quit = true;
+  return 0; // G_SOURCE_REMOVE
+}
+
+void host_submit(const uint8_t *b, size_t n) {
+  Q *q = malloc(sizeof *q + n);
+  q->next = NULL;
+  q->n = n;
+  if (n) memcpy(q->b, b, n);
+  pthread_mutex_lock(&q_mu);
+  *qt = q;
+  qt = &q->next;
+  bool need = !q_scheduled && g_gtk_loaded && G.g_idle_add != NULL;
+  if (need) q_scheduled = true;
+  pthread_mutex_unlock(&q_mu);
+  if (need) G.g_idle_add(drain_idle, NULL);
+}
+
+void host_emit(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+  if (g_evfd >= 0) {
+    uint32_t h[4] = {kind, node, seq, n};
+    ssize_t w1 = write(g_evfd, h, 16);
+    ssize_t w2 = n ? write(g_evfd, s, n) : 0;
+    (void)w1; (void)w2;
+    return;
+  }
+#if defined(KUAW_BUNDLE) || defined(KUAW_LINUX_NO_MAIN)
+  js_event(kind, node, seq, s, n);
+#else
+  (void)kind; (void)node; (void)seq; (void)s; (void)n;
+#endif
+}
+
+static bool read_all_fd(int fd, void *p, size_t n) {
+  for (ssize_t r; n; p = (char *)p + r, n -= (size_t)r)
+    if ((r = read(fd, p, n)) <= 0) return false;
+  return true;
+}
+static void *child_frames(void *ud) {
+  (void)ud;
+  uint32_t n;
+  while (read_all_fd(g_frfd, &n, 4)) {
+    if (n > MAX_FRAME) break;
+    uint8_t *b = malloc((size_t)n + 1);
+    bool ok = read_all_fd(g_frfd, b, n);
+    if (ok) host_submit(b, n);
+    free(b);
+    if (!ok) break;
+  }
+  g_child_gone = 1;
+  if (g_gtk_loaded && G.g_idle_add) G.g_idle_add(drain_idle, NULL);
+  return NULL;
+}
+static bool spawn_child_linux(char **argv) {
+  int e[2], w[2];
+  if (pipe(e) || pipe(w)) return false;
+  int hi[2] = {fcntl(e[0], F_DUPFD, 50), fcntl(w[1], F_DUPFD, 50)};
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, hi[0], 0);
+  posix_spawn_file_actions_adddup2(&fa, 2, 1);
+  posix_spawn_file_actions_adddup2(&fa, 2, 2);
+  posix_spawn_file_actions_adddup2(&fa, hi[1], 3);
+  int r = posix_spawnp(&g_child_pid, argv[0], &fa, NULL, argv, lx_environ());
+  posix_spawn_file_actions_destroy(&fa);
+  if (r) {
+    fprintf(stderr, "启动子进程失败: %s: %s\n", argv[0], strerror(r));
+    return false;
+  }
+  close(e[0]); close(w[1]); close(hi[0]); close(hi[1]);
+  g_evfd = e[1];
+  g_frfd = w[0];
+  pthread_t t;
+  pthread_create(&t, NULL, child_frames, NULL);
+  pthread_detach(t);
+  return true;
+}
+
+// ---------- 原生桌面能力（剪贴板 / GtkPopoverMenu / xdg-desktop-portal GtkFileDialog）----------
+typedef struct { uint32_t req_id, mode; void *pop; char id[128]; } AsyncCmd;
+
+static void on_clip_read(void *clip, void *res, void *ud) {
+  uint32_t req_id = (uint32_t)(uintptr_t)ud;
+  void *err = NULL;
+  char *txt = G.gdk_clipboard_read_text_finish(clip, res, &err);
+  const char *u = txt ? txt : (g_mem_clip ? g_mem_clip : "");
+  uint32_t ul = (uint32_t)strlen(u);
+  host_emit(EV_REPLY, req_id, ul > 0, u, ul);
+  if (txt) G.g_free(txt);
+}
+static void on_menu_pick(void *act, void *param, void *ud) {
+  (void)act; (void)param;
+  AsyncCmd *c = (AsyncCmd *)ud;
+  AsyncCmd *root = (AsyncCmd *)c->pop;
+  if (!root || !root->req_id) return;
+  host_emit(EV_REPLY, root->req_id, 1, c->id, (uint32_t)strlen(c->id));
+  root->req_id = 0;
+}
+static void on_menu_closed(void *pop, void *ud) {
+  AsyncCmd *root = (AsyncCmd *)ud;
+  if (root->req_id) host_emit(EV_REPLY, root->req_id, 0, "", 0);
+  G.gtk_widget_unparent(pop);
+  free(root);
+}
+static void on_portal_done(void *dlg, void *res, void *ud) {
+  AsyncCmd *c = (AsyncCmd *)ud;
+  void *err = NULL;
+  if (c->mode == 1) { // open multiple
+    void *list = G.gtk_file_dialog_open_multiple_finish(dlg, res, &err);
+    if (list) {
+      unsigned int cnt = G.g_list_model_get_n_items(list);
+      size_t cap = 512, len = 0;
+      char *joined = malloc(cap);
+      joined[0] = 0;
+      for (unsigned int i = 0; i < cnt; i++) {
+        void *gf = G.g_list_model_get_item(list, i);
+        char *p = gf ? G.g_file_get_path(gf) : NULL;
+        if (p) {
+          size_t pl = strlen(p);
+          while (len + pl + 2 > cap) joined = realloc(joined, cap *= 2);
+          if (len) joined[len++] = '\n';
+          memcpy(joined + len, p, pl);
+          len += pl;
+          joined[len] = 0;
+          G.g_free(p);
+        }
+        if (gf) G.g_object_unref(gf);
+      }
+      G.g_object_unref(list);
+      host_emit(EV_REPLY, c->req_id, len > 0, joined, (uint32_t)len);
+      free(joined);
+      G.g_object_unref(dlg);
+      free(c);
+      return;
+    }
+  } else {
+    void *gf = c->mode == 2 ? G.gtk_file_dialog_select_folder_finish(dlg, res, &err)
+             : c->mode == 3 ? G.gtk_file_dialog_save_finish(dlg, res, &err)
+                            : G.gtk_file_dialog_open_finish(dlg, res, &err);
+    if (gf) {
+      char *p = G.g_file_get_path(gf);
+      const char *u = p ? p : "";
+      host_emit(EV_REPLY, c->req_id, u[0] != 0, u, (uint32_t)strlen(u));
+      if (p) G.g_free(p);
+      G.g_object_unref(gf);
+      G.g_object_unref(dlg);
+      free(c);
+      return;
+    }
+  }
+  host_emit(EV_REPLY, c->req_id, 0, "", 0);
+  G.g_object_unref(dlg);
+  free(c);
+}
+static void on_legacy_portal_resp(void *dlg, int resp, void *ud) {
+  AsyncCmd *c = (AsyncCmd *)ud;
+  if (resp == GTK_RESPONSE_ACCEPT_K && G.gtk_file_chooser_get_file) {
+    void *gf = G.gtk_file_chooser_get_file(dlg);
+    char *p = gf ? G.g_file_get_path(gf) : NULL;
+    const char *u = p ? p : "";
+    host_emit(EV_REPLY, c->req_id, u[0] != 0, u, (uint32_t)strlen(u));
+    if (p) G.g_free(p);
+    if (gf) G.g_object_unref(gf);
+  } else {
+    host_emit(EV_REPLY, c->req_id, 0, "", 0);
+  }
+  G.g_object_unref(dlg);
+  free(c);
+}
+
+typedef struct { uint32_t req, cmd, a, b, len; char s[]; } MainCmd;
+static int exec_cmd_idle(void *ud) {
+  MainCmd *mc = (MainCmd *)ud;
+  if (mc->cmd == CMD_CLIP_SET) {
+    free(g_mem_clip);
+    g_mem_clip = strdup(mc->s);
+    void *clip = g_win ? G.gtk_widget_get_clipboard(g_win) : NULL;
+    if (clip) G.gdk_clipboard_set_text(clip, mc->s);
+    host_emit(EV_REPLY, mc->req, 1, "", 0);
+  } else if (mc->cmd == CMD_CLIP_GET) {
+    void *clip = g_win ? G.gtk_widget_get_clipboard(g_win) : NULL;
+    if (clip) G.gdk_clipboard_read_text_async(clip, NULL, on_clip_read, (void *)(uintptr_t)mc->req);
+    else {
+      const char *u = g_mem_clip ? g_mem_clip : "";
+      host_emit(EV_REPLY, mc->req, u[0] != 0, u, (uint32_t)strlen(u));
+    }
+  } else if (mc->cmd == CMD_MENU && g_area) {
+    void *grp = G.g_simple_action_group_new();
+    void *top = G.g_menu_new(), *sec = G.g_menu_new();
+    AsyncCmd *slots = calloc(65, sizeof(AsyncCmd));
+    slots[0].req_id = mc->req;
+    int idx = 1;
+    const char *p = mc->s, *end = mc->s + mc->len;
+    while (p < end && idx < 64) {
+      const char *nl = memchr(p, '\n', (size_t)(end - p));
+      const char *le = nl ? nl : end;
+      const char *t1 = memchr(p, '\t', (size_t)(le - p));
+      const char *t2 = t1 ? memchr(t1 + 1, '\t', (size_t)(le - (t1 + 1))) : NULL;
+      if (t1 && t2) {
+        int fl = atoi(t1 + 1);
+        if (fl & MENU_SEP) {
+          G.g_menu_append_section(top, NULL, sec);
+          G.g_object_unref(sec);
+          sec = G.g_menu_new();
+        } else {
+          const char *t3 = memchr(t2 + 1, '\t', (size_t)(le - (t2 + 1)));
+          size_t il = (size_t)(t1 - p), ll = (size_t)((t3 ? t3 : le) - (t2 + 1));
+          if (il >= sizeof slots[idx].id) il = sizeof slots[idx].id - 1;
+          memcpy(slots[idx].id, p, il);
+          slots[idx].req_id = mc->req;
+          slots[idx].pop = &slots[0];
+          char aname[16], full[24], label[256];
+          snprintf(aname, sizeof aname, "m%d", idx);
+          snprintf(full, sizeof full, "km.%s", aname);
+          snprintf(label, sizeof label, "%s%.*s", (fl & MENU_CHECKED) ? "✓ " : "", (int)ll, t2 + 1);
+          void *act = G.g_simple_action_new(aname, NULL);
+          G.g_simple_action_set_enabled(act, !(fl & MENU_DISABLED));
+          G.g_signal_connect_data(act, "activate", (GCallback)on_menu_pick, &slots[idx], NULL, 0);
+          G.g_action_map_add_action(grp, act);
+          G.g_object_unref(act);
+          G.g_menu_append(sec, label, full);
+          idx++;
+        }
+      }
+      p = nl ? nl + 1 : end;
+    }
+    G.g_menu_append_section(top, NULL, sec);
+    G.g_object_unref(sec);
+    G.gtk_widget_insert_action_group(g_area, "km", grp);
+    G.g_object_unref(grp);
+    void *pop = G.gtk_popover_menu_new_from_model(top);
+    G.g_object_unref(top);
+    G.gtk_widget_set_parent(pop, g_area);
+    G.gtk_popover_set_has_arrow(pop, 0);
+    float fx = 16.f, fy = 16.f;
+    if (mc->a != 0xffffffffu) memcpy(&fx, &mc->a, 4);
+    if (mc->b != 0xffffffffu) memcpy(&fy, &mc->b, 4);
+    GdkRect rc = {(int)lroundf(fx), (int)lroundf(fy), 1, 1};
+    G.gtk_popover_set_pointing_to(pop, &rc);
+    G.g_signal_connect_data(pop, "closed", (GCallback)on_menu_closed, slots, NULL, 0);
+    G.gtk_popover_popup(pop);
+  } else if ((mc->cmd == CMD_OPEN_FILE || mc->cmd == CMD_SAVE_FILE) && g_win) {
+    const char *l0 = mc->s, *end = mc->s + mc->len;
+    const char *n0 = memchr(l0, '\n', (size_t)(end - l0));
+    const char *l1 = n0 ? n0 + 1 : end;
+    const char *n1 = l1 < end ? memchr(l1, '\n', (size_t)(end - l1)) : NULL;
+    char title[128] = {0}, def_name[128] = {0};
+    snprintf(title, sizeof title, "%.*s", (int)((n0 ? n0 : end) - l0), l0);
+    snprintf(def_name, sizeof def_name, "%.*s", (int)((n1 ? n1 : end) - l1), l1);
+    AsyncCmd *c = calloc(1, sizeof *c);
+    c->req_id = mc->req;
+    if (G.gtk_file_dialog_new) {
+      void *dlg = G.gtk_file_dialog_new();
+      if (title[0]) G.gtk_file_dialog_set_title(dlg, title);
+      if (def_name[0]) G.gtk_file_dialog_set_initial_name(dlg, def_name);
+      if (mc->cmd == CMD_SAVE_FILE) {
+        c->mode = 3;
+        G.gtk_file_dialog_save(dlg, g_win, NULL, on_portal_done, c);
+      } else if (mc->a & 2) {
+        c->mode = 2;
+        G.gtk_file_dialog_select_folder(dlg, g_win, NULL, on_portal_done, c);
+      } else if (mc->a & 1) {
+        c->mode = 1;
+        G.gtk_file_dialog_open_multiple(dlg, g_win, NULL, on_portal_done, c);
+      } else {
+        c->mode = 0;
+        G.gtk_file_dialog_open(dlg, g_win, NULL, on_portal_done, c);
+      }
+    } else if (G.gtk_file_chooser_native_new) {
+      int action = mc->cmd == CMD_SAVE_FILE ? GTK_FILE_CHOOSER_ACTION_SAVE_K
+                 : (mc->a & 2) ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER_K : GTK_FILE_CHOOSER_ACTION_OPEN_K;
+      void *dlg = G.gtk_file_chooser_native_new(title[0] ? title : "选择文件", g_win, action, NULL, NULL);
+      if (mc->cmd == CMD_SAVE_FILE && def_name[0] && G.gtk_file_chooser_set_current_name) {
+        G.gtk_file_chooser_set_current_name(dlg, def_name);
+      }
+      G.g_signal_connect_data(dlg, "response", (GCallback)on_legacy_portal_resp, c, NULL, 0);
+      G.gtk_native_dialog_show(dlg);
+    } else {
+      free(c);
+      host_emit(EV_REPLY, mc->req, 0, "", 0);
+    }
+  } else {
+    host_emit(EV_REPLY, mc->req, 0, "", 0);
+  }
+  free(mc);
+  return 0;
+}
+
+void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  MainCmd *mc = malloc(sizeof *mc + len + 1);
+  mc->req = req_id; mc->cmd = cmd; mc->a = a; mc->b = b; mc->len = len;
+  if (len && s) memcpy(mc->s, s, len);
+  mc->s[len] = 0;
+  if (g_gtk_loaded && G.g_idle_add) G.g_idle_add(exec_cmd_idle, mc);
+  else exec_cmd_idle(mc);
+}
+
+// ---------- GTK4 输入与鼠标/滚轮/键盘控制器回调 ----------
+static void sync_cursor_gtk(float x, float y) {
+  const char *name = "default";
+  switch (core_cursor(x, y)) {
+  case CUR_IBEAM: name = "text"; break;
+  case CUR_COL_RESIZE: name = "col-resize"; break;
+  case CUR_ROW_RESIZE: name = "row-resize"; break;
+  }
+  G.gtk_widget_set_cursor_from_name(g_area, name);
+}
+static int on_fling_tick(void *w, void *clock, void *ud) {
+  (void)w; (void)clock; (void)ud;
+  if (!core_fling_tick(kuaw_now())) {
+    g_fling_tick_id = 0;
+    return 0;
+  }
+  lx_relayout();
+  return 1;
+}
+static void on_motion(void *ctrl, double x, double y, void *ud) {
+  (void)ctrl; (void)ud;
+  bool nl = false;
+  bool dirty = core_pointer_move((float)x, (float)y, &nl);
+  if (nl) lx_relayout();
+  else if (dirty) G.gtk_widget_queue_draw(g_area);
+  sync_cursor_gtk((float)x, (float)y);
+}
+static void on_leave(void *ctrl, void *ud) {
+  (void)ctrl; (void)ud;
+  core_pointer_leave();
+  G.gtk_widget_queue_draw(g_area);
+}
+static void on_pressed(void *gesture, int n_press, double x, double y, void *ud) {
+  (void)n_press; (void)ud;
+  unsigned int btn = G.gtk_gesture_single_get_current_button(gesture);
+  if (btn == 3) {
+    core_context((float)x, (float)y);
+    return;
+  }
+  if (btn != 1) return;
+  uint32_t id = 0;
+  bool nl = false;
+  int act = core_pointer_down((float)x, (float)y, &id, &nl);
+  if (act == DOWN_INPUT) {
+    field_enter(id);
+    lx_relayout();
+    return;
+  }
+  if (nl) lx_relayout();
+  else G.gtk_widget_queue_draw(g_area);
+  sync_cursor_gtk((float)x, (float)y);
+}
+static void on_released(void *gesture, int n_press, double x, double y, void *ud) {
+  (void)n_press; (void)ud;
+  if (G.gtk_gesture_single_get_current_button(gesture) != 1) return;
+  core_pointer_up((float)x, (float)y);
+  lx_relayout();
+  sync_cursor_gtk((float)x, (float)y);
+}
+static int on_scroll(void *ctrl, double dx, double dy, void *ud) {
+  (void)ctrl; (void)dx; (void)ud;
+  // GTK4 scroll dy 为行数单位（约每格 1.0），换算为 36 DIP 步长
+  if (core_wheel((float)g_win_w * 0.5f, (float)g_win_h * 0.5f, (float)dy * 36.f)) {
+    lx_relayout();
+    return 1;
+  }
+  return 0;
+}
+static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int state, void *ud) {
+  (void)ctrl; (void)keycode; (void)ud;
+  if (keyval == GDK_KEY_Tab_K || keyval == GDK_KEY_ISO_Left_Tab_K) {
+    bool back = keyval == GDK_KEY_ISO_Left_Tab_K || (state & GDK_SHIFT_MASK_K) != 0;
+    uint32_t next = core_next_field(g_field, back);
+    if (next) { field_enter(next); lx_relayout(); }
+    return 1;
+  }
+  if (keyval == GDK_KEY_Escape_K && g_field) {
+    field_leave(true);
+    lx_relayout();
+    return 1;
+  }
+  return 0;
+}
+static void on_preedit(void *ed, const char *preedit, void *ud) {
+  (void)ed; (void)ud;
+  g_im_composing = preedit && preedit[0] != 0;
+}
+static void on_ed_changed(void *ed, void *ud) {
+  (void)ed; (void)ud;
+  field_changed();
+}
+static void on_resize(void *area, int w, int h, void *ud) {
+  (void)area; (void)ud;
+  if (w > 0 && h > 0) {
+    g_win_w = w;
+    g_win_h = h;
+    lx_relayout();
+  }
+}
+static int on_close_req(void *win, void *ud) {
+  (void)win; (void)ud;
+  g_quit = true;
+  return 0;
+}
+
+bool kuaw_linux_open(const char *title, int w, int h) {
+  if (!load_gtk4() || !G.gtk_init_check()) return false;
+  g_win_w = w;
+  g_win_h = h;
+  g_win = G.gtk_window_new();
+  G.gtk_window_set_title(g_win, title);
+  G.gtk_window_set_default_size(g_win, w, h);
+  G.g_signal_connect_data(g_win, "close-request", (GCallback)on_close_req, NULL, NULL, 0);
+
+  g_fixed = G.gtk_fixed_new();
+  g_area = G.gtk_drawing_area_new();
+  G.gtk_widget_set_size_request(g_area, w, h);
+  G.gtk_drawing_area_set_draw_func(g_area, on_draw, NULL, NULL);
+  G.g_signal_connect_data(g_area, "resize", (GCallback)on_resize, NULL, NULL, 0);
+  G.gtk_fixed_put(g_fixed, g_area, 0, 0);
+
+  g_ed_single = G.gtk_text_new();
+  g_ed_pass = G.gtk_text_new();
+  G.gtk_text_set_visibility(g_ed_pass, 0);
+  g_ed_multi = G.gtk_text_view_new();
+  g_ed_buf = G.gtk_text_view_get_buffer(g_ed_multi);
+
+  void *eds[3] = {g_ed_single, g_ed_pass, g_ed_multi};
+  for (int i = 0; i < 3; i++) {
+    G.gtk_widget_set_visible(eds[i], 0);
+    G.gtk_fixed_put(g_fixed, eds[i], 0, 0);
+    G.g_signal_connect_data(eds[i], "preedit-changed", (GCallback)on_preedit, NULL, NULL, 0);
+    if (i < 2) G.g_signal_connect_data(eds[i], "changed", (GCallback)on_ed_changed, NULL, NULL, 0);
+  }
+  G.g_signal_connect_data(g_ed_buf, "changed", (GCallback)on_ed_changed, NULL, NULL, 0);
+
+  void *mot = G.gtk_event_controller_motion_new();
+  G.g_signal_connect_data(mot, "motion", (GCallback)on_motion, NULL, NULL, 0);
+  G.g_signal_connect_data(mot, "leave", (GCallback)on_leave, NULL, NULL, 0);
+  G.gtk_widget_add_controller(g_area, mot);
+
+  void *clk = G.gtk_gesture_click_new();
+  G.gtk_gesture_single_set_button(clk, 0);
+  G.g_signal_connect_data(clk, "pressed", (GCallback)on_pressed, NULL, NULL, 0);
+  G.g_signal_connect_data(clk, "released", (GCallback)on_released, NULL, NULL, 0);
+  G.gtk_widget_add_controller(g_area, clk);
+
+  void *scr = G.gtk_event_controller_scroll_new(GTK_SCROLL_VERTICAL_K);
+  G.g_signal_connect_data(scr, "scroll", (GCallback)on_scroll, NULL, NULL, 0);
+  G.gtk_widget_add_controller(g_area, scr);
+
+  void *key = G.gtk_event_controller_key_new();
+  G.g_signal_connect_data(key, "key-pressed", (GCallback)on_key, NULL, NULL, 0);
+  G.gtk_widget_add_controller(g_win, key);
+
+  G.gtk_window_set_child(g_win, g_fixed);
+  core_reset();
+  int sf = G.gtk_widget_get_scale_factor(g_win);
+  g_scale = sf > 0 ? (float)sf : 1.0f;
+  core_scale(g_scale);
+  if (!getenv("KUAW_HIDDEN")) G.gtk_window_present(g_win);
+  return true;
+}
+
+#ifndef KUAW_LINUX_NO_MAIN
+int main(int ac, char **av) {
+  signal(SIGPIPE, SIG_IGN);
+  const PackInfo *pk = pack_load();
+  const char *title = pk ? pk->title : KUAW_TITLE, *file = NULL;
+  int w = pk ? pk->width : KUAW_W, h = pk ? pk->height : KUAW_H;
+  char **kid = NULL;
+  for (int i = 1; i < ac && !kid; i++) {
+    if (!strcmp(av[i], "--title") && i + 1 < ac) title = av[++i];
+    else if (!strcmp(av[i], "--size") && i + 1 < ac) sscanf(av[++i], "%dx%d", &w, &h);
+    else if (!strcmp(av[i], "--child") && i + 1 < ac) kid = av + i + 1;
+#ifdef KUAW_TEST
+    else if (av[i][0] != '-') file = av[i];
+#endif
+  }
+  if (!kuaw_linux_open(title, w, h)) return 1;
+  if (kid && !spawn_child_linux(kid)) return 1;
+  if (!kid) {
+#ifdef KUAW_BUNDLE
+    js_start(file);
+#else
+    (void)file;
+    fprintf(stderr, "这个版本不带 JS 引擎，用法: kuaw-host --child <程序> [参数…]\n");
+    return 2;
+#endif
+  }
+  drain_idle(NULL);
+  void *ctx = G.g_main_context_default();
+  while (!g_quit) {
+    G.g_main_context_iteration(ctx, 1);
+    if (core_flinging() && !g_fling_tick_id) {
+      g_fling_tick_id = G.gtk_widget_add_tick_callback(g_area, on_fling_tick, NULL, NULL);
+    }
+  }
+  if (g_child_pid) {
+    int st = 0;
+    waitpid(g_child_pid, &st, WNOHANG);
+  }
+  return 0;
+}
+#endif

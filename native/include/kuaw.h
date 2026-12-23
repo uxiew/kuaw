@@ -198,8 +198,15 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout); //
 void core_pointer_up(float x, float y);                                       // 处理松开
 void core_pointer_leave(void);                                                // 鼠标移出窗口
 bool core_wheel(float x, float y, float dy);                                  // 滚轮滚动（内层到底自动向父级冒泡）
-bool core_context(float x, float y);                                          // 右键菜单事件（支持冒泡与表格行）
+bool core_context(float x, float y);                                          // 右键或长按菜单事件（支持冒泡与表格行）
 bool core_dragging(void);                                                     // 是否正在拖拽滚动条或分栏条
+void core_safe_insets(float top, float right, float bottom, float left);      // 移动端刘海/灵动岛/底部手势条安全区内边距（零业务代码改动）
+int core_touch_down(float x, float y, uint64_t t_ns, uint32_t *out_id);       // 触屏按下（自动区分轻点、分栏拖拽、列表滑动与急停惯性）
+bool core_touch_move(float x, float y, uint64_t t_ns, bool *need_layout);     // 触屏移动（超过阈值自动切入 1:1 跟手滚动并支持嵌套冒泡）
+bool core_touch_up(float x, float y, uint64_t t_ns);                          // 触屏抬起；返回 true 表示进入惯性滑行（需驱动 core_fling_tick）
+void core_touch_cancel(void);                                                 // 系统手势打断触屏
+bool core_fling_tick(uint64_t t_ns);                                          // 60/120Hz 帧率无关指数衰减惯性滑行步进；返回 true 表示仍在滑行
+bool core_flinging(void);                                                     // 当前是否处于触屏惯性滑行中
 uint32_t core_hit(float x, float y, uint32_t *list);                          // 最里面的、能点的节点或输入框
 void core_press(uint32_t id);                                                 // 点中了 id：告诉业务
 uint32_t core_row(uint32_t id, uint32_t *row);                                // id 在数据表的某一行里：返回表，row 是行号

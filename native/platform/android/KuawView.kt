@@ -1,0 +1,587 @@
+// Android 原生宿主视图（Kotlin + StaticLayout + Canvas 硬件绘制 + 单 DirectByteBuffer 帧协议 + TalkBack）：
+// - 每帧仅调用 1 次 nativeStep，从 DirectByteBuffer 顺序解码 KDL_* 指令，直驱 Android 硬件加速 Canvas；
+// - 文字折行与省略号复用 StaticLayout.Builder，配合 C 侧 512 槽位缓存彻底消除滚动时的 JNI 与排版抖动；
+// - 单个共享 EditText 按需切换单行 / 密码 / 多行模式，通过 BaseInputConnection.getComposingSpanStart 保护中文输入法拼音组词；
+// - 自动监听 WindowInsets（状态栏挖孔 / 底部手势条）下发给 core_safe_insets，松手惯性由 postInvalidateOnAnimation 120Hz 驱动。
+package dev.kuaw
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.text.Editable
+import android.text.InputType
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.GestureDetector
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeProvider
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.PopupMenu
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+class KuawView(
+  context: Context,
+  jsAssetOrPath: String = "",
+) : FrameLayout(context) {
+
+  companion object {
+    init {
+      System.loadLibrary("kuaw")
+    }
+
+    private const val KDL_MAGIC = 0x4C44574B
+    private const val KDL_END = 0
+    private const val KDL_CLEAR = 1
+    private const val KDL_RRECT = 2
+    private const val KDL_TEXT = 3
+    private const val KDL_SVG = 4
+    private const val KDL_CLIP_PUSH = 5
+    private const val KDL_CLIP_POP = 6
+    private const val KDL_EDIT_SYNC = 7
+    private const val KAX_MAGIC = 0x5841574B
+  }
+
+  fun interface FileDialogHandler {
+    fun onFileDialog(isSave: Boolean, multi: Boolean, directory: Boolean, title: String, defaultName: String, reply: (String?) -> Unit)
+  }
+
+  var fileDialogHandler: FileDialogHandler? = null
+
+  private val density: Float = resources.displayMetrics.density.coerceAtLeast(1f)
+  private var dlBuffer: ByteBuffer = ByteBuffer.allocateDirect(256 * 1024).order(ByteOrder.LITTLE_ENDIAN)
+  private var axBuffer: ByteBuffer = ByteBuffer.allocateDirect(64 * 1024).order(ByteOrder.LITTLE_ENDIAN)
+  private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val svgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+  private val tmpRect = RectF()
+  private val svgPath = Path()
+
+  private var safeTop = 0f
+  private var safeRight = 0f
+  private var safeBottom = 0f
+  private var safeLeft = 0f
+
+  private var suppressWatcher = false
+  private var activeMode = -1
+  private val sharedEdit = EditText(context).apply {
+    background = null
+    setPadding(0, 0, 0, 0)
+    visibility = View.GONE
+    imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
+    addTextChangedListener(object : TextWatcher {
+      override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+      override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+      override fun afterTextChanged(s: Editable?) {
+        if (suppressWatcher || s == null) return
+        val composing = BaseInputConnection.getComposingSpanStart(s) != -1
+        nativeOnInput(s.toString(), composing)
+        postInvalidateOnAnimation()
+      }
+    })
+  }
+
+  private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+    override fun onLongPress(e: MotionEvent) {
+      if (nativeLongPress(e.x / density, e.y / density)) {
+        drainPendingCmds()
+        postInvalidateOnAnimation()
+      }
+    }
+  })
+
+  init {
+    setWillNotDraw(false)
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    addView(sharedEdit, LayoutParams(0, 0))
+    nativeInit(jsAssetOrPath, density)
+  }
+
+  override fun onDetachedFromWindow() {
+    nativeDestroy()
+    super.onDetachedFromWindow()
+  }
+
+  override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+      safeTop = sys.top / density
+      safeRight = sys.right / density
+      safeBottom = sys.bottom / density
+      safeLeft = sys.left / density
+    } else {
+      @Suppress("DEPRECATION")
+      safeTop = insets.systemWindowInsetTop / density
+      @Suppress("DEPRECATION")
+      safeRight = insets.systemWindowInsetRight / density
+      @Suppress("DEPRECATION")
+      safeBottom = insets.systemWindowInsetBottom / density
+      @Suppress("DEPRECATION")
+      safeLeft = insets.systemWindowInsetLeft / density
+    }
+    if (width > 0 && height > 0) {
+      nativeResize(width / density, height / density, density, safeTop, safeRight, safeBottom, safeLeft)
+      postInvalidateOnAnimation()
+    }
+    return insets
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
+    if (w > 0 && h > 0) {
+      nativeResize(w / density, h / density, density, safeTop, safeRight, safeBottom, safeLeft)
+    }
+  }
+
+  @Suppress("unused")
+  fun measureText(text: String, fontSizeDip: Float, bold: Boolean, maxWidthDip: Float, out: FloatArray) {
+    textPaint.textSize = fontSizeDip * density
+    textPaint.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+    val single = maxWidthDip <= 0f && !text.contains('\n')
+    if (single) {
+      val fm = textPaint.fontMetrics
+      out[0] = ceil(textPaint.measureText(text) / density)
+      out[1] = ceil((fm.descent - fm.ascent) / density)
+      return
+    }
+    val availPx = if (maxWidthDip > 0f) ceil(maxWidthDip * density).toInt().coerceAtLeast(1) else 1_000_000
+    val layout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, availPx)
+      .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+      .setIncludePad(false)
+      .build()
+    var maxLine = 0f
+    for (i in 0 until layout.lineCount) {
+      maxLine = max(maxLine, layout.getLineWidth(i))
+    }
+    out[0] = ceil(maxLine / density)
+    out[1] = ceil(layout.height / density)
+  }
+
+  private fun rgbaToArgb(rgba: Int): Int {
+    val a = rgba and 0xff
+    val rgb = rgba ushr 8
+    return (a shl 24) or rgb
+  }
+
+  private fun readBytesUtf8(b: ByteBuffer): String {
+    val n = b.int
+    val pad = (4 - (n and 3)) and 3
+    if (n <= 0) {
+      b.position(b.position() + pad)
+      return ""
+    }
+    val arr = ByteArray(n)
+    b.get(arr)
+    b.position(b.position() + pad)
+    return String(arr, Charsets.UTF_8)
+  }
+
+  override fun onDraw(canvas: Canvas) {
+    super.onDraw(canvas)
+    var packed = nativeStep(System.nanoTime(), dlBuffer)
+    while (packed == 0 && dlBuffer.capacity() < 8 * 1024 * 1024) {
+      dlBuffer = ByteBuffer.allocateDirect(dlBuffer.capacity() * 2).order(ByteOrder.LITTLE_ENDIAN)
+      packed = nativeStep(System.nanoTime(), dlBuffer)
+    }
+    val byteLen = packed and 0x3fffffff
+    val flinging = (packed and (1 shl 30)) != 0
+    if (byteLen >= 12) {
+      dlBuffer.position(0)
+      dlBuffer.limit(byteLen)
+      if (dlBuffer.int == KDL_MAGIC) {
+        dlBuffer.int
+        renderDisplayList(canvas, dlBuffer)
+      }
+      dlBuffer.clear()
+    }
+    drainPendingCmds()
+    if (flinging) postInvalidateOnAnimation()
+  }
+
+  private fun renderDisplayList(canvas: Canvas, b: ByteBuffer) {
+    canvas.save()
+    canvas.scale(density, density)
+    loop@ while (b.hasRemaining()) {
+      when (b.int) {
+        KDL_END -> break@loop
+        KDL_CLEAR -> canvas.drawColor(rgbaToArgb(b.int))
+        KDL_RRECT -> {
+          val x = b.float; val y = b.float; val w = b.float; val h = b.float
+          val rad = b.float; val bw = b.float
+          val bg = b.int; val border = b.int
+          val inset = if (bw > 0f) bw * 0.5f else 0f
+          tmpRect.set(x + inset, y + inset, x + w - inset, y + h - inset)
+          if (tmpRect.width() > 0f && tmpRect.height() > 0f) {
+            if ((bg and 0xff) != 0) {
+              boxPaint.style = Paint.Style.FILL
+              boxPaint.color = rgbaToArgb(bg)
+              canvas.drawRoundRect(tmpRect, rad, rad, boxPaint)
+            }
+            if (bw > 0f && (border and 0xff) != 0) {
+              boxPaint.style = Paint.Style.STROKE
+              boxPaint.strokeWidth = bw
+              boxPaint.color = rgbaToArgb(border)
+              canvas.drawRoundRect(tmpRect, rad, rad, boxPaint)
+            }
+          }
+        }
+        KDL_TEXT -> {
+          val x = b.float; val y = b.float; val w = b.float; val h = b.float; val fs = b.float
+          val fg = b.int; val flags = b.int
+          val str = readBytesUtf8(b)
+          if (str.isNotEmpty() && w > 0f && h > 0f) {
+            val bold = (flags and 1) != 0
+            val single = (flags and 2) != 0
+            val ellip = (flags and 4) != 0
+            val center = (flags and 8) != 0
+            val vcenter = (flags and 16) != 0
+            textPaint.textSize = fs * density
+            textPaint.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            textPaint.color = rgbaToArgb(fg)
+            val widthPx = ceil(w * density).toInt().coerceAtLeast(1)
+            val builder = StaticLayout.Builder.obtain(str, 0, str.length, textPaint, widthPx)
+              .setAlignment(if (center) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL)
+              .setIncludePad(false)
+            if (single) builder.setMaxLines(1)
+            if (ellip) builder.setEllipsize(TextUtils.TruncateAt.END)
+            val layout = builder.build()
+            val topDip = if (vcenter) max(0f, (h - layout.height / density) * 0.5f) else 0f
+            canvas.save()
+            canvas.clipRect(x, y, x + w, y + h)
+            canvas.translate(x, y + topDip)
+            canvas.scale(1f / density, 1f / density)
+            layout.draw(canvas)
+            canvas.restore()
+          }
+        }
+        KDL_SVG -> {
+          val ox = b.float; val oy = b.float; val sc = b.float; val sw = b.float
+          val fg = b.int; val mode = b.int; val ncmd = b.int
+          svgPath.reset()
+          for (i in 0 until ncmd) {
+            val op = b.int
+            val p0 = b.float; val p1 = b.float; val p2 = b.float
+            val p3 = b.float; val p4 = b.float; val p5 = b.float
+            when (op) {
+              0 -> svgPath.moveTo(ox + p4 * sc, oy + p5 * sc)
+              1 -> svgPath.lineTo(ox + p4 * sc, oy + p5 * sc)
+              2 -> svgPath.cubicTo(ox + p0 * sc, oy + p1 * sc, ox + p2 * sc, oy + p3 * sc, ox + p4 * sc, oy + p5 * sc)
+              3 -> svgPath.close()
+            }
+          }
+          svgPaint.color = rgbaToArgb(fg)
+          if ((mode and 2) != 0) {
+            svgPath.fillType = if ((mode and 4) != 0) Path.FillType.EVEN_ODD else Path.FillType.WINDING
+            svgPaint.style = Paint.Style.FILL
+            canvas.drawPath(svgPath, svgPaint)
+          }
+          if ((mode and 1) != 0) {
+            svgPaint.style = Paint.Style.STROKE
+            svgPaint.strokeWidth = sw
+            svgPaint.strokeCap = Paint.Cap.ROUND
+            svgPaint.strokeJoin = Paint.Join.ROUND
+            canvas.drawPath(svgPath, svgPaint)
+          }
+        }
+        KDL_CLIP_PUSH -> {
+          val x = b.float; val y = b.float; val w = b.float; val h = b.float; val scrollY = b.float
+          canvas.save()
+          canvas.clipRect(x, y, x + w, y + h)
+          canvas.translate(0f, -scrollY)
+        }
+        KDL_CLIP_POP -> canvas.restore()
+        KDL_EDIT_SYNC -> {
+          val vis = b.int != 0
+          b.int
+          val mode = b.int
+          val dirty = b.int != 0
+          val x = b.float; val y = b.float; val w = b.float; val h = b.float; val fs = b.float
+          val fg = b.int
+          val txt = readBytesUtf8(b)
+          val hint = readBytesUtf8(b)
+          syncSharedEdit(vis, mode, dirty, x, y, w, h, fs, fg, txt, hint)
+        }
+        else -> break@loop
+      }
+    }
+    canvas.restore()
+  }
+
+  private fun syncSharedEdit(
+    vis: Boolean, mode: Int, dirty: Boolean,
+    x: Float, y: Float, w: Float, h: Float, fs: Float, fg: Int,
+    txt: String, hint: String,
+  ) {
+    if (!vis) {
+      if (sharedEdit.visibility == View.VISIBLE) {
+        sharedEdit.visibility = View.GONE
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(windowToken, 0)
+      }
+      return
+    }
+    if (mode != activeMode) {
+      activeMode = mode
+      suppressWatcher = true
+      sharedEdit.inputType = when (mode) {
+        1 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        2 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        else -> InputType.TYPE_CLASS_TEXT
+      }
+      sharedEdit.isSingleLine = mode != 2
+      sharedEdit.gravity = if (mode == 2) (Gravity.TOP or Gravity.START) else (Gravity.CENTER_VERTICAL or Gravity.START)
+      suppressWatcher = false
+    }
+    sharedEdit.setTextSize(TypedValue.COMPLEX_UNIT_DIP, fs)
+    sharedEdit.setTextColor(rgbaToArgb(fg))
+    sharedEdit.hint = hint
+    if (dirty && sharedEdit.text?.toString() != txt) {
+      suppressWatcher = true
+      sharedEdit.setText(txt)
+      sharedEdit.setSelection(txt.length)
+      suppressWatcher = false
+    }
+    val lp = sharedEdit.layoutParams as LayoutParams
+    val pxW = (w * density).roundToInt().coerceAtLeast(8)
+    val pxH = (h * density).roundToInt().coerceAtLeast(16)
+    val pxX = (x * density).roundToInt()
+    val pxY = (y * density).roundToInt()
+    if (lp.width != pxW || lp.height != pxH || lp.leftMargin != pxX || lp.topMargin != pxY) {
+      lp.width = pxW
+      lp.height = pxH
+      lp.leftMargin = pxX
+      lp.topMargin = pxY
+      sharedEdit.layoutParams = lp
+    }
+    if (sharedEdit.visibility != View.VISIBLE) {
+      sharedEdit.visibility = View.VISIBLE
+      sharedEdit.requestFocus()
+      val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+      imm?.showSoftInput(sharedEdit, InputMethodManager.SHOW_IMPLICIT)
+    }
+  }
+
+  override fun onTouchEvent(event: MotionEvent): Boolean {
+    gestureDetector.onTouchEvent(event)
+    val act = when (event.actionMasked) {
+      MotionEvent.ACTION_DOWN -> 0
+      MotionEvent.ACTION_UP -> 1
+      MotionEvent.ACTION_MOVE -> 2
+      else -> 3
+    }
+    if (nativeTouch(act, event.x / density, event.y / density, event.eventTime * 1_000_000L)) {
+      postInvalidateOnAnimation()
+    }
+    return true
+  }
+
+  private fun drainPendingCmds() {
+    while (true) {
+      val raw = nativeTakePendingCmd() ?: break
+      val nl = raw.indexOf('\n')
+      if (nl <= 0) continue
+      val hdr = raw.substring(0, nl).split('\t')
+      if (hdr.size < 4) continue
+      val reqId = hdr[0].toIntOrNull() ?: continue
+      val cmd = hdr[1].toIntOrNull() ?: continue
+      val argA = hdr[2].toUIntOrNull() ?: 0u
+      val argB = hdr[3].toUIntOrNull() ?: 0u
+      val payload = raw.substring(nl + 1)
+      when (cmd) {
+        1 -> {
+          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+          val txt = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
+          nativeReplyCmd(reqId, if (txt.isNotEmpty()) 1 else 0, txt)
+          postInvalidateOnAnimation()
+        }
+        2 -> {
+          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+          cm?.setPrimaryClip(ClipData.newPlainText("kuaw", payload))
+          nativeReplyCmd(reqId, 1, "")
+          postInvalidateOnAnimation()
+        }
+        3 -> {
+          val anchor = View(context)
+          val fx = if (argA != 0xffffffffu) Float.fromBits(argA.toInt()) else 16f
+          val fy = if (argB != 0xffffffffu) Float.fromBits(argB.toInt()) else 16f
+          addView(anchor, LayoutParams(1, 1).apply {
+            leftMargin = (fx * density).roundToInt()
+            topMargin = (fy * density).roundToInt()
+          })
+          val pop = PopupMenu(context, anchor)
+          val ids = HashMap<Int, String>()
+          var idx = 1
+          for (line in payload.split('\n')) {
+            val parts = line.split('\t')
+            if (parts.size < 3) continue
+            val fl = parts[1].toIntOrNull() ?: 0
+            if ((fl and 4) != 0) continue
+            val title = if ((fl and 2) != 0) "✓ ${parts[2]}" else parts[2]
+            val item = pop.menu.add(0, idx, idx, title)
+            item.isEnabled = (fl and 1) == 0
+            ids[idx] = parts[0]
+            idx++
+          }
+          var picked = false
+          pop.setOnMenuItemClickListener { item ->
+            picked = true
+            nativeReplyCmd(reqId, 1, ids[item.itemId] ?: "")
+            postInvalidateOnAnimation()
+            true
+          }
+          pop.setOnDismissListener {
+            removeView(anchor)
+            if (!picked) {
+              nativeReplyCmd(reqId, 0, "")
+              postInvalidateOnAnimation()
+            }
+          }
+          pop.show()
+        }
+        4, 5 -> {
+          val lines = payload.split('\n')
+          val title = lines.getOrElse(0) { "" }
+          val defName = lines.getOrElse(1) { "" }
+          val h = fileDialogHandler
+          if (h == null) {
+            nativeReplyCmd(reqId, 0, "")
+          } else {
+            h.onFileDialog(cmd == 5, (argA and 1u) != 0u, (argA and 2u) != 0u, title, defName) { uriOrPath ->
+              nativeReplyCmd(reqId, if (!uriOrPath.isNullOrEmpty()) 1 else 0, uriOrPath ?: "")
+              postInvalidateOnAnimation()
+            }
+          }
+        }
+        else -> nativeReplyCmd(reqId, 0, "")
+      }
+    }
+  }
+
+  private data class AxNode(
+    val id: Int, val role: Int, val flags: Int,
+    val x: Float, val y: Float, val w: Float, val h: Float,
+    val label: String, val value: String, val hint: String,
+  )
+
+  private fun readAxNodes(): List<AxNode> {
+    var len = nativeCollectAx(axBuffer)
+    while (len == 0 && axBuffer.capacity() < 2 * 1024 * 1024) {
+      axBuffer = ByteBuffer.allocateDirect(axBuffer.capacity() * 2).order(ByteOrder.LITTLE_ENDIAN)
+      len = nativeCollectAx(axBuffer)
+    }
+    if (len < 8) return emptyList()
+    axBuffer.position(0)
+    axBuffer.limit(len)
+    if (axBuffer.int != KAX_MAGIC) {
+      axBuffer.clear()
+      return emptyList()
+    }
+    val count = axBuffer.int
+    val out = ArrayList<AxNode>(count)
+    for (i in 0 until count) {
+      val id = axBuffer.int
+      val role = axBuffer.int
+      val flags = axBuffer.int
+      val x = axBuffer.float; val y = axBuffer.float; val w = axBuffer.float; val h = axBuffer.float
+      val label = readBytesUtf8(axBuffer)
+      val value = readBytesUtf8(axBuffer)
+      val hint = readBytesUtf8(axBuffer)
+      out.add(AxNode(id, role, flags, x, y, w, h, label, value, hint))
+    }
+    axBuffer.clear()
+    return out
+  }
+
+  private val axProvider = object : AccessibilityNodeProvider() {
+    override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo? {
+      val nodes = readAxNodes()
+      if (virtualViewId == HOST_VIEW_ID) {
+        val root = AccessibilityNodeInfo.obtain(this@KuawView)
+        onInitializeAccessibilityNodeInfo(root)
+        for (n in nodes) root.addChild(this@KuawView, n.id)
+        return root
+      }
+      val n = nodes.firstOrNull { it.id == virtualViewId } ?: return null
+      val info = AccessibilityNodeInfo.obtain(this@KuawView, n.id)
+      info.setParent(this@KuawView)
+      info.packageName = context.packageName
+      info.className = when (n.role) {
+        3 -> "android.widget.Button"
+        4 -> "android.widget.EditText"
+        5 -> "android.widget.ImageView"
+        else -> "android.widget.TextView"
+      }
+      info.contentDescription = n.label.ifEmpty { n.hint }
+      if (n.value.isNotEmpty()) info.text = n.value
+      info.isPassword = (n.flags and 2) != 0
+      info.isFocused = (n.flags and 1) != 0
+      info.isEnabled = true
+      info.isVisibleToUser = true
+      if (n.role == 3 || n.role == 4) {
+        info.isClickable = true
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+      }
+      val loc = IntArray(2)
+      getLocationOnScreen(loc)
+      val r = Rect(
+        loc[0] + (n.x * density).roundToInt(),
+        loc[1] + (n.y * density).roundToInt(),
+        loc[0] + ((n.x + n.w) * density).roundToInt(),
+        loc[1] + ((n.y + n.h) * density).roundToInt(),
+      )
+      info.setBoundsInScreen(r)
+      return info
+    }
+
+    override fun performAction(virtualViewId: Int, action: Int, arguments: Bundle?): Boolean {
+      if (virtualViewId == HOST_VIEW_ID) return performAccessibilityAction(action, arguments)
+      if (action == AccessibilityNodeInfo.ACTION_CLICK) {
+        if (nativeAxPress(virtualViewId)) {
+          sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_CLICKED)
+          postInvalidateOnAnimation()
+          return true
+        }
+      }
+      return false
+    }
+  }
+
+  override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = axProvider
+
+  private external fun nativeInit(jsPath: String, scale: Float)
+  private external fun nativeDestroy()
+  private external fun nativeResize(w: Float, h: Float, scale: Float, top: Float, right: Float, bottom: Float, left: Float)
+  private external fun nativeStep(nowNs: Long, directBuf: ByteBuffer): Int
+  private external fun nativeTouch(action: Int, x: Float, y: Float, timeNs: Long): Boolean
+  private external fun nativeLongPress(x: Float, y: Float): Boolean
+  private external fun nativeOnInput(text: String, composing: Boolean)
+  private external fun nativeBlurInput()
+  private external fun nativeCollectAx(directBuf: ByteBuffer): Int
+  private external fun nativeAxPress(id: Int): Boolean
+  private external fun nativeTakePendingCmd(): String?
+  private external fun nativeReplyCmd(reqId: Int, ok: Int, payload: String)
+}

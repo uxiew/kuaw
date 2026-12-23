@@ -461,6 +461,121 @@ static void m4_accessibility(void) {
   core_reset();
 }
 
+static void m5_mobile_touch_and_insets(void) {
+  // 1. 灵动岛 / 刘海 / 底部手势条安全区内边距（零业务代码改动）+ 移动端 2.75x / 3.0x 整像素对齐
+  core_reset();
+  scene_m2();
+  core_scale(3.0f);
+  core_safe_insets(59.f, 0.f, 34.f, 0.f);
+  core_layout(390, 844);
+  uint32_t root_child = g_nodes[1].first;
+  ok("移动端灵动岛/底部手势条安全区（59/0/34/0）自动作用于根容器，零业务代码改动避让顶底区域",
+     root_child && fabsf(g_nodes[root_child].y - 59.f) < 0.5f && g_nodes[root_child].y + g_nodes[root_child].h <= 844.f - 34.f + 0.5f);
+  bool dpi_3x = aligned_all(3.0f);
+  core_scale(2.75f);
+  core_layout(390, 844);
+  bool dpi_275x = aligned_all(2.75f);
+  ok("移动端 275% (Android QHD) 与 300% (iOS 3x Retina) 缩放下全树严格对齐物理整像素", dpi_275x && dpi_3x);
+  core_safe_insets(0.f, 0.f, 0.f, 0.f);
+  core_scale(2.0f);
+  core_layout(640, 320);
+
+  // 2. 触屏 ±12 DIP 宽热区拖拽 Split 分栏条
+  float bar_right_edge = g_nodes[SC_M2_BAR].x + g_nodes[SC_M2_BAR].w;
+  uint32_t tid = 0;
+  bool nl = false;
+  uint64_t t0 = 1000000000ull;
+  int tact = core_touch_down(bar_right_edge + 10.f, g_nodes[SC_M2_BAR].y + 30.f, t0, &tid);
+  core_touch_move(bar_right_edge + 70.f, g_nodes[SC_M2_BAR].y + 30.f, t0 + 16000000ull, &nl);
+  core_layout(640, 320);
+  core_touch_up(bar_right_edge + 70.f, g_nodes[SC_M2_BAR].y + 30.f, t0 + 32000000ull);
+  ok("触屏手指在分隔条外 +10 DIP 宽热区即可精准抓住并拖动 Split 分栏",
+     tact == DOWN_DRAG && tid == SC_M2_SPLIT && fabsf(g_nodes[SC_M2_LEFT].w - 300.f) < 1.5f);
+
+  // 3. 触屏轻点 vs 滑动防误触 + 嵌套 ScrollView 触屏冒泡
+  Fb nf = {0};
+  sc_style(&nf, 30, 1u << S_BORDER, 0, 80, 4, 4, SC_WHITE, SC_INK);
+  FB_OP(&nf, OP_CREATE, 490, K_SCROLL, 30);
+  FB_OP(&nf, OP_INSERT, SC_M2_SCROLL, 490, SC_M2_ITEM0);
+  for (int i = 0; i < 6; i++) sc_node(&nf, 491 + i, K_TEXT, 11, 490, "触屏内层项");
+  sc_style(&nf, 31, 0, 120, 32, 4, 0, 0x2563ebff, SC_WHITE);
+  FB_OP(&nf, OP_CREATE, 498, K_BUTTON, 31 | (NF_CLICK << 16));
+  FB_OP(&nf, OP_INSERT, SC_M2_SCROLL, 498, SC_M2_ITEM0);
+  sc_text(&nf, 498, "列表内按钮");
+  fb_apply(&nf);
+  core_layout(640, 320);
+
+  float bbox[4], bclip[4];
+  core_box(498, bbox, bclip);
+  ev_n = 0;
+  core_touch_down(bbox[0] + 20.f, bbox[1] + 10.f, t0, NULL);
+  core_touch_move(bbox[0] + 20.f, bbox[1] - 38.f, t0 + 80000000ull, &nl);
+  core_touch_up(bbox[0] + 20.f, bbox[1] - 38.f, t0 + 260000000ull);
+  bool pan_no_false_click = core_scroll_pos(SC_M2_SCROLL) >= 39.f && ev_last[0] != EV_PRESS;
+  core_scroll(SC_M2_SCROLL, 0.f);
+  core_layout(640, 320);
+  core_box(498, bbox, bclip);
+  ev_n = 0;
+  core_touch_down(bbox[0] + 20.f, bbox[1] + 10.f, t0, NULL);
+  core_touch_move(bbox[0] + 22.f, bbox[1] + 12.f, t0 + 16000000ull, &nl);
+  core_touch_up(bbox[0] + 22.f, bbox[1] + 12.f, t0 + 32000000ull);
+  bool tap_clicks = ev_n == 1 && ev_last[0] == EV_PRESS && ev_last[1] == 498;
+  ok("触屏 8 DIP 阈值分流：手指划过按钮转入跟手滚动零误触，原位轻点精准触发 EV_PRESS", pan_no_false_click && tap_clicks);
+
+  float ibox[4], iclip[4];
+  core_box(490, ibox, iclip);
+  core_touch_down(ibox[0] + 15.f, ibox[1] + 60.f, t0, NULL);
+  core_touch_move(ibox[0] + 15.f, ibox[1] + 12.f, t0 + 20000000ull, &nl);
+  bool inner_scrolled = core_scroll_pos(490) > 30.f && core_scroll_pos(SC_M2_SCROLL) < 1.f;
+  core_touch_move(ibox[0] + 15.f, ibox[1] - 240.f, t0 + 60000000ull, &nl);
+  core_touch_cancel();
+  ok("嵌套 ScrollView 触屏跟手冒泡：先滚内层，触底后无缝带动外层容器继续滚动", inner_scrolled && core_scroll_pos(SC_M2_SCROLL) > 50.f);
+
+  // 4. 2 万行虚拟表 60Hz vs 120Hz 帧率无关指数衰减惯性物理 + 0 白屏 + 滑行中途轻点急停防误触
+  core_reset();
+  scene_table();
+  core_layout(390, 844);
+  float dist_hz[2] = {0.f, 0.f};
+  int blanks = 0;
+  for (int m = 0; m < 2; m++) {
+    uint64_t dt_ns = m == 0 ? 16666667ull : 8333333ull;
+    core_scroll(SC_LIST, 0.f);
+    core_layout(390, 844);
+    uint64_t ts = 2000000000ull;
+    core_touch_down(180.f, 500.f, ts, NULL);
+    for (int k = 1; k <= 6; k++) {
+      uint64_t tk = ts + (uint64_t)k * 8333333ull;
+      core_touch_move(180.f, 500.f - (float)k * 20.f, tk, &nl);
+      core_layout(390, 844);
+    }
+    uint64_t tup = ts + 6ull * 8333333ull;
+    bool fl = core_touch_up(180.f, 380.f, tup);
+    for (int step = 1; fl && step < 400; step++) {
+      fl = core_fling_tick(tup + (uint64_t)step * dt_ns);
+      core_layout(390, 844);
+      blanks += core_blank(SC_LIST);
+    }
+    dist_hz[m] = core_scroll_pos(SC_LIST);
+  }
+  ok("2 万行表惯性滑行 0 白屏，且 60Hz 与 120Hz 帧率无关指数积分终点误差 < 1 DIP",
+     blanks == 0 && dist_hz[1] > 500.f && fabsf(dist_hz[0] - dist_hz[1]) < 1.0f);
+
+  core_scroll(SC_LIST, 0.f);
+  core_layout(390, 844);
+  uint64_t ts = 5000000000ull;
+  core_touch_down(180.f, 500.f, ts, NULL);
+  for (int k = 1; k <= 5; k++) core_touch_move(180.f, 500.f - (float)k * 25.f, ts + (uint64_t)k * 8000000ull, &nl);
+  bool fl = core_touch_up(180.f, 375.f, ts + 40000000ull);
+  core_fling_tick(ts + 56000000ull);
+  core_layout(390, 844);
+  ev_n = 0;
+  core_touch_down(180.f, 300.f, ts + 64000000ull, NULL);
+  bool caught = !core_flinging();
+  core_touch_up(180.f, 300.f, ts + 80000000ull);
+  ok("惯性滑行中途手指轻触：立即急停（Catch-to-Stop）且绝不误触底下的数据行点击事件", fl && caught && ev_n == 0);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -472,6 +587,7 @@ int main(void) {
   m2_primitives();
   m3_svg_and_cmd();
   m4_accessibility();
+  m5_mobile_touch_and_insets();
   shims();
   free(ed_text);
   free(clip_text);

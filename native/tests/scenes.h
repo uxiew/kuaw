@@ -40,7 +40,7 @@ static void fb_op(Fb *f, uint32_t op, int n, const uint32_t *a) {
     const uint32_t a_[] = {__VA_ARGS__};                                                                               \
     fb_op(f, op, (int)(sizeof a_ / 4), a_);                                                                            \
   } while (0)
-static const char *fb_apply(Fb *f) { // 拼成完整的一帧交给微内核，然后清空草稿
+static size_t fb_raw(Fb *f, uint8_t **out) { // 拼成原始二进制帧返回给调用方（用于 host_submit 异步投递测试）
   size_t n = 16 + f->n * 4 + f->len;
   uint32_t *b = (uint32_t *)malloc(n);
   b[0] = KUAW_MAGIC;
@@ -49,13 +49,24 @@ static const char *fb_apply(Fb *f) { // 拼成完整的一帧交给微内核，�
   b[3] = 16 + f->n * 4;
   if (f->n) memcpy(b + 4, f->w, f->n * 4);
   if (f->len) memcpy((char *)b + b[3], f->s, f->len);
-  FrameInfo fi;
-  const char *e = core_apply((const uint8_t *)b, n, &fi);
-  free(b);
   free(f->w);
   free(f->s);
   memset(f, 0, sizeof *f);
+  *out = (uint8_t *)b;
+  return n;
+}
+static const char *fb_apply(Fb *f) { // 拼成完整的一帧交给微内核，然后清空草稿
+  uint8_t *b = NULL;
+  size_t n = fb_raw(f, &b);
+  FrameInfo fi;
+  const char *e = core_apply(b, n, &fi);
+  free(b);
   return e;
+}
+static void sc_text(Fb *f, uint32_t id, const char *t) {
+  FB_OP(f, OP_TEXT, id);
+  fb_s(f, t);
+  fb_w(f, ACK_FORCE);
 }
 static uint32_t sc_f(float v) {
   uint32_t u;

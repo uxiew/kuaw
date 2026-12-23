@@ -1,6 +1,7 @@
 // 无 C 编译器环境的秒级单文件封包器（kuaw pack）：
 // 仅用 Node.js（esbuild + Buffer + node:crypto SHA-256），把编译好的 Vue/TSX JS 包与窗口元数据直接注入预编译好的原生空壳基底：
-// - Windows PE64：写入文件末尾 PE Overlay（[stub][js][0][KuawPackFooter(128B)]），不破坏 PE 节表与导入表；
+// - Windows PE64：写入文件末尾 PE Overlay（[stub][pad][js][0][KuawPackFooter(128B)]），不破坏 PE 节表与导入表；
+// - Linux ELF64（x64 / arm64）：写入文件末尾 16 字节对齐的 ELF Overlay（[stub][pad][js][0][KuawPackFooter(128B)]），由 /proc/self/exe O(1) 加载；
 // - macOS Mach-O 64：注入 __LINKEDIT 段并由纯 JS 生成 Apple Silicon 兼容的 CS_SuperBlob + CS_CodeDirectory (SHA-256 4KB 页哈希) ad-hoc 签名，
 //   全程零 clang、零 zig、零 ld、零 /usr/bin/codesign 依赖，耗时 < 0.3 秒。
 import { createHash } from 'node:crypto';
@@ -12,7 +13,10 @@ import { BUILD_DIR, DIST } from './workspace.ts';
 
 const MAGIC0 = 0x5741554b; // 'KUAW'
 const MAGIC1 = 0x4b434150; // 'PACK'
-const LIMIT = { macos: 1.2, windows: 1.5 };
+const LIMIT = { macos: 1.2, windows: 1.5, linux: 1.2 };
+
+export type PackTarget = 'macos' | 'windows' | 'linux';
+export type TargetArch = 'x64' | 'arm64';
 
 export interface PackWindow {
   title: string;
@@ -33,18 +37,29 @@ function makeFooter(jsOff: number, jsLen: number, win: PackWindow): Buffer {
   return ft;
 }
 
-export function packPeBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
-  if (stub.length < 64 || stub.toString('latin1', 0, 2) !== 'MZ') throw Error('基底文件不是合法的 Windows PE 可执行文件');
+function packOverlayBuffer(stub: Buffer, js: Buffer, win: PackWindow, minHeaderBytes: number): Buffer {
   let baseEnd = stub.length;
   if (stub.length >= 128 && stub.readUInt32LE(stub.length - 128) === MAGIC0 && stub.readUInt32LE(stub.length - 124) === MAGIC1) {
     const prevOff = stub.readUInt32LE(stub.length - 120);
-    if (prevOff >= 64 && prevOff <= stub.length - 128) baseEnd = prevOff;
+    if (prevOff >= minHeaderBytes && prevOff <= stub.length - 128) baseEnd = prevOff;
   }
   const jsOff = (baseEnd + 15) & ~15;
   const pad0 = Buffer.alloc(jsOff - baseEnd, 0);
   const nul = Buffer.from([0]);
   const ft = makeFooter(jsOff, js.length, win);
   return Buffer.concat([stub.subarray(0, baseEnd), pad0, js, nul, ft]);
+}
+
+export function packPeBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
+  if (stub.length < 64 || stub.toString('latin1', 0, 2) !== 'MZ') throw Error('基底文件不是合法的 Windows PE 可执行文件');
+  return packOverlayBuffer(stub, js, win, 64);
+}
+
+export function packElfBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
+  if (stub.length < 64 || stub.readUInt32BE(0) !== 0x7f454c46 || stub[4] !== 2) {
+    throw Error('基底文件不是合法的 64 位 Linux ELF 可执行文件');
+  }
+  return packOverlayBuffer(stub, js, win, 64);
 }
 
 export function packMachoBuffer(stub: Buffer, js: Buffer, win: PackWindow, ident = 'kuaw-app'): Buffer {
@@ -145,24 +160,32 @@ export function packMachoBuffer(stub: Buffer, js: Buffer, win: PackWindow, ident
   return out;
 }
 
-export async function ensureStub(target: 'macos' | 'windows', explicitStub?: string, log: (s: string) => void = console.log): Promise<string> {
+function resolveArch(target: PackTarget, arch?: TargetArch): TargetArch {
+  if (target === 'windows') return 'x64';
+  if (arch === 'x64' || arch === 'arm64') return arch;
+  return process.arch === 'arm64' ? 'arm64' : 'x64';
+}
+
+export async function ensureStub(target: PackTarget, explicitStub?: string, log: (s: string) => void = console.log, arch?: TargetArch): Promise<string> {
   if (explicitStub) {
     const p = resolve(explicitStub);
     if (!existsSync(p)) throw Error(`找不到指定的基底可执行文件：${p}`);
     return p;
   }
+  const a = resolveArch(target, arch);
   const stubDir = resolve(process.env.KUAW_STUB_DIR || join(BUILD_DIR, 'stub'));
-  const name = target === 'windows' ? 'kuaw-stub-windows-x64.exe' : `kuaw-stub-macos-${process.arch}`;
+  const name = target === 'windows' ? 'kuaw-stub-windows-x64.exe' : `kuaw-stub-${target}-${a}`;
   const p = join(stubDir, name);
   if (existsSync(p)) return p;
-  log(`首次初始化 ${target} 预编译空壳基底 ${p}（后续 kuaw pack 无需 C 编译器）…`);
-  await buildNative({ target, kind: 'stub', out: p, log });
+  log(`首次初始化 ${target}-${a} 预编译空壳基底 ${p}（后续 kuaw pack 无需 C 编译器）…`);
+  await buildNative({ target, arch: a, kind: 'stub', out: p, log });
   return p;
 }
 
 export interface PackOptions {
   dir: string;
-  target: 'macos' | 'windows';
+  target: PackTarget;
+  arch?: TargetArch;
   stub?: string;
   out?: string;
   skipAudit?: boolean;
@@ -171,17 +194,18 @@ export interface PackOptions {
 
 export async function packApp(opts: PackOptions) {
   const { dir, target, quiet = false } = opts;
+  const arch = resolveArch(target, opts.arch);
   const log = quiet ? () => {} : console.log;
-  const stubPath = await ensureStub(target, opts.stub, log);
+  const stubPath = await ensureStub(target, opts.stub, log, arch);
 
   // 从已就绪的基底起算纯封包耗时（esbuild 打包 + 二进制注入 + 纯 JS 签名）
   const t0 = performance.now();
   const app = readApp(dir);
-  const arch = target === 'windows' ? 'x64' : process.arch;
   mkdirSync(DIST, { recursive: true });
-  const out = resolve(opts.out ?? join(DIST, `kuaw-${app.name}-${target === 'windows' ? 'win' : 'macos'}-${arch}${target === 'windows' ? '.exe' : ''}`));
+  const tag = target === 'windows' ? 'win' : target;
+  const out = resolve(opts.out ?? join(DIST, `kuaw-${app.name}-${tag}-${arch}${target === 'windows' ? '.exe' : ''}`));
 
-  const jsOut = join(BUILD_DIR, 'gen', `pack-${app.name}-${process.pid}-${target}.mjs`);
+  const jsOut = join(BUILD_DIR, 'gen', `pack-${app.name}-${process.pid}-${target}-${arch}.mjs`);
   mkdirSync(dirname(jsOut), { recursive: true });
   const jsRes = await bundleApp(app, jsOut);
   const jsBytes = readFileSync(jsRes.outfile);
@@ -190,14 +214,16 @@ export async function packApp(opts: PackOptions) {
 
   const packed = target === 'windows'
     ? packPeBuffer(stubBytes, jsBytes, app)
-    : packMachoBuffer(stubBytes, jsBytes, app, `kuaw.${app.name}`);
+    : target === 'linux'
+      ? packElfBuffer(stubBytes, jsBytes, app)
+      : packMachoBuffer(stubBytes, jsBytes, app, `kuaw.${app.name}`);
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, packed);
-  if (target === 'macos') chmodSync(out, 0o755);
+  if (target === 'macos' || target === 'linux') chmodSync(out, 0o755);
   const packMs = Math.round(performance.now() - t0);
   const injectMs = Math.round(performance.now() - tBundle);
 
-  log(`JS 包 ${jsRes.bytes} 字节（${Math.round(tBundle - t0)} ms），纯 JS 注入与重签 ${injectMs} ms，总计 ${packMs} ms`);
+  log(`JS 包 ${jsRes.bytes} 字节（${Math.round(tBundle - t0)} ms），纯 JS 注入${target === 'macos' ? '与重签' : ''} ${injectMs} ms，总计 ${packMs} ms`);
   let auditRes: ReturnType<typeof audit> | undefined;
   if (!opts.skipAudit) {
     auditRes = audit(out);

@@ -1,0 +1,244 @@
+// Android JNI 宿主（native/platform/android/android_jni.c）ASan + UBSan 全路径冒烟测试：
+// 构造模拟 JNIEnv 与 DirectByteBuffer，逐字节校验单帧显示列表（KDL_MAGIC / KDL_CLEAR / KDL_RRECT / KDL_TEXT / KDL_SVG /
+// KDL_CLIP_PUSH / KDL_EDIT_SYNC）、512 槽位文字测量缓存命中、120Hz 触屏惯性位标记、BaseInputConnection 拼音 composing 门控及 TalkBack 树。
+#include "../platform/android/jni_abi.h"
+#include "scenes.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+jint JNI_OnLoad(JavaVM *vm, void *reserved);
+void Java_dev_kuaw_KuawView_nativeInit(JNIEnv *env, jobject thiz, jstring jsPath, jfloat scale);
+void Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject thiz);
+void Java_dev_kuaw_KuawView_nativeResize(JNIEnv *env, jobject thiz, jfloat w, jfloat h, jfloat scale, jfloat top, jfloat right, jfloat bottom, jfloat left);
+jint Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject thiz, jlong nowNs, jobject directBuf);
+jboolean Java_dev_kuaw_KuawView_nativeTouch(JNIEnv *env, jobject thiz, jint action, jfloat x, jfloat y, jlong timeNs);
+jboolean Java_dev_kuaw_KuawView_nativeLongPress(JNIEnv *env, jobject thiz, jfloat x, jfloat y);
+void Java_dev_kuaw_KuawView_nativeOnInput(JNIEnv *env, jobject thiz, jstring text, jboolean composing);
+void Java_dev_kuaw_KuawView_nativeBlurInput(JNIEnv *env, jobject thiz);
+jint Java_dev_kuaw_KuawView_nativeCollectAx(JNIEnv *env, jobject thiz, jobject directBuf);
+jboolean Java_dev_kuaw_KuawView_nativeAxPress(JNIEnv *env, jobject thiz, jint id);
+jstring Java_dev_kuaw_KuawView_nativeTakePendingCmd(JNIEnv *env, jobject thiz);
+void Java_dev_kuaw_KuawView_nativeReplyCmd(JNIEnv *env, jobject thiz, jint reqId, jint ok, jstring payload);
+
+static uint32_t g_and_ev[4];
+static char g_and_payload[256];
+static int g_and_ev_n, g_kotlin_meas_calls;
+
+void js_start(const char *path) { (void)path; }
+void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+  g_and_ev[0] = kind; g_and_ev[1] = node; g_and_ev[2] = seq; g_and_ev[3] = n;
+  uint32_t c = n < sizeof g_and_payload - 1 ? n : (uint32_t)sizeof g_and_payload - 1;
+  if (c && s) memcpy(g_and_payload, s, c);
+  g_and_payload[c] = 0;
+  g_and_ev_n++;
+}
+
+typedef struct {
+  uint8_t *data;
+  jlong cap;
+} MockDirectBuf;
+
+typedef struct {
+  jfloat v[2];
+} MockFloatArr;
+
+static jclass jni_get_cls(JNIEnv *e, jobject o) { (void)e; (void)o; return calloc(1, 4); }
+static jmethodID jni_get_mid(JNIEnv *e, jclass c, const char *n, const char *s) {
+  (void)e; (void)c; (void)s;
+  return !strcmp(n, "measureText") ? (jmethodID)(uintptr_t)0x1234 : NULL;
+}
+static jobject jni_new_gref(JNIEnv *e, jobject o) { (void)e; return o; }
+static void jni_del_ref(JNIEnv *e, jobject o) { (void)e; (void)o; }
+static jstring jni_new_str(JNIEnv *e, const char *bytes) { (void)e; return (jstring)strdup(bytes ? bytes : ""); }
+static const char *jni_get_utf(JNIEnv *e, jstring s, jboolean *cp) { (void)e; if (cp) *cp = JNI_FALSE; return (const char *)s; }
+static void jni_rel_utf(JNIEnv *e, jstring s, const char *u) { (void)e; (void)s; (void)u; }
+static jfloatArray jni_new_farr(JNIEnv *e, jint len) { (void)e; (void)len; return calloc(1, sizeof(MockFloatArr)); }
+static void jni_get_farr(JNIEnv *e, jfloatArray arr, jint st, jint len, jfloat *buf) {
+  (void)e; (void)st;
+  MockFloatArr *fa = (MockFloatArr *)arr;
+  for (jint i = 0; i < len && i < 2; i++) buf[i] = fa->v[i];
+}
+static void jni_del_local(JNIEnv *e, jobject ref) { (void)e; free(ref); }
+static void jni_call_void(JNIEnv *e, jobject obj, jmethodID mid, ...) {
+  (void)e; (void)obj;
+  if (mid != (jmethodID)(uintptr_t)0x1234) return;
+  va_list ap;
+  va_start(ap, mid);
+  const char *txt = (const char *)va_arg(ap, jstring);
+  double sz = va_arg(ap, double);
+  int bold = va_arg(ap, int);
+  double maxw = va_arg(ap, double);
+  MockFloatArr *out = (MockFloatArr *)va_arg(ap, jfloatArray);
+  va_end(ap);
+  (void)bold;
+  g_kotlin_meas_calls++;
+  float raw_w = (float)strlen(txt ? txt : "") * (float)sz * 0.56f;
+  float lh = ceilf((float)sz * 1.35f);
+  if (maxw > 0.0 && raw_w > (float)maxw) {
+    int lines = (int)ceilf(raw_w / (float)maxw);
+    out->v[0] = (float)maxw;
+    out->v[1] = (float)lines * lh;
+  } else {
+    out->v[0] = raw_w;
+    out->v[1] = lh;
+  }
+}
+static void *jni_buf_addr(JNIEnv *e, jobject b) { (void)e; return ((MockDirectBuf *)b)->data; }
+static jlong jni_buf_cap(JNIEnv *e, jobject b) { (void)e; return ((MockDirectBuf *)b)->cap; }
+
+int main(void) {
+  struct JNINativeInterface tbl = {
+    .GetObjectClass = jni_get_cls,
+    .GetMethodID = jni_get_mid,
+    .NewGlobalRef = jni_new_gref,
+    .DeleteGlobalRef = jni_del_ref,
+    .DeleteLocalRef = jni_del_local,
+    .NewStringUTF = jni_new_str,
+    .GetStringUTFChars = jni_get_utf,
+    .ReleaseStringUTFChars = jni_rel_utf,
+    .NewFloatArray = jni_new_farr,
+    .GetFloatArrayRegion = jni_get_farr,
+    .CallVoidMethod = jni_call_void,
+    .GetDirectBufferAddress = jni_buf_addr,
+    .GetDirectBufferCapacity = jni_buf_cap,
+  };
+  JNIEnv env = &tbl;
+  int dummy_view = 1;
+  if (JNI_OnLoad(NULL, NULL) != JNI_VERSION_1_6) return 1;
+
+  Java_dev_kuaw_KuawView_nativeInit(&env, &dummy_view, NULL, 3.0f);
+  // Pixel 9 Pro (Android 17) 视口 + 挖孔状态栏 48dp / 手势导航条 24dp
+  Java_dev_kuaw_KuawView_nativeResize(&env, &dummy_view, 412.f, 915.f, 3.0f, 48.f, 0.f, 24.f, 0.f);
+
+  // 1. 构建含按钮、输入框、SVG 图标与 300 行虚拟列表的帧，检验单 DirectByteBuffer 绘制指令流与 512 槽缓存命中
+  Fb f = {0};
+  sc_style(&f, 1, 0, 412, 915, 10, 8, 0xf8fafcffu, SC_INK);
+  sc_style(&f, 2, S_BOLD | (8u << S_RADIUS), 140, 38, 8, 6, 0x2563ebffu, SC_WHITE);
+  sc_style(&f, 3, (1u << S_BORDER) | (6u << S_RADIUS), 280, 36, 8, 6, SC_WHITE, SC_INK);
+  sc_style(&f, 4, 0, 20, 20, 0, 0, 0, 0x2563ebffu);
+  sc_style(&f, 5, 0, 392, 420, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 6, S_WRAP, 0, 0, 4, 0, SC_WHITE, SC_INK);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  FB_OP(&f, OP_CREATE, 11, K_BUTTON, 2 | (NF_CLICK << 16));
+  FB_OP(&f, OP_INSERT, 10, 11, 0);
+  sc_text(&f, 11, "清空抓包");
+  FB_OP(&f, OP_CREATE, 12, K_INPUT, 3);
+  FB_OP(&f, OP_INSERT, 10, 12, 0);
+  sc_text(&f, 12, "200");
+  sc_hint(&f, 12, "状态码过滤");
+  FB_OP(&f, OP_CREATE, 13, K_SVG, 4);
+  FB_OP(&f, OP_INSERT, 10, 13, 0);
+  sc_svg(&f, 13, SVG_STROKE, 24.f, 24.f, 2.f, "M3 12h18M12 3v18");
+  FB_OP(&f, OP_CREATE, 14, K_VLIST, 5);
+  FB_OP(&f, OP_INSERT, 10, 14, 0);
+  FB_OP(&f, OP_VLIST, 14, 300, 30);
+  for (uint32_t r = 0; r < 16; r++) {
+    sc_node(&f, 100 + r, K_TEXT, 6, 14, "POST /v1/query 200 OK 12.4ms");
+    FB_OP(&f, OP_INDEX, 100 + r, r);
+  }
+  uint8_t *raw = NULL;
+  size_t raw_len = fb_raw(&f, &raw);
+  host_submit(raw, raw_len);
+  free(raw);
+
+  uint8_t *dl_mem = calloc(256 * 1024, 1);
+  MockDirectBuf db = {dl_mem, 256 * 1024};
+  jint step1 = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 1000000000ll, &db);
+  int bytes1 = step1 & 0x3fffffff;
+  if (bytes1 < 64) { fprintf(stderr, "DisplayList 过短: %d\n", bytes1); return 2; }
+
+  // 逐条解析并核验二进制显示列表结构完整性
+  size_t p = 0;
+  uint32_t magic = 0, ver = 0;
+  memcpy(&magic, dl_mem + p, 4); p += 4;
+  memcpy(&ver, dl_mem + p, 4); p += 4;
+  if (magic != KDL_MAGIC || ver != 1u) return 3;
+  int n_clear = 0, n_rrect = 0, n_text = 0, n_svg = 0, n_clip = 0, n_edit = 0, saw_end = 0;
+  while (p + 4 <= (size_t)bytes1) {
+    uint32_t op = 0;
+    memcpy(&op, dl_mem + p, 4); p += 4;
+    if (op == KDL_END) { saw_end = 1; break; }
+    else if (op == KDL_CLEAR) { p += 4; n_clear++; }
+    else if (op == KDL_RRECT) { p += 32; n_rrect++; }
+    else if (op == KDL_TEXT) {
+      p += 28;
+      uint32_t sl = 0;
+      memcpy(&sl, dl_mem + p, 4); p += 4;
+      p += sl + ((4u - (sl & 3u)) & 3u);
+      n_text++;
+    } else if (op == KDL_SVG) {
+      uint32_t ncmd = 0;
+      memcpy(&ncmd, dl_mem + p + 24, 4);
+      p += 28 + (size_t)ncmd * 28;
+      n_svg++;
+    } else if (op == KDL_CLIP_PUSH) { p += 20; n_clip++; }
+    else if (op == KDL_CLIP_POP) { n_clip--; }
+    else if (op == KDL_EDIT_SYNC) {
+      p += 40;
+      for (int k = 0; k < 2; k++) {
+        uint32_t sl = 0;
+        memcpy(&sl, dl_mem + p, 4); p += 4;
+        p += sl + ((4u - (sl & 3u)) & 3u);
+      }
+      n_edit++;
+    } else return 4;
+  }
+  if (!saw_end || n_clear != 1 || n_rrect < 3 || n_text < 5 || n_svg != 1 || n_clip != 0 || n_edit != 1) {
+    fprintf(stderr, "DisplayList 解码计数异常: rrect=%d text=%d svg=%d clip=%d edit=%d\n", n_rrect, n_text, n_svg, n_clip, n_edit);
+    return 5;
+  }
+  // 16 行相同文本应当触发 C 侧 512 槽位文字测量缓存，避免重复回调 Kotlin StaticLayout
+  if (kuaw_android_measure_cache_hits() < 10 || g_kotlin_meas_calls > 6) {
+    fprintf(stderr, "Android C 侧文字测量缓存未生效: hits=%u kotlinCalls=%d\n", kuaw_android_measure_cache_hits(), g_kotlin_meas_calls);
+    return 6;
+  }
+
+  // 2. BaseInputConnection 中文拼音 composing 门控校验
+  float ibox[4], iclip[4];
+  core_box(12, ibox, iclip);
+  Java_dev_kuaw_KuawView_nativeTouch(&env, &dummy_view, 0, ibox[0] + 10.f, ibox[1] + 10.f, 2000000000ll);
+  Java_dev_kuaw_KuawView_nativeTouch(&env, &dummy_view, 1, ibox[0] + 10.f, ibox[1] + 10.f, 2016000000ll);
+  Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 2020000000ll, &db);
+  if (g_field != 12) return 7;
+  g_and_ev_n = 0;
+  Java_dev_kuaw_KuawView_nativeOnInput(&env, &dummy_view, (jstring)"200_ni", JNI_TRUE);
+  if (g_and_ev_n != 0) return 8;
+  Java_dev_kuaw_KuawView_nativeOnInput(&env, &dummy_view, (jstring)"200_你好", JNI_FALSE);
+  if (g_and_ev_n != 1 || g_and_ev[0] != EV_INPUT || strcmp(g_and_payload, "200_你好") != 0) return 9;
+  Java_dev_kuaw_KuawView_nativeBlurInput(&env, &dummy_view);
+
+  // 3. 120Hz 触屏快划触发 nativeStep bit30 惯性滑行标记（列表 y 范围约 176..596）
+  jlong t0 = 3000000000ll;
+  Java_dev_kuaw_KuawView_nativeTouch(&env, &dummy_view, 0, 200.f, 480.f, t0);
+  for (int i = 1; i <= 5; i++) {
+    Java_dev_kuaw_KuawView_nativeTouch(&env, &dummy_view, 2, 200.f, 480.f - (float)i * 25.f, t0 + i * 8333333ll);
+  }
+  Java_dev_kuaw_KuawView_nativeTouch(&env, &dummy_view, 1, 200.f, 355.f, t0 + 6 * 8333333ll);
+  jint step_fling = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, t0 + 7 * 8333333ll, &db);
+  if ((step_fling & (1 << 30)) == 0 || core_scroll_pos(14) < 100.f) return 10;
+
+  // 4. OP_CMD 异步队列取出与回执 + TalkBack 无障碍序列化与激活
+  plat_cmd(901, CMD_CLIP_SET, 0, 0, "Android剪贴板", (uint32_t)strlen("Android剪贴板"));
+  jstring pending = Java_dev_kuaw_KuawView_nativeTakePendingCmd(&env, &dummy_view);
+  if (!pending || !strstr((const char *)pending, "901\t2\t")) return 11;
+  free(pending);
+  Java_dev_kuaw_KuawView_nativeReplyCmd(&env, &dummy_view, 901, 1, (jstring)"");
+  if (g_and_ev[0] != EV_REPLY || g_and_ev[1] != 901) return 12;
+
+  jint ax_len = Java_dev_kuaw_KuawView_nativeCollectAx(&env, &dummy_view, &db);
+  uint32_t ax_magic = 0, ax_cnt = 0;
+  memcpy(&ax_magic, dl_mem, 4);
+  memcpy(&ax_cnt, dl_mem + 4, 4);
+  if (ax_len < 16 || ax_magic != KAX_MAGIC || ax_cnt < 3) return 13;
+  g_and_ev_n = 0;
+  if (!Java_dev_kuaw_KuawView_nativeAxPress(&env, &dummy_view, 11) || g_and_ev_n != 1 || g_and_ev[0] != EV_PRESS || g_and_ev[1] != 11) return 14;
+
+  Java_dev_kuaw_KuawView_nativeDestroy(&env, &dummy_view);
+  free(dl_mem);
+  core_reset();
+  printf("Android JNI 单缓冲宿主 ASan+UBSan 全路径自检通过（DisplayList=%d B, 缓存命中=%u, TalkBack 节点=%u）\n",
+         bytes1, kuaw_android_measure_cache_hits(), ax_cnt);
+  return 0;
+}

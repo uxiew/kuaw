@@ -36,7 +36,6 @@ static void hl_wake(void) { WakeAllConditionVariable(&g_cv); }
 static void hl_wait_ms(int ms) { SleepConditionVariableSRW(&g_cv, &g_mu, ms < 0 ? 0 : (DWORD)ms, 0); }
 static void hl_sleep_ms(int ms) { if (ms > 0) Sleep((DWORD)ms); }
 #else
-#include <crt_externs.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
@@ -44,7 +43,12 @@ static void hl_sleep_ms(int ms) { if (ms > 0) Sleep((DWORD)ms); }
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <crt_externs.h>
 #include <libproc.h>
+static char **hl_environ(void) { return *_NSGetEnviron(); }
+#else
+extern char **environ;
+static char **hl_environ(void) { return environ; }
 #endif
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
@@ -348,7 +352,7 @@ static bool spawn_child_posix(char **argv) {
 #ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
   posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT);
 #endif
-  int r = posix_spawnp(&g_child_pid, argv[0], &fa, &at, argv, *_NSGetEnviron());
+  int r = posix_spawnp(&g_child_pid, argv[0], &fa, &at, argv, hl_environ());
   if (r) {
     fprintf(stderr, "启动子进程失败: %s: %s\n", argv[0], strerror(r));
     return false;
@@ -890,6 +894,95 @@ static void run_cmd(const char *line) {
       hl_render();
     }
     fprintf(stdout, "{\"ok\":true,\"scale\":%.2f}\n", g_scale);
+    goto done;
+  }
+  if (!strcmp(cmd, "insets")) {
+    float tp = nw > 0 ? (float)atof(w[0]) : 0.f, rt = nw > 1 ? (float)atof(w[1]) : 0.f;
+    float bt = nw > 2 ? (float)atof(w[2]) : 0.f, lf = nw > 3 ? (float)atof(w[3]) : 0.f;
+    core_safe_insets(tp, rt, bt, lf);
+    hl_render();
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "touchtap")) {
+    float x = 0.f, y = 0.f;
+    if (nw >= 2 && (isdigit((uint8_t)w[0][0]) || w[0][0] == '-')) {
+      x = (float)atof(w[0]);
+      y = (float)atof(w[1]);
+    } else {
+      uint32_t i = hl_find(arg, false);
+      if (!i) i = hl_find(arg, true);
+      float b[4], k[4];
+      if (!i || !core_box(i, b, k)) { fputs("{\"ok\":false}\n", stdout); goto done; }
+      x = fmaxf(b[0], k[0]) + fminf(b[2], 20.f) * 0.5f;
+      y = (fmaxf(b[1], k[1]) + fminf(b[1] + b[3], k[1] + k[3])) * 0.5f;
+    }
+    uint64_t ts = kuaw_now();
+    uint32_t out_id = 0;
+    core_touch_down(x, y, ts, &out_id);
+    hl_render();
+    core_touch_up(x, y, ts + 25000000ull);
+    hl_render();
+    hl_pump(20);
+    fprintf(stdout, "{\"ok\":true,\"id\":%u}\n", out_id);
+    goto done;
+  }
+  if (!strcmp(cmd, "touchpan")) {
+    float x0 = nw > 0 ? (float)atof(w[0]) : 0.f, y0 = nw > 1 ? (float)atof(w[1]) : 0.f;
+    float x1 = nw > 2 ? (float)atof(w[2]) : 0.f, y1 = nw > 3 ? (float)atof(w[3]) : 0.f;
+    int dur_ms = nw > 4 && atoi(w[4]) > 16 ? atoi(w[4]) : 80;
+    int steps = dur_ms / 8 > 4 ? dur_ms / 8 : 8;
+    uint64_t ts = kuaw_now(), dt = (uint64_t)dur_ms * 1000000ull / (uint64_t)steps;
+    core_touch_down(x0, y0, ts, NULL);
+    hl_render();
+    bool nl = false;
+    for (int i = 1; i <= steps; i++) {
+      float t = (float)i / (float)steps;
+      core_touch_move(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, ts + dt * (uint64_t)i, &nl);
+      hl_render();
+    }
+    bool flinging = core_touch_up(x1, y1, ts + (uint64_t)dur_ms * 1000000ull);
+    hl_render();
+    fprintf(stdout, "{\"ok\":true,\"flinging\":%s}\n", flinging ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "touchfling")) {
+    uint32_t l = hl_kind(K_VLIST);
+    if (!l) l = hl_kind(K_SCROLL);
+    float x0 = nw > 0 ? (float)atof(w[0]) : 180.f, y0 = nw > 1 ? (float)atof(w[1]) : 420.f;
+    float vy = nw > 2 ? (float)atof(w[2]) : -2800.f; // 手指上划负速度 -> 列表向下惯性飞滚
+    int max_frames = nw > 3 && atoi(w[3]) > 0 ? atoi(w[3]) : 120;
+    uint64_t ts = kuaw_now(), frame_ns = 8333333ull; // 120Hz (8.33 ms/帧)
+    core_touch_down(x0, y0, ts, NULL);
+    bool nl = false;
+    for (int i = 1; i <= 6; i++) {
+      uint64_t ti = ts + (uint64_t)i * frame_ns;
+      core_touch_move(x0, y0 + vy * ((float)(i * 8.333333e-3f)), ti, &nl);
+      hl_render();
+    }
+    uint64_t t_up = ts + 6ull * frame_ns;
+    bool flinging = core_touch_up(x0, y0 + vy * 0.05f, t_up);
+    int ran = 0, worst = 0;
+    double sum = 0.0, mx = 0.0;
+    for (int i = 1; flinging && i <= max_frames; i++) {
+      uint64_t wall0 = kuaw_now();
+      flinging = core_fling_tick(t_up + (uint64_t)i * frame_ns);
+      hl_render();
+      double d = elapsed_ms(wall0);
+      sum += d;
+      if (d > mx) mx = d;
+      if (l && g_nodes[l].vl) {
+        int b = core_blank(l);
+        if (b > worst) worst = b;
+      }
+      ran++;
+      hl_drain();
+    }
+    float pos = l ? core_scroll_pos(l) : 0.f;
+    uint32_t first = (l && g_nodes[l].vl) ? g_nodes[l].vl->first : 0u;
+    uint32_t count = (l && g_nodes[l].vl) ? g_nodes[l].vl->count : 0u;
+    fprintf(stdout, "{\"ok\":true,\"frames\":%d,\"avg\":%.4f,\"max\":%.4f,\"worstBlank\":%d,\"scroll\":%.2f,\"first\":%u,\"count\":%u}\n",
+            ran, ran ? sum / ran : 0.0, mx, worst, pos, first, count);
     goto done;
   }
   if (!strcmp(cmd, "ax") || !strcmp(cmd, "axpress")) {

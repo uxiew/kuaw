@@ -1,5 +1,9 @@
-// 微内核：节点树、动态样式表、Yoga 增量布局、虚拟列表、通用滚动容器、可拖拽分栏与滚动条、悬停与右键状态机、协议校验。
+// 微内核：节点树、动态样式表、Yoga 增量布局、虚拟列表、通用滚动容器、可拖拽分栏与滚动条、触屏惯性物理、悬停与右键状态机、无障碍树、协议校验。
 // 只用 C11 和 Yoga 的 C 接口。
+#ifndef _WIN32
+#define _DARWIN_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "kuaw.h"
 #include <math.h>
 #include <stdio.h>
@@ -25,7 +29,7 @@ static YGNodeRef *protos; // 每个样式编号留一个样板 Yoga 节点，建
 static bool *redo, redo_any; // 这一帧里被重新定义、还没同步到节点的样式
 static uint32_t style_cap;
 static YGConfigRef cfg;
-static float last_w, last_h;
+static float last_w, last_h, safe_pad[4];
 typedef struct {
   uint32_t kind, parent, sf, slots, off, len;
 } BpNode;
@@ -35,11 +39,18 @@ static struct {
   char *pool;
 } bps[256];
 
-// 指针交互状态机（全平台共用）
+// 指针与触屏交互状态机（桌面鼠标与移动端触屏/惯性滑行共用）
 enum { DRAG_NONE = 0, DRAG_BAR = 1, DRAG_SPLIT = 2 };
-static int drag_kind;
-static uint32_t drag_id, hot_bar, hot_split;
-static float drag_p0, drag_v0;
+enum { TOUCH_IDLE = 0, TOUCH_PENDING = 1, TOUCH_PAN = 2, TOUCH_SPLIT = 3 };
+static int drag_kind, touch_mode, touch_hn;
+static uint32_t drag_id, hot_bar, hot_split, touch_deep, touch_click, touch_pan_id, fling_id;
+static float drag_p0, drag_v0, touch_x0, touch_y0, touch_last_y, fling_v;
+static uint64_t fling_t;
+static bool touch_stopped_fling;
+static struct {
+  float y;
+  uint64_t t;
+} touch_hist[8];
 static uint32_t hot_chain[MAX_DEPTH];
 static int hot_depth;
 
@@ -57,9 +68,20 @@ uint64_t kuaw_cpu(void) { // 系统约 15.6 ms 才记一次账，单帧的数没
   GetThreadTimes(GetCurrentThread(), &a, &b, &k, &u);
   return ((((uint64_t)k.dwHighDateTime << 32) + k.dwLowDateTime) + (((uint64_t)u.dwHighDateTime << 32) + u.dwLowDateTime)) * 100;
 }
-#else
+#elif defined(__APPLE__)
 uint64_t kuaw_now(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); }
 uint64_t kuaw_cpu(void) { return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); }
+#else
+uint64_t kuaw_now(void) {
+  struct timespec ts = {0, 0};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+uint64_t kuaw_cpu(void) {
+  struct timespec ts = {0, 0};
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 #endif
 
 static bool alive(uint32_t id) { return id && id < g_cap && g_nodes[id].used; }
@@ -160,6 +182,12 @@ static void restyle(uint32_t id) {
   if (leaf) YGNodeSetMeasureFunc(y, fixed ? NULL : measure); // 挂了测量函数，Yoga 对齐像素时宽度就只进不舍，150% 缩放下不会多折一行
   YGNodeCopyStyle(y, protos[asid]); // 能挂到节点上的样式一定定义过，见 defined()
   YGNodeStyleSetDisplay(y, n->flags & NF_HIDE ? YGDisplayNone : YGDisplayFlex);
+  if (id == 1) {
+    YGNodeStyleSetPadding(y, YGEdgeTop, safe_pad[0]);
+    YGNodeStyleSetPadding(y, YGEdgeRight, safe_pad[1]);
+    YGNodeStyleSetPadding(y, YGEdgeBottom, safe_pad[2]);
+    YGNodeStyleSetPadding(y, YGEdgeLeft, safe_pad[3]);
+  }
   if (leaf && !s->w) YGNodeStyleSetFlexShrink(y, 1);
   if (fixed && !s->h) YGNodeStyleSetHeight(y, line_h(s) + button_pad(n, false) + edge(s->pad, 2) + edge(s->pad, 3) + 2 * border_of(s));
   if (n->kind == K_INPUT && !s->h) YGNodeStyleSetHeight(y, (is_multi_input(n) ? line_h(s) * 3 + 12 : line_h(s) + 10) + 2 * border_of(s));
@@ -414,6 +442,10 @@ static void forget_ptr(uint32_t id) {
   if (id == hot_bar) hot_bar = 0;
   if (id == hot_split) hot_split = 0;
   if (id == drag_id) drag_kind = DRAG_NONE, drag_id = 0;
+  if (id == touch_deep) touch_deep = 0;
+  if (id == touch_click) touch_click = 0;
+  if (id == touch_pan_id) touch_pan_id = 0;
+  if (id == fling_id) fling_id = 0, fling_v = 0;
   for (int i = 0; i < hot_depth; i++)
     if (hot_chain[i] == id) hot_chain[i] = 0;
 }
@@ -476,7 +508,13 @@ void core_reset(void) {
   redo_any = false;
   g_nstyle = 0;
   g_hot_leaf = g_down_node = hot_bar = hot_split = drag_id = 0;
+  touch_deep = touch_click = touch_pan_id = fling_id = 0;
   drag_kind = DRAG_NONE;
+  touch_mode = TOUCH_IDLE;
+  touch_hn = 0;
+  fling_v = 0;
+  touch_stopped_fling = false;
+  memset(safe_pad, 0, sizeof safe_pad);
   hot_depth = 0;
   static const uint32_t none[KSTYLE_WORDS];
   grow_styles(0);
@@ -1150,12 +1188,12 @@ static uint32_t find_bar_at(float x, float y, uint32_t deep, bool *on_thumb, flo
   }
   return 0;
 }
-// 检查 (x,y) 是否落在某个 K_SPLIT 分隔条 ±4px 抓取热区（从里往外找最深的分栏）
-static uint32_t find_split_at(uint32_t id, float x, float y, uint32_t *bar_out) {
+// 检查 (x,y) 是否落在某个 K_SPLIT 分隔条 ±pad 抓取热区（桌面鼠标 ±4px，触屏手指 ±12px）
+static uint32_t find_split_pad(uint32_t id, float x, float y, float pad, uint32_t *bar_out) {
   Node *n = &g_nodes[id];
   if (n->flags & NF_HIDE) return 0;
   for (uint32_t c = n->last; c; c = g_nodes[c].prev) {
-    uint32_t sub = find_split_at(c, x, y, bar_out);
+    uint32_t sub = find_split_pad(c, x, y, pad, bar_out);
     if (sub) return sub;
   }
   if (!n->sp || !n->first) return 0;
@@ -1163,10 +1201,13 @@ static uint32_t find_split_at(uint32_t id, float x, float y, uint32_t *bar_out) 
   float b[4], clip[4];
   if (!bar || !core_box(bar, b, clip) || !in_rect(x, y, clip)) return 0;
   bool row = (style_of(n)->flags & S_ROW) != 0;
-  float gx[4] = {row ? b[0] - 4.f : b[0], row ? b[1] : b[1] - 4.f, row ? b[2] + 8.f : b[2], row ? b[3] : b[3] + 8.f};
+  float gx[4] = {row ? b[0] - pad : b[0], row ? b[1] : b[1] - pad, row ? b[2] + 2.f * pad : b[2], row ? b[3] : b[3] + 2.f * pad};
   if (!in_rect(x, y, gx)) return 0;
   if (bar_out) *bar_out = bar;
   return id;
+}
+static uint32_t find_split_at(uint32_t id, float x, float y, uint32_t *bar_out) {
+  return find_split_pad(id, x, y, 4.f, bar_out);
 }
 
 static bool update_hover_chain(uint32_t leaf, uint32_t extra_hot) {
@@ -1386,6 +1427,226 @@ bool core_context(float x, float y) {
     }
   }
   return false;
+}
+
+// ---------- M5 移动端安全区、触屏手势与 120Hz 帧率无关指数衰减惯性滑行 ----------
+void core_safe_insets(float top, float right, float bottom, float left) {
+  float v[4] = {
+    isfinite(top) ? fminf(fmaxf(top, 0.f), 1000.f) : 0.f,
+    isfinite(right) ? fminf(fmaxf(right, 0.f), 1000.f) : 0.f,
+    isfinite(bottom) ? fminf(fmaxf(bottom, 0.f), 1000.f) : 0.f,
+    isfinite(left) ? fminf(fmaxf(left, 0.f), 1000.f) : 0.f,
+  };
+  bool diff = false;
+  for (int i = 0; i < 4; i++) diff |= fabsf(safe_pad[i] - v[i]) > 0.01f;
+  if (!diff) return;
+  memcpy(safe_pad, v, sizeof safe_pad);
+  if (alive(1)) {
+    YGNodeRef y = g_nodes[1].yg;
+    YGNodeStyleSetPadding(y, YGEdgeTop, safe_pad[0]);
+    YGNodeStyleSetPadding(y, YGEdgeRight, safe_pad[1]);
+    YGNodeStyleSetPadding(y, YGEdgeBottom, safe_pad[2]);
+    YGNodeStyleSetPadding(y, YGEdgeLeft, safe_pad[3]);
+    last_w = -1.f;
+  }
+}
+
+static void record_touch_sample(float y, uint64_t t_ns) {
+  if (touch_hn < 8) {
+    touch_hist[touch_hn].y = y;
+    touch_hist[touch_hn].t = t_ns;
+    touch_hn++;
+  } else {
+    memmove(touch_hist, touch_hist + 1, 7 * sizeof touch_hist[0]);
+    touch_hist[7].y = y;
+    touch_hist[7].t = t_ns;
+  }
+}
+
+static uint32_t nearest_scrollable(uint32_t id) {
+  float s = 0;
+  for (; id; id = g_nodes[id].parent)
+    if (alive(id) && has_scroll(&g_nodes[id], &s)) return id;
+  return 0;
+}
+
+static bool pan_scroll_chain(uint32_t start, float dy, uint32_t *active_out) {
+  bool any = false;
+  float rem = dy;
+  for (uint32_t id = start; id && fabsf(rem) > 0.05f; id = g_nodes[id].parent) {
+    float before = 0;
+    if (!alive(id) || !has_scroll(&g_nodes[id], &before)) continue;
+    if (core_scroll(id, before + rem)) {
+      float after = core_scroll_pos(id);
+      rem -= (after - before);
+      field_sync();
+      emit_scroll(id);
+      if (active_out && !any) *active_out = id;
+      any = true;
+    }
+  }
+  return any;
+}
+
+bool core_flinging(void) { return alive(fling_id) && fabsf(fling_v) >= 18.f; }
+
+int core_touch_down(float x, float y, uint64_t t_ns, uint32_t *out_id) {
+  if (out_id) *out_id = 0;
+  touch_stopped_fling = core_flinging();
+  fling_id = 0;
+  fling_v = 0.f;
+  touch_hn = 0;
+  record_touch_sample(y, t_ns);
+  touch_x0 = x;
+  touch_y0 = touch_last_y = y;
+
+  uint32_t sp_bar = 0, sp = find_split_pad(1, x, y, 12.f, &sp_bar);
+  if (sp) {
+    Node *n = &g_nodes[sp];
+    bool row = (style_of(n)->flags & S_ROW) != 0;
+    touch_mode = TOUCH_SPLIT;
+    drag_kind = DRAG_SPLIT;
+    drag_id = sp;
+    drag_p0 = row ? x : y;
+    drag_v0 = n->sp->actual > 0 ? n->sp->actual : split_clamp(n, n->sp->size);
+    if (out_id) *out_id = sp;
+    return DOWN_DRAG;
+  }
+
+  uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
+  touch_deep = deep;
+  touch_click = click;
+  touch_pan_id = nearest_scrollable(deep);
+  touch_mode = TOUCH_PENDING;
+  if (!touch_stopped_fling && click && g_nodes[click].kind != K_INPUT) {
+    g_down_node = click;
+    plat_damage(click);
+  }
+  if (out_id) *out_id = click ? click : touch_pan_id;
+  return click && g_nodes[click].kind == K_INPUT ? DOWN_INPUT : click ? DOWN_PRESS : DOWN_NONE;
+}
+
+bool core_touch_move(float x, float y, uint64_t t_ns, bool *need_layout) {
+  if (need_layout) *need_layout = false;
+  if (touch_mode == TOUCH_IDLE) return false;
+  if (touch_mode == TOUCH_SPLIT) return core_pointer_move(x, y, need_layout);
+
+  record_touch_sample(y, t_ns);
+  float dx = x - touch_x0, dy = y - touch_y0;
+  if (touch_mode == TOUCH_PENDING) {
+    if (fabsf(dx) < 8.f && fabsf(dy) < 8.f) return false;
+    if (g_down_node) {
+      uint32_t was = g_down_node;
+      g_down_node = 0;
+      if (alive(was)) plat_damage(was);
+    }
+    if (!touch_pan_id) {
+      touch_mode = TOUCH_IDLE;
+      return false;
+    }
+    field_leave(true);
+    touch_mode = TOUCH_PAN;
+    touch_last_y = fabsf(dy) >= 8.f ? touch_y0 + (dy > 0.f ? 8.f : -8.f) : y;
+  }
+  if (touch_mode == TOUCH_PAN) {
+    float step = touch_last_y - y; // 手指上滑（y 减小）-> 内容下滚（scroll 增大）
+    touch_last_y = y;
+    if (fabsf(step) < 0.1f) return false;
+    uint32_t active = 0;
+    bool moved = pan_scroll_chain(alive(touch_deep) ? touch_deep : touch_pan_id, step, &active);
+    if (active) touch_pan_id = active;
+    return moved;
+  }
+  return false;
+}
+
+bool core_touch_up(float x, float y, uint64_t t_ns) {
+  if (touch_mode == TOUCH_SPLIT) {
+    core_pointer_up(x, y);
+    touch_mode = TOUCH_IDLE;
+    return false;
+  }
+  if (touch_mode == TOUCH_PENDING) {
+    touch_mode = TOUCH_IDLE;
+    uint32_t was = g_down_node;
+    g_down_node = 0;
+    if (alive(was)) plat_damage(was);
+    if (touch_stopped_fling) {
+      touch_stopped_fling = false;
+      return false;
+    }
+    uint32_t list = 0, now = core_hit(x, y, &list);
+    if (now && now == touch_click) {
+      if (g_nodes[now].kind == K_INPUT) field_enter(now);
+      else {
+        field_leave(true);
+        core_press(now);
+      }
+    } else field_leave(true);
+    return false;
+  }
+  if (touch_mode == TOUCH_PAN) {
+    touch_mode = TOUCH_IDLE;
+    record_touch_sample(y, t_ns);
+    if (!alive(touch_pan_id) || touch_hn < 2) return false;
+    int pick = 0;
+    for (int i = touch_hn - 2; i >= 0; i--) {
+      uint64_t dt = t_ns > touch_hist[i].t ? t_ns - touch_hist[i].t : 0;
+      pick = i;
+      if (dt >= 25000000ull && dt <= 110000000ull) break;
+    }
+    uint64_t dt_ns = t_ns > touch_hist[pick].t ? t_ns - touch_hist[pick].t : 0;
+    if (dt_ns < 2000000ull || dt_ns > 180000000ull) return false;
+    float vy_finger = (y - touch_hist[pick].y) / ((float)dt_ns / 1e9f);
+    float sv = fminf(8000.f, fmaxf(-8000.f, -vy_finger));
+    if (fabsf(sv) < 120.f) return false;
+    fling_id = touch_pan_id;
+    fling_v = sv;
+    fling_t = t_ns;
+    return true;
+  }
+  touch_mode = TOUCH_IDLE;
+  return false;
+}
+
+void core_touch_cancel(void) {
+  if (touch_mode == TOUCH_SPLIT) {
+    drag_kind = DRAG_NONE;
+    drag_id = 0;
+  }
+  uint32_t was = g_down_node;
+  g_down_node = 0;
+  if (alive(was)) plat_damage(was);
+  touch_mode = TOUCH_IDLE;
+  touch_hn = 0;
+  fling_id = 0;
+  fling_v = 0.f;
+}
+
+bool core_fling_tick(uint64_t t_ns) {
+  if (!alive(fling_id) || fabsf(fling_v) < 18.f) {
+    fling_id = 0;
+    fling_v = 0.f;
+    return false;
+  }
+  double dt = t_ns > fling_t ? (double)(t_ns - fling_t) / 1e9 : 0.0;
+  fling_t = t_ns;
+  if (dt <= 0.0) return true;
+  if (dt > 0.1) dt = 0.1;
+  // 精确积分 v(t) = v0 * exp(-t / 0.325)，60Hz / 90Hz / 120Hz 下总滑行距离严格一致
+  float decay = expf(-(float)dt / 0.325f);
+  float ds = fling_v * 0.325f * (1.f - decay);
+  fling_v *= decay;
+  if (!core_scroll(fling_id, core_scroll_pos(fling_id) + ds) || fabsf(fling_v) < 18.f) {
+    field_sync();
+    emit_scroll(fling_id);
+    fling_id = 0;
+    fling_v = 0.f;
+    return false;
+  }
+  field_sync();
+  emit_scroll(fling_id);
+  return true;
 }
 
 uint32_t core_next_field(uint32_t from, bool back) {
