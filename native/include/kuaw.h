@@ -75,6 +75,7 @@ enum {
   CMD_MENU = 3,      // 弹出系统原生上下文菜单（NSMenu / TrackPopupMenuEx）
   CMD_OPEN_FILE = 4, // 系统原生打开文件/目录对话框（NSOpenPanel / IFileOpenDialog）
   CMD_SAVE_FILE = 5, // 系统原生保存文件对话框（NSSavePanel / IFileSaveDialog）
+  CMD_HTTP = 6,      // 跨平台系统原生异步 HTTP/HTTPS 请求（驱动嵌入式 QuickJS globalThis.fetch）
   CMD_MAX
 };
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
@@ -223,6 +224,9 @@ uint32_t core_ax_collect(AxItem **out);            // 按可见树序生成统�
 void core_ax_free(AxItem *items, uint32_t n);      // 释放读屏节点数组
 bool core_ax_press(uint32_t id);                   // 执行无障碍默认动作（按钮点击 / 输入框获焦）
 const PackInfo *pack_load(void);                   // O(1) 读取 kuaw pack 注入到可执行文件内的 JS 包与窗口元数据；无则返回 NULL
+bool kuaw_http_decode_chunked(const char *src, size_t len, char **out, size_t *out_len); // RFC 9112 chunked 响应体解码
+bool kuaw_http_parse_wire(const char *raw, size_t raw_len, uint32_t *status_out, char **env_out, size_t *env_len_out); // HTTP/1.1 原始响应流解析
+void kuaw_http_async(uint32_t req_id, uint32_t timeout_ms, const char *s, uint32_t len); // 后台线程异步执行 CMD_HTTP 并回调 EV_REPLY
 
 static inline uint16_t active_sid(const Node *n) { return n->hot && n->hsid ? n->hsid : n->sid; }
 static inline const KStyle *style_of(const Node *n) { return &g_styles[active_sid(n)]; }

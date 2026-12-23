@@ -1240,21 +1240,55 @@ static void exec_async_cmd(CmdMsg *cm) {
       dlg->SetFileTypes(2, fs);
     }
     hr = dlg->Show(g_win);
-    IShellItem *item = nullptr;
-    LPWSTR wpath = nullptr;
-    if (SUCCEEDED(hr) && SUCCEEDED(dlg->GetResult(&item)) && item && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath) {
-      uint32_t ul = 0;
-      char *u = utf8(wpath, (int)wcslen(wpath), &ul);
-      CoTaskMemFree(wpath);
-      host_emit(EV_REPLY, cm->req, 1, u, ul);
-      free(u);
-    } else host_emit(EV_REPLY, cm->req, 0, "", 0);
-    drop(item);
+    if (SUCCEEDED(hr) && cm->cmd == CMD_OPEN_FILE && (cm->a & 1)) {
+      IShellItemArray *arr = nullptr;
+      DWORD cnt = 0;
+      if (SUCCEEDED(((IFileOpenDialog *)dlg)->GetResults(&arr)) && arr && SUCCEEDED(arr->GetCount(&cnt)) && cnt > 0) {
+        size_t cap = 512, tot = 0;
+        char *joined = (char *)malloc(cap);
+        joined[0] = 0;
+        for (DWORD i = 0; i < cnt; i++) {
+          IShellItem *it = nullptr;
+          LPWSTR wp = nullptr;
+          if (SUCCEEDED(arr->GetItemAt(i, &it)) && it && SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &wp)) && wp) {
+            uint32_t ul = 0;
+            char *u = utf8(wp, (int)wcslen(wp), &ul);
+            CoTaskMemFree(wp);
+            while (tot + ul + 2 > cap) joined = (char *)realloc(joined, cap *= 2);
+            if (tot) joined[tot++] = '\n';
+            memcpy(joined + tot, u, ul);
+            tot += ul;
+            joined[tot] = 0;
+            free(u);
+          }
+          drop(it);
+        }
+        host_emit(EV_REPLY, cm->req, tot > 0, joined, (uint32_t)tot);
+        free(joined);
+      } else host_emit(EV_REPLY, cm->req, 0, "", 0);
+      drop(arr);
+    } else {
+      IShellItem *item = nullptr;
+      LPWSTR wpath = nullptr;
+      if (SUCCEEDED(hr) && SUCCEEDED(dlg->GetResult(&item)) && item && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath) {
+        uint32_t ul = 0;
+        char *u = utf8(wpath, (int)wcslen(wpath), &ul);
+        CoTaskMemFree(wpath);
+        host_emit(EV_REPLY, cm->req, 1, u, ul);
+        free(u);
+      } else host_emit(EV_REPLY, cm->req, 0, "", 0);
+      drop(item);
+    }
     drop(dlg);
   }
 }
 static char *g_win_clip;
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  if (cmd == CMD_HTTP) {
+    if (st_spy) host_emit(EV_REPLY, req_id, 0, "", 0);
+    else kuaw_http_async(req_id, a, s, len);
+    return;
+  }
   if (cmd == CMD_CLIP_SET) {
     free(g_win_clip);
     g_win_clip = (char *)malloc(len + 1);

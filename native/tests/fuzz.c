@@ -95,7 +95,7 @@ int main(int ac, char **av) {
     case OP_HOVER: w[p++] = v(live(-1)), w[p++] = v(rnd(4) ? sid() : 0); break;
     case OP_SPLIT: w[p++] = v(live(K_SPLIT)), w[p++] = v(F(rnd(400))), w[p++] = v(F(rnd(120))), w[p++] = v(F(rnd(120))); break;
     case OP_SVG: w[p++] = v(live(K_SVG)), w[p++] = v(rnd(8)), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(6))), STR_(); break;
-    case OP_CMD: w[p++] = v(1 + rnd(1000)), w[p++] = v(1 + rnd(5)), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), STR_(); break;
+    case OP_CMD: w[p++] = v(1 + rnd(1000)), w[p++] = v(1 + rnd(CMD_MAX - 1)), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), STR_(); break;
     case OP_ARIA: w[p++] = v(live(-1)), w[p++] = v(rnd(AX_MAX)), STR_(); break;
     default:
       for (int k = 0; k < 4; k++) w[p++] = v(rnd(9));

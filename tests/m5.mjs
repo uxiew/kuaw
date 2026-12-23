@@ -95,7 +95,7 @@ const commonFlags = [
   `-I${join(ROOT, 'native/include')}`,
   `-I${join(BUILD_DIR, 'src/yoga')}`,
 ];
-const coreSrcs = ['core/core.c', 'core/field.c', 'core/svg.c', 'core/pack.c'].map(f => join(ROOT, 'native', f));
+const coreSrcs = ['core/core.c', 'core/field.c', 'core/svg.c', 'core/pack.c', 'core/http.c'].map(f => join(ROOT, 'native', f));
 
 function buildAndRunAsanHost(name, extraArgs) {
   const binOut = join(TMP, `m5-${name}-asan-${process.pid}`);

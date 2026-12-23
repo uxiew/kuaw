@@ -1,18 +1,23 @@
-// 跨平台桌面系统服务：剪贴板、原生弹出菜单（NSMenu / TrackPopupMenuEx）、原生文件选择框（NSOpenPanel / IFileDialog）与本地 UTF-8 文件读写。
-// 所有 UI 相关调用经 OP.CMD 走主线程，在 QuickJS 单文件发布态与 kuaw dev（Node --inspect 子进程）下 100% 行为一致。
-import { batch, CMD, f, MENU_FLAG, OP } from './protocol.ts';
+// 跨平台原生系统服务：剪贴板、原生弹出菜单、单/多文件及目录选择框、本地 UTF-8 文件读写与系统级异步 HTTP/HTTPS 请求。
+// 所有调用经 OP.CMD 走宿主，在 QuickJS 单文件发布态、kuaw-headless 与 kuaw dev（Node --inspect 子进程）下 100% 同构。
+import { batch, CMD, EV, f, MENU_FLAG, OP } from './protocol.ts';
 
 let nextReq = 1;
-const pending = new Map<number, (res: { ok: boolean; text: string }) => void>();
+const pending = new Map<number, (res: { ok: boolean; code: number; text: string }) => void>();
 
-export function resolveCmdReply(reqId: number, ok: number, text: string) {
+export function resolveCmdReply(reqId: number, seq: number, text: string) {
   const fn = pending.get(reqId);
   if (!fn) return;
   pending.delete(reqId);
-  fn({ ok: ok !== 0, text });
+  fn({ ok: seq !== 0, code: seq, text });
 }
 
-function sendCmd(cmd: number, a: number, b: number, payload: string): Promise<{ ok: boolean; text: string }> {
+function sendCmd(cmd: number, a: number, b: number, payload: string): Promise<{ ok: boolean; code: number; text: string }> {
+  if (typeof kuaw !== 'undefined' && !kuaw.onevent) {
+    kuaw.onevent = (kind, id, seq, text) => {
+      if (kind === EV.REPLY) resolveCmdReply(id, seq, text);
+    };
+  }
   const id = nextReq++;
   if (nextReq > 0x3fffffff) nextReq = 1;
   return new Promise(resolve => {
@@ -68,14 +73,20 @@ export interface SaveFileOptions {
 const encodeDialog = (o?: { title?: string; defaultName?: string; extensions?: readonly string[] }) =>
   [o?.title ?? '', o?.defaultName ?? '', (o?.extensions ?? []).map(e => e.replace(/^\./, '')).join(',')].map(s => s.replace(/[\r\n]/g, ' ')).join('\n');
 
-/** 拉起系统原生打开文件/目录选择框（macOS NSOpenPanel / Windows IFileOpenDialog），取消返回 null */
+/** 拉起系统原生打开单文件/目录选择框（macOS NSOpenPanel / Windows IFileOpenDialog / Linux Portal），取消返回 null */
 export async function openFileDialog(options?: OpenFileOptions): Promise<string | null> {
   const flags = options?.directory ? 2 : 0;
   const r = await sendCmd(CMD.OPEN_FILE, flags, 0, encodeDialog(options));
   return r.ok && r.text ? r.text : null;
 }
 
-/** 拉起系统原生保存文件选择框（macOS NSSavePanel / Windows IFileSaveDialog），取消返回 null */
+/** 拉起系统原生多文件选择框（macOS / Windows / Linux 三端统一返回选中的文件路径数组；取消返回空数组） */
+export async function openFilesDialog(options?: Omit<OpenFileOptions, 'directory'>): Promise<string[]> {
+  const r = await sendCmd(CMD.OPEN_FILE, 1, 0, encodeDialog(options));
+  return r.ok && r.text ? r.text.split('\n').filter(Boolean) : [];
+}
+
+/** 拉起系统原生保存文件选择框（macOS NSSavePanel / Windows IFileSaveDialog / Linux Portal），取消返回 null */
 export async function saveFileDialog(options?: SaveFileOptions): Promise<string | null> {
   const r = await sendCmd(CMD.SAVE_FILE, 0, 0, encodeDialog(options));
   return r.ok && r.text ? r.text : null;
@@ -86,3 +97,50 @@ export const fs = {
   readText: (path: string): string | null => kuaw.readFile(path),
   writeText: (path: string, content: string): boolean => kuaw.writeFile(path, content),
 };
+
+export interface HttpRequestOptions {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  /** 超时毫秒数（默认 30000） */
+  timeoutMs?: number;
+}
+
+export interface HttpResponse {
+  readonly status: number;
+  readonly ok: boolean;
+  readonly headers: Record<string, string>;
+  readonly text: string;
+}
+
+/** 底层跨平台异步 HTTP/HTTPS 请求（不阻塞 UI 主线程与 QuickJS 工作线程；同时支撑嵌入式 globalThis.fetch） */
+export async function httpRequest(options: HttpRequestOptions): Promise<HttpResponse> {
+  const method = (options.method ?? 'GET').trim().toUpperCase() || 'GET';
+  const url = String(options.url ?? '').trim();
+  if (!url) throw TypeError('httpRequest: url 不能为空');
+  const hdrLines: string[] = [];
+  if (options.headers) {
+    for (const [k, v] of Object.entries(options.headers)) {
+      const ck = k.replace(/[\r\n:]/g, '').trim();
+      if (ck && v != null) hdrLines.push(`${ck}: ${String(v).replace(/[\r\n]/g, ' ')}`);
+    }
+  }
+  const envelope = `${method} ${url}\n${hdrLines.join('\n')}${hdrLines.length ? '\n' : ''}\n${options.body ?? ''}`;
+  const timeout = Math.max(0, Math.round(options.timeoutMs ?? 30000));
+  const r = await sendCmd(CMD.HTTP, timeout, 0, envelope);
+  if (r.code === 0) throw TypeError(r.text || `网络请求失败: ${method} ${url}`);
+  const sep = r.text.indexOf('\n\n');
+  const rawHdr = sep >= 0 ? r.text.slice(0, sep) : (r.text.startsWith('\n') ? '' : r.text);
+  const bodyText = sep >= 0 ? r.text.slice(sep + 2) : (r.text.startsWith('\n') ? r.text.slice(1) : '');
+  const headers: Record<string, string> = {};
+  for (const line of rawHdr.split('\n')) {
+    const col = line.indexOf(':');
+    if (col > 0) {
+      const k = line.slice(0, col).trim().toLowerCase();
+      const v = line.slice(col + 1).trim();
+      headers[k] = headers[k] ? `${headers[k]}, ${v}` : v;
+    }
+  }
+  return { status: r.code, ok: r.code >= 200 && r.code < 300, headers, text: bodyText };
+}

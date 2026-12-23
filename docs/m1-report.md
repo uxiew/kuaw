@@ -1,7 +1,9 @@
 # `kuaw` M1 正式建仓与双端工程化实测报告
 
 核对日期：2026-12-23
-配套文档：[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`roadmap.md`](./roadmap.md)（M0–M5 路线图）
+配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范与 M1–M5 全量演进）、[`roadmap.md`](./roadmap.md)（M0–M5 路线图）
+
+> **历史里程碑说明**：本文档完整保留 M1 建仓阶段在 macOS arm64 与 Windows 11 真机上的原始实测记录。第 8 节所列的 M1 当时待办项（`<Input>` 占位符/多行/密码三态、可拖拽滚动条、`<Split>` 分栏、硬件 `<Svg>/<Icon>`、系统菜单/文件框/异步 `fetch`、统一无障碍树、零编译器 `kuaw pack`、`kuaw init` 以及 Linux / iOS / Android 多端扩展）均已在 M2–M5 全部交付完毕，最新 API 与实测指标请参见 [`guide.md`](./guide.md) 与 [`architecture.md`](./architecture.md)。
 
 ## 1. 结论
 
@@ -150,12 +152,12 @@ pnpm test                                                                  # 一
 | 输入框状态分散在各平台文件 | 抽离跨平台共享 `native/core/field.c` | `seq/ack` 防吞字、输入法组词保护与失焦收起逻辑双端完全同构，避免两套状态机分叉 |
 | 未定义编程滚动与单元格独立着色 | 协议 v1 新增 `OP_SCROLL` 及表格行/单元格 `sid` | 支持 `scrollTo` 跳转与“异常状态码单元格标红”等真实桌面业务高频诉求 |
 
-## 8. 当前已知边界（M2–M4 迭代范围）
+## 8. M1 阶段当时的边界与后续收口状态
 
 - `<VirtualTable>` 专为万行级高密纯文本数据设计，单元格仅渲染文本且列结构创建后固定（换列需通过 `key` 重建）；行内需放交互组件请用 `<VirtualList>`。
 - `<Text>` 内嵌套子文本仅拼接文字内容，暂不支持同一段落内局部变色的富文本 Span。
 - `kuaw dev` 修改 `.vue` 的 `<script>` 块会按 Vue 官方机制重载该组件实例；修改普通 `.ts` 模块会触发应用级热重载。
-- `<Input>` 暂未内置 `placeholder`、多行文本域与密码掩码态；自绘滚动条当前仅作位置指示，暂不支持鼠标拖拽滑块（均列入 M2）。
+- *(已在 M2 收口)* `<Input>` 现已完整内置 `placeholder`、多行文本域（`multiline`）与 UTF-8 码点密码掩码态（`password`），自绘滚动条与 `<Split>` 均已支持 C 主线程跟手拖拽与轨道点击跳转。
 - Windows 11 下调用 `PrintWindow(..., PW_RENDERFULLCONTENT)` 的第三方窗口后台截图工具因系统 DWM 限制只能拍到 `RichEdit` 子控件；正常屏幕区域截图（如系统截图工具、`BitBlt` 桌面抓取）完全正常。
 
 ## 9. 仓库整理账目

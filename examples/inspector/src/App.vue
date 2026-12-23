@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, provide, ref } from 'vue'
 import {
-  Button, clipboard, defineTheme, fs, Icon, Input, openFileDialog,
+  Button, clipboard, defineTheme, fs, Icon, Input, openFilesDialog,
   saveFileDialog, setTheme, showMenu, Split, Text, useViewport, View, VirtualTable, type Column,
 } from '@kuaw/vue'
 import { append, clear, formatCurl, formatPayload, packets, parseCaptureJson, replacePackets, type Packet } from './packets'
@@ -77,17 +77,21 @@ async function exportCapture(rows: readonly Packet[], defaultName: string) {
   ctxNote.value = ok ? `已导出 ${rows.length} 条至 ${target.split(/[/\\]/).at(-1)}` : '导出文件失败'
 }
 async function importCapture() {
-  const src = await openFileDialog({ title: '导入抓包记录', extensions: ['json'] })
-  if (!src) return
-  const raw = fs.readText(src)
-  const parsed = raw ? parseCaptureJson(raw) : null
-  if (!parsed) {
-    ctxNote.value = '导入失败：文件不是合法的抓包 JSON'
-    return
+  const files = await openFilesDialog({ title: '导入抓包记录', extensions: ['json'] })
+  if (!files.length) return
+  const merged: Packet[] = []
+  for (const src of files) {
+    const raw = fs.readText(src)
+    const parsed = raw ? parseCaptureJson(raw) : null
+    if (!parsed) {
+      ctxNote.value = '导入失败：文件不是合法的抓包 JSON'
+      return
+    }
+    merged.push(...parsed)
   }
   picked.value = -1
-  replacePackets(parsed)
-  ctxNote.value = `已导入 ${parsed.length} 条抓包记录`
+  replacePackets(merged)
+  ctxNote.value = `已导入 ${merged.length} 条抓包记录${files.length > 1 ? `（${files.length} 个文件）` : ''}`
 }
 async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number }) {
   picked.value = index

@@ -1,7 +1,7 @@
 # `kuaw` 微内核 v1 工程化与 Vue/TSX 开发体验架构规范
 
 核对日期：2026-12-23
-配套文档：[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M5 规划）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
+配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M5 规划）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
 
 ## 1. M0 双关收官基线与 M1 守门红线
 
@@ -57,29 +57,31 @@ kuaw/
 ├── pnpm-workspace.yaml          # pnpm 工作区包声明
 ├── tsconfig.json                # Node 24+ 原生 TS 与 Vue + JSX ("jsxImportSource": "@kuaw/vue") 配置
 ├── docs/
+│   ├── guide.md                 # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport、fetch/系统服务、无障碍与无头 REPL）
 │   ├── architecture.md          # 微内核 v1 架构契约与 DX 设计规范（本文档）
 │   ├── m1-report.md             # macOS arm64 与 Windows 11 x64 双端实测报告
 │   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用与 M0–M5 路线图
 ├── native/                      # 原生微内核与跨平台宿主（零 Rust，C11 + C++20）
 │   ├── include/
-│   │   └── kuaw.h               # 跨平台微内核 ABI、二进制帧协议 v1（20 条指令）、统一无障碍与封包载荷契约
+│   │   └── kuaw.h               # 跨平台微内核 ABI、二进制帧协议 v1（20 条指令）、6 类系统/网络命令、统一无障碍与封包载荷契约
 │   ├── core/
-│   │   ├── core.c               # 节点树、16 位动态样式表、Yoga 增量布局、C 托管虚拟表、统一无障碍树引擎、安全校验
+│   │   ├── core.c               # 节点树、16 位动态样式表、Yoga 增量布局、C 托管虚拟表、统一无障碍树引擎、EV_VIEWPORT、安全校验
 │   │   ├── field.c              # 跨平台共享输入框状态机（seq/ack 版本号、IME 组词保护、收起规则）
 │   │   ├── svg.c                # 零依赖 C11 W3C SVG Path / <svg> 三次贝塞尔编译器
-│   │   └── pack.c               # O(1) 跨平台单文件封包自解压加载器（Mach-O __LINKEDIT / PE Overlay）
+│   │   ├── pack.c               # O(1) 跨平台单文件封包自解压加载器（Mach-O __LINKEDIT / PE / ELF64 Overlay）
+│   │   └── http.c               # 零外部依赖异步 HTTP/HTTPS 传输引擎（WinHTTP / libcurl dlopen / 纯 C11 POSIX HTTP/1.1 + chunked）
 │   ├── headless/
 │   │   └── headless.c           # 纯 C11 跨平台无头测试宿主（零 AppKit/Win32 GUI 依赖，兼容嵌入式 JS 与 --child 管道）
 │   ├── js/
 │   │   └── js.c                 # QuickJS-NG 嵌入式工作线程、自解压载荷优先引导、定时器/微任务泵
 │   ├── platform/
-│   │   ├── macos/               # mac.h + mac.m + app.m（AppKit + CoreGraphics/CoreText + NSAccessibility + 共享输入控件）
+│   │   ├── macos/               # mac.h + mac.m + app.m（AppKit + CoreGraphics/CoreText + NSAccessibility + NSURLSession）
 │   │   ├── windows/             # win.cpp + shim.h + selftest.h（Win32 + Direct2D/DirectWrite + COM IAccessible/UIA + RichEdit）
 │   │   ├── linux/               # gtk4_abi.h + linux.c（零 sysroot dlopen Wayland/X11 GTK4 + PangoCairo + xdg-desktop-portal）
 │   │   ├── ios/                 # ios.h + ios.m（免 JIT QuickJS-NG + UIKit + CoreText/CoreGraphics + 120Hz CADisplayLink + VoiceOver）
 │   │   └── android/             # jni_abi.h + android_jni.c + KuawView.kt + CMakeLists.txt（单 DirectByteBuffer JNI + StaticLayout + 16KB 页对齐 + TalkBack）
 │   ├── tests/
-│   │   ├── unit.c               # 微内核、SVG、无障碍树、EV_VIEWPORT、Split 动态切向与 120Hz 触屏惯性单元测试（112 项）
+│   │   ├── unit.c               # 微内核、SVG、无障碍树、EV_VIEWPORT、HTTP chunked 与 120Hz 触屏惯性单元测试（113 项）
 │   │   ├── fuzz.c               # 协议畸形帧模糊测试器（覆盖全部 20 条指令、触屏手势、安全区与随机无障碍树遍历）
 │   │   ├── m5_linux_smoke.c     # Linux GTK4 + PangoCairo + Wayland IME + Portal ASan+UBSan 全路径自检
 │   │   ├── m5_ios_smoke.m       # iOS UIKit + 真 CoreGraphics/CoreText 光栅化 + 120Hz 惯性 + VoiceOver ASan+UBSan 自检
@@ -226,7 +228,10 @@ M5 在**不新增任何下行帧协议指令**的前提下，将微内核与原�
 4. **Android 单 `DirectByteBuffer` 帧协议与 `16 KB` 页对齐宿主（`native/platform/android/`）**：
    - **每帧 1 次 JNI 跨界**：`nativeStep` 在单次 JNI 调用内完成业务帧消费、120Hz 惯性步进、Yoga 布局与整帧可见绘制指令流（`KDL_CLEAR / KDL_RRECT / KDL_TEXT / KDL_SVG / KDL_CLIP_PUSH / KDL_CLIP_POP / KDL_EDIT_SYNC`）编码，`KuawView.kt` 从 `DirectByteBuffer` 顺序解码直驱硬件加速 `Canvas`；C 侧内置 512 槽位 FNV-1a 文字度量缓存，未命中时才回调 Kotlin `StaticLayout.Builder`。
    - **拼音组词、TalkBack 与 Android 15–17 16KB 页合规**：通过 `BaseInputConnection.getComposingSpanStart` 守护中文拼音组词，通过 `AccessibilityNodeProvider` 暴露虚拟无障碍树给 TalkBack，并在 `CMakeLists.txt` 与 `build-native.mjs` 默认强制 `-Wl,-z,max-page-size=16384`。
-5. **零样板项目脚手架（`kuaw init`）与 CI 预编译基底矩阵（`.github/workflows/ci.yml`）**：
+5. **嵌入式 Web 标准异步网络栈（`CMD_HTTP = 6` + `qjs-prelude.ts`）与多文件批量对话框对齐（`openFilesDialog`）**：
+   - 消除 `kuaw dev`（Node 24）与 `kuaw pack / build`（嵌入式 `QuickJS-NG`）之间的最大运行时断层：`qjs-prelude.ts` 为单文件发布态补齐 `TextEncoder` / `TextDecoder`、`URLSearchParams`、`AbortController`、`Headers`、`Response` 与异步 `globalThis.fetch`；C 端在后台工作线程直连各平台系统原生网络栈（macOS / iOS `NSURLSession`、Windows `winhttp.dll` 按需加载、Linux 系统 `libcurl.so.4` `dlopen` + 纯 C11 POSIX HTTP/1.1 `chunked` 解码、Android `HttpURLConnection`），**零第三方 SSL/HTTP 依赖、不阻塞 UI 主线程与 QuickJS 工作线程**。
+   - 补齐 Windows `IFileOpenDialog::GetResults` 多文件数组提取并与 macOS `NSOpenPanel.URLs`、Linux `gtk_file_dialog_open_multiple` 对齐，对外暴露强类型 `openFilesDialog()`。
+6. **零样板项目脚手架（`kuaw init`）与 CI 预编译基底矩阵（`.github/workflows/ci.yml`）**：
    - `kuaw init <目录> [--title 标题]` 一键生成纯 ESM `.vue` + `.tsx` + `useViewport()` + VS Code `9229` 源码断点起始项目（带非空目录保护），无需配置即可直接执行 `kuaw dev`、`kuaw pack` 与 `kuaw build`。
    - GitHub Actions 流水线自动执行全量门禁，并构建与审计五平台预编译基底（`kuaw-stub-macos-arm64`、`kuaw-stub-macos-x64`、`kuaw-stub-windows-x64.exe`、`kuaw-stub-linux-x64`、`kuaw-stub-linux-arm64`）。
 
@@ -234,6 +239,6 @@ M5 在**不新增任何下行帧协议指令**的前提下，将微内核与原�
 
 所有门禁由 `pnpm test`（`kuaw test`）自动化套件统一把关：
 
-1. **微内核、无障碍树、响应式视口、触屏物理与多缩放像素对齐全覆盖**：`unit` 微内核单测 **112/112 全过**（覆盖 `100% / 125% / 150% / 200% / 275% / 300%` 物理整像素对齐、W3C SVG 升阶、统一无障碍树合成与密码脱敏、灵动岛安全区、`EV_VIEWPORT` 单点去重上报、`<Split>` 横纵动态切向交叉轴归位、触屏 `8 DIP` 防误触分流、嵌套触屏冒泡、60Hz vs 120Hz 惯性积分一致性与急停防误触）；Linux GTK4、iOS UIKit/CoreText/CoreGraphics 与 Android 单缓冲 JNI 三大新宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
-2. **开发体验（DX）、脚手架、无头测试器与三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **15/15** 全过（含 `useViewport()` 只读防护）；`init` 脚手架门禁 **7/7** 全过；`kuaw-headless`（macOS / Windows / Linux 双架构）首帧冷启动中位 **`~9.9 ms`**、`stderr` 0 警告；无编译器沙箱内 `kuaw pack` 打包 macOS **`0.25～0.27 s`**（通过 `codesign --strict`）、Windows **`0.21～0.25 s`**、Linux `x64`/`arm64` **`0.21～0.23 s`**，重复封包严格幂等。
-3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：单文件体积 macOS arm64 **`0.97 MB`**、Linux arm64 **`1.06 MB`**、Linux x64 **`1.11 MB`**（均 `< 1.2 MB`），Windows x64 **`1.23 MB`**（`< 1.5 MB`），100% 仅依赖系统自带基础库；`examples/inspector` 在移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT `QuickJS-NG` 冷启动中位 **`23.6 ms`**（`< 200 ms`）、工具栏自动折行零横向溢出并切换竖向分栏、2 万行 120Hz 触屏惯性飞滚平均 **`0.004 ms`/帧**（`< 8.33 ms`）且 **0 白屏行**；40 万帧 20 指令 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+1. **微内核、无障碍树、响应式视口、异步网络解析、触屏物理与多缩放像素对齐全覆盖**：`unit` 微内核单测 **113/113 全过**（覆盖 `100% / 125% / 150% / 200% / 275% / 300%` 物理整像素对齐、W3C SVG 升阶、统一无障碍树合成与密码脱敏、灵动岛安全区、`EV_VIEWPORT` 单点去重上报、`<Split>` 横纵动态切向交叉轴归位、HTTP/1.1 响应头与 RFC 9112 `chunked` 跨块 UTF-8 解码、触屏 `8 DIP` 防误触分流、嵌套触屏冒泡、60Hz vs 120Hz 惯性积分一致性与急停防误触）；Linux GTK4、iOS UIKit/CoreText/CoreGraphics 与 Android 单缓冲 JNI 三大新宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
+2. **开发体验（DX）、脚手架、无头异步 `fetch` 联调与三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **16/16** 全过（含 `useViewport()` 只读防护与 `openFilesDialog` 参数约束）；`init` 脚手架门禁 **7/7** 全过；`kuaw-headless` **16/16**（`ASan` **14/14**）首帧冷启动中位 **`~9.1 ms`**、`stderr` 0 警告，跑通嵌入式 `QuickJS-NG` `fetch` + `AbortController` + `TextEncoder` + `openFilesDialog` 多选；无编译器沙箱内 `kuaw pack` 打包 macOS **`0.25～0.32 s`**（通过 `codesign --strict`）、Windows **`0.21～0.26 s`**、Linux `x64`/`arm64` **`0.21～0.25 s`**，重复封包严格幂等。
+3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：含异步 `fetch` 与全套 Web 标准原语后的单文件体积 macOS arm64 **`0.99 MB`** (`1,036,496 B`)、Linux arm64 **`1.08 MB`** (`1,129,032 B`)、Linux x64 **`1.12 MB`**（均 `< 1.2 MB`），Windows x64 **`1.25 MB`** (`1,305,600 B`，`< 1.5 MB`)，100% 仅依赖系统自带基础库；`examples/inspector` 在移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT `QuickJS-NG` 冷启动中位 **`23.8 ms`**（`< 200 ms`）、工具栏自动折行零横向溢出并切换竖向分栏、2 万行 120Hz 触屏惯性飞滚平均 **`0.004 ms`/帧**（`< 8.33 ms`）且 **0 白屏行**；40 万帧 20 指令 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。

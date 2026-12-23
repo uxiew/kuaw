@@ -161,6 +161,7 @@ export async function buildNative(o) {
     ['field', 'core/field.c', ['-std=c11', ...warn], 1],
     ['svg', 'core/svg.c', ['-std=c11', ...warn], 1],
     ['pack', 'core/pack.c', ['-std=c11', ...warn], 1],
+    ['http', 'core/http.c', ['-std=gnu11', ...warn], 1],
   ];
   for (const f of walk(join(S('yoga'), 'yoga')).filter(f => f.endsWith('.cpp'))) jobs.push([`y_${basename(f, '.cpp')}`, f, [...CXX, '-w']]);
   if (withJs) {

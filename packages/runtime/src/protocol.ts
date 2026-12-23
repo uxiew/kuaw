@@ -15,7 +15,7 @@ export const FLAG = {
   CLICK: 1 << 16, HIDE: 2 << 16, HOVER: 4 << 16, CTX: 8 << 16, PASS: 16 << 16, MULTI: 32 << 16,
 } as const;
 export const SVG_MODE = { STROKE: 1, FILL: 2, EVENODD: 4 } as const;
-export const CMD = { CLIP_GET: 1, CLIP_SET: 2, MENU: 3, OPEN_FILE: 4, SAVE_FILE: 5 } as const;
+export const CMD = { CLIP_GET: 1, CLIP_SET: 2, MENU: 3, OPEN_FILE: 4, SAVE_FILE: 5, HTTP: 6 } as const;
 export const MENU_FLAG = { DISABLED: 1, CHECKED: 2, SEP: 4 } as const;
 export const AX_ROLE = { AUTO: 0, NONE: 1, TEXT: 2, BUTTON: 3, INPUT: 4, IMAGE: 5, SPLITTER: 6 } as const;
 export const SLOT = { TEXT: 1, STYLE: 2, STATIC: 4 } as const;

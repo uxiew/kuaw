@@ -229,8 +229,9 @@ void plat_edit_hide(void) {
 void plat_destroy(uint32_t id) { (void)id; }
 void plat_damage(uint32_t id) { (void)id; }
 
-// ---------- 桌面能力模拟（剪贴板 / 菜单 / 文件对话框完全隔离在进程内）----------
-static char *g_mock_menu, *g_mock_dialog, *g_last_menu, *g_mem_clip;
+// ---------- 桌面能力模拟与真实无头异步 HTTP（剪贴板 / 菜单 / 文件对话框完全隔离在进程内）----------
+static char *g_mock_menu, *g_mock_dialog, *g_mock_http, *g_last_menu, *g_last_http, *g_mem_clip;
+static uint32_t g_mock_http_code;
 static void set_str_slot(char **slot, const char *s, uint32_t n) {
   free(*slot);
   *slot = NULL;
@@ -272,6 +273,20 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       host_emit(EV_REPLY, req_id, pl > 0, p, pl);
       free(p);
     } else host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  if (cmd == CMD_HTTP) {
+    set_str_slot(&g_last_http, s ? s : "", len);
+    if (g_mock_http) {
+      char *m = g_mock_http;
+      uint32_t code = g_mock_http_code;
+      g_mock_http = NULL;
+      g_mock_http_code = 0;
+      host_emit(EV_REPLY, req_id, code, m, (uint32_t)strlen(m));
+      free(m);
+    } else {
+      kuaw_http_async(req_id, a, s, len);
+    }
   }
 }
 
@@ -847,13 +862,43 @@ static void run_cmd(const char *line) {
     goto done;
   }
   if (!strcmp(cmd, "mockdialog")) {
-    set_str_slot(&g_mock_dialog, arg[0] ? arg : NULL, (uint32_t)strlen(arg));
+    char *unesc = strdup(arg);
+    size_t uo = 0;
+    for (size_t ui = 0; unesc[ui]; ui++) {
+      if (unesc[ui] == '\\' && unesc[ui + 1] == 'n') { unesc[uo++] = '\n'; ui++; }
+      else unesc[uo++] = unesc[ui];
+    }
+    unesc[uo] = 0;
+    set_str_slot(&g_mock_dialog, uo ? unesc : NULL, (uint32_t)uo);
+    free(unesc);
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "mockhttp")) {
+    if (nw >= 1) {
+      g_mock_http_code = (uint32_t)atoi(w[0]);
+      const char *sp1 = strchr(arg, ' ');
+      const char *body = sp1 ? sp1 + 1 : "";
+      char *env = malloc(strlen(body) + 64);
+      int el = snprintf(env, strlen(body) + 64, "content-type: application/json\nx-trace-id: trace-kuaw-01\n\n%s", body);
+      set_str_slot(&g_mock_http, env, el > 0 ? (uint32_t)el : 0);
+      free(env);
+    } else {
+      set_str_slot(&g_mock_http, NULL, 0);
+      g_mock_http_code = 0;
+    }
     fputs("{\"ok\":true}\n", stdout);
     goto done;
   }
   if (!strcmp(cmd, "lastmenu")) {
     fputs("{\"ok\":true,\"menu\":", stdout);
     jstr(g_last_menu ? g_last_menu : "");
+    fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "lasthttp")) {
+    fputs("{\"ok\":true,\"http\":", stdout);
+    jstr(g_last_http ? g_last_http : "");
     fputs("}\n", stdout);
     goto done;
   }

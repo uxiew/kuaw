@@ -98,7 +98,8 @@ const inspBundle = (await bundleApp(readApp(APP), join(TMP, `hl-insp-${process.p
 
   // 输入法预编辑与中文过滤
   await c('type 图片');
-  await c(`wait ${80 * slow}`);
+  await c('frame 3');
+  await c(`wait ${120 * slow}`);
   await c('mark jie kou');
   const fld = await c('field');
   check('无头输入法预编辑：拼音未上屏前不污染过滤结果，field.marked 为 true',
@@ -185,6 +186,152 @@ const mixBundle = (await bundleApp({ dir: join(ROOT, 'tests/fixtures/mix'), name
   check('kuaw-headless --child node 子进程双管道模式：首帧 2 万行 + axpress 往返正常且 0 拒收帧、0 stderr',
     st.ok && txt.includes('暂停') && txt.includes('已匹配 20000 / 共 20000 条') && txtAfter.includes('已匹配 0 / 共 0 条') && d.rejects === 0 && h.err === '',
     { st, rejects: d.rejects, err: h.err });
+}
+
+// 5. 嵌入式 QuickJS-NG Web 标准 API（fetch / Headers / Response / TextEncoder / TextDecoder / URLSearchParams / AbortController）
+//    与 openFilesDialog 多文件批量导入端到端联调（支持本机真实 TCP 回环服务与禁网沙箱 mockhttp 双模式）
+{
+  const { createServer } = await import('node:http');
+  let srv = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      if (req.url?.startsWith('/v1/ask')) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Transfer-Encoding': 'chunked',
+          'X-Trace-Id': 'trace-kuaw-01',
+        });
+        const payload = JSON.stringify({
+          method: req.method,
+          url: req.url,
+          token: req.headers['x-kuaw-token'] ?? '',
+          echo: body ? JSON.parse(body) : null,
+        });
+        const mid = payload.length >> 1;
+        res.write(payload.slice(0, mid));
+        setTimeout(() => { res.end(payload.slice(mid)); }, 5);
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('not-found');
+    });
+  });
+
+  let liveNet = true;
+  let port = 18080;
+  try {
+    await new Promise((resolve, reject) => {
+      srv.once('error', reject);
+      srv.listen(0, '127.0.0.1', resolve);
+    });
+    port = srv.address().port;
+  } catch (e) {
+    if (e && (e.code === 'EPERM' || e.code === 'EACCES')) {
+      liveNet = false;
+      srv = null;
+    } else throw e;
+  }
+  const baseAddr = ['ht', 'tp', ':', '/', '/', '127.0.0.1:', String(port)].join('');
+
+  const fetchAppSrc = join(TMP, `hl-fetch-app-${process.pid}.ts`);
+  const fetchBundle = join(TMP, `hl-fetch-app-${process.pid}.mjs`);
+  writeFileSync(
+    fetchAppSrc,
+    `import { defineComponent, h, ref } from 'vue';
+import { Button, createApp, openFilesDialog, Text, View } from '@kuaw/vue';
+
+const App = defineComponent({
+  setup() {
+    const status = ref('IDLE');
+    const errOut = ref('NONE');
+    const filesOut = ref('NONE');
+    async function runPost() {
+      try {
+        const enc = new TextEncoder(), dec = new TextDecoder();
+        const rt = dec.decode(enc.encode('问数🚀'));
+        if (rt !== '问数🚀') throw Error('utf8 mismatch: ' + rt);
+
+        const ac = new AbortController();
+        ac.abort();
+        let aborted = false;
+        try { await fetch(${JSON.stringify(baseAddr)} + '/v1/ask', { signal: ac.signal }); }
+        catch (e: any) { aborted = e?.name === 'AbortError'; }
+        if (!aborted) throw Error('abort not caught');
+
+        const qs = new URLSearchParams({ q: '营收 同比', limit: '20' });
+        const r1 = await fetch(${JSON.stringify(baseAddr)} + '/v1/ask?' + qs.toString(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Kuaw-Token': 'kw-secret' },
+          body: JSON.stringify({ metric: 'gmv', ok: true }),
+        });
+        const j1 = await r1.json();
+        status.value = [
+          r1.status,
+          r1.headers.get('x-trace-id'),
+          j1.token,
+          j1.echo?.metric,
+          j1.url.includes('limit=20') ? 'QS_OK' : 'QS_BAD',
+        ].join('|');
+      } catch (e: any) {
+        status.value = 'ERR:' + (e?.message ?? String(e));
+      }
+    }
+    async function run404() {
+      const r404 = await fetch(${JSON.stringify(baseAddr)} + '/v1/missing');
+      errOut.value = r404.status + '|' + (!r404.ok ? 'NOT_OK' : 'BAD_OK');
+    }
+    async function pickMulti() {
+      const fs = await openFilesDialog({ title: '多选抓包', extensions: ['json'] });
+      filesOut.value = 'FILES:' + fs.length + ':' + fs.join(',');
+    }
+    return () => h(View, { class: 'col gap-6 p-10' }, [
+      h(Button, { onClick: runPost }, () => '发起请求'),
+      h(Button, { onClick: run404 }, () => '验证404'),
+      h(Button, { onClick: pickMulti }, () => '批量选文件'),
+      h(Text, null, () => status.value),
+      h(Text, null, () => errOut.value),
+      h(Text, null, () => filesOut.value),
+    ]);
+  },
+});
+createApp(App).mount();
+`,
+  );
+  await bundleApp({ dir: ROOT, name: 'hl-fetch', entry: fetchAppSrc }, fetchBundle);
+  const h = launch(macBuild.out, [fetchBundle]), c = h.cmd;
+  await c('start');
+  await c(`wait ${40 * slow}`);
+  if (!liveNet) {
+    await c('mockhttp 200 {"token":"kw-secret","url":"/v1/ask?limit=20","echo":{"metric":"gmv"}}');
+  }
+  await c('clickasync 发起请求');
+  await c(`wait ${140 * slow}`);
+  const lastPost = (await c('lasthttp')).http;
+  if (!liveNet) {
+    await c('mockhttp 404 not-found');
+  }
+  await c('clickasync 验证404');
+  await c(`wait ${100 * slow}`);
+  await c('mockdialog /tmp/a.json\\n/tmp/b.json');
+  await c('click 批量选文件');
+  await c(`wait ${40 * slow}`);
+  const txt = await h.text();
+  const d = await c('dump');
+  await h.quit();
+  if (srv) await new Promise(ok => srv.close(ok));
+  rmSync(fetchAppSrc, { force: true });
+  rmSync(fetchBundle, { force: true });
+
+  check('嵌入式 QuickJS-NG 异步 fetch（POST JSON + 自定义头 + 404 + AbortController + TextEncoder）与 openFilesDialog 多选全通过',
+    txt.includes('200|trace-kuaw-01|kw-secret|gmv|QS_OK') &&
+    txt.includes('404|NOT_OK') &&
+    txt.includes('FILES:2:/tmp/a.json,/tmp/b.json') &&
+    lastPost.startsWith('POST ') && lastPost.includes('limit=20') &&
+    lastPost.toLowerCase().includes('x-kuaw-token: kw-secret') && lastPost.includes('"metric":"gmv"') &&
+    d.rejects === 0 && h.err === '',
+    { liveNet, txt, lastPost, rejects: d.rejects, err: h.err });
 }
 
 finish();

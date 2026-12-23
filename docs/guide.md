@@ -1,0 +1,220 @@
+# `kuaw` 开发者手册与全量 API 参考
+
+核对日期：2026-12-23
+配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M5 演进）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
+
+## 1. 快速起步与 CLI 命令全表
+
+`kuaw` 要求 **Node.js `>= 24`**（直接原生执行 TypeScript，零 Babel 编译链）。使用 `kuaw pack` 零编译器秒级封包时，**无需安装任何 C/C++ 编译器或 Xcode**；仅在执行 `kuaw build` 从 C/C++ 源码全量编译时才需要 `clang`（macOS）或 `zig 0.17`（交叉编译 Windows / Linux `x64` & `arm64`）。
+
+```bash
+# 1. 环境自检
+node packages/cli/bin/kuaw.mjs doctor
+
+# 2. 一键初始化零样板纯 ESM 跨端项目（含 App.vue、.tsx 组件、useViewport 与 VS Code 9229 断点配置）
+node packages/cli/bin/kuaw.mjs init ./my-app --title "数据问数工作台"
+
+# 3. 开发态：拉起原生窗口 + 单模块 <60ms 状态保持 HMR + 暴露 127.0.0.1:9229 源码断点
+node packages/cli/bin/kuaw.mjs dev ./my-app --port 9229
+
+# 4. 零 C 编译器秒级单文件封包（< 0.35 秒产出独立单文件可执行程序）
+node packages/cli/bin/kuaw.mjs pack ./my-app --target macos
+node packages/cli/bin/kuaw.mjs pack ./my-app --target windows --out ./my-app.exe
+node packages/cli/bin/kuaw.mjs pack ./my-app --target linux --arch arm64
+
+# 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库
+node packages/cli/bin/kuaw.mjs build ./my-app --target macos|windows|linux|ios|android [--arch x64|arm64]
+
+# 6. 运行全套或单项自动化验收门禁
+node packages/cli/bin/kuaw.mjs test
+node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
+```
+
+### 1.1 应用配置（`package.json`）与环境变量
+
+应用目录下的 `package.json` 必须保持纯 ESM（`"type": "module"`），通过 `"kuaw"` 字段声明默认窗口标题、初始逻辑宽高（DIP）与可选自定义入口（默认自动查找 `src/main.ts` 或 `src/main.tsx`）：
+
+```json
+{
+  "name": "my-workbench",
+  "private": true,
+  "type": "module",
+  "kuaw": {
+    "title": "数据问数工作台",
+    "width": 960,
+    "height": 640,
+    "entry": "src/main.ts"
+  }
+}
+```
+
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `KUAW_BUILD_DIR` | macOS/Linux `/tmp/kuaw-build`，Windows `%TEMP%\kuaw-build` | 存放 Yoga/QuickJS 锁定源码、`.o` 缓存、Zig 缓存与 `dist/` 产物（仓库内零构建残留） |
+| `KUAW_STUB_DIR` | `${KUAW_BUILD_DIR}/stub` | 指向 CI 预编译好的 `kuaw-stub-*` 目录，供无编译器的机器直接运行 `kuaw pack` |
+| `ANDROID_NDK_HOME` | 未设置 | 执行 `kuaw build --target android` 时定位 Android NDK Clang 工具链 |
+| `KUAW_HIDDEN` | 未设置 | 设为 `1` 时以隐藏窗口模式运行 GUI 自检（`--self-test`） |
+
+## 2. `.vue` SFC 与 `.tsx` 同树混写
+
+`kuaw` 基于官方 `@vue/runtime-core` `createRenderer` 构建，同一个 `createApp(App).mount()` 实例内可零成本混写 `.vue` 单文件组件与强类型 `.tsx` 函数组件：
+
+- **注意**：`kuaw` 不使用浏览器 DOM/CSS 级联选择器，`.vue` 中的 `<style>` 标签不会生效，所有布局和视觉样式统一通过 **`class` 原子类** 或类型安全的 **`style` 对象** 编写，并由 C 微内核驻留为固定 48 字节的 `KStyle`。
+- **VS Code 源码级调试**：在终端启动 `kuaw dev <目录>` 后，在 VS Code 按 `F5`（Attach `127.0.0.1:9229`），不仅可以在 `.ts` / `.tsx` 和 `<script setup>` 中命中断点，还能直接在 `.vue` 的 `<template>` 行上打断点；**断点挂起 JS 线程期间，C 主线程托管的窗口缩放、`<Split>` 分栏拖拽与 `<VirtualTable>` 2 万行滚动依然保持 120Hz 满帧响应**。
+
+## 3. 内置原生组件参考（`@kuaw/vue`）
+
+所有组件均从 `@kuaw/vue` 导出（在 `.vue` `<template>` 中无需显式 `import` 也可直接使用），共享基础属性 `BaseProps`（`class`、`style`、`hoverClass`、`hoverStyle`、`ariaLabel` / `aria-label`、`ariaHidden` / `aria-hidden`、`role`、`onClick`、`onContextmenu`、`onMouseenter`、`onMouseleave`）。
+
+| 组件 | 底层节点类型 | 核心属性与行为说明 |
+| --- | --- | --- |
+| `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。绑定 `@click` 且内部无子交互控件时，无障碍树自动将其子文本合成为单颗 `AX_BUTTON`。 |
+| `<Text>` | `K_TEXT` | 原生硬件排版文本（CoreText / DirectWrite / Pango / StaticLayout）。支持多段插值自动合并、`wrap` 中英文折行与 `ellipsis` 单行省略号。 |
+| `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中。 |
+| `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`placeholder`、`multiline`（多行文本域，回车换行）、`password` 或 `type="password"`（按真实 UTF-8 码点生成圆点掩码，读屏树严格脱敏）。 |
+| `<ScrollView>` | `K_SCROLL` | 双 Yoga 根通用滚动容器（内部纵向子项绝不被压缩，内置自绘可拖拽滚动条，支持桌面滚轮与移动端触屏嵌套触底冒泡）。属性：`scrollTop?: number`、`@scroll="(top: number) => void"`。 |
+| `<Split>` | `K_SPLIT` | C 主线程 120Hz 可拖拽双栏容器。属性：`direction?: 'horizontal' \| 'vertical'`（动态热切时自动归位交叉轴）、`v-model:size`、`defaultSize`、`min`（首栏下限，默认 `80`）、`minSecond`（次栏下限，默认 `80`）、`barSize`（默认 `4`，桌面带 `±4 DIP` 热区与缩放光标，触屏带 `±12 DIP` 宽热区）。 |
+| `<Svg>` | `K_SVG` | 硬件加速三次贝塞尔矢量图（默认 `16×16` 且 `flexShrink=0` 防挤压，颜色自动跟随 `text-*` 与主题热切）。属性：`d`（W3C SVG Path，含 `A/Q/T` 曲线）、`content`（完整 `<svg viewBox>` 片段）、`viewBox`、`strokeWidth`、`fill`、`stroke`、`evenOdd`。 |
+| `<Icon>` | `K_SVG` | 零外部包体积的内置 24×24 工作台图标组件。属性：`name?: IconName`、`path?: string`、`size?: number`（默认 `14`）、`strokeWidth?: number`。内置 16 个强类型图标名：`search`、`play`、`pause`、`plus`、`trash`、`sun`、`moon`、`upload`、`download`、`copy`、`filter`、`activity`、`check`、`code`、`file`、`refresh`。 |
+| `<VirtualList>` | `K_VLIST` | 插槽型虚拟列表（行内可放任意自定义组件）。属性：`items: readonly T[]`、`rowHeight: number`、`overscan?: number`（默认 `8`），默认插槽 `{ item, index }`。 |
+| `<VirtualTable>` | `K_VLIST` + `OP_VDATA` | **C 主线程托管零白屏万行级数据表**（单元格为纯文本，滚动时由 C 主线程微秒级换绑槽位，即使 JS 断点停住也 0 白屏）。属性：`columns: Column<T>[]`、`rows?: readonly T[]`、`rowHeight?: number`（默认 `26`）、`selected?: number`、`selectedClass?: string`、`@row-click="(index, row) => void"`、`@row-context="(index, row, pos) => void"`。 |
+
+### 3.1 `<VirtualTable>` 列定义与流式句柄（`VirtualTableHandle<T>`）
+
+除了通过 `:rows="list"` 响应式传参外，高频实时数据流也可通过模板 `ref` 调用流式方法实现增量灌入：
+
+```ts
+export interface Column<T> {
+  key?: keyof T & string;
+  text?: (row: T, index: number) => string;
+  width?: number; // 固定列宽（DIP）；省略则自动占满剩余宽度（grow）
+  class?: string; // 列基础样式类
+  cellClass?: (row: T, index: number) => string | undefined; // 按行动态叠加样式（如异常标红）
+}
+
+export interface VirtualTableHandle<T> {
+  setRows(rows: readonly T[]): void;
+  appendRows(rows: readonly T[]): void;
+  updateRows(start: number, rows: readonly T[]): void;
+  scrollTo(index: number): void;
+  readonly length: number;
+}
+```
+
+## 4. 原子样式类、`StyleProps` 与零重建主题系统
+
+### 4.1 支持的原子类速查表（数值单位均为逻辑像素 DIP）
+
+| 类别 | 原子类语法 | 等价 `StyleProps` 字段 |
+| --- | --- | --- |
+| **排向与弹性** | `row`、`col` / `column`、`wrap`、`grow` | `flexDirection`、`flexWrap`、`flexGrow` |
+| **主轴对齐** | `justify-start`、`justify-center`、`justify-end`、`justify-between`、`justify-around`、`justify-evenly` | `justifyContent` |
+| **交叉轴对齐** | `items-stretch`、`items-start`、`items-center`、`items-end` | `alignItems` |
+| **尺寸约束** | `w-<n>`、`h-<n>`、`min-w-<n>`、`min-h-<n>`、`max-w-<n>`、`gap-<n>` | `width`、`height`、`minWidth`、`minHeight`、`maxWidth`、`gap` |
+| **内外边距** | `p-<n>`、`px-<n>`、`py-<n>`、`pl/pr/pt/pb-<n>`；`m-<n>`、`mx-<n>`、`my-<n>`、`ml/mr/mt/mb-<n>`（`0..255`） | `padding*`、`margin*` |
+| **文字排版** | `text-<1..126>`（字号，默认 `13`）、`bold`、`ellipsis` / `truncate` | `fontSize`、`fontWeight`、`textOverflow` |
+| **颜色与边框** | `bg-<color>`、`text-<color>`、`border`、`border-<0..255>`、`border-<color>`、`rounded-<0..255>` | `backgroundColor`、`color`、`borderWidth`、`borderColor`、`borderRadius` |
+| **零延迟悬停** | `hover-class="..."` / `hover-style="{...}"` | 由 C 主线程在鼠标进出时直接切换预驻留 `hsid`，零跨线程延迟 |
+
+### 4.2 语义主题 Token 与零重建热切换
+
+内置 `light` 与 `dark` 两套工作台主题色板，默认包含 8 个语义 Token：`text`、`muted`、`surface`、`panel`、`control`、`field`、`line`、`accent`。颜色值支持 `#rgb`、`#rrggbb`、`#rrggbbaa`、`transparent` 或任意主题 Token 名：
+
+```ts
+import { currentTheme, defineTheme, setTheme } from '@kuaw/vue';
+
+// 扩展或覆盖自定义语义色
+defineTheme('light', { ok: '#15803d', bad: '#dc2626', select: '#dbeafe' });
+defineTheme('dark', { ok: '#4ade80', bad: '#f87171', select: '#1e3a5f' });
+
+// 切换主题：只向 C 端重发受影响的 OP_DEFSTYLE，无需重建 Vue 组件树，macOS / Win11 标题栏自动同步深浅色
+setTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+```
+
+## 5. 跨平台响应式视口与移动端安全区（`useViewport()`）
+
+C 微内核在窗口拉伸、高分屏 DPI 变化或移动端旋转/安全区变化时单点派发 `EV_VIEWPORT`，驱动 `@kuaw/vue` 的 `useViewport()` 组合式函数：
+
+```ts
+import { useViewport } from '@kuaw/vue';
+
+const vp = useViewport();
+// vp.width / vp.height : 当前逻辑宽高（DIP）
+// vp.scale             : 物理像素密度（如 1 / 1.25 / 1.5 / 2 / 2.75 / 3）
+// vp.insets            : { top, right, bottom, left }（灵动岛、状态栏挖孔、底部手势条安全区）
+// vp.compact           : boolean（width < 680 DIP 窄屏紧凑态）
+// vp.portrait          : boolean（height > width 竖屏态）
+```
+
+- **零代码安全区避让**：iOS（`safeAreaInsetsDidChange`）与 Android（`WindowInsets`）宿主已自动调用 `core_safe_insets` 为根容器 `1` 号节点注入四边安全区内边距，业务页面无需手写顶部刘海占位即可天然避让。
+- **桌面与手机一套代码自适应**：推荐在 `vp.compact` 为 `true` 时为工具栏开启 `row wrap`，并将 `<Split>` 的 `:direction` 从 `'horizontal'` 切为 `'vertical'`。
+
+## 6. 原生系统服务与嵌入式 Web 标准网络栈
+
+### 6.1 嵌入式 Web 标准全局对象（开发态与单文件发布态 100% 同构）
+
+在 `kuaw dev`（Node 24）与 `kuaw pack` / `kuaw build`（嵌入式 `QuickJS-NG`）下，以下 Web 标准 API 均可直接使用，**无需引入任何 polyfill 或第三方库**：
+
+- **`fetch(url, init)` / `Headers` / `Response`**：底层走 `OP_CMD`（`CMD_HTTP`）系统原生异步传输（macOS / iOS `NSURLSession`、Windows `winhttp.dll`、Linux 系统 `libcurl.so.4` + 纯 C11 POSIX HTTP/1.1 + RFC 9112 `chunked` 解码、Android `HttpURLConnection`），**全程不阻塞 UI 主线程与 QuickJS 工作线程**。支持 `method`、`headers`、`body`（`string` / `URLSearchParams` / `Uint8Array` / `ArrayBuffer`）、`signal`（`AbortController`）与 `timeoutMs`（默认 `30000`），响应对象完整支持 `res.ok`、`res.status`、`res.headers.get(...)`、`await res.text()`、`await res.json()` 与 `await res.arrayBuffer()`。
+- **`TextEncoder` / `TextDecoder`**：完整 UTF-8（含 4 字节 Emoji 代理对）编解码。
+- **`URLSearchParams`** 与 **`AbortController` / `AbortSignal`**。
+- 若需直接调用底层结构化请求接口，也可从 `@kuaw/vue` 导入 `httpRequest({ url, method, headers, body, timeoutMs })`。
+
+### 6.2 剪贴板、原生菜单、单/多文件对话框与本地文件读写
+
+```ts
+import {
+  clipboard, fs, openFileDialog, openFilesDialog, saveFileDialog, showMenu,
+} from '@kuaw/vue';
+
+// 1. UTF-8 系统剪贴板
+await clipboard.writeText('curl -X POST /v1/query');
+const clip = await clipboard.readText();
+
+// 2. 系统原生弹出上下文菜单（macOS NSMenu / Win32 TrackPopupMenuEx / Linux GtkPopoverMenu / iOS ActionSheet / Android PopupMenu）
+const picked = await showMenu([
+  { id: 'copy', label: '复制载荷', shortcut: '⌘C' },
+  { separator: true },
+  { id: 'only-err', label: '仅看异常', checked: true },
+  { id: 'export', label: '导出记录…', disabled: false },
+], { x: 120, y: 80 });
+
+// 3. 系统原生文件/目录打开框与多文件批量选择框（取消分别返回 null / []）
+const oneFile = await openFileDialog({ title: '打开配置', extensions: ['json'] });
+const dirPath = await openFileDialog({ title: '选择输出目录', directory: true });
+const batchFiles = await openFilesDialog({ title: '批量导入抓包快照', extensions: ['json'] });
+
+// 4. 系统原生保存文件框与跨平台 UTF-8 读写
+const saveTo = await saveFileDialog({ title: '导出结果', defaultName: 'report.json', extensions: ['json'] });
+if (saveTo) {
+  fs.writeText(saveTo, JSON.stringify({ clip, picked, count: batchFiles.length }, null, 2));
+  const content = fs.readText(saveTo);
+}
+```
+
+## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
+
+### 7.1 跨平台统一无障碍属性
+
+C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility`）、Windows UI Automation（`WM_GETOBJECT` / `IAccessible`）、iOS VoiceOver（`UIAccessibility`）、Android TalkBack（`AccessibilityNodeProvider`）以及 `kuaw-headless` 暴露同一棵语义树：
+
+- `aria-label="..."`：为图标、输入框、分栏器或容器指定明确读屏标签（未加标签的纯装饰 `<Svg>` / `<Icon>` 自动静默）。
+- `aria-hidden`：对读屏器隐藏当前节点及整棵子树。
+- `role`：显式覆盖角色，可选 `'none' | 'text' | 'button' | 'input' | 'image' | 'splitter'`。
+
+### 7.2 `kuaw-headless` JSON-line REPL 常用指令速查
+
+`kuaw-headless` 不链接任何桌面 GUI 库，可在无显示服务器的 Linux/macOS/Windows CI 中以 `~9 ms` 首帧冷启动驱动完整微内核与嵌入式 QuickJS（或 `--child node`）：
+
+| 指令 | 说明 |
+| --- | --- |
+| `start` / `wait <ms>` / `frame <sec>` | 等待首帧完成并输出耗时、等待指定毫秒排空帧队列、等待下一帧提交 |
+| `dump` / `node <文本>` / `kindbox <kind> <idx>` | 导出可见文本数组（密码框自动圆点脱敏）与活跃节点统计、查询节点包围盒与颜色 |
+| `click <文本>` / `clickasync <文本>` / `rclick <文本>` | 鼠标左键点击（同步等帧 / 异步不等帧）、右键触发上下文菜单 |
+| `hover <文本>` / `move <x> <y>` / `leave` / `drag <x0> <y0> <x1> <y1>` | 悬停样式与光标检测、鼠标按住拖拽 `<Split>` 分栏条或滚动条 |
+| `focus [idx]` / `type <文本>` / `mark <拼音>` / `clear` / `field` | 聚焦输入框、输入文本、模拟输入法未上屏拼音预编辑、清空与读取当前编辑器状态 |
+| `wheel <x> <y> <dy>` / `scroll <step> <n>` | 滚轮滚动（支持嵌套冒泡）、高速连续滚动并统计每步耗时与白屏行数（`worstBlank`） |
+| `size <w> <h>` / `scale <dpi>` / `insets <t> <r> <b> <l>` | 动态改变窗口宽高、DPI 缩放或移动端安全区（实时触发 `EV_VIEWPORT` 与 `useViewport()`） |
+| `touchtap <文本或坐标>` / `touchpan ...` / `touchfling <x> <y> <vy> <frames>` | 移动端触屏轻点、跟手滑动与 120Hz 帧率无关指数衰减惯性飞滚基准压测 |
+| `ax` / `axtree` / `axpress <标签>` | 统计读屏节点分类数量、导出完整无障碍树 JSON、通过读屏标签直接触发控件默认动作 |
+| `mockmenu <id>` / `mockdialog <path1\npath2>` / `mockhttp <code> <body>` | 进程内隔离模拟原生菜单点选、单/多文件对话框返回路径、模拟 HTTP 响应（配合 `lastmenu` / `lasthttp` / `clip` 断言） |

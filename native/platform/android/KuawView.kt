@@ -476,6 +476,62 @@ class KuawView(
             }
           }
         }
+        6 -> {
+          val timeoutMs = if (argA > 0u) argA.toInt() else 30_000
+          Thread {
+            try {
+              val nl0 = payload.indexOf('\n')
+              if (nl0 <= 0) throw IllegalArgumentException("非法 HTTP 请求头")
+              val firstLine = payload.substring(0, nl0).trimEnd('\r')
+              val sp = firstLine.indexOf(' ')
+              if (sp <= 0) throw IllegalArgumentException("缺少 HTTP 方法与 URL")
+              val method = firstLine.substring(0, sp).trim()
+              val urlStr = firstLine.substring(sp + 1).trim()
+              val sepIdx = payload.indexOf("\n\n", nl0)
+              val hdrPart = if (sepIdx >= 0) payload.substring(nl0 + 1, sepIdx) else payload.substring(nl0 + 1)
+              val bodyPart = if (sepIdx >= 0) payload.substring(sepIdx + 2) else ""
+              val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = true
+              }
+              for (line in hdrPart.split('\n')) {
+                val trimmed = line.trimEnd('\r')
+                val col = trimmed.indexOf(':')
+                if (col > 0) {
+                  conn.setRequestProperty(trimmed.substring(0, col).trim(), trimmed.substring(col + 1).trim())
+                }
+              }
+              if (bodyPart.isNotEmpty() || method == "POST" || method == "PUT" || method == "PATCH") {
+                conn.doOutput = true
+                conn.outputStream.use { it.write(bodyPart.toByteArray(Charsets.UTF_8)) }
+              }
+              val code = conn.responseCode.coerceAtLeast(100)
+              val sb = StringBuilder()
+              for ((k, vals) in conn.headerFields) {
+                if (k != null && vals != null) {
+                  sb.append(k).append(": ").append(vals.joinToString(", ")).append('\n')
+                }
+              }
+              sb.append('\n')
+              val stream = if (code >= 400) (conn.errorStream ?: conn.inputStream) else conn.inputStream
+              val bodyTxt = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+              sb.append(bodyTxt)
+              conn.disconnect()
+              post {
+                nativeReplyCmd(reqId, code, sb.toString())
+                postInvalidateOnAnimation()
+              }
+            } catch (e: Throwable) {
+              val msg = e.message ?: "Android HTTP 请求失败"
+              post {
+                nativeReplyCmd(reqId, 0, msg)
+                postInvalidateOnAnimation()
+              }
+            }
+          }.start()
+        }
         else -> nativeReplyCmd(reqId, 0, "")
       }
     }

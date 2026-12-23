@@ -610,6 +610,24 @@ static void m5_mobile_touch_and_insets(void) {
   core_layout(960, 640);
   bool horiz_back_ok = fabsf(g_nodes[SC_M2_LEFT].w - 500.f) < 1.f && g_nodes[SC_M2_LEFT].h >= 600.f;
   ok("Split 在桌面横向与移动竖向间动态切换时交叉轴自动归位、零残留尺寸", vert_ok && horiz_back_ok);
+
+  // 6. HTTP/1.1 原始响应流解析 + RFC 9112 chunked 分块传输解码与 CMD_HTTP 协议参数校验
+  const char *wire = "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nX-Trace: k1\r\n\r\n"
+                     "a;ext=1\r\n问数平\xE5\r\n7\r\n\x8F\xB0 🚀\r\n0\r\n\r\n";
+  uint32_t w_status = 0;
+  char *w_env = NULL;
+  size_t w_len = 0;
+  bool wire_ok = kuaw_http_parse_wire(wire, strlen(wire), &w_status, &w_env, &w_len) &&
+                 w_status == 201 && w_env && strstr(w_env, "X-Trace: k1\n\n问数平台 🚀") != NULL;
+  free(w_env);
+  char *bad_dec = NULL;
+  size_t bad_n = 0;
+  bool chk_reject = !kuaw_http_decode_chunked("99\r\nshort", 9, &bad_dec, &bad_n) &&
+                    !kuaw_http_parse_wire("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n99\r\nshort", 56, &w_status, &bad_dec, &bad_n);
+  Fb hf = {0};
+  sc_cmd(&hf, 88, CMD_HTTP, 5000, 0, "GET /v1/health\n\n");
+  bool hcmd_ok = !fb_apply(&hf) && cmd_last[0] == 88 && cmd_last[1] == CMD_HTTP && cmd_last[2] == 5000;
+  ok("HTTP/1.1 响应头与 RFC 9112 chunked 跨块 UTF-8 解码（截断流严密拒收）及 CMD_HTTP 协议放行", wire_ok && chk_reject && hcmd_ok);
   core_reset();
 }
 

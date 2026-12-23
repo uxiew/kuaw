@@ -13,6 +13,6 @@ export type {
 } from './components.ts';
 export type { SafeInsets, ViewportState };
 export {
-  clipboard, currentTheme, defineTheme, fs, openFileDialog, saveFileDialog, setTheme, showMenu,
-  type Color, type MenuItem, type OpenFileOptions, type SaveFileOptions, type StyleProps, type Theme,
+  clipboard, currentTheme, defineTheme, fs, httpRequest, openFileDialog, openFilesDialog, saveFileDialog, setTheme, showMenu,
+  type Color, type HttpRequestOptions, type HttpResponse, type MenuItem, type OpenFileOptions, type SaveFileOptions, type StyleProps, type Theme,
 } from '@kuaw/runtime';

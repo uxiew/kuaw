@@ -30,6 +30,7 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['Input 的 multiline 布尔类型写错', 'App.vue', 'placeholder="过滤请求 URL…"', 'placeholder="过滤请求 URL…" :multiline="123"'],
     ['Icon 的内置图标名拼错', 'App.vue', 'name="search"', 'name="nonexistent-icon"'],
     ['文件选择框 extensions 元素类型写错', 'App.vue', "extensions: ['json']", 'extensions: [123]'],
+    ['openFilesDialog 禁止混传目录模式 directory 属性', 'App.vue', "openFilesDialog({ title: '导入抓包记录', extensions: ['json'] })", "openFilesDialog({ title: '导入抓包记录', directory: true })"],
     ['无障碍 role 角色枚举值写错', 'App.vue', 'aria-label="搜索图标"', 'aria-label="搜索图标" role="invalid-role"'],
     ['useViewport 只读视口字段禁止直接篡改', 'App.vue', 'const vp = useViewport()', 'const vp = useViewport(); vp.width = 500'],
   ];

@@ -396,6 +396,65 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     });
     return;
   }
+  if (cmd == CMD_HTTP) {
+    const char *nl0 = s ? memchr(s, '\n', len) : NULL;
+    const char *sp0 = (s && nl0) ? memchr(s, ' ', (size_t)(nl0 - s)) : NULL;
+    NSURL *nsu = nil;
+    NSString *meth = nil;
+    if (sp0 && sp0 > s) {
+      meth = ios_str(s, (uint32_t)(sp0 - s));
+      const char *up = sp0 + 1;
+      while (up < nl0 && *up == ' ') up++;
+      size_t ul = (size_t)(nl0 - up);
+      if (ul && up[ul - 1] == '\r') ul--;
+      nsu = ul ? [NSURL URLWithString:ios_str(up, (uint32_t)ul)] : nil;
+    }
+    if (!nsu || !meth.length) {
+      const char *em = "HTTP 请求 URL 非法";
+      host_emit(EV_REPLY, req_id, 0, em, (uint32_t)strlen(em));
+      return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:nsu cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:(a > 0 ? (double)a / 1000.0 : 30.0)];
+    req.HTTPMethod = meth;
+    const char *p = nl0 + 1, *end = s + len;
+    while (p < end) {
+      const char *ls = p;
+      const char *nl = memchr(p, '\n', (size_t)(end - p));
+      const char *le = nl ? nl : end;
+      size_t ll = (size_t)(le - ls);
+      if (ll && ls[ll - 1] == '\r') ll--;
+      p = nl ? nl + 1 : end;
+      if (!ll) break;
+      const char *col = memchr(ls, ':', ll);
+      if (col && col > ls) {
+        const char *vp = col + 1;
+        while (vp < ls + ll && *vp == ' ') vp++;
+        [req setValue:ios_str(vp, (uint32_t)((ls + ll) - vp)) forHTTPHeaderField:ios_str(ls, (uint32_t)(col - ls))];
+      }
+    }
+    if (p < end) req.HTTPBody = [NSData dataWithBytes:p length:(NSUInteger)(end - p)];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+      if (err || !resp) {
+        const char *em = (err.localizedDescription ?: @"网络请求失败").UTF8String ?: "网络请求失败";
+        host_emit(EV_REPLY, req_id, 0, em, (uint32_t)strlen(em));
+        return;
+      }
+      NSHTTPURLResponse *hr = [resp isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)resp : nil;
+      uint32_t code = hr && hr.statusCode > 0 ? (uint32_t)hr.statusCode : 200u;
+      NSMutableData *env = [NSMutableData data];
+      if (hr) {
+        for (NSString *k in hr.allHeaderFields) {
+          NSString *line = [NSString stringWithFormat:@"%@: %@\n", k, hr.allHeaderFields[k]];
+          NSData *ld = [line dataUsingEncoding:NSUTF8StringEncoding];
+          if (ld) [env appendData:ld];
+        }
+      }
+      [env appendBytes:"\n" length:1];
+      if (data.length) [env appendData:data];
+      host_emit(EV_REPLY, req_id, code, (const char *)env.bytes, (uint32_t)env.length);
+    }] resume];
+    return;
+  }
   host_emit(EV_REPLY, req_id, 0, "", 0);
 }
 
