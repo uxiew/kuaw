@@ -892,6 +892,7 @@ static void run_cmd(const char *line) {
       g_scale = (float)atof(w[0]);
       core_scale(g_scale);
       hl_render();
+      hl_pump(15);
     }
     fprintf(stdout, "{\"ok\":true,\"scale\":%.2f}\n", g_scale);
     goto done;
@@ -901,6 +902,7 @@ static void run_cmd(const char *line) {
     float bt = nw > 2 ? (float)atof(w[2]) : 0.f, lf = nw > 3 ? (float)atof(w[3]) : 0.f;
     core_safe_insets(tp, rt, bt, lf);
     hl_render();
+    hl_pump(15);
     fputs("{\"ok\":true}\n", stdout);
     goto done;
   }

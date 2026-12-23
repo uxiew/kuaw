@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join, relative } from 'node:path';
 import { check, finish, note, ROOT } from './lib.mjs';
 const walk = d => readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? (e.name === '.git' || e.name === 'node_modules' ? [] : walk(join(d, e.name))) : e.isSymbolicLink() ? [] : [join(d, e.name)])), size = fs => fs.reduce((s, f) => s + statSync(f).size, 0);
-const all = walk(ROOT), rel = f => relative(ROOT, f), mine = all.filter(f => /^(native|packages|examples|tests|docs)\/|^[^/]+$/.test(rel(f))), code = mine.filter(f => /\.(ts|tsx|mjs|js|vue|json)$/.test(f)), docs = all.filter(f => f.endsWith('.md'));
+const all = walk(ROOT), rel = f => relative(ROOT, f), mine = all.filter(f => /^(\.github|native|packages|examples|tests|docs)\/|^[^/]+$/.test(rel(f))), code = mine.filter(f => /\.(ts|tsx|mjs|js|vue|json)$/.test(f)), docs = all.filter(f => f.endsWith('.md'));
 const tracked = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
 check('没有未归类顶层目录或散落文件', mine.length === all.length, all.filter(f => !mine.includes(f)).map(rel));
 check('没有 Rust / Cargo 文件', !all.some(f => /\.rs$|Cargo\.(toml|lock)$/.test(f)), all.filter(f => /\.rs$|Cargo/.test(f)).map(rel));

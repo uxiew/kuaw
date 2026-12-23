@@ -573,6 +573,43 @@ static void m5_mobile_touch_and_insets(void) {
   bool caught = !core_flinging();
   core_touch_up(180.f, 300.f, ts + 80000000ull);
   ok("惯性滑行中途手指轻触：立即急停（Catch-to-Stop）且绝不误触底下的数据行点击事件", fl && caught && ev_n == 0);
+
+  // 5. EV_VIEWPORT 跨平台视口/缩放/安全区变化单点上报与 Split 横纵方向动态切换交叉轴归位
+  core_reset();
+  scene_m2();
+  ev_n = 0;
+  core_scale(3.0f);
+  core_safe_insets(59.f, 0.f, 34.f, 0.f);
+  core_layout(390, 844);
+  bool vp_initial = ev_n == 1 && ev_last[0] == EV_VIEWPORT && ev_last[1] == 1 && !strcmp(ev_text, "390.0,844.0,3.00,59.0,0.0,34.0,0.0");
+  ev_n = 0;
+  core_layout(390, 844);
+  bool vp_dedup = ev_n == 0;
+  core_layout(844, 390);
+  bool vp_rotate = ev_n == 1 && ev_last[0] == EV_VIEWPORT && !strcmp(ev_text, "844.0,390.0,3.00,59.0,0.0,34.0,0.0");
+  ok("EV_VIEWPORT 在视口尺寸、DPI 缩放或安全区变化时精准上报且未变化重排零重复发送", vp_initial && vp_dedup && vp_rotate);
+
+  core_safe_insets(0.f, 0.f, 0.f, 0.f);
+  core_scale(2.0f);
+  core_layout(390, 844);
+  Fb sf = {0};
+  sc_style(&sf, 70, S_GROW, 0, 0, 0, 0, 0, SC_INK);
+  sc_style(&sf, 71, 0, 0, 5, 0, 0, 0x94a3b8ffu, SC_INK);
+  FB_OP(&sf, OP_STYLE, SC_M2_SPLIT, 70);
+  FB_OP(&sf, OP_STYLE, SC_M2_BAR, 71);
+  FB_OP(&sf, OP_SPLIT, SC_M2_SPLIT, sc_f(300.f), sc_f(120.f), sc_f(120.f));
+  fb_apply(&sf);
+  core_layout(390, 844);
+  bool vert_ok = fabsf(g_nodes[SC_M2_LEFT].h - 300.f) < 1.f && g_nodes[SC_M2_LEFT].w >= 370.f;
+  sc_style(&sf, 72, S_ROW | S_GROW, 0, 0, 0, 0, 0, SC_INK);
+  sc_style(&sf, 73, 0, 5, 0, 0, 0, 0x94a3b8ffu, SC_INK);
+  FB_OP(&sf, OP_STYLE, SC_M2_SPLIT, 72);
+  FB_OP(&sf, OP_STYLE, SC_M2_BAR, 73);
+  FB_OP(&sf, OP_SPLIT, SC_M2_SPLIT, sc_f(500.f), sc_f(140.f), sc_f(160.f));
+  fb_apply(&sf);
+  core_layout(960, 640);
+  bool horiz_back_ok = fabsf(g_nodes[SC_M2_LEFT].w - 500.f) < 1.f && g_nodes[SC_M2_LEFT].h >= 600.f;
+  ok("Split 在桌面横向与移动竖向间动态切换时交叉轴自动归位、零残留尺寸", vert_ok && horiz_back_ok);
   core_reset();
 }
 

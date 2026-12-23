@@ -60,6 +60,7 @@ enum {
   EV_SCROLL,  // 用户滚动 ScrollView / 拖动滚动条：payload 为当前滚动偏移 "scroll"
   EV_ROW_CTX, // 右键 VirtualTable 某一行：seq 为行号，payload 为 "x,y"
   EV_REPLY,   // OP_CMD 原生桌面能力异步结果：node 为 req_id，seq 为状态（1=成功/选中，0=取消/空），payload 为 UTF-8 结果
+  EV_VIEWPORT,// 视口尺寸 / DPI 缩放 / 安全区变化：payload 为 "w,h,scale,top,right,bottom,left"
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93

@@ -8,7 +8,7 @@ export const OP = {
 export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4, SCROLL: 5, SPLIT: 6, SVG: 7 } as const;
 export const EV = {
   PRESS: 1, INPUT: 2, RANGE: 3, ROW: 4, ENTER: 5, LEAVE: 6, CONTEXT: 7, SPLIT: 8, SCROLL: 9, ROW_CTX: 10,
-  REPLY: 11,
+  REPLY: 11, VIEWPORT: 12,
   BLOCK: 91, MEM: 92, TEST: 93,
 } as const;
 export const FLAG = {

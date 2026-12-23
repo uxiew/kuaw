@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, provide, ref } from 'vue'
 import {
   Button, clipboard, defineTheme, fs, Icon, Input, openFileDialog,
-  saveFileDialog, setTheme, showMenu, Split, Text, View, VirtualTable, type Column,
+  saveFileDialog, setTheme, showMenu, Split, Text, useViewport, View, VirtualTable, type Column,
 } from '@kuaw/vue'
 import { append, clear, formatCurl, formatPayload, packets, parseCaptureJson, replacePackets, type Packet } from './packets'
 import { pausedKey } from './keys'
@@ -12,8 +12,16 @@ import { SummaryBar } from './SummaryBar'
 defineTheme('light', { ok: '#15803d', bad: '#dc2626', warn: '#d97706', select: '#dbeafe' })
 defineTheme('dark', { ok: '#4ade80', bad: '#f87171', warn: '#fbbf24', select: '#1e3a5f' })
 
+const vp = useViewport()
 const keyword = ref(''), paused = ref(false), dark = ref(false), picked = ref(-1)
-const splitWidth = ref(600), ctxNote = ref(''), onlyErr = ref(false), live = ref(false)
+const splitWidth = ref(600), splitHeight = ref(340), ctxNote = ref(''), onlyErr = ref(false), live = ref(false)
+const splitSize = computed({
+  get: () => (vp.compact ? splitHeight.value : splitWidth.value),
+  set: v => {
+    if (vp.compact) splitHeight.value = v
+    else splitWidth.value = v
+  },
+})
 provide(pausedKey, paused)
 
 let streamTimer: ReturnType<typeof setInterval> | null = null
@@ -103,18 +111,23 @@ async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number 
 </script>
 
 <template>
-  <View class="col grow gap-8 p-12 bg-surface">
+  <View :class="vp.compact ? 'col grow gap-6 p-8 bg-surface' : 'col grow gap-8 p-12 bg-surface'">
     <View class="col gap-6 px-10 py-8 rounded-6 border-1 border-line bg-panel">
-      <View class="row items-center justify-between gap-8">
-        <View class="row items-center gap-8">
+      <View :class="vp.compact ? 'col gap-6' : 'row items-center justify-between gap-8'">
+        <View :class="vp.compact ? 'row wrap items-center gap-6' : 'row items-center gap-8'">
           <Icon name="search" :size="15" class="text-muted" aria-label="搜索图标" />
-          <Input v-model="keyword" placeholder="过滤请求 URL…" aria-label="过滤请求 URL" class="w-260 h-28 rounded-6 bg-field border-line" />
+          <Input
+            v-model="keyword"
+            placeholder="过滤请求 URL…"
+            aria-label="过滤请求 URL"
+            :class="vp.compact ? 'w-180 grow h-28 rounded-6 bg-field border-line' : 'w-260 h-28 rounded-6 bg-field border-line'"
+          />
           <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="toggle">{{ paused ? '继续' : '暂停' }}</Button>
           <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="append(100)">再来 100 条</Button>
           <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="clear">清空</Button>
           <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="flip">{{ dark ? '浅色' : '深色' }}主题</Button>
         </View>
-        <View class="row items-center gap-6">
+        <View :class="vp.compact ? 'row wrap items-center gap-6' : 'row items-center gap-6'">
           <View
             :class="live ? 'row items-center gap-4 px-8 h-26 rounded-6 bg-select border-1 border-accent' : 'row items-center gap-4 px-8 h-26 rounded-6 bg-control border-1 border-line'"
             hover-class="border-accent"
@@ -143,7 +156,14 @@ async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number 
       </View>
       <SummaryBar :matched="shown.length" :total="packets.length" :errors="errors" />
     </View>
-    <Split v-model:size="splitWidth" :min="320" :min-second="240" aria-label="抓包列表与报文详情分栏" class="grow gap-6">
+    <Split
+      v-model:size="splitSize"
+      :direction="vp.compact ? 'vertical' : 'horizontal'"
+      :min="vp.compact ? 180 : 320"
+      :min-second="vp.compact ? 150 : 240"
+      aria-label="抓包列表与报文详情分栏"
+      class="grow gap-6"
+    >
       <View class="col grow rounded-6 border-1 border-line bg-panel">
         <View class="row items-center h-28 px-8 gap-8 bg-control">
           <Text class="w-56 text-12 text-muted bold">方法</Text>

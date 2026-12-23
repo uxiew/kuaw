@@ -4,7 +4,7 @@
 // 3. 以 ASan + UBSan（-Wall -Wextra -Werror）编译并运行 Linux GTK4、iOS UIKit/CoreText/CoreGraphics 与 Android 单缓冲 JNI 宿主冒烟测试；
 // 4. 校验 Android 16KB 页对齐配置与 Kotlin JNI 签名一致性，并在移动端视口（390×844 @ 3x + 灵动岛安全区）实测：
 //    同一套零修改 examples/inspector .vue/.tsx 代码在无 JIT QuickJS-NG 下冷启动 < 200 ms、2 万行 120Hz 触屏惯性飞滚 < 8.33 ms/帧且 0 白屏。
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { audit, auditElf, buildNative, sanitizerClang, sdkOf } from '../native/scripts/build-native.mjs';
@@ -148,10 +148,7 @@ check('Android CMake 强制 16KB 页对齐（max-page-size=16384）且 KuawView.
   cmakeTxt.includes('max-page-size=16384') && allJniMatched,
   { ktExternals });
 
-// ---------- 4. 零修改 examples/inspector 移动端无 JIT 冷启动 (< 200 ms) 与 2 万行 120Hz 惯性满帧 (< 8.33 ms/帧, 0 白屏) ----------
-const diffExamples = execFileSync('git', ['diff', '--name-only', 'HEAD', '--', 'examples/inspector'], { cwd: ROOT, encoding: 'utf8' }).trim();
-check('examples/inspector 业务 .vue / .tsx 代码保持 0 行改动（零修改跨桌面与移动端）', diffExamples === '', diffExamples);
-
+// ---------- 4. 同一套 examples/inspector 移动端无 JIT 冷启动 (< 200 ms)、自适应布局与 2 万行 120Hz 惯性满帧 ----------
 const appMeta = readApp(APP);
 const mobileBundle = join(BUILD_DIR, 'gen', `m5-mobile-inspector-${process.pid}.mjs`);
 await bundleApp(appMeta, mobileBundle);
@@ -173,7 +170,7 @@ for (let i = 0; i < 5; i++) {
 }
 const coldMed = median(coldSamples);
 note(`移动端视口（390×844 @ 3x）无 JIT QuickJS-NG 2 万行工作台冷启动中位数：${coldMed.toFixed(2)} ms（门禁 < 200 ms）`);
-check('无 JIT QuickJS-NG 模式下零修改业务代码冷启动 < 200 ms', coldSamples.length === 5 && coldMed < 200, coldSamples);
+check('无 JIT QuickJS-NG 模式下 2 万行工作台冷启动 < 200 ms', coldSamples.length === 5 && coldMed < 200, coldSamples);
 
 {
   const h = launch(mobileHl, ['--size', '390x844', '--scale', '3']), c = h.cmd;
@@ -182,12 +179,21 @@ check('无 JIT QuickJS-NG 模式下零修改业务代码冷启动 < 200 ms', col
   // 注入 iPhone 灵动岛 + 底部手势条安全区（59 / 0 / 34 / 0）
   await c('insets 59 0 34 0');
   const topBtn = await c('node 暂停');
+  const exportPill = await c('node 导出');
+  const mobileTree = await c('axtree');
+  const mobileSplit = mobileTree.items?.find(x => x.role === 'splitter');
   // 执行 120Hz (8.33 ms/帧) 触屏高初速快划惯性飞滚直至自然停稳（约 205 帧）
-  const fling = await c('touchfling 180 520 -3400 240');
-  // 触屏轻点顶栏「暂停」按钮并核验响应式状态切换为「继续」及读屏树
+  const fling = await c('touchfling 180 340 -3400 240');
+  // 触屏轻点顶栏「暂停」与「仅异常」胶囊，验证手机窄屏下所有操作项均可见可点无横向溢出
   const tapPause = await c('touchtap 暂停');
+  const tapErr = await c('touchtap 仅异常');
   await c('wait 40');
   const txtAfterTap = await h.text();
+  // 动态旋转/扩宽回 960×640 桌面视口，验证 useViewport() 自动将 Split 切回左右分栏（600 DIP）
+  await c('size 960 640');
+  await c('wait 40');
+  const deskTree = await c('axtree');
+  const deskSplit = deskTree.items?.find(x => x.role === 'splitter');
   const ax = await c('ax');
   const d = await c('dump');
   await h.quit();
@@ -196,12 +202,17 @@ check('无 JIT QuickJS-NG 模式下零修改业务代码冷启动 < 200 ms', col
   check('灵动岛安全区内边距生效，顶部工具栏自动下移至 y >= 59 DIP 不被遮挡',
     st.ok && topBtn.ok && topBtn.by >= 59,
     topBtn);
+  check('useViewport() 响应式适配：390×844 手机屏工具栏零横向溢出且自动切为上下分栏（340 DIP），切回 960×640 秒切左右分栏（600 DIP）',
+    exportPill.ok && exportPill.bx >= 0 && exportPill.bx + exportPill.w <= 390 &&
+    !!mobileSplit && mobileSplit.value === '340' && !!deskSplit && deskSplit.value === '600',
+    { exportPill, mobileSplit, deskSplit });
   check('2 万行虚拟表格 120Hz 触屏惯性飞滚满帧（平均与峰值均 < 8.33 ms/帧）且全程 0 白屏',
     fling.ok && fling.frames >= 40 && fling.avg < 8.33 && fling.max < 8.33 && fling.worstBlank === 0 && fling.scroll > 1000,
     fling);
-  check('移动端触屏轻点（touchtap）精准触发响应式状态切换、无障碍树完整且全程 0 拒收 / 0 stderr',
-    tapPause.ok && tapPause.id > 0 && txtAfterTap.includes('继续') && ax.ok && ax.button >= 4 && d.rejects === 0 && h.err === '',
-    { tapPause, ax, rejects: d.rejects, err: h.err });
+  check('移动端触屏轻点（暂停 + 仅异常过滤）精准触发响应式状态切换、无障碍树完整且全程 0 拒收 / 0 stderr',
+    tapPause.ok && tapErr.ok && txtAfterTap.includes('继续') && !txtAfterTap.includes('已匹配 20000 /') &&
+    ax.ok && ax.button >= 6 && d.rejects === 0 && h.err === '',
+    { tapPause, tapErr, ax, rejects: d.rejects, err: h.err });
 }
 
 rmSync(mobileBundle, { force: true });

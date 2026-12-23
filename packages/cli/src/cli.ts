@@ -10,6 +10,7 @@ import { BUILD_DIR, DIST, ensureDeps, ROOT } from './workspace.ts';
 type BuildTarget = PackTarget | 'ios' | 'android';
 
 const HELP = `用法：
+  kuaw init <应用目录> [--title 标题]                                              一键生成纯 ESM + Vue 3 + .tsx 跨端起始项目
   kuaw dev <应用目录> [--port 9229]                                                 开窗口、热更新、可断点
   kuaw pack <应用目录> --target macos|windows|linux [--arch x64|arm64] [--out 文件]  零 C 编译器秒级单文件封包
   kuaw build <应用目录> --target macos|windows|linux|ios|android [--arch x64|arm64]  从 C 源码全量编译单文件或原生库
@@ -66,12 +67,20 @@ export async function main(argv: string[]) {
       out: { type: 'string' },
       stub: { type: 'string' },
       host: { type: 'string' },
+      title: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (v.help || !cmd) return console.log(HELP);
   if (cmd === 'doctor') return doctor();
   if (cmd === 'test') { const r = spawnSync(process.execPath, [join(ROOT, 'tests/run.mjs'), ...rest], { stdio: 'inherit' }); process.exitCode = r.status ?? 1; return; }
+  if (cmd === 'init') {
+    const targetDir = rest[0];
+    if (!targetDir) throw Error(`kuaw init 需要指定要创建的应用目录。\n${HELP}`);
+    const res = (await import('./init.ts')).initProject({ dir: targetDir, title: v.title });
+    console.log(`已初始化 kuaw 项目：${res.dir}（${res.files.length} 个文件）\n  开发调试：kuaw dev ${targetDir}\n  秒级封包：kuaw pack ${targetDir} --target ${process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'macos'}`);
+    return;
+  }
   const dir = rest[0];
   if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) throw Error(`要给一个应用目录。\n${HELP}`);
   ensureDeps();

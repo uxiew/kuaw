@@ -29,7 +29,7 @@ static YGNodeRef *protos; // 每个样式编号留一个样板 Yoga 节点，建
 static bool *redo, redo_any; // 这一帧里被重新定义、还没同步到节点的样式
 static uint32_t style_cap;
 static YGConfigRef cfg;
-static float last_w, last_h, safe_pad[4];
+static float last_w, last_h, cur_scale = 2.f, safe_pad[4], vp_w = -1.f, vp_h = -1.f, vp_scale = -1.f, vp_pad[4];
 typedef struct {
   uint32_t kind, parent, sf, slots, off, len;
 } BpNode;
@@ -514,7 +514,11 @@ void core_reset(void) {
   touch_hn = 0;
   fling_v = 0;
   touch_stopped_fling = false;
+  cur_scale = 2.f;
+  YGConfigSetPointScaleFactor(cfg, cur_scale);
+  last_w = last_h = vp_w = vp_h = vp_scale = -1.f;
   memset(safe_pad, 0, sizeof safe_pad);
+  memset(vp_pad, 0, sizeof vp_pad);
   hot_depth = 0;
   static const uint32_t none[KSTYLE_WORDS];
   grow_styles(0);
@@ -522,7 +526,8 @@ void core_reset(void) {
   create(1, K_BOX, 0);
 }
 void core_scale(float s) {
-  YGConfigSetPointScaleFactor(cfg, s);
+  cur_scale = s > 0.f ? s : 1.f;
+  YGConfigSetPointScaleFactor(cfg, cur_scale);
   last_w = -1; // 换了缩放比例，下次一定重排（包括各 ScrollView 的独立布局树）
   for (uint32_t i = 1; i < g_cap; i++) {
     if (!g_nodes[i].used) continue;
@@ -1043,11 +1048,19 @@ static bool sync_splits(uint32_t id) {
       n->sp->actual = target;
       n->sp->dirty = false;
       bool row = (style_of(n)->flags & S_ROW) != 0;
+      const KStyle *s1 = style_of(&g_nodes[n->first]);
       YGNodeRef y1 = g_nodes[n->first].yg;
       YGNodeStyleSetFlexGrow(y1, 0);
       YGNodeStyleSetFlexShrink(y1, 0);
-      if (row) YGNodeStyleSetWidth(y1, target);
-      else YGNodeStyleSetHeight(y1, target);
+      if (row) {
+        YGNodeStyleSetWidth(y1, target);
+        if (s1->h) YGNodeStyleSetHeight(y1, s1->h);
+        else YGNodeStyleSetHeightAuto(y1);
+      } else {
+        YGNodeStyleSetHeight(y1, target);
+        if (s1->w) YGNodeStyleSetWidth(y1, s1->w);
+        else YGNodeStyleSetWidthAuto(y1);
+      }
       changed = true;
     }
   }
@@ -1095,6 +1108,17 @@ bool core_layout(float w, float h) {
     if (sync_splits(1)) step = true;
     if (!step) break;
     laid = true;
+  }
+  if (g_live > 1 && (fabsf(w - vp_w) > 0.05f || fabsf(h - vp_h) > 0.05f || fabsf(cur_scale - vp_scale) > 0.005f ||
+                     fabsf(safe_pad[0] - vp_pad[0]) > 0.05f || fabsf(safe_pad[1] - vp_pad[1]) > 0.05f ||
+                     fabsf(safe_pad[2] - vp_pad[2]) > 0.05f || fabsf(safe_pad[3] - vp_pad[3]) > 0.05f)) {
+    vp_w = w;
+    vp_h = h;
+    vp_scale = cur_scale;
+    memcpy(vp_pad, safe_pad, sizeof vp_pad);
+    char vp[96];
+    int n = snprintf(vp, sizeof vp, "%.1f,%.1f,%.2f,%.1f,%.1f,%.1f,%.1f", w, h, cur_scale, safe_pad[0], safe_pad[1], safe_pad[2], safe_pad[3]);
+    if (n > 0) host_emit(EV_VIEWPORT, 1, 0, vp, (uint32_t)n);
   }
   return laid;
 }

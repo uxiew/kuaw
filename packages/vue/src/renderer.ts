@@ -6,6 +6,7 @@
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
 import { ACK_FORCE, alloc, AX_ROLE, batch, drop, EV, f, FLAG, hold, KIND, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type StyleProps } from '@kuaw/runtime';
+import { updateViewportFromNative } from './viewport.ts';
 
 type Handler = ((...a: any[]) => void) | ((...a: any[]) => void)[];
 interface SvgState {
@@ -386,6 +387,7 @@ kuaw.onevent = (kind, id, seq, text) => {
       case EV.SPLIT: return call(n?.on?.onSplit, +text);
       case EV.SCROLL: return call(n?.on?.onScroll, +text);
       case EV.REPLY: return resolveCmdReply(id, seq, text);
+      case EV.VIEWPORT: return updateViewportFromNative(text);
       case EV.BLOCK: { const end = kuaw.now() + seq * 1e6; while (kuaw.now() < end); return; }
       case EV.MEM: return kuaw.log(`JS堆 ${kuaw.mem()}`);
       case EV.TEST: return testHooks[id]?.(seq, text);
