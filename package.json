@@ -8,6 +8,8 @@
   },
   "scripts": {
     "dev": "node packages/cli/bin/kuaw.mjs dev examples/inspector",
+    "pack:macos": "node packages/cli/bin/kuaw.mjs pack examples/inspector --target macos",
+    "pack:windows": "node packages/cli/bin/kuaw.mjs pack examples/inspector --target windows",
     "build:macos": "node packages/cli/bin/kuaw.mjs build examples/inspector --target macos",
     "build:windows": "node packages/cli/bin/kuaw.mjs build examples/inspector --target windows",
     "test": "node packages/cli/bin/kuaw.mjs test"

@@ -96,6 +96,7 @@ int main(int ac, char **av) {
     case OP_SPLIT: w[p++] = v(live(K_SPLIT)), w[p++] = v(F(rnd(400))), w[p++] = v(F(rnd(120))), w[p++] = v(F(rnd(120))); break;
     case OP_SVG: w[p++] = v(live(K_SVG)), w[p++] = v(rnd(8)), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(6))), STR_(); break;
     case OP_CMD: w[p++] = v(1 + rnd(1000)), w[p++] = v(1 + rnd(5)), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), STR_(); break;
+    case OP_ARIA: w[p++] = v(live(-1)), w[p++] = v(rnd(AX_MAX)), STR_(); break;
     default:
       for (int k = 0; k < 4; k++) w[p++] = v(rnd(9));
     }
@@ -139,6 +140,12 @@ int main(int ac, char **av) {
     }
     if (g_field && !rnd(40)) field_leave(rnd(2));
     if (!rnd(20)) core_next_field(g_field, rnd(2));
+    if (!rnd(30)) {
+      AxItem *ax = NULL;
+      uint32_t an = core_ax_collect(&ax);
+      if (an && !rnd(3)) core_ax_press(ax[rnd(an)].id);
+      core_ax_free(ax, an);
+    }
     for (uint32_t k = 2; k < g_cap && k < 300; k++) {
       if (g_nodes[k].vl && !rnd(8)) core_scroll(k, rnd(5000)), core_blank(k);
       if (g_nodes[k].sc && !rnd(8)) core_scroll(k, rnd(5000));

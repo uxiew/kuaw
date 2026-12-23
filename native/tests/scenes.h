@@ -261,6 +261,10 @@ static void sc_cmd(Fb *f, uint32_t req, uint32_t cmd, uint32_t a, uint32_t b, co
   FB_OP(f, OP_CMD, req, cmd, a, b);
   fb_s(f, s);
 }
+static void sc_aria(Fb *f, uint32_t id, uint32_t role, const char *label) {
+  FB_OP(f, OP_ARIA, id, role);
+  fb_s(f, label);
+}
 static const char *scene_m3(void) {
   Fb f;
   memset(&f, 0, sizeof f);
@@ -276,5 +280,56 @@ static const char *scene_m3(void) {
   sc_svg(&f, SC_M3_SVG_DOC, SVG_STROKE | SVG_FILL, 0, 0, 1.5f,
          "<svg viewBox=\"0 0 32 32\"><rect x=\"3\" y=\"3\" width=\"26\" height=\"26\" rx=\"5\"/><circle cx=\"16\" cy=\"16\" r=\"8\"/><polyline points=\"10,16 14,20 22,12\"/></svg>");
   sc_node(&f, SC_M3_WIDE_TXT, K_TEXT, 4, SC_M3_ROW, "一段很长很长的抓包接口路径文本，验证左侧矢量图标不会被 flexShrink 挤扁");
+  return fb_apply(&f);
+}
+
+// ---------- M4 统一无障碍树场景：胶囊按钮文本合成、装饰/语义图标、密码脱敏、aria-hidden 子树屏蔽 ----------
+enum {
+  SC_M4_ROOT = 600,
+  SC_M4_PILL = 601,
+  SC_M4_PILL_ICO = 602,
+  SC_M4_PILL_TXT = 603,
+  SC_M4_SVG_DEC = 604,
+  SC_M4_SVG_IMG = 605,
+  SC_M4_SVG_BTN = 606,
+  SC_M4_PASS = 607,
+  SC_M4_HIDE_BOX = 608,
+  SC_M4_GHOST_BTN = 609
+};
+static const char *scene_m4(void) {
+  Fb f;
+  memset(&f, 0, sizeof f);
+  sc_style(&f, 1, S_GROW, 0, 0, 12, 8, SC_WHITE, SC_INK);
+  sc_style(&f, 2, S_ROW | SC_CENTER | 1u << S_BORDER | 6u << S_RADIUS, 110, 28, 6, 4, 0xf1f5f9ffu, SC_INK);
+  sc_style(&f, 3, 0, 16, 16, 0, 0, 0, 0x2563ebffu);
+  sc_style(&f, 4, 1u << S_BORDER | 4u << S_RADIUS, 180, 28, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 5, 0, 0, 0, 0, 0, 0, SC_INK);
+
+  sc_node(&f, SC_M4_ROOT, K_BOX, 1, 1, NULL);
+  // 1. 可点击胶囊 <View @click>：含无标签装饰图标 + 文字，应自动合成为单个 AX_BUTTON "仅异常"，不重复暴露子文字
+  sc_node(&f, SC_M4_PILL, K_BOX, 2 | NF_CLICK << 16, SC_M4_ROOT, NULL);
+  sc_node(&f, SC_M4_PILL_ICO, K_SVG, 3, SC_M4_PILL, NULL);
+  sc_svg(&f, SC_M4_PILL_ICO, SVG_STROKE, 24, 24, 2.f, "M22 3H2l8 9.46V19l4 2v-8.54L22 3z");
+  sc_node(&f, SC_M4_PILL_TXT, K_TEXT, 5, SC_M4_PILL, "仅异常");
+
+  // 2. 纯装饰图标（无 aria-label，不进读屏树）、语义图像图标（AX_IMAGE）、可点击图标按钮（AX_BUTTON）
+  sc_node(&f, SC_M4_SVG_DEC, K_SVG, 3, SC_M4_ROOT, NULL);
+  sc_svg(&f, SC_M4_SVG_DEC, SVG_STROKE, 24, 24, 2.f, "M12 2v20");
+  sc_node(&f, SC_M4_SVG_IMG, K_SVG, 3, SC_M4_ROOT, NULL);
+  sc_svg(&f, SC_M4_SVG_IMG, SVG_STROKE, 24, 24, 2.f, "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z");
+  sc_aria(&f, SC_M4_SVG_IMG, AX_AUTO, "搜索图标");
+  sc_node(&f, SC_M4_SVG_BTN, K_SVG, 3 | NF_CLICK << 16, SC_M4_ROOT, NULL);
+  sc_svg(&f, SC_M4_SVG_BTN, SVG_STROKE, 24, 24, 2.f, "M6 6l12 12M18 6L6 18");
+  sc_aria(&f, SC_M4_SVG_BTN, AX_AUTO, "关闭详情");
+
+  // 3. 密码输入框：带显式 aria-label 与 placeholder，读屏 value 必须严格掩码为 "•"
+  sc_node(&f, SC_M4_PASS, K_INPUT, 4 | NF_PASS << 16, SC_M4_ROOT, "秘a1");
+  sc_hint(&f, SC_M4_PASS, "访问口令");
+  sc_aria(&f, SC_M4_PASS, AX_AUTO, "主密码");
+
+  // 4. aria-hidden / AX_NONE 容器：自身与子树内的按钮全部从读屏树剔除
+  sc_node(&f, SC_M4_HIDE_BOX, K_BOX, 2, SC_M4_ROOT, NULL);
+  sc_aria(&f, SC_M4_HIDE_BOX, AX_NONE, "");
+  sc_node(&f, SC_M4_GHOST_BTN, K_BUTTON, 2 | NF_CLICK << 16, SC_M4_HIDE_BOX, "幽灵按钮");
   return fb_apply(&f);
 }

@@ -3,7 +3,7 @@ export const MAGIC = 0x5741554b, VERSION = 1;
 export const OP = {
   CREATE: 1, STYLE: 2, INSERT: 3, TEXT: 4, REMOVE: 5, DEFSTYLE: 6, DEFBP: 7, INST: 8,
   STAMP: 9, VLIST: 10, INDEX: 11, VDATA: 12, ROWS: 13, SCROLL: 14, HINT: 15, HOVER: 16, SPLIT: 17,
-  SVG: 18, CMD: 19,
+  SVG: 18, CMD: 19, ARIA: 20,
 } as const;
 export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4, SCROLL: 5, SPLIT: 6, SVG: 7 } as const;
 export const EV = {
@@ -17,6 +17,7 @@ export const FLAG = {
 export const SVG_MODE = { STROKE: 1, FILL: 2, EVENODD: 4 } as const;
 export const CMD = { CLIP_GET: 1, CLIP_SET: 2, MENU: 3, OPEN_FILE: 4, SAVE_FILE: 5 } as const;
 export const MENU_FLAG = { DISABLED: 1, CHECKED: 2, SEP: 4 } as const;
+export const AX_ROLE = { AUTO: 0, NONE: 1, TEXT: 2, BUTTON: 3, INPUT: 4, IMAGE: 5, SPLITTER: 6 } as const;
 export const SLOT = { TEXT: 1, STYLE: 2, STATIC: 4 } as const;
 export const ACK_FORCE = 0xffffffff, ROOT = 1;
 
@@ -94,6 +95,15 @@ export class FrameBatch {
     u[p + 1] = id;
     this.strs.push(p + 2, s);
     this.p = p + 4;
+  }
+  aria(id: number, role: number, label: string) {
+    this.open(5);
+    const u = this.u, p = this.p;
+    u[p] = OP.ARIA;
+    u[p + 1] = id;
+    u[p + 2] = role;
+    this.strs.push(p + 3, label);
+    this.p = p + 5;
   }
   /** 参数个数不定的指令。字符串占两个字（偏移、长度），提交时回填 */
   words(o: number, a: (number | string)[]) {

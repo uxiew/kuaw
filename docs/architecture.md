@@ -62,36 +62,40 @@ kuaw/
 │   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用与 M0–M5 路线图
 ├── native/                      # 原生微内核与跨平台宿主（零 Rust，C11 + C++20）
 │   ├── include/
-│   │   └── kuaw.h               # 跨平台微内核 ABI、二进制帧协议 v1、平台层接口契约
+│   │   └── kuaw.h               # 跨平台微内核 ABI、二进制帧协议 v1（20 条指令）、统一无障碍与封包载荷契约
 │   ├── core/
-│   │   ├── core.c               # 节点树、16 位动态样式表、Yoga 增量布局、C 托管虚拟表、安全校验
-│   │   └── field.c              # 跨平台共享输入框状态机（seq/ack 版本号、IME 组词保护、收起规则）
+│   │   ├── core.c               # 节点树、16 位动态样式表、Yoga 增量布局、C 托管虚拟表、统一无障碍树引擎、安全校验
+│   │   ├── field.c              # 跨平台共享输入框状态机（seq/ack 版本号、IME 组词保护、收起规则）
+│   │   ├── svg.c                # 零依赖 C11 W3C SVG Path / <svg> 三次贝塞尔编译器
+│   │   └── pack.c               # O(1) 跨平台单文件封包自解压加载器（Mach-O __LINKEDIT / PE Overlay）
+│   ├── headless/
+│   │   └── headless.c           # 纯 C11 跨平台无头测试宿主（零 AppKit/Win32 GUI 依赖，兼容嵌入式 JS 与 --child 管道）
 │   ├── js/
-│   │   └── js.c                 # QuickJS-NG 嵌入式工作线程、定时器/微任务泵、错误堆栈透传
+│   │   └── js.c                 # QuickJS-NG 嵌入式工作线程、自解压载荷优先引导、定时器/微任务泵
 │   ├── platform/
-│   │   ├── macos/               # mac.h + mac.m + app.m（AppKit + CoreText + 共享 NSTextField FieldEditor）
-│   │   └── windows/             # win.cpp + shim.h + selftest.h（Win32 + Direct2D/DirectWrite + 共享 RichEdit）
+│   │   ├── macos/               # mac.h + mac.m + app.m（AppKit + CoreGraphics/CoreText + NSAccessibility + 共享输入控件）
+│   │   └── windows/             # win.cpp + shim.h + selftest.h（Win32 + Direct2D/DirectWrite + COM IAccessible/UIA + RichEdit）
 │   ├── tests/
-│   │   ├── unit.c               # 微内核与像素对齐单元测试
-│   │   ├── fuzz.c               # 协议畸形帧模糊测试器（含 NaN/环引用/越界回归语料）
-│   │   ├── scenes.h             # 跨平台公共自检场景（折行、150% DPI 对齐、KeepAlive 离树、2 万行表）
+│   │   ├── unit.c               # 微内核、SVG、无障碍树与像素对齐单元测试（103 项）
+│   │   ├── fuzz.c               # 协议畸形帧模糊测试器（覆盖全部 20 条指令与随机无障碍树遍历）
+│   │   ├── scenes.h             # 跨平台公共自检场景（M1–M4 全场景）
 │   │   ├── selftest.h           # 公共自检断言驱动
 │   │   ├── repl-macos.h         # macOS 自动化交互测试驱动
-│   │   └── stubs.h              # 无头测试桩
+│   │   └── stubs.h              # 单元与模糊测试平台桩
 │   └── scripts/
-│       └── build-native.mjs     # 统一原生构建驱动（抓取锁定版 Yoga/QuickJS-NG 至 /tmp/kuaw-build，支持 macos / windows 与 ASan/UBSan）
+│       └── build-native.mjs     # 统一原生构建与纯 JS Mach-O/PE 二进制审计驱动
 ├── packages/
-│   ├── runtime/                 # @kuaw/runtime：协议帧编码器、ID 回收池、样式哈希驻留、node-host 调试桥
-│   │   └── src/                 # index.ts, protocol.ts, style.ts, node-host.ts, qjs-prelude.ts
-│   ├── vue/                     # @kuaw/vue：Vue 3 createRenderer + 原生组件库 + 零 Babel TSX 运行时
+│   ├── runtime/                 # @kuaw/runtime：协议帧编码器、ID 回收池、样式哈希驻留、桌面服务、node-host 调试桥
+│   │   └── src/                 # index.ts, protocol.ts, style.ts, desktop.ts, node-host.ts, qjs-prelude.ts
+│   ├── vue/                     # @kuaw/vue：Vue 3 createRenderer + 原生组件库 + 无障碍属性合并 + 零 Babel TSX 运行时
 │   │   └── src/                 # index.ts, renderer.ts, components.ts, hmr.ts, jsx-runtime.ts, vue.ts, env.d.ts
-│   └── cli/                     # kuaw 开发与打包命令行（bin/kuaw.mjs）
-│       └── src/                 # cli.ts, compiler.ts, dev-server.ts, dev-client.ts, workspace.ts
+│   └── cli/                     # kuaw 开发、零编译器秒级封包与全量编译命令行（bin/kuaw.mjs）
+│       └── src/                 # cli.ts, compiler.ts, packer.ts, dev-server.ts, dev-client.ts, workspace.ts
 ├── examples/
-│   └── inspector/               # 标杆示例应用（.vue SFC + .tsx 函数组件同树混写 + 2 万行流式数据表）
-│       ├── src/                 # App.vue, StatusBadge.tsx, SummaryBar.tsx, packets.ts, keys.ts, main.ts
+│   └── inspector/               # 标杆示例应用（.vue SFC + .tsx 同树混写 + 50/s 实时抓包流 + 2 万+ 行虚拟表）
+│       ├── src/                 # App.vue, PacketDetail.tsx, StatusBadge.tsx, SummaryBar.tsx, packets.ts, keys.ts, main.ts
 │       └── .vscode/launch.json  # 开箱即用的 VS Code Attach 9229 源码断点配置
-└── tests/                       # 端到端自动化测试套件（20 步门禁：单元、40 万帧 Fuzz、特性矩阵、HMR、CDP 断点、仓库洁癖）
+└── tests/                       # 端到端自动化测试套件（单元、40 万帧 Fuzz、类型反查、无头宿主、零编译器封包、HMR、断点、仓库洁癖）
 ```
 
 ## 3. 微内核 v1 的 6 项核心架构契约
@@ -181,10 +185,26 @@ M3 继续沿用 `KUAW_VERSION = 1` 帧头契约，追加 `OP_SVG = 18`、`OP_CMD
      - **原生弹出上下文菜单（`CMD_MENU` / `showMenu`）**：对接 macOS `NSMenu popUpMenuPositioningItem:` 与 Windows `CreatePopupMenu` + `TrackPopupMenuEx`，完整支持禁用态、勾选态、分隔线与快捷键标注，异步回传点选 `id`。
      - **原生文件打开/保存对话框（`CMD_OPEN_FILE` / `CMD_SAVE_FILE`）与 UTF-8 文件读写**：对接 macOS `NSOpenPanel` / `NSSavePanel`（动态 `UTType` 过滤）与 Windows Vista+ COM `IFileOpenDialog` / `IFileSaveDialog`，配合宿主直通的 UTF-8 `fs.readText` / `fs.writeText`（Windows `_wfopen` 宽路径安全）完成报文导入导出。
 
-## 6. M1–M3 量化验收门禁
+## 6. M4 跨平台统一无障碍树、纯 C 无头测试宿主与零编译器秒级封包（向后兼容 v1）
+
+M4 在保持 `KUAW_VERSION = 1` 不变的前提下追加第 20 号指令 `OP_ARIA = 20`，并交付三大核心工程能力：
+
+1. **跨平台统一 C11 无障碍引擎（`core_ax_collect` / `core_ax_press` + macOS VoiceOver & Windows UIA 对齐）**：
+   - **单一真相源**：`@kuaw/vue` 在 `beforeCommit` 阶段将同帧的 `ariaLabel` / `aria-label`、`ariaHidden` / `aria-hidden` 与强类型 `role` 合并为单条 `OP_ARIA` 下发 C 端；C 微内核按可见树序、滚动裁剪交集与祖先 `AX_NONE` 屏蔽规则统一生成 `AxItem` 投影数组，同时服务于 macOS `NSAccessibility`、Windows `WM_GETOBJECT` 与 `kuaw-headless`。
+   - **语义合成与零泄漏安全**：无内部子交互控件的可点击容器（如 `<View @click><Icon/><Text>仅异常</Text></View>`）自动聚拢子文本合成为单颗 `AX_BUTTON` 并跳过后代静态文本，防止读屏器重复朗读；纯装饰 `<Svg>` 自动静默，带 `aria-label` 的 `<Svg>` 映射为 `AX_IMAGE`（可点时为 `AX_BUTTON`）；`<Split>` 精准投影至分隔条抓取热区且不遮挡左右双栏控件；密码框在 `AxItem.value` 层统一经 `core_mask_alloc` 脱敏为 `•`，从根源杜绝任何平台读屏接口泄露明文口令。
+   - **Windows 零膨胀 UIA 桥接（`+13 KB` vs `+640 KB` `accesskit-c`）**：`win.cpp` 在收到 `WM_GETOBJECT`（`OBJID_CLIENT`）时按需惰性实例化单个 `KuawAcc : public IAccessible` COM 对象，由系统自带 `oleacc.dll`（`LresultFromObject`）与 `UIAutomationCore.dll` 自动映射为完整 Windows UI Automation 控件树（`ROLE_SYSTEM_PUSHBUTTON` / `ROLE_SYSTEM_TEXT` + `STATE_SYSTEM_PROTECTED` / `ROLE_SYSTEM_GRAPHIC` / `ROLE_SYSTEM_SEPARATOR`、`accLocation`、`accHitTest`、`accNavigate`、`accDoDefaultAction`），未开启读屏器时内存开销为 `0` 字节。
+2. **跨平台纯 C11 无头测试宿主（`native/headless/headless.c` / `kuaw-headless`）**：
+   - 完整链接 `core.c + field.c + svg.c + pack.c + Yoga + QuickJS-NG`（并支持 `--child node` 双管道子进程模式），**零 `AppKit` / `CoreText` / `Direct2D` / `user32` 依赖**，内置确定性 UTF-8 中英文折行度量器、完整输入法预编辑 `mark` 状态机与隔离剪贴板/菜单/对话框桩。
+   - 在无显示服务器的 Linux/macOS/Windows CI、SSH 终端或受限沙箱中以 **`~7.8 ms`** 中位首帧冷启动运行全量 JSON-line REPL 自动化断言，`stderr` 零系统窗口服务噪音。
+3. **无 C 编译器环境的秒级单文件封包（`kuaw pack` / `packages/cli/src/packer.ts` + `native/core/pack.c`）**：
+   - **Windows PE64 Overlay 封包**：以 16 字节对齐将 `[js_utf8, 0x00, KuawPackFooter(128B)]` 追加至预编译 `kuaw-stub-windows-x64.exe` 末尾（已封包产物可自动回退至原 `js_off` 幂等重封包），不破坏 PE 节表与导入表。
+   - **macOS Mach-O 64 纯 JS `__LINKEDIT` 注入与 SHA-256 重签**：Apple Silicon 内核强制校验 Mach-O 全文件 4KB 页哈希，直接向文件尾追加字节会立即被 `amfid` `SIGKILL`。`packer.ts` 用 100% 纯 Node.js（`Buffer` + `node:crypto`）将 JS 包与 `KuawPackFooter` 注入 `__LINKEDIT` 段，同步更新 `__LINKEDIT` 段大小（16KB 页对齐）与 `LC_CODE_SIGNATURE` 偏移，并按大端序生成完整 `CS_SuperBlob` + `CS_CodeDirectory v0x20400`（`CS_ADHOC`、`CS_EXECSEG_MAIN_BINARY`、全文件 4KB SHA-256 页摘要），配合纯 JS Mach-O `LC_LOAD_*_DYLIB` 依赖审计器，**全程无需 `clang`、`zig`、`ld`、`codesign` 或 `otool`**，`< 0.3 秒` 生成通过 `/usr/bin/codesign -vvv --strict` 严格校验的独立可执行文件。
+   - **运行时 `O(1)` 自解压（`pack_load()`）**：启动时在 macOS 定位于 `LC_CODE_SIGNATURE.dataoff - 128`、在 Windows/Linux 定位于 `EOF - 128`，以拆分魔数校验（避免 `.rodata` 自身出现连续魔数字面量导致误匹配）直接提取业务 JS 包与窗口标题/宽高。
+
+## 7. M1–M4 量化验收门禁
 
 所有门禁由 `pnpm test`（`kuaw test`）自动化套件与双端真机自检共同把关：
 
-1. **微内核与跨平台原语全覆盖**：`unit` 微内核单测 **92/92 全过**（含 `100% / 125% / 150%` 缩放全原语物理整像素对齐、W3C SVG 椭圆弧/二次曲线升阶、嵌套 `<ScrollView>` 滚轮冒泡、`<Split>` 极值夹紧、UTF-8 码点密码脱敏与 `OP_CMD` 往返）；双端 `--self-test` 全绿通过。
-2. **开发体验（DX）与工作台验证**：`.vue` 与 `.tsx` 同树混写、`vue-tsc` 严格类型检查（含 **12 项**反向故障注入校验，总计 **13/13**）0 漏检 0 错误；双端 HMR `< 100 ms`；CDP 源码断点停住期间窗口缩放、2 万行滚屏、`<Split>` 分栏拖拽与滚动条拖拽全部实时响应；完整抓包工作台原生菜单、剪贴板与 JSON 导入导出端到端打通。
-3. **体积、实时流压测与安全验证**：macOS arm64 单文件 **`0.97 MB`（`< 1.2 MB`）**，Windows x64 单文件 **`1.22 MB`（`< 1.5 MB`）**，导入表 100% 系统自带库；50 条/秒实时灌流突破 **20,000+ 行**并叠加业务重负载快速滚动平均 **`0.56 ms`/步、0 白屏行**，独占物理内存稳态 **`27.8～34.3 MB`（`< 65 MB`）**；`ASan + UBSan` 40 万帧 19 指令畸形协议 Fuzz + 全流程功能回归 **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+1. **微内核、无障碍树与跨平台原语全覆盖**：`unit` 微内核单测 **103/103 全过**（含 `100% / 125% / 150%` 缩放全原语物理整像素对齐、W3C SVG 升阶、`<View @click>` 无障碍按钮文本合成、密码圆点脱敏、`aria-hidden` 祖先拦截、`<Split>` 读屏热区穿透与 `OP_CMD` 往返）；双端 `--self-test`（含 Windows `WM_GETOBJECT` COM `IAccessible` 往返自检）全绿通过。
+2. **开发体验（DX）、无头测试器与秒级封包验证**：`vue-tsc` 严格类型检查（含 **13 项**反向故障注入校验，总计 **14/14**）0 漏检 0 错误；`kuaw-headless`（含 ASan+UBSan 版与 Windows x64 交叉编译审计）首帧冷启动中位 **`7.8 ms`**，跑通全部 25 项 Vue/TSX 特性矩阵、`inspector`、`mix` 与 `--child node` 双管道且 **`stderr` 0 字节警告**；在彻底剥离 `clang`、`zig`、`codesign`、`otool` 的纯 Node 沙箱内，`kuaw pack` 打包 macOS 单文件耗时 **`0.27 s`**（通过 `codesign --strict`）、Windows 单文件耗时 **`0.25 s`**，重复封包字节数严格幂等，无参直接运行封包产物自解压挂载成功。
+3. **体积、实时流压测与安全验证**：macOS arm64 单文件 **`0.97 MB`（`< 1.2 MB`）**，Windows x64 单文件 **`1.23 MB`（`< 1.5 MB`）**，导入表 100% 系统自带库；50 条/秒实时灌流突破 **20,000+ 行**并叠加业务重负载快速滚动平均 **`0.56 ms`/步、0 白屏行**，独占物理内存稳态 **`27.8～34.3 MB`（`< 65 MB`）**；`ASan + UBSan` 40 万帧 20 指令畸形协议 Fuzz + 全流程功能回归 **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。

@@ -1,6 +1,6 @@
 // 类型检查：packages/* 和 examples/*，含 .vue 模板；再故意写错几处，确认真的查得出来。
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { modulesDir } from '../packages/cli/src/workspace.ts';
 import { check, finish, note, ROOT, TMP } from './lib.mjs';
@@ -30,9 +30,11 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['Input 的 multiline 布尔类型写错', 'App.vue', 'placeholder="过滤请求 URL…"', 'placeholder="过滤请求 URL…" :multiline="123"'],
     ['Icon 的内置图标名拼错', 'App.vue', 'name="search"', 'name="nonexistent-icon"'],
     ['文件选择框 extensions 元素类型写错', 'App.vue', "extensions: ['json']", 'extensions: [123]'],
+    ['无障碍 role 角色枚举值写错', 'App.vue', 'aria-label="搜索图标"', 'aria-label="搜索图标" role="invalid-role"'],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });
   const r = run('bad', [base, `${ROOT}/packages/vue/src/env.d.ts`]); cases.forEach(([n, f], i) => { const e = r.errors.filter(l => l.includes(`/${i}/`)); check(`故意写错 → 查得出来：${n}`, e.length > 0 && e.every(l => l.includes(`/${i}/${f}`)), e.length ? e : r.out.slice(0, 500)); }); rmSync(base, { recursive: true, force: true });
 }
-note('仓库里没有 node_modules，编辑器里要有类型提示得先在根目录 pnpm install（约 60 MB）'); finish();
+if (!existsSync(join(ROOT, 'node_modules'))) note('仓库里没有 node_modules，编辑器里要有类型提示得先在根目录 pnpm install（约 60 MB）');
+finish();

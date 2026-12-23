@@ -7,10 +7,11 @@ import { bundleApp, explain, readApp } from './compiler.ts';
 import { BUILD_DIR, DIST, ensureDeps, ROOT } from './workspace.ts';
 
 const HELP = `用法：
-  kuaw dev <应用目录> [--port 9229]                      开窗口、热更新、可断点
-  kuaw build <应用目录> --target macos|windows [--out 文件]  打成单个可执行文件
-  kuaw test [名字…]                                     跑全部门禁，或只跑几项
-  kuaw doctor                                           检查本机环境
+  kuaw dev <应用目录> [--port 9229]                                  开窗口、热更新、可断点
+  kuaw pack <应用目录> --target macos|windows [--stub 基底] [--out 文件]  零 C 编译器秒级单文件封包
+  kuaw build <应用目录> --target macos|windows [--out 文件]              从 C 源码全量编译单文件
+  kuaw test [名字…]                                                 跑全部门禁，或只跑几项
+  kuaw doctor                                                       检查本机环境
 产物和缓存都在 ${BUILD_DIR}（用 KUAW_BUILD_DIR 改）`;
 const LIMIT = { macos: 1.2, windows: 1.5 }; // 单文件体积门禁，MB
 
@@ -37,7 +38,7 @@ function doctor() {
   for (const [n, ok, d] of rows) console.log(`${ok ? '✓' : '✗'} ${n}：${d}`);
 }
 export async function main(argv: string[]) {
-  const { values: v, positionals: [cmd, ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: { port: { type: 'string' }, target: { type: 'string' }, out: { type: 'string' }, host: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  const { values: v, positionals: [cmd, ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: { port: { type: 'string' }, target: { type: 'string' }, out: { type: 'string' }, stub: { type: 'string' }, host: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
   if (v.help || !cmd) return console.log(HELP);
   if (cmd === 'doctor') return doctor();
   if (cmd === 'test') { const r = spawnSync(process.execPath, [join(ROOT, 'tests/run.mjs'), ...rest], { stdio: 'inherit' }); process.exitCode = r.status ?? 1; return; }
@@ -45,7 +46,10 @@ export async function main(argv: string[]) {
   if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) throw Error(`要给一个应用目录。\n${HELP}`);
   ensureDeps();
   if (cmd === 'dev') return (await import('./dev-server.ts')).dev(dir, { port: v.port === undefined ? undefined : +v.port, host: v.host });
-  if (cmd !== 'build') throw Error(HELP);
+  if (cmd !== 'build' && cmd !== 'pack') throw Error(HELP);
   if (v.target !== 'macos' && v.target !== 'windows') throw Error('--target 要写 macos 或 windows');
-  try { await build(dir, v.target, v.out); } catch (e) { throw Error(explain(e)); }
+  try {
+    if (cmd === 'pack') await (await import('./packer.ts')).packApp({ dir, target: v.target, stub: v.stub, out: v.out });
+    else await build(dir, v.target, v.out);
+  } catch (e) { throw Error(explain(e)); }
 }

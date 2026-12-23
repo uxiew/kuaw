@@ -5,7 +5,7 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, batch, drop, EV, f, FLAG, hold, KIND, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, drop, EV, f, FLAG, hold, KIND, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type StyleProps } from '@kuaw/runtime';
 
 type Handler = ((...a: any[]) => void) | ((...a: any[]) => void)[];
 interface SvgState {
@@ -16,6 +16,13 @@ interface SvgState {
   fill?: boolean;
   stroke?: boolean;
   evenOdd?: boolean;
+}
+interface AriaState {
+  role: number;
+  label: string;
+  hidden: boolean;
+  sentRole?: number;
+  sentLabel?: string;
 }
 export interface HostNode {
   id: number;
@@ -41,6 +48,7 @@ export interface HostNode {
   total?: number;
   row?: number;
   svg?: SvgState;
+  aria?: AriaState;
 }
 const STR = -1;
 const TAGS: Record<string, number> = {
@@ -113,10 +121,11 @@ function materialize(n: HostNode) {
   attach(n);
 }
 
-// ---------- 文字拼接与 SVG 属性合并 ----------
-const dirty = new Set<HostNode>(), dirtySvg = new Set<HostNode>();
+// ---------- 文字拼接、SVG 与无障碍属性合并 ----------
+const dirty = new Set<HostNode>(), dirtySvg = new Set<HostNode>(), dirtyAria = new Set<HostNode>();
 function touch(n: HostNode) { dirty.add(n); batch.schedule(); }
 function touchSvg(n: HostNode) { dirtySvg.add(n); batch.schedule(); }
+function touchAria(n: HostNode) { dirtyAria.add(n); batch.schedule(); }
 function send(n: HostNode, s: string) { if (s !== n.sent) { n.sent = s; batch.text(n.id, s, ACK_FORCE); } }
 function collect(n: HostNode): string { let s = n.str; for (let c = n.first; c; c = c.next) s += collect(c); return s; }
 batch.beforeCommit.push(() => {
@@ -129,6 +138,15 @@ batch.beforeCommit.push(() => {
     batch.words(OP.SVG, [n.id, mode || SVG_MODE.STROKE, f(s.vw), f(s.vh), f(s.sw), s.src]);
   }
   dirtySvg.clear();
+  for (const n of dirtyAria) {
+    if (!n.id || !n.aria) continue;
+    const a = n.aria, role = a.hidden ? AX_ROLE.NONE : a.role;
+    if (a.sentRole === role && a.sentLabel === a.label) continue;
+    a.sentRole = role;
+    a.sentLabel = a.label;
+    batch.aria(n.id, role, a.label);
+  }
+  dirtyAria.clear();
 });
 /** n 的文字变了：找到最外面那个文字节点，提交前统一重拼一次 */
 function changed(n: HostNode | null) { for (; n; n = n.parent) if (leaf(n) && !leaf(n.parent)) return touch(n); }
@@ -184,6 +202,16 @@ function setHint(n: HostNode, v: unknown) {
 function ensureSvg(n: HostNode): SvgState {
   return (n.svg ??= { src: '', vw: 0, vh: 0, sw: 1.85 });
 }
+function ensureAria(n: HostNode): AriaState {
+  return (n.aria ??= { role: AX_ROLE.AUTO, label: '', hidden: false });
+}
+const ROLES: Record<string, number> = {
+  none: AX_ROLE.NONE, presentation: AX_ROLE.NONE,
+  text: AX_ROLE.TEXT, button: AX_ROLE.BUTTON,
+  input: AX_ROLE.INPUT, textbox: AX_ROLE.INPUT,
+  image: AX_ROLE.IMAGE, img: AX_ROLE.IMAGE,
+  splitter: AX_ROLE.SPLITTER, separator: AX_ROLE.SPLITTER,
+};
 const IGNORED = new Set(['key', 'ref', 'modelModifiers']);
 
 const options = {
@@ -250,6 +278,9 @@ const options = {
     if (key === 'style') { n.style = next && typeof next === 'object' ? next : null; return restyle(n); }
     if (key === 'hoverClass' || key === 'hover-class') { n.hcls = next || null; return rehover(n); }
     if (key === 'hoverStyle' || key === 'hover-style') { n.hstyle = next && typeof next === 'object' ? next : null; return rehover(n); }
+    if (key === 'ariaLabel' || key === 'aria-label') { ensureAria(n).label = next == null ? '' : String(next); return touchAria(n); }
+    if (key === 'ariaHidden' || key === 'aria-hidden') { ensureAria(n).hidden = boolAttr(next); return touchAria(n); }
+    if (key === 'role') { ensureAria(n).role = next == null || next === '' ? AX_ROLE.AUTO : (ROLES[String(next)] ?? AX_ROLE.AUTO); return touchAria(n); }
     if (key.charCodeAt(0) === 111 && key.charCodeAt(1) === 110) { // onXxx
       (n.on ??= {})[key] = next;
       syncEventFlags(n);

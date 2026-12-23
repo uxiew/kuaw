@@ -39,11 +39,11 @@ if (want('inspector')) {
   await c(`mockdialog ${expFile}`); await c('click 导出此条'); await c('wait 80');
   const expJson = existsSync(expFile) ? JSON.parse(readFileSync(expFile, 'utf8')) : null;
   check('通过原生保存对话框导出当前报文 JSON 到磁盘', Array.isArray(expJson) && expJson.length === 1 && expJson[0].id === 5, expJson);
-  const ax = await c('ax'); check('读屏能看到按钮、输入框、文字', ax.button === 4 && ax.input === 1 && ax.text > 40, ax); check('读屏按下按钮有反应', (await c('axpress 清空')).ok && await has('已匹配 0 / 共 0 条'), (await h.text()).slice(0, 12));
+  const ax = await c('ax'); check('读屏能看到全部可点胶囊/按钮、输入框、语义图标、分栏器与文字', ax.button >= 8 && ax.input === 1 && ax.image >= 1 && ax.splitter === 1 && ax.text > 35, ax); check('读屏按下按钮有反应', (await c('axpress 清空')).ok && await has('已匹配 0 / 共 0 条'), (await h.text()).slice(0, 12));
   writeFileSync(impFile, JSON.stringify([{ id: 10, method: 'GET', url: 'gw.internal/v1/health', status: 200, ms: 4 }, { id: 11, method: 'POST', url: 'gw.internal/v1/query', status: 502, ms: 91 }]));
   await c(`mockdialog ${impFile}`); await c('click 导入'); await c('wait 100');
   check('通过原生打开对话框导入外部抓包 JSON 并支持一键筛选 4xx/5xx 异常', await has('已匹配 2 / 共 2 条') && (await h.text()).some(x => x.includes('已导入 2 条')), (await h.text()).slice(0, 10));
-  await c('click 仅异常'); await c('wait 50'); check('点选「仅异常」筛选芯片：立即过滤出 502 错误请求', await has('已匹配 1 / 共 2 条'), (await h.text()).slice(0, 10));
+  await c('axpress 仅异常'); await c('wait 50'); check('读屏按下 <View @click>「仅异常」筛选芯片：立即过滤出 502 错误请求', await has('已匹配 1 / 共 2 条'), (await h.text()).slice(0, 10));
   rmSync(expFile, { force: true }); rmSync(impFile, { force: true });
   if (process.env.SHOT) await c(`shot ${process.env.SHOT}`);
   await clean(h, '示例应用');

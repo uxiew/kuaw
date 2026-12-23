@@ -1,0 +1,214 @@
+// 无 C 编译器环境的秒级单文件封包器（kuaw pack）：
+// 仅用 Node.js（esbuild + Buffer + node:crypto SHA-256），把编译好的 Vue/TSX JS 包与窗口元数据直接注入预编译好的原生空壳基底：
+// - Windows PE64：写入文件末尾 PE Overlay（[stub][js][0][KuawPackFooter(128B)]），不破坏 PE 节表与导入表；
+// - macOS Mach-O 64：注入 __LINKEDIT 段并由纯 JS 生成 Apple Silicon 兼容的 CS_SuperBlob + CS_CodeDirectory (SHA-256 4KB 页哈希) ad-hoc 签名，
+//   全程零 clang、零 zig、零 ld、零 /usr/bin/codesign 依赖，耗时 < 0.3 秒。
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { audit, buildNative } from '../../../native/scripts/build-native.mjs';
+import { bundleApp, readApp } from './compiler.ts';
+import { BUILD_DIR, DIST } from './workspace.ts';
+
+const MAGIC0 = 0x5741554b; // 'KUAW'
+const MAGIC1 = 0x4b434150; // 'PACK'
+const LIMIT = { macos: 1.2, windows: 1.5 };
+
+export interface PackWindow {
+  title: string;
+  width: number;
+  height: number;
+}
+
+function makeFooter(jsOff: number, jsLen: number, win: PackWindow): Buffer {
+  const ft = Buffer.alloc(128, 0);
+  ft.writeUInt32LE(MAGIC0, 0);
+  ft.writeUInt32LE(MAGIC1, 4);
+  ft.writeUInt32LE(jsOff >>> 0, 8);
+  ft.writeUInt32LE(jsLen >>> 0, 12);
+  ft.writeUInt32LE((win.width || 960) >>> 0, 16);
+  ft.writeUInt32LE((win.height || 640) >>> 0, 20);
+  const tb = Buffer.from(win.title || 'kuaw', 'utf8');
+  tb.copy(ft, 24, 0, Math.min(tb.length, 103));
+  return ft;
+}
+
+export function packPeBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
+  if (stub.length < 64 || stub.toString('latin1', 0, 2) !== 'MZ') throw Error('基底文件不是合法的 Windows PE 可执行文件');
+  let baseEnd = stub.length;
+  if (stub.length >= 128 && stub.readUInt32LE(stub.length - 128) === MAGIC0 && stub.readUInt32LE(stub.length - 124) === MAGIC1) {
+    const prevOff = stub.readUInt32LE(stub.length - 120);
+    if (prevOff >= 64 && prevOff <= stub.length - 128) baseEnd = prevOff;
+  }
+  const jsOff = (baseEnd + 15) & ~15;
+  const pad0 = Buffer.alloc(jsOff - baseEnd, 0);
+  const nul = Buffer.from([0]);
+  const ft = makeFooter(jsOff, js.length, win);
+  return Buffer.concat([stub.subarray(0, baseEnd), pad0, js, nul, ft]);
+}
+
+export function packMachoBuffer(stub: Buffer, js: Buffer, win: PackWindow, ident = 'kuaw-app'): Buffer {
+  if (stub.length < 32 || stub.readUInt32LE(0) !== 0xfeedfacf) throw Error('基底文件不是 64 位 Mach-O 可执行文件');
+  const ncmds = stub.readUInt32LE(16), sizeofcmds = stub.readUInt32LE(20);
+  if (32 + sizeofcmds > stub.length) throw Error('Mach-O 加载命令头越界');
+
+  let textOff = -1, textSz = -1, leCmdOff = -1, leOff = -1, sigCmdOff = -1, origSigOff = -1;
+  let off = 32;
+  for (let i = 0; i < ncmds && off + 8 <= 32 + sizeofcmds; i++) {
+    const cmd = stub.readUInt32LE(off), cmdsz = stub.readUInt32LE(off + 4);
+    if (cmdsz < 8 || off + cmdsz > 32 + sizeofcmds) throw Error('Mach-O 加载命令损坏');
+    if (cmd === 0x19 && cmdsz >= 72) { // LC_SEGMENT_64
+      const seg = stub.toString('latin1', off + 8, off + 24).replace(/\0.*$/, '');
+      const foff = Number(stub.readBigUInt64LE(off + 40)), fsz = Number(stub.readBigUInt64LE(off + 48));
+      if (seg === '__TEXT') { textOff = foff; textSz = fsz; }
+      else if (seg === '__LINKEDIT') { leCmdOff = off; leOff = foff; }
+    } else if (cmd === 0x1d && cmdsz >= 16) { // LC_CODE_SIGNATURE
+      sigCmdOff = off;
+      origSigOff = stub.readUInt32LE(off + 8);
+    }
+    off += cmdsz;
+  }
+  if (textOff < 0 || leCmdOff < 0 || sigCmdOff < 0 || origSigOff < leOff) {
+    throw Error('Mach-O 基底缺少 __TEXT / __LINKEDIT / LC_CODE_SIGNATURE 段，无法执行纯 JS 重签封包');
+  }
+
+  let baseEnd = origSigOff;
+  if (origSigOff >= leOff + 128 && stub.readUInt32LE(origSigOff - 128) === MAGIC0 && stub.readUInt32LE(origSigOff - 124) === MAGIC1) {
+    const prevOff = stub.readUInt32LE(origSigOff - 120);
+    if (prevOff >= leOff && prevOff <= origSigOff - 128) baseEnd = prevOff;
+  }
+
+  const jsOff = (baseEnd + 15) & ~15;
+  const afterJs = jsOff + js.length + 1;
+  const footerOff = (afterJs + 15) & ~15;
+  const newSigOff = footerOff + 128;
+
+  // 计算 Apple CS_SuperBlob + CS_CodeDirectory v0x20400（SHA-256 4KB 页哈希）精确尺寸
+  const idBytes = Buffer.concat([Buffer.from(ident || 'kuaw-app', 'utf8'), Buffer.from([0])]);
+  const cdHdrLen = 88;
+  const hashOff = (cdHdrLen + idBytes.length + 3) & ~3;
+  const nSlots = Math.ceil(newSigOff / 4096);
+  const cdLen = hashOff + nSlots * 32;
+  const sbLen = 12 + 8 + cdLen;
+  const totalLen = newSigOff + sbLen;
+
+  const out = Buffer.alloc(totalLen, 0);
+  stub.copy(out, 0, 0, baseEnd);
+  js.copy(out, jsOff);
+  out[jsOff + js.length] = 0;
+  makeFooter(jsOff, js.length, win).copy(out, footerOff);
+
+  // 先更新第 0 页里的 __LINKEDIT 大小与 LC_CODE_SIGNATURE 偏移，再算全部 4KB 页的 SHA-256
+  const newLeFileSz = totalLen - leOff;
+  const newLeVmSz = Math.ceil(newLeFileSz / 16384) * 16384;
+  out.writeBigUInt64LE(BigInt(newLeVmSz), leCmdOff + 32);
+  out.writeBigUInt64LE(BigInt(newLeFileSz), leCmdOff + 48);
+  out.writeUInt32LE(newSigOff >>> 0, sigCmdOff + 8);
+  out.writeUInt32LE(sbLen >>> 0, sigCmdOff + 12);
+
+  // Big-Endian CS_SuperBlob + CS_CodeDirectory
+  const sb = out.subarray(newSigOff, totalLen);
+  sb.writeUInt32BE(0xfade0cc0, 0); // CSMAGIC_EMBEDDED_SIGNATURE
+  sb.writeUInt32BE(sbLen >>> 0, 4);
+  sb.writeUInt32BE(1, 8);
+  sb.writeUInt32BE(0, 12);         // CSSLOT_CODEDIRECTORY
+  sb.writeUInt32BE(20, 16);
+
+  const cd = sb.subarray(20);
+  cd.writeUInt32BE(0xfade0c02, 0); // CSMAGIC_CODEDIRECTORY
+  cd.writeUInt32BE(cdLen >>> 0, 4);
+  cd.writeUInt32BE(0x00020400, 8); // Supports execSegBase / execSegLimit / execSegFlags
+  cd.writeUInt32BE(0x00000002, 12); // CS_ADHOC
+  cd.writeUInt32BE(hashOff >>> 0, 16);
+  cd.writeUInt32BE(cdHdrLen >>> 0, 20);
+  cd.writeUInt32BE(0, 24);         // nSpecialSlots
+  cd.writeUInt32BE(nSlots >>> 0, 28);
+  cd.writeUInt32BE(newSigOff >>> 0, 32);
+  cd[36] = 32;                     // SHA-256 摘要长度
+  cd[37] = 2;                      // CS_HASHTYPE_SHA256
+  cd[38] = 0;                      // platform
+  cd[39] = 12;                     // log2(4096)
+  cd.writeUInt32BE(0, 40);
+  cd.writeUInt32BE(0, 44);
+  cd.writeUInt32BE(0, 48);
+  cd.writeUInt32BE(0, 52);
+  cd.writeBigUInt64BE(0n, 56);
+  cd.writeBigUInt64BE(BigInt(textOff), 64);
+  cd.writeBigUInt64BE(BigInt(textSz), 72);
+  cd.writeBigUInt64BE(1n, 80);     // CS_EXECSEG_MAIN_BINARY
+  idBytes.copy(cd, cdHdrLen);
+
+  for (let p = 0; p < nSlots; p++) {
+    const s = p * 4096, e = Math.min(s + 4096, newSigOff);
+    createHash('sha256').update(out.subarray(s, e)).digest().copy(cd, hashOff + p * 32);
+  }
+  return out;
+}
+
+export async function ensureStub(target: 'macos' | 'windows', explicitStub?: string, log: (s: string) => void = console.log): Promise<string> {
+  if (explicitStub) {
+    const p = resolve(explicitStub);
+    if (!existsSync(p)) throw Error(`找不到指定的基底可执行文件：${p}`);
+    return p;
+  }
+  const stubDir = resolve(process.env.KUAW_STUB_DIR || join(BUILD_DIR, 'stub'));
+  const name = target === 'windows' ? 'kuaw-stub-windows-x64.exe' : `kuaw-stub-macos-${process.arch}`;
+  const p = join(stubDir, name);
+  if (existsSync(p)) return p;
+  log(`首次初始化 ${target} 预编译空壳基底 ${p}（后续 kuaw pack 无需 C 编译器）…`);
+  await buildNative({ target, kind: 'stub', out: p, log });
+  return p;
+}
+
+export interface PackOptions {
+  dir: string;
+  target: 'macos' | 'windows';
+  stub?: string;
+  out?: string;
+  skipAudit?: boolean;
+  quiet?: boolean;
+}
+
+export async function packApp(opts: PackOptions) {
+  const { dir, target, quiet = false } = opts;
+  const log = quiet ? () => {} : console.log;
+  const stubPath = await ensureStub(target, opts.stub, log);
+
+  // 从已就绪的基底起算纯封包耗时（esbuild 打包 + 二进制注入 + 纯 JS 签名）
+  const t0 = performance.now();
+  const app = readApp(dir);
+  const arch = target === 'windows' ? 'x64' : process.arch;
+  mkdirSync(DIST, { recursive: true });
+  const out = resolve(opts.out ?? join(DIST, `kuaw-${app.name}-${target === 'windows' ? 'win' : 'macos'}-${arch}${target === 'windows' ? '.exe' : ''}`));
+
+  const jsOut = join(BUILD_DIR, 'gen', `pack-${app.name}-${process.pid}-${target}.mjs`);
+  mkdirSync(dirname(jsOut), { recursive: true });
+  const jsRes = await bundleApp(app, jsOut);
+  const jsBytes = readFileSync(jsRes.outfile);
+  const stubBytes = readFileSync(stubPath);
+  const tBundle = performance.now();
+
+  const packed = target === 'windows'
+    ? packPeBuffer(stubBytes, jsBytes, app)
+    : packMachoBuffer(stubBytes, jsBytes, app, `kuaw.${app.name}`);
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, packed);
+  if (target === 'macos') chmodSync(out, 0o755);
+  const packMs = Math.round(performance.now() - t0);
+  const injectMs = Math.round(performance.now() - tBundle);
+
+  log(`JS 包 ${jsRes.bytes} 字节（${Math.round(tBundle - t0)} ms），纯 JS 注入与重签 ${injectMs} ms，总计 ${packMs} ms`);
+  let auditRes: ReturnType<typeof audit> | undefined;
+  if (!opts.skipAudit) {
+    auditRes = audit(out);
+    const max = LIMIT[target] * 1024 * 1024;
+    const bad = [
+      auditRes.bad.length && `依赖了非系统库 ${auditRes.bad.join('、')}`,
+      auditRes.leak && '混进了本机家目录路径',
+      auditRes.bytes >= max && `体积超过 ${LIMIT[target]} MB`,
+    ].filter(Boolean);
+    log(`${out}\n${auditRes.bytes} 字节（${(auditRes.bytes / 1024 / 1024).toFixed(2)} MB，上限 ${LIMIT[target]} MB），封包耗时 ${(packMs / 1000).toFixed(2)} 秒`);
+    if (bad.length) throw Error(bad.join('；'));
+  }
+  return { out, bytes: packed.length, jsBytes: jsBytes.length, packMs, injectMs, stubPath, audit: auditRes };
+}

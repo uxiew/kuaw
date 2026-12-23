@@ -107,8 +107,8 @@ async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number 
     <View class="col gap-6 px-10 py-8 rounded-6 border-1 border-line bg-panel">
       <View class="row items-center justify-between gap-8">
         <View class="row items-center gap-8">
-          <Icon name="search" :size="15" class="text-muted" />
-          <Input v-model="keyword" placeholder="过滤请求 URL…" class="w-260 h-28 rounded-6 bg-field border-line" />
+          <Icon name="search" :size="15" class="text-muted" aria-label="搜索图标" />
+          <Input v-model="keyword" placeholder="过滤请求 URL…" aria-label="过滤请求 URL" class="w-260 h-28 rounded-6 bg-field border-line" />
           <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="toggle">{{ paused ? '继续' : '暂停' }}</Button>
           <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="append(100)">再来 100 条</Button>
           <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="clear">清空</Button>
@@ -143,7 +143,7 @@ async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number 
       </View>
       <SummaryBar :matched="shown.length" :total="packets.length" :errors="errors" />
     </View>
-    <Split v-model:size="splitWidth" :min="320" :min-second="240" class="grow gap-6">
+    <Split v-model:size="splitWidth" :min="320" :min-second="240" aria-label="抓包列表与报文详情分栏" class="grow gap-6">
       <View class="col grow rounded-6 border-1 border-line bg-panel">
         <View class="row items-center h-28 px-8 gap-8 bg-control">
           <Text class="w-56 text-12 text-muted bold">方法</Text>

@@ -244,8 +244,9 @@ static void later(void (*f)(void)) { // 进了事件循环再跑，窗口行为�
 }
 int main(int ac, char **av) {
   @autoreleasepool {
-    const char *title = KUAW_TITLE, *file = NULL;
-    int w = KUAW_W, h = KUAW_H, i = 1;
+    const PackInfo *pk = pack_load();
+    const char *title = pk ? pk->title : KUAW_TITLE, *file = NULL;
+    int w = pk ? pk->width : KUAW_W, h = pk ? pk->height : KUAW_H, i = 1;
     bool test = false;
     char **kid = NULL;
     for (; i < ac && !kid; i++) {

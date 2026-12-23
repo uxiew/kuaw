@@ -11,7 +11,7 @@ void plat_measure(const char *s, uint32_t n, float z, bool bold, float mw, float
   *w = n * z / (bold ? 1.8f : 2);
   *h = z + 3;
   if (mw > 0 && *w > mw) {
-    *h *= (int)(*w / mw) + 1;
+    *h *= floorf(fminf(*w / mw, 1e6f)) + 1.f;
     *w = mw;
   }
 }

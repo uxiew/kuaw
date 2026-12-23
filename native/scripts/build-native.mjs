@@ -3,6 +3,8 @@
 // 命令行（平时由 kuaw CLI 调用，也可以单独跑）：
 //   node native/scripts/build-native.mjs src                        只下载锁定版本的 Yoga、QuickJS-NG 源码
 //   node native/scripts/build-native.mjs macos|windows --host       不带 JS 引擎的宿主，给 kuaw dev 用
+//   node native/scripts/build-native.mjs macos|windows --stub       带 QuickJS-NG 的空壳基底，给 kuaw pack 秒级封包用
+//   node native/scripts/build-native.mjs macos|windows --headless   不依赖系统窗口服务的纯 C 无头测试宿主
 //   node native/scripts/build-native.mjs macos|windows --bundle app.mjs [--out 文件] [--title 标题] [--size 宽x高]
 //   node native/scripts/build-native.mjs unit|fuzz [--sanitize]     单元测试 / 模糊测试程序
 //   node native/scripts/build-native.mjs audit <可执行文件>           依赖审计
@@ -80,11 +82,12 @@ const walk = d => readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDire
 const headers = () => sha(walk(NATIVE).filter(f => f.endsWith('.h')).sort().map(f => readFileSync(f, 'utf8')).join('\0'));
 
 /**
- * @param {{ target?: 'macos'|'windows', kind: 'host'|'app'|'unit'|'fuzz', bundle?: string, out: string, test?: boolean,
+ * @param {{ target?: 'macos'|'windows', kind: 'host'|'app'|'stub'|'headless'|'unit'|'fuzz', bundle?: string, out: string, test?: boolean,
  *           sanitize?: boolean, window?: { title: string, width: number, height: number }, opt?: string, log?: (s: string) => void }} o
  */
 export async function buildNative(o) {
-  const { target = 'macos', kind, test = false, sanitize = false, opt = sanitize ? '-O1' : '-Os', log = () => {} } = o, win = target === 'windows', lib = kind === 'unit' || kind === 'fuzz';
+  const { target = 'macos', kind, test = false, sanitize = false, opt = sanitize ? '-O1' : '-Os', log = () => {} } = o;
+  const win = target === 'windows', lib = kind === 'unit' || kind === 'fuzz', headless = kind === 'headless', withJs = kind === 'app' || kind === 'stub' || headless;
   if (!win && process.platform !== 'darwin') throw Error('macOS 版只能在 macOS 上编');
   if (win && sanitize) throw Error('--sanitize 只支持 macOS');
   await fetchSources(log);
@@ -93,9 +96,9 @@ export async function buildNative(o) {
     : [...sdkOf(cc), opt, '-arch', process.arch === 'x64' ? 'x86_64' : 'arm64', '-mmacosx-version-min=13.0', ...(sanitize ? ['-g', '-fno-omit-frame-pointer', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined'] : [])];
   if (!lib) base.push('-DNDEBUG');
   const inc = [`-I${join(NATIVE, 'include')}`, `-I${S('yoga')}`, `-I${S('quickjs')}`], CXX = ['-std=c++20', '-fno-exceptions', '-fno-rtti'];
-  const warn = ['-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-misleading-indentation', '-Wno-unused-function', '-Werror'], defs = test ? ['-DKUAW_TEST'] : [];
-  if (kind === 'app') {
-    const js = readFileSync(o.bundle), w = o.window ?? { title: 'kuaw', width: 960, height: 640 }, id = sha(Buffer.concat([js, Buffer.from(JSON.stringify(w))]));
+  const warn = ['-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-misleading-indentation', '-Wno-unused-function', '-Werror'], defs = (test || headless) ? ['-DKUAW_TEST'] : [];
+  if (withJs) {
+    const js = o.bundle ? readFileSync(o.bundle) : Buffer.from('export {};\n'), w = o.window ?? { title: 'kuaw', width: 960, height: 640 }, id = sha(Buffer.concat([js, Buffer.from(JSON.stringify(w))]));
     mkdirSync(GEN, { recursive: true });
     // 各平台的汇编 .incbin 写法不同，C 数组到处都能编。末尾补 0：QuickJS 要求源码以 0 结尾，长度里不算它
     writeFileSync(join(GEN, `${id}-app.h`), `static const size_t app_js_len = ${js.length};\nstatic const unsigned char app_js[] = {\n${[...js, 0].join(',').replace(/((?:\d+,){40})/g, '$1\n')}\n};\n`);
@@ -103,13 +106,14 @@ export async function buildNative(o) {
     defs.push(`-DKUAW_BUNDLE="${join(GEN, `${id}-app.h`).replaceAll('\\', '/')}"`, `-DKUAW_CONFIG="${join(GEN, `${id}-config.h`).replaceAll('\\', '/')}"`);
   }
   // [名字, 源文件, 参数, 是不是自己的代码]
-  const jobs = [['core', 'core/core.c', ['-std=c11', ...warn], 1], ['field', 'core/field.c', ['-std=c11', ...warn], 1], ['svg', 'core/svg.c', ['-std=c11', ...warn], 1]];
+  const jobs = [['core', 'core/core.c', ['-std=c11', ...warn], 1], ['field', 'core/field.c', ['-std=c11', ...warn], 1], ['svg', 'core/svg.c', ['-std=c11', ...warn], 1], ['pack', 'core/pack.c', ['-std=c11', ...warn], 1]];
   for (const f of walk(join(S('yoga'), 'yoga')).filter(f => f.endsWith('.cpp'))) jobs.push([`y_${basename(f, '.cpp')}`, f, [...CXX, '-w']]);
-  if (kind === 'app') {
+  if (withJs) {
     for (const f of ['quickjs', 'libregexp', 'libunicode', 'dtoa']) jobs.push([`q_${f}`, join(S('quickjs'), `${f}.c`), ['-std=c11', '-D_GNU_SOURCE', '-w', ...(sanitize ? ['-fno-sanitize=undefined'] : [])]]); // 引擎自身的未定义行为不归我们管，只查越界
     jobs.push(['js', 'js/js.c', ['-std=gnu11', ...warn, ...defs], 1]);
   }
   if (lib) jobs.push([kind, `tests/${kind}.c`, ['-std=gnu11', ...warn, '-Wno-unused-value', '-Wno-comma'], 1]);
+  else if (headless) jobs.push(['headless', 'headless/headless.c', ['-std=gnu11', ...warn, ...defs], 1]);
   else if (win) jobs.push(['win', 'platform/windows/win.cpp', [...CXX, ...warn, '-Wno-dangling-else', ...defs], 1]);
   else jobs.push(['mac', 'platform/macos/mac.m', ['-fobjc-arc', ...warn, ...defs], 1], ['app', 'platform/macos/app.m', ['-fobjc-arc', ...warn, ...defs], 1]);
 
@@ -131,9 +135,13 @@ export async function buildNative(o) {
   await Promise.all(Array.from({ length: Math.max(2, Math.min(8, availableParallelism() - 2)) }, worker));
   const t1 = performance.now(), files = objs.map(j => j.obj), out = resolve(o.out);
   mkdirSync(dirname(out), { recursive: true });
-  if (win) await exec('zig', ['c++', '-target', 'x86_64-windows-gnu', opt, '-s', `-Wl,--subsystem,windows`, '-Wl,--gc-sections', ...files, ...['d2d1', 'dwrite', 'imm32', 'gdi32', 'user32', 'shell32', 'ole32'].map(l => `-l${l}`), '-o', out]);
-  else {
-    await exec(cc, [...base.filter(a => a !== '-g'), ...(lib ? [] : ['-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'QuartzCore']), '-lc++', '-Wl,-dead_strip', ...files, '-o', out]);
+  if (win) {
+    const sub = headless ? 'console' : 'windows';
+    const winLibs = headless ? ['shell32'] : ['d2d1', 'dwrite', 'imm32', 'gdi32', 'user32', 'shell32', 'ole32', 'oleacc', 'oleaut32'];
+    await exec('zig', ['c++', '-target', 'x86_64-windows-gnu', opt, '-s', `-Wl,--subsystem,${sub}`, '-Wl,--gc-sections', ...files, ...winLibs.map(l => `-l${l}`), '-o', out]);
+  } else {
+    const guiFw = (lib || headless) ? [] : ['-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'QuartzCore'];
+    await exec(cc, [...base.filter(a => a !== '-g'), ...guiFw, '-lc++', '-Wl,-dead_strip', ...files, '-o', out]);
     if (!sanitize && !lib) {
       await exec('strip', [out]);
       await exec('codesign', ['-s', '-', '-f', out]);
@@ -161,12 +169,28 @@ export function auditPe(file) { // 解析 PE 导入表（含延迟导入）
   if (dirAt(1)) for (let p = at(dirAt(1)); b.readUInt32LE(p + 12); p += 20) libs.push(str(at(b.readUInt32LE(p + 12))));
   if (dirAt(13)) for (let p = at(dirAt(13)); b.readUInt32LE(p + 4); p += 32) libs.push(str(at(b.readUInt32LE(p + 4))));
   // Windows 10 / 11 自带。api-ms-win-crt-* 是系统通用 C 运行库（UCRT）的入口名，由系统映射到 ucrtbase.dll
-  const OK = /^(kernel32|user32|gdi32|shell32|ole32|advapi32|imm32|d2d1|dwrite|ntdll|ucrtbase|msvcrt|api-ms-win-(crt|core)-[\w-]+)\.dll$/i;
+  const OK = /^(kernel32|user32|gdi32|shell32|ole32|oleaut32|oleacc|advapi32|imm32|d2d1|dwrite|ntdll|ucrtbase|msvcrt|api-ms-win-(crt|core)-[\w-]+)\.dll$/i;
   return { kind: 'PE', bytes: b.length, x64: b.readUInt16LE(pe + 4) === 0x8664, gui: b.readUInt16LE(o + 68) === 2, libs, bad: libs.filter(l => !OK.test(l)) };
 }
-export function auditMacho(file) {
-  const libs = execFileSync('otool', ['-L', file], { encoding: 'utf8' }).split('\n').slice(1).map(l => l.trim().split(' (')[0]).filter(Boolean);
-  return { kind: 'Mach-O', bytes: statSync(file).size, libs, bad: libs.filter(l => !/^(\/usr\/lib\/|\/System\/Library\/)/.test(l)) };
+export function auditMacho(file) { // 纯 JS 解析 64 位 Mach-O 动态库加载表（LC_LOAD_*_DYLIB），无需安装 Xcode otool
+  const b = readFileSync(file);
+  if (b.length < 32 || b.readUInt32LE(0) !== 0xfeedfacf) throw Error('不是 64 位 Mach-O 文件');
+  const ncmds = b.readUInt32LE(16), sizeofcmds = b.readUInt32LE(20), libs = [];
+  const DYLIB_CMDS = new Set([0x0c, 0x80000018, 0x8000001f, 0x20, 0x80000023]);
+  let o = 32;
+  for (let i = 0; i < ncmds && o + 8 <= 32 + sizeofcmds; i++) {
+    const cmd = b.readUInt32LE(o), sz = b.readUInt32LE(o + 4);
+    if (sz < 8 || o + sz > 32 + sizeofcmds) break;
+    if (DYLIB_CMDS.has(cmd) && sz >= 24) {
+      const strOff = b.readUInt32LE(o + 8);
+      if (strOff >= 8 && strOff < sz) {
+        const p = o + strOff, z = b.indexOf(0, p);
+        libs.push(b.toString('utf8', p, z > p && z <= o + sz ? z : o + sz));
+      }
+    }
+    o += sz;
+  }
+  return { kind: 'Mach-O', bytes: b.length, libs, bad: libs.filter(l => !/^(\/usr\/lib\/|\/System\/Library\/)/.test(l)) };
 }
 /** @param {string} file @returns {{ kind: string, bytes: number, libs: string[], bad: string[], leak: boolean }} */
 export function audit(file) {
@@ -185,8 +209,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.log(`${basename(rest[0])}：${r.bytes} 字节，${r.libs.length} 个依赖\n${r.libs.map(l => `  ${l}`).join('\n')}\n${r.bad.length ? `失败：有非系统库 ${r.bad.join('、')}` : '通过：全部是系统自带'}${r.leak ? '\n失败：里面混进了本机家目录路径' : ''}`);
       process.exitCode = r.bad.length || r.leak ? 1 : 0;
     } else if (['macos', 'windows', 'unit', 'fuzz'].includes(cmd)) {
-      const lib = cmd === 'unit' || cmd === 'fuzz', kind = lib ? cmd : has('--bundle') ? 'app' : 'host', size = val('--size')?.split('x').map(Number), sanitize = has('--sanitize');
-      const r = await buildNative({ target: lib ? 'macos' : cmd, kind, bundle: val('--bundle'), test: has('--test'), sanitize, opt: val('--opt'), log: console.log, out: val('--out') ?? join(BUILD_DIR, 'bin', `${lib ? cmd : `kuaw-${kind}`}${sanitize ? '-asan' : ''}${cmd === 'windows' ? '.exe' : ''}`), ...(kind === 'app' && { window: { title: val('--title') ?? 'kuaw', width: size?.[0] ?? 960, height: size?.[1] ?? 640 } }) });
+      const lib = cmd === 'unit' || cmd === 'fuzz', kind = lib ? cmd : has('--headless') ? 'headless' : has('--stub') ? 'stub' : has('--bundle') ? 'app' : 'host', size = val('--size')?.split('x').map(Number), sanitize = has('--sanitize');
+      const r = await buildNative({ target: lib ? 'macos' : cmd, kind, bundle: val('--bundle'), test: has('--test'), sanitize, opt: val('--opt'), log: console.log, out: val('--out') ?? join(BUILD_DIR, 'bin', `${lib ? cmd : `kuaw-${kind}`}${sanitize ? '-asan' : ''}${cmd === 'windows' ? '.exe' : ''}`), ...((kind === 'app' || kind === 'headless') && { window: { title: val('--title') ?? 'kuaw', width: size?.[0] ?? 960, height: size?.[1] ?? 640 } }) });
       console.log(`${relative(process.cwd(), r.out).startsWith('..') ? r.out : relative(process.cwd(), r.out)}：${r.bytes} 字节，编译 ${r.compiled} 个文件（复用 ${r.reused}）${r.compileMs} ms，链接 ${r.linkMs} ms，.o 合计 ${r.objBytes} 字节`);
     } else throw Error('用法见文件开头');
   } catch (e) {

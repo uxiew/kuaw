@@ -225,11 +225,10 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
 @end
 @implementation KAxNode
 - (BOOL)accessibilityPerformPress {
-  if (g_nodes[_node].used) core_press(_node);
-  return YES;
+  return core_ax_press(_node);
 }
 - (void)setAccessibilityFocused:(BOOL)on {
-  if (on && g_nodes[_node].used) field_enter(_node);
+  if (on && _node < g_cap && g_nodes[_node].used && g_nodes[_node].kind == K_INPUT) field_enter(_node);
 }
 @end
 
@@ -248,38 +247,52 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
   g_draws++;
 }
 - (void)stale { _ax = nil; }
-// 无障碍树只在有人来问时才建，内容变了就作废
+// 无障碍树只在有人来问时才建，内容变了就作废；底层由 core_ax_collect 统一产出，双端与无头宿主零分叉
 - (NSArray *)accessibilityChildren {
   if (_ax) return _ax;
   NSMutableArray *a = [NSMutableArray array];
-  static NSAccessibilityRole const *roles[] = {[K_TEXT] = &NSAccessibilityStaticTextRole, [K_BUTTON] = &NSAccessibilityButtonRole, [K_INPUT] = &NSAccessibilityTextFieldRole};
-  for (uint32_t i = 1; i < g_cap; i++) {
-    Node *n = &g_nodes[i];
-    float box[4], clip[4];
-    if (!n->used || (n->kind != K_TEXT && n->kind != K_BUTTON && n->kind != K_INPUT) || !core_box(i, box, clip)) continue;
-    NSRect r = NSMakeRect(box[0], box[1], box[2], box[3]);
-    if (!NSIntersectsRect(r, NSMakeRect(clip[0], clip[1], clip[2], clip[3]))) continue;
-    if (i == g_field) {
-      [a addObject:NSAccessibilityUnignoredDescendant(active_tf())];
+  AxItem *items = NULL;
+  uint32_t count = core_ax_collect(&items);
+  for (uint32_t k = 0; k < count; k++) {
+    const AxItem *it = &items[k];
+    if (it->id == g_field && it->role == AX_INPUT) {
+      id tf = NSAccessibilityUnignoredDescendant(active_tf());
+      if (tf) [a addObject:tf];
       continue;
     }
-    KAxNode *e = [KAxNode accessibilityElementWithRole:*roles[n->kind] frame:NSZeroRect label:nil parent:self];
-    e.node = i;
-    NSString *t;
-    if (is_pass_input(n)) {
-      uint32_t ml = 0;
-      char *m = core_mask_alloc(n->text ?: "", n->len, "\xE2\x80\xA2", &ml);
-      t = str(m, ml);
-      free(m);
-      e.accessibilitySubrole = NSAccessibilitySecureTextFieldSubrole;
-    } else t = str(n->text ?: "", n->len);
-    if (n->kind == K_INPUT && n->hlen) e.accessibilityPlaceholderValue = str(n->hint, n->hlen);
-    if (n->kind == K_BUTTON) e.accessibilityTitle = t;
-    else e.accessibilityValue = t;
+    NSAccessibilityRole role = NSAccessibilityStaticTextRole;
+    switch (it->role) {
+    case AX_BUTTON: role = NSAccessibilityButtonRole; break;
+    case AX_INPUT: role = it->multi ? NSAccessibilityTextAreaRole : NSAccessibilityTextFieldRole; break;
+    case AX_IMAGE: role = NSAccessibilityImageRole; break;
+    case AX_SPLITTER: role = NSAccessibilitySplitterRole; break;
+    default: role = NSAccessibilityStaticTextRole; break;
+    }
+    NSString *lbl = str(it->label ?: "", (uint32_t)strlen(it->label ?: ""));
+    KAxNode *e = [KAxNode accessibilityElementWithRole:role frame:NSZeroRect label:nil parent:self];
+    e.node = it->id;
+    if (it->role == AX_BUTTON) {
+      e.accessibilityTitle = lbl;
+      e.accessibilityLabel = lbl;
+    } else if (it->role == AX_INPUT) {
+      if (lbl.length) e.accessibilityLabel = lbl;
+      if (it->hint && it->hint[0]) e.accessibilityPlaceholderValue = str(it->hint, (uint32_t)strlen(it->hint));
+      e.accessibilityValue = str(it->value ?: "", (uint32_t)strlen(it->value ?: ""));
+      if (it->pass) e.accessibilitySubrole = NSAccessibilitySecureTextFieldSubrole;
+    } else if (it->role == AX_IMAGE) {
+      e.accessibilityLabel = lbl;
+    } else if (it->role == AX_SPLITTER) {
+      e.accessibilityLabel = lbl;
+      e.accessibilityValue = str(it->value ?: "", (uint32_t)strlen(it->value ?: ""));
+    } else {
+      e.accessibilityValue = lbl;
+    }
+    NSRect r = NSMakeRect(it->x, it->y, it->w, it->h);
     r.origin.y = self.bounds.size.height - NSMaxY(r);
     e.accessibilityFrameInParentSpace = r;
     [a addObject:e];
   }
+  core_ax_free(items, count);
   return _ax = a;
 }
 // ---------- 鼠标键盘 ----------

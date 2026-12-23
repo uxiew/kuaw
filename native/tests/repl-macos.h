@@ -266,17 +266,48 @@ static NSDictionary *run(NSString *line) {
     return OK;
   }
   if ([c isEqual:@"ax"] || [c isEqual:@"axpress"]) {
-    int n[3] = {0};
+    int n[5] = {0};
     for (id e in g_doc.accessibilityChildren) {
       NSString *r = [e accessibilityRole];
       n[0] += [r isEqual:NSAccessibilityStaticTextRole];
       n[1] += [r isEqual:NSAccessibilityButtonRole];
-      n[2] += [r isEqual:NSAccessibilityTextFieldRole];
-      if (![c isEqual:@"axpress"] || ![r isEqual:NSAccessibilityButtonRole] || ![[e accessibilityTitle] isEqual:a]) continue;
+      n[2] += [r isEqual:NSAccessibilityTextFieldRole] || [r isEqual:NSAccessibilityTextAreaRole];
+      n[3] += [r isEqual:NSAccessibilityImageRole];
+      n[4] += [r isEqual:NSAccessibilitySplitterRole];
+      if (![c isEqual:@"axpress"]) continue;
+      NSString *lbl = [e respondsToSelector:@selector(accessibilityTitle)] ? [e accessibilityTitle] : nil;
+      if (!lbl.length && [e respondsToSelector:@selector(accessibilityLabel)]) lbl = [e accessibilityLabel];
+      if (![lbl isEqual:a]) continue;
       [e accessibilityPerformPress];
-      return framed(5) ? OK : NO_;
+      mac_render();
+      return ([r isEqual:NSAccessibilityTextFieldRole] || [r isEqual:NSAccessibilityTextAreaRole] || framed(5)) ? OK : NO_;
     }
-    return [c isEqual:@"ax"] ? @{@"ok" : @YES, @"text" : @(n[0]), @"button" : @(n[1]), @"input" : @(n[2])} : NO_;
+    return [c isEqual:@"ax"] ? @{@"ok" : @YES, @"text" : @(n[0]), @"button" : @(n[1]), @"input" : @(n[2]), @"image" : @(n[3]), @"splitter" : @(n[4])} : NO_;
+  }
+  if ([c isEqual:@"axtree"]) {
+    static NSString *const names[] = {@"auto", @"none", @"text", @"button", @"input", @"image", @"splitter"};
+    AxItem *items = NULL;
+    uint32_t count = core_ax_collect(&items);
+    NSMutableArray *arr = [NSMutableArray arrayWithCapacity:count];
+    for (uint32_t k = 0; k < count; k++) {
+      const AxItem *it = &items[k];
+      [arr addObject:@{
+        @"id" : @(it->id),
+        @"role" : it->role < AX_MAX ? names[it->role] : @"text",
+        @"label" : @(it->label ?: ""),
+        @"value" : @(it->value ?: ""),
+        @"hint" : @(it->hint ?: ""),
+        @"focused" : @(it->focused),
+        @"pass" : @(it->pass),
+        @"multi" : @(it->multi),
+        @"x" : @(it->x),
+        @"y" : @(it->y),
+        @"w" : @(it->w),
+        @"h" : @(it->h)
+      }];
+    }
+    core_ax_free(items, count);
+    return @{@"ok" : @YES, @"count" : @(count), @"items" : arr};
   }
   if ([c isEqual:@"scroll"]) { // scroll <每步像素> <步数>：每 8 ms 一步，边滚边记录每步耗时和白屏行数
     uint32_t l = st_kind(K_VLIST);

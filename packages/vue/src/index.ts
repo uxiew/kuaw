@@ -7,7 +7,7 @@ export const createApp = (root: Component, props?: Record<string, unknown> | nul
   createAppWith({ Icon: Icon as unknown as Component, Split: Split as unknown as Component, VirtualList, VirtualTable: VirtualTable as unknown as Component }, root, props);
 export { Button, Icon, ICONS, Input, ScrollView, Split, Svg, Text, View, VirtualList, VirtualTable };
 export type {
-  BaseProps, ButtonProps, ClickEvent, Column, ContextEvent, IconName, IconProps, InputProps,
+  AriaRole, BaseProps, ButtonProps, ClickEvent, Column, ContextEvent, IconName, IconProps, InputProps,
   ScrollViewProps, SplitProps, SvgProps, TextProps, ViewProps, VirtualTableHandle, VirtualTableProps,
 } from './components.ts';
 export {

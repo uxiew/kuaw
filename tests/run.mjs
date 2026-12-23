@@ -12,8 +12,8 @@ const st = join(BUILD_DIR, 'test/selftest'); mkdirSync(st, { recursive: true });
 const groups = [
   [['build-native', '编译单元测试、模糊测试（ASan + UBSan）', [[N, nat, 'unit', '--sanitize'], [N, nat, 'fuzz', '--sanitize'], [N, nat, 'fuzz']]], ['build-macos', '打 macOS 单文件 + 审计', [[N, cli, 'build', 'examples/inspector', '--target', 'macos']]], ['types', '类型检查', [[N, t('types.mjs')]]]],
   [['build-windows', '交叉编译 Windows 单文件 + PE 审计', [[N, cli, 'build', 'examples/inspector', '--target', 'windows']]], ['unit', '微内核单元测试', [[bin('unit-asan')]]], ['fuzz-1', '乱帧 20 万（种子 11）', [[bin('fuzz-asan'), '200000', '11']]], ['fuzz-2', '乱帧 20 万（种子 22）', [[bin('fuzz-asan'), '200000', '22']]], ['fuzz-leaks', '乱帧 4 万 + leaks', [['leaks', '--atExit', '--', bin('fuzz'), '40000', '33']]]],
-  [['features', 'Vue 特性矩阵', [[N, t('features.mjs')]]], ['func', '示例应用 + 混写', [[N, t('func.mjs'), 'inspector', 'mix']]], ['leaks', '整个应用的泄漏检查', [[N, t('func.mjs'), 'leaks']]]],
-  [['asan-func', '功能回归（ASan + UBSan）', [[N, t('func.mjs'), 'inspector', 'mix', 'table']], san], ['asan-features', 'Vue 特性矩阵（ASan + UBSan）', [[N, t('features.mjs')]], san]],
+  [['features', 'Vue 特性矩阵', [[N, t('features.mjs')]]], ['func', '示例应用 + 混写', [[N, t('func.mjs'), 'inspector', 'mix']]], ['headless', '跨平台纯 C 无头测试器', [[N, t('headless.mjs')]]], ['pack', '零编译器秒级单文件封包', [[N, t('pack.mjs')]]], ['leaks', '整个应用的泄漏检查', [[N, t('func.mjs'), 'leaks']]]],
+  [['asan-func', '功能回归（ASan + UBSan）', [[N, t('func.mjs'), 'inspector', 'mix', 'table']], san], ['asan-features', 'Vue 特性矩阵（ASan + UBSan）', [[N, t('features.mjs')]], san], ['asan-headless', '无头测试器（ASan + UBSan）', [[N, t('headless.mjs')]], san]],
   [['input', '受控输入防吞字', [[N, t('func.mjs'), 'input']]], ['asan-input', '受控输入防吞字（ASan + UBSan）', [[N, t('func.mjs'), 'input']], san]],
   [['selftest', '发布版自检', [[dist(`kuaw-inspector-macos-${process.arch}`), '--self-test']], { KUAW_HIDDEN: '1' }, st]],
   [['table', '2 万行滚动、内存', [[N, t('func.mjs'), 'table']]]], [['hmr', '热更新', [[N, t('hmr.mjs')]]]], [['debug', '源码断点', [[N, t('debug.mjs')]]]], [['hygiene', '仓库洁癖', [[N, t('hygiene.mjs')]], { KUAW_ZIG_BASE: base }]],

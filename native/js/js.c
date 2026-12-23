@@ -200,13 +200,16 @@ static bool boot(const char *path) {
   for (size_t i = 0; i < sizeof fs / sizeof *fs; i++) JS_SetPropertyStr(ctx, k, fs[i].n, JS_NewCFunction(ctx, fs[i].f, fs[i].n, fs[i].c));
   JS_SetPropertyStr(ctx, g, "kuaw", k);
   JS_FreeValue(ctx, g);
-  size_t n = app_js_len;
+  const PackInfo *pk = path ? NULL : pack_load();
+  size_t n = pk ? pk->js_len : app_js_len;
   char *own = path ? slurp(path, &n) : NULL;
   if (path && !own) {
     fprintf(stderr, "读不了 %s\n", path);
     return false;
   }
-  JSValue p = JS_Eval(ctx, own ? own : (const char *)app_js, n, path ? path : "app.mjs", JS_EVAL_TYPE_MODULE);
+  const char *src = own ? own : pk ? pk->js : (const char *)app_js;
+  const char *mod = path ? path : pk ? "packed.mjs" : "app.mjs";
+  JSValue p = JS_Eval(ctx, src, n, mod, JS_EVAL_TYPE_MODULE);
   free(own);
   jobs();
   if (!JS_IsException(p) && JS_PromiseState(ctx, p) == JS_PROMISE_REJECTED) {

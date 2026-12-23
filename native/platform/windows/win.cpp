@@ -13,6 +13,8 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <ole2.h>
+#include <oleacc.h>
+#include <new>
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <imm.h>
@@ -617,6 +619,268 @@ static void set_scale(UINT dpi) {
   core_scale(g_scale);
 }
 
+// ---------- Windows UIA / MSAA IAccessible 无障碍桥接（零第三方库，系统 UIAutomationCore 自动映射为完整 UIA 树）----------
+static BSTR bstr_utf8(const char *u) {
+  if (!u || !u[0]) return SysAllocStringLen(L"", 0);
+  Wide w(u, (uint32_t)strlen(u));
+  return SysAllocStringLen(w.s, (UINT)w.n);
+}
+struct KuawAcc final : public IAccessible {
+  LONG refs = 1;
+  AxItem *items = nullptr;
+  uint32_t count = 0, snap_frames = 0xffffffffu, snap_draws = 0xffffffffu, snap_field = 0xffffffffu;
+  float snap_scroll = -1.f;
+  void sync() {
+    if (items && snap_frames == g_frames && snap_draws == g_draws && snap_field == g_field && snap_scroll == g_scroll) return;
+    core_ax_free(items, count);
+    items = nullptr;
+    count = core_ax_collect(&items);
+    snap_frames = g_frames;
+    snap_draws = g_draws;
+    snap_field = g_field;
+    snap_scroll = g_scroll;
+  }
+  const AxItem *at(VARIANT v) {
+    sync();
+    return (v.vt == VT_I4 && v.lVal >= 1 && (uint32_t)v.lVal <= count) ? &items[v.lVal - 1] : nullptr;
+  }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IDispatch) || IsEqualIID(riid, IID_IAccessible)) {
+      *ppv = static_cast<IAccessible *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    LONG r = InterlockedDecrement(&refs);
+    if (!r) {
+      core_ax_free(items, count);
+      free(this);
+    }
+    return (ULONG)r;
+  }
+  HRESULT STDMETHODCALLTYPE GetTypeInfoCount(UINT *pct) override {
+    if (!pct) return E_POINTER;
+    *pct = 0;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetTypeInfo(UINT, LCID, ITypeInfo **pp) override {
+    if (pp) *pp = nullptr;
+    return E_NOTIMPL;
+  }
+  HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR *, UINT, LCID, DISPID *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE Invoke(DISPID, REFIID, LCID, WORD, DISPPARAMS *, VARIANT *, EXCEPINFO *, UINT *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_accParent(IDispatch **pp) override {
+    if (!pp) return E_POINTER;
+    if (g_win) return AccessibleObjectFromWindow(g_win, (DWORD)OBJID_WINDOW, IID_IDispatch, (void **)pp);
+    *pp = nullptr;
+    return S_FALSE;
+  }
+  HRESULT STDMETHODCALLTYPE get_accChildCount(long *pc) override {
+    if (!pc) return E_POINTER;
+    sync();
+    *pc = (long)count;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_accChild(VARIANT v, IDispatch **pp) override {
+    if (!pp) return E_POINTER;
+    *pp = nullptr;
+    sync();
+    return (v.vt == VT_I4 && v.lVal >= 0 && (uint32_t)v.lVal <= count) ? S_FALSE : E_INVALIDARG;
+  }
+  HRESULT STDMETHODCALLTYPE get_accName(VARIANT v, BSTR *ps) override {
+    if (!ps) return E_POINTER;
+    if (v.vt == VT_I4 && v.lVal == CHILDID_SELF) {
+      wchar_t wt[256] = {0};
+      int n = g_win ? GetWindowTextW(g_win, wt, 255) : 0;
+      *ps = SysAllocStringLen(wt, (UINT)hi(0, n));
+      return S_OK;
+    }
+    const AxItem *it = at(v);
+    if (!it) { *ps = nullptr; return E_INVALIDARG; }
+    *ps = bstr_utf8(it->label);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_accValue(VARIANT v, BSTR *ps) override {
+    if (!ps) return E_POINTER;
+    if (v.vt == VT_I4 && v.lVal == CHILDID_SELF) { *ps = nullptr; return S_FALSE; }
+    const AxItem *it = at(v);
+    if (!it) { *ps = nullptr; return E_INVALIDARG; }
+    if (it->role == AX_INPUT || it->role == AX_SPLITTER) {
+      *ps = bstr_utf8(it->value);
+      return S_OK;
+    }
+    *ps = nullptr;
+    return S_FALSE;
+  }
+  HRESULT STDMETHODCALLTYPE get_accDescription(VARIANT v, BSTR *ps) override {
+    if (!ps) return E_POINTER;
+    const AxItem *it = at(v);
+    if (it && it->hint && it->hint[0]) {
+      *ps = bstr_utf8(it->hint);
+      return S_OK;
+    }
+    *ps = nullptr;
+    return S_FALSE;
+  }
+  HRESULT STDMETHODCALLTYPE get_accRole(VARIANT v, VARIANT *pr) override {
+    if (!pr) return E_POINTER;
+    VariantInit(pr);
+    if (v.vt == VT_I4 && v.lVal == CHILDID_SELF) {
+      pr->vt = VT_I4;
+      pr->lVal = ROLE_SYSTEM_CLIENT;
+      return S_OK;
+    }
+    const AxItem *it = at(v);
+    if (!it) return E_INVALIDARG;
+    pr->vt = VT_I4;
+    switch (it->role) {
+    case AX_BUTTON: pr->lVal = ROLE_SYSTEM_PUSHBUTTON; break;
+    case AX_INPUT: pr->lVal = ROLE_SYSTEM_TEXT; break;
+    case AX_IMAGE: pr->lVal = ROLE_SYSTEM_GRAPHIC; break;
+    case AX_SPLITTER: pr->lVal = ROLE_SYSTEM_SEPARATOR; break;
+    default: pr->lVal = ROLE_SYSTEM_STATICTEXT; break;
+    }
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_accState(VARIANT v, VARIANT *ps) override {
+    if (!ps) return E_POINTER;
+    VariantInit(ps);
+    if (v.vt == VT_I4 && v.lVal == CHILDID_SELF) {
+      ps->vt = VT_I4;
+      ps->lVal = 0;
+      return S_OK;
+    }
+    const AxItem *it = at(v);
+    if (!it) return E_INVALIDARG;
+    LONG st = 0;
+    if (it->role == AX_INPUT || it->role == AX_BUTTON) st |= STATE_SYSTEM_FOCUSABLE;
+    if (it->focused) st |= STATE_SYSTEM_FOCUSED;
+    if (it->pass) st |= STATE_SYSTEM_PROTECTED;
+    if (it->role == AX_TEXT) st |= STATE_SYSTEM_READONLY;
+    ps->vt = VT_I4;
+    ps->lVal = st;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_accHelp(VARIANT, BSTR *ps) override { if (ps) *ps = nullptr; return S_FALSE; }
+  HRESULT STDMETHODCALLTYPE get_accHelpTopic(BSTR *ps, VARIANT, long *id) override { if (ps) *ps = nullptr; if (id) *id = 0; return S_FALSE; }
+  HRESULT STDMETHODCALLTYPE get_accKeyboardShortcut(VARIANT, BSTR *ps) override { if (ps) *ps = nullptr; return S_FALSE; }
+  HRESULT STDMETHODCALLTYPE get_accFocus(VARIANT *pv) override {
+    if (!pv) return E_POINTER;
+    VariantInit(pv);
+    sync();
+    if (g_field) {
+      for (uint32_t k = 0; k < count; k++) {
+        if (items[k].id == g_field) {
+          pv->vt = VT_I4;
+          pv->lVal = (LONG)(k + 1);
+          return S_OK;
+        }
+      }
+    }
+    if (GetFocus() == g_win) {
+      pv->vt = VT_I4;
+      pv->lVal = CHILDID_SELF;
+      return S_OK;
+    }
+    return S_FALSE;
+  }
+  HRESULT STDMETHODCALLTYPE get_accSelection(VARIANT *pv) override { if (pv) VariantInit(pv); return S_FALSE; }
+  HRESULT STDMETHODCALLTYPE get_accDefaultAction(VARIANT v, BSTR *ps) override {
+    if (!ps) return E_POINTER;
+    const AxItem *it = at(v);
+    if (it && it->role == AX_BUTTON) { *ps = SysAllocString(L"Press"); return S_OK; }
+    if (it && it->role == AX_INPUT) { *ps = SysAllocString(L"Activate"); return S_OK; }
+    *ps = nullptr;
+    return S_FALSE;
+  }
+  HRESULT STDMETHODCALLTYPE accSelect(long flags, VARIANT v) override {
+    const AxItem *it = at(v);
+    if (it && (flags & SELFLAG_TAKEFOCUS) && it->role == AX_INPUT) {
+      enter(it->id, nullptr);
+      return S_OK;
+    }
+    return S_FALSE;
+  }
+  HRESULT STDMETHODCALLTYPE accLocation(long *px, long *py, long *pw, long *ph, VARIANT v) override {
+    if (!px || !py || !pw || !ph) return E_POINTER;
+    if (v.vt == VT_I4 && v.lVal == CHILDID_SELF) {
+      RECT rc = {0, 0, 0, 0};
+      if (g_win) GetClientRect(g_win, &rc);
+      POINT pt = {0, 0};
+      if (g_win) ClientToScreen(g_win, &pt);
+      *px = pt.x; *py = pt.y; *pw = rc.right; *ph = rc.bottom;
+      return S_OK;
+    }
+    const AxItem *it = at(v);
+    if (!it) return E_INVALIDARG;
+    POINT p0 = {(LONG)lroundf(it->x * g_scale), (LONG)lroundf((it->y - g_scroll) * g_scale)};
+    if (g_win) ClientToScreen(g_win, &p0);
+    *px = p0.x;
+    *py = p0.y;
+    *pw = (long)lroundf(it->w * g_scale);
+    *ph = (long)lroundf(it->h * g_scale);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE accNavigate(long dir, VARIANT v, VARIANT * out) override {
+    if (!out) return E_POINTER;
+    VariantInit(out);
+    sync();
+    if (v.vt != VT_I4) return E_INVALIDARG;
+    if (v.lVal == CHILDID_SELF) {
+      if (!count) return S_FALSE;
+      if (dir == NAVDIR_FIRSTCHILD) { out->vt = VT_I4; out->lVal = 1; return S_OK; }
+      if (dir == NAVDIR_LASTCHILD) { out->vt = VT_I4; out->lVal = (LONG)count; return S_OK; }
+      return S_FALSE;
+    }
+    if (v.lVal >= 1 && (uint32_t)v.lVal <= count) {
+      if (dir == NAVDIR_NEXT && (uint32_t)v.lVal < count) { out->vt = VT_I4; out->lVal = v.lVal + 1; return S_OK; }
+      if (dir == NAVDIR_PREVIOUS && v.lVal > 1) { out->vt = VT_I4; out->lVal = v.lVal - 1; return S_OK; }
+    }
+    return S_FALSE;
+  }
+  HRESULT STDMETHODCALLTYPE accHitTest(long sx, long sy, VARIANT *out) override {
+    if (!out) return E_POINTER;
+    VariantInit(out);
+    if (!g_win) return S_FALSE;
+    POINT pt = {sx, sy};
+    ScreenToClient(g_win, &pt);
+    RECT rc;
+    GetClientRect(g_win, &rc);
+    if (pt.x < 0 || pt.y < 0 || pt.x >= rc.right || pt.y >= rc.bottom) return S_FALSE;
+    float fx = pt.x / g_scale, fy = pt.y / g_scale + g_scroll;
+    sync();
+    for (uint32_t k = count; k > 0; k--) {
+      const AxItem *it = &items[k - 1];
+      if (fx >= it->x && fx < it->x + it->w && fy >= it->y && fy < it->y + it->h) {
+        out->vt = VT_I4;
+        out->lVal = (LONG)k;
+        return S_OK;
+      }
+    }
+    out->vt = VT_I4;
+    out->lVal = CHILDID_SELF;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE accDoDefaultAction(VARIANT v) override {
+    const AxItem *it = at(v);
+    if (!it) return E_INVALIDARG;
+    if (it->role == AX_INPUT) {
+      enter(it->id, nullptr);
+      return S_OK;
+    }
+    uint32_t id = it->id;
+    return core_ax_press(id) ? S_OK : S_FALSE;
+  }
+  HRESULT STDMETHODCALLTYPE put_accName(VARIANT, BSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE put_accValue(VARIANT, BSTR) override { return E_NOTIMPL; }
+};
+static KuawAcc *g_acc;
+
 // ---------- 业务线程 / 子进程 ----------
 struct Q {
   Q *next;
@@ -1044,6 +1308,12 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
 }
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
+  case WM_GETOBJECT:
+    if ((DWORD)l == (DWORD)OBJID_CLIENT) {
+      if (!g_acc) g_acc = new (malloc(sizeof(KuawAcc))) KuawAcc();
+      return LresultFromObject(IID_IAccessible, w, static_cast<IAccessible *>(g_acc));
+    }
+    break;
   case WM_FRAMES: drain(); return 0;
   case WM_RUN_CMD: { CmdMsg *cm = (CmdMsg *)l; exec_async_cmd(cm); free(cm); return 0; }
   case WM_CHILD_GONE: {
@@ -1242,9 +1512,11 @@ static void console() {
 int main() {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   console();
-  int n, w = KUAW_W, h = KUAW_H, kid = 0;
+  const PackInfo *pk = pack_load();
+  int n, w = pk ? pk->width : KUAW_W, h = pk ? pk->height : KUAW_H, kid = 0;
   wchar_t **a = CommandLineToArgvW(GetCommandLineW(), &n), *file = nullptr;
-  Wide def(KUAW_TITLE, sizeof KUAW_TITLE - 1);
+  const char *raw_title = pk ? pk->title : KUAW_TITLE;
+  Wide def(raw_title, (uint32_t)strlen(raw_title));
   const wchar_t *title = def.s;
   bool test = false;
   for (int i = 1; i < n && !kid; i++) {

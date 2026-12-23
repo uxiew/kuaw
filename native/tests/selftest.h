@@ -346,6 +346,24 @@ static void st_scenes(void) { // 后半段：不经过业务的自检界面
     e = fb_apply(&cf);
   }
   st_check("M3 原生桌面服务协议 OP_CMD 往返", !e && st_ev[0] == 2 && st_ev[1] == EV_REPLY && st_ev[2] == 78 && st_ev[3] == 1, "回调次数 %u 状态 %u", st_ev[0], st_ev[3]);
+
+  core_reset();
+  e = scene_m4();
+  st_relayout();
+  AxItem *ax = NULL;
+  uint32_t axn = e ? 0 : core_ax_collect(&ax);
+  bool ax_ok = axn == 4 &&
+               ax[0].id == SC_M4_PILL && ax[0].role == AX_BUTTON && !strcmp(ax[0].label, "仅异常") &&
+               ax[1].id == SC_M4_SVG_IMG && ax[1].role == AX_IMAGE && !strcmp(ax[1].label, "搜索图标") &&
+               ax[2].id == SC_M4_SVG_BTN && ax[2].role == AX_BUTTON && !strcmp(ax[2].label, "关闭详情") &&
+               ax[3].id == SC_M4_PASS && ax[3].role == AX_INPUT && ax[3].pass && !strcmp(ax[3].label, "主密码") && !strcmp(ax[3].value, "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2");
+  core_ax_free(ax, axn);
+  memset(st_ev, 0, sizeof st_ev);
+  bool press_ok = core_ax_press(SC_M4_PILL) && st_ev[0] == 1 && st_ev[1] == EV_PRESS && st_ev[2] == SC_M4_PILL && !core_ax_press(SC_M4_GHOST_BTN);
+  st_check("M4 统一无障碍树投影、密码脱敏、aria-hidden 屏蔽与默认动作", !e && ax_ok && press_ok, "节点数 %u 投影%d 动作%d", axn, ax_ok, press_ok);
+#ifdef KUAW_WIN_AX_SELF_TEST
+  KUAW_WIN_AX_SELF_TEST();
+#endif
 }
 static int st_run(void) {
   st_app();

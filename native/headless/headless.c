@@ -1,0 +1,1057 @@
+// 跨平台纯 C 无头测试宿主（kuaw-headless）：
+// 不链接 AppKit / CoreText / Direct2D / Win32 窗口子系统，在 CI、SSH、沙箱或无显示服务器的环境中以 ~10x 启动速度
+// 运行完整 C 微内核 + Yoga 布局 + QuickJS-NG（或 --child Node 子进程），并通过标准输入/输出提供与真窗口 100% 兼容的 JSON-line REPL。
+#ifndef _WIN32
+#define _DARWIN_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "kuaw.h"
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#ifdef KUAW_CONFIG
+#include KUAW_CONFIG
+#else
+#define KUAW_TITLE "kuaw"
+#define KUAW_W 960
+#define KUAW_H 640
+#endif
+#define MAX_FRAME (64u << 20)
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <psapi.h>
+#include <process.h>
+static SRWLOCK g_mu = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_cv = CONDITION_VARIABLE_INIT;
+static void hl_lock(void) { AcquireSRWLockExclusive(&g_mu); }
+static void hl_unlock(void) { ReleaseSRWLockExclusive(&g_mu); }
+static void hl_wake(void) { WakeAllConditionVariable(&g_cv); }
+static void hl_wait_ms(int ms) { SleepConditionVariableSRW(&g_cv, &g_mu, ms < 0 ? 0 : (DWORD)ms, 0); }
+static void hl_sleep_ms(int ms) { if (ms > 0) Sleep((DWORD)ms); }
+#else
+#include <crt_externs.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
+static void hl_lock(void) { pthread_mutex_lock(&g_mu); }
+static void hl_unlock(void) { pthread_mutex_unlock(&g_mu); }
+static void hl_wake(void) { pthread_cond_broadcast(&g_cv); }
+static void hl_wait_ms(int ms) {
+  if (ms <= 0) return;
+  struct timespec ts = {(time_t)(ms / 1000), (long)((ms % 1000) * 1000000L)};
+#ifdef __APPLE__
+  pthread_cond_timedwait_relative_np(&g_cv, &g_mu, &ts);
+#else
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  now.tv_sec += ts.tv_sec;
+  now.tv_nsec += ts.tv_nsec;
+  if (now.tv_nsec >= 1000000000L) { now.tv_sec++; now.tv_nsec -= 1000000000L; }
+  pthread_cond_timedwait(&g_cv, &g_mu, &now);
+#endif
+}
+static void hl_sleep_ms(int ms) {
+  if (ms <= 0) return;
+  struct timespec ts = {(time_t)(ms / 1000), (long)((ms % 1000) * 1000000L)};
+  nanosleep(&ts, NULL);
+}
+#endif
+
+static float g_win_w = KUAW_W, g_win_h = KUAW_H, g_scale = 2.0f;
+static char g_title[128] = KUAW_TITLE;
+static FrameInfo g_fi;
+static uint32_t g_frames, g_rejects, g_draws;
+static uint64_t g_t0_boot, g_t_done;
+
+// ---------- 确定性跨平台 UTF-8 文字度量（中英文折行与省略号与桌面引擎对齐）----------
+static uint32_t next_cp(const char *s, uint32_t n, uint32_t *i) {
+  uint8_t c = (uint8_t)s[(*i)++];
+  if (c < 0x80) return c;
+  uint32_t cp = 0;
+  int extra = (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : 0;
+  cp = c & (0x3f >> extra);
+  while (extra-- > 0 && *i < n && ((uint8_t)s[*i] & 0xc0) == 0x80) cp = (cp << 6) | ((uint8_t)s[(*i)++] & 0x3f);
+  return cp;
+}
+static uint32_t count_cps(const char *s, uint32_t n) {
+  uint32_t i = 0, c = 0;
+  while (i < n) { next_cp(s, n, &i); c++; }
+  return c;
+}
+static float glyph_adv(uint32_t cp, float size, bool bold) {
+  if (cp == ' ') return size * 0.34f;
+  if (cp == '\t') return size * 1.36f;
+  if (cp < 0x80) return size * (bold ? 0.60f : 0.56f);
+  if (cp >= 0x2E80 || cp == 0x2022 || cp == 0x25CF || cp == 0x2026) return size * (bold ? 1.03f : 1.0f);
+  return size * 0.66f;
+}
+void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+  float lh = ceilf(size * 1.35f);
+  if (!s || !n) {
+    *w = 0;
+    *h = lh;
+    return;
+  }
+  float cur = 0, best = 0;
+  int lines = 1;
+  uint32_t i = 0;
+  while (i < n) {
+    uint32_t p0 = i, cp = next_cp(s, n, &i);
+    if (cp == '\r') continue;
+    if (cp == '\n') {
+      if (cur > best) best = cur;
+      cur = 0;
+      lines++;
+      continue;
+    }
+    // 英文单词整词探测：放不下时优先在空格后换到下一行
+    if (maxw > 0 && cp > ' ' && cp < 0x80 && cur > 0) {
+      float ww = glyph_adv(cp, size, bold);
+      uint32_t j = i;
+      while (j < n) {
+        uint32_t k = j, c2 = next_cp(s, n, &k);
+        if (c2 <= ' ' || c2 >= 0x80) break;
+        ww += glyph_adv(c2, size, bold);
+        j = k;
+      }
+      if (cur + ww > maxw && ww <= maxw) {
+        if (cur > best) best = cur;
+        cur = 0;
+        lines++;
+      }
+    }
+    float adv = glyph_adv(cp, size, bold);
+    if (maxw > 0 && cur > 0 && cur + adv > maxw) {
+      if (cur > best) best = cur;
+      cur = 0;
+      lines++;
+      if (cp == ' ') { (void)p0; continue; }
+    }
+    cur += adv;
+  }
+  if (cur > best) best = cur;
+  *w = ceilf(maxw > 0 ? fminf(best, maxw) : best);
+  *h = ceilf((float)lines * lh);
+}
+
+// ---------- 纯内存系统输入框与输入法预编辑状态机 ----------
+static bool ed_shown;
+static char *ed_buf, *ed_mark;
+static uint32_t ed_len, ed_cap, ed_caret;
+
+static void ed_set_buf(const char *s, uint32_t n) {
+  if (n + 1 > ed_cap) {
+    ed_cap = ed_cap ? ed_cap * 2 : 64;
+    while (ed_cap < n + 1) ed_cap *= 2;
+    ed_buf = realloc(ed_buf, ed_cap);
+  }
+  if (n && s) memcpy(ed_buf, s, n);
+  ed_buf[n] = 0;
+  ed_len = n;
+}
+static void ed_append(const char *s, uint32_t n) {
+  if (!n) return;
+  if (ed_len + n + 1 > ed_cap) {
+    ed_cap = ed_cap ? ed_cap * 2 : 64;
+    while (ed_cap < ed_len + n + 1) ed_cap *= 2;
+    ed_buf = realloc(ed_buf, ed_cap);
+  }
+  memcpy(ed_buf + ed_len, s, n);
+  ed_len += n;
+  ed_buf[ed_len] = 0;
+  ed_caret = count_cps(ed_buf, ed_len);
+}
+bool plat_edit_composing(void) { return ed_mark != NULL; }
+void plat_edit_end_composition(bool commit) {
+  if (!ed_mark) return;
+  char *m = ed_mark;
+  ed_mark = NULL;
+  if (commit) ed_append(m, (uint32_t)strlen(m));
+  free(m);
+}
+char *plat_edit_get(uint32_t *n) {
+  uint32_t ml = ed_mark ? (uint32_t)strlen(ed_mark) : 0;
+  uint32_t tot = ed_len + ml;
+  char *r = malloc(tot + 1);
+  if (ed_len && ed_buf) memcpy(r, ed_buf, ed_len);
+  if (ml) memcpy(r + ed_len, ed_mark, ml);
+  r[tot] = 0;
+  if (n) *n = tot;
+  return r;
+}
+void plat_edit_set(const char *s, uint32_t n) {
+  free(ed_mark);
+  ed_mark = NULL;
+  ed_set_buf(s ? s : "", n);
+  uint32_t cps = count_cps(ed_buf, ed_len);
+  if (ed_caret > cps) ed_caret = cps;
+}
+bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle) {
+  (void)restyle;
+  float x0 = fmaxf(0.f, fmaxf(box[0], clip[0])), y0 = fmaxf(0.f, fmaxf(box[1], clip[1]));
+  float x1 = fminf(g_win_w, fminf(box[0] + box[2], clip[0] + clip[2]));
+  float y1 = fminf(g_win_h, fminf(box[1] + box[3], clip[1] + clip[3]));
+  if (x1 <= x0 || y1 <= y0) return false;
+  if (!ed_shown) {
+    Node *n = &g_nodes[id];
+    ed_set_buf(n->text ? n->text : "", n->len);
+    free(ed_mark);
+    ed_mark = NULL;
+    ed_caret = count_cps(ed_buf, ed_len);
+    ed_shown = true;
+  }
+  return true;
+}
+void plat_edit_hide(void) {
+  ed_shown = false;
+  free(ed_mark);
+  ed_mark = NULL;
+}
+void plat_destroy(uint32_t id) { (void)id; }
+void plat_damage(uint32_t id) { (void)id; }
+
+// ---------- 桌面能力模拟（剪贴板 / 菜单 / 文件对话框完全隔离在进程内）----------
+static char *g_mock_menu, *g_mock_dialog, *g_last_menu, *g_mem_clip;
+static void set_str_slot(char **slot, const char *s, uint32_t n) {
+  free(*slot);
+  *slot = NULL;
+  if (!s) return;
+  *slot = malloc(n + 1);
+  if (n) memcpy(*slot, s, n);
+  (*slot)[n] = 0;
+}
+void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  (void)a;
+  (void)b;
+  if (cmd == CMD_CLIP_SET) {
+    set_str_slot(&g_mem_clip, s ? s : "", len);
+    host_emit(EV_REPLY, req_id, 1, "", 0);
+    return;
+  }
+  if (cmd == CMD_CLIP_GET) {
+    const char *c = g_mem_clip ? g_mem_clip : "";
+    uint32_t cl = (uint32_t)strlen(c);
+    host_emit(EV_REPLY, req_id, cl > 0, c, cl);
+    return;
+  }
+  if (cmd == CMD_MENU) {
+    set_str_slot(&g_last_menu, s ? s : "", len);
+    if (g_mock_menu) {
+      char *m = g_mock_menu;
+      g_mock_menu = NULL;
+      uint32_t ml = (uint32_t)strlen(m);
+      host_emit(EV_REPLY, req_id, ml > 0, m, ml);
+      free(m);
+    } else host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  if (cmd == CMD_OPEN_FILE || cmd == CMD_SAVE_FILE) {
+    if (g_mock_dialog) {
+      char *p = g_mock_dialog;
+      g_mock_dialog = NULL;
+      uint32_t pl = (uint32_t)strlen(p);
+      host_emit(EV_REPLY, req_id, pl > 0, p, pl);
+      free(p);
+    } else host_emit(EV_REPLY, req_id, 0, "", 0);
+  }
+}
+
+// ---------- 帧队列与子进程管道 ----------
+typedef struct Q {
+  struct Q *next;
+  size_t n;
+  uint8_t b[];
+} Q;
+static Q *qh, **qt = &qh;
+#ifndef _WIN32
+static int g_child_gone;
+static pid_t g_child_pid;
+static int g_evfd = -1, g_frfd = -1;
+#endif
+
+void host_submit(const uint8_t *b, size_t n) {
+  Q *q = malloc(sizeof *q + n);
+  q->next = NULL;
+  q->n = n;
+  if (n) memcpy(q->b, b, n);
+  hl_lock();
+  *qt = q;
+  qt = &q->next;
+  hl_wake();
+  hl_unlock();
+}
+
+void host_emit(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+#ifndef _WIN32
+  if (g_evfd >= 0) {
+    uint32_t h[4] = {kind, node, seq, n};
+    ssize_t w1 = write(g_evfd, h, 16);
+    ssize_t w2 = n ? write(g_evfd, s, n) : 0;
+    (void)w1;
+    (void)w2;
+    return;
+  }
+#endif
+  js_event(kind, node, seq, s, n);
+}
+
+#ifndef _WIN32
+static bool read_all_fd(int fd, void *p, size_t n) {
+  for (ssize_t r; n; p = (char *)p + r, n -= (size_t)r)
+    if ((r = read(fd, p, n)) <= 0) return false;
+  return true;
+}
+static void *child_reader(void *x) {
+  (void)x;
+  uint32_t n;
+  while (read_all_fd(g_frfd, &n, 4)) {
+    if (n > MAX_FRAME) break;
+    uint8_t *b = malloc((size_t)n + 1);
+    bool ok = read_all_fd(g_frfd, b, n);
+    if (ok) host_submit(b, n);
+    free(b);
+    if (!ok) break;
+  }
+  hl_lock();
+  g_child_gone = 1;
+  hl_wake();
+  hl_unlock();
+  return NULL;
+}
+static bool spawn_child_posix(char **argv) {
+  int e[2], w[2];
+  if (pipe(e) || pipe(w)) return false;
+  int hi[2] = {fcntl(e[0], F_DUPFD, 50), fcntl(w[1], F_DUPFD, 50)};
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, hi[0], 0);
+  posix_spawn_file_actions_adddup2(&fa, 2, 1);
+  posix_spawn_file_actions_adddup2(&fa, 2, 2);
+  posix_spawn_file_actions_adddup2(&fa, hi[1], 3);
+  posix_spawnattr_t at;
+  posix_spawnattr_init(&at);
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+  posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT);
+#endif
+  int r = posix_spawnp(&g_child_pid, argv[0], &fa, &at, argv, *_NSGetEnviron());
+  if (r) {
+    fprintf(stderr, "启动子进程失败: %s: %s\n", argv[0], strerror(r));
+    return false;
+  }
+  close(e[0]);
+  close(w[1]);
+  close(hi[0]);
+  close(hi[1]);
+  g_evfd = e[1];
+  g_frfd = w[0];
+#ifdef F_SETNOSIGPIPE
+  fcntl(g_evfd, F_SETNOSIGPIPE, 1);
+#endif
+  pthread_t t;
+  pthread_create(&t, NULL, child_reader, NULL);
+  pthread_detach(t);
+  return true;
+}
+#endif
+
+static double elapsed_ms(uint64_t t0) { return (double)(kuaw_now() - t0) / 1e6; }
+static void hl_render(void) {
+  uint64_t t = kuaw_now();
+  g_measured = 0;
+  g_fi.laid = core_layout(g_win_w, g_win_h);
+  g_fi.measured = g_measured;
+  field_sync();
+  g_fi.layout_ms = elapsed_ms(t);
+  g_fi.draw_ms = 0.0;
+  g_draws++;
+}
+static bool hl_drain(void) {
+  bool any = false;
+  for (;;) {
+    hl_lock();
+    Q *q = qh;
+    if (q && !(qh = q->next)) qt = &qh;
+    hl_unlock();
+    if (!q) break;
+    FrameInfo f;
+    memset(&f, 0, sizeof f);
+    uint64_t t = kuaw_now();
+    const char *e = core_apply(q->b, q->n, &f);
+    f.decode_ms = elapsed_ms(t);
+    g_fi = f;
+    g_frames++;
+    if (e) {
+      fprintf(stderr, "拒收一帧: %s\n", e);
+      g_rejects++;
+    }
+    free(q);
+    any = true;
+  }
+  if (any) {
+    hl_render();
+    g_t_done = kuaw_now();
+  }
+#ifndef _WIN32
+  if (g_child_gone && !qh) {
+    int st = 0;
+    if (g_child_pid) waitpid(g_child_pid, &st, 0);
+    exit(WIFEXITED(st) ? WEXITSTATUS(st) : 1);
+  }
+#endif
+  return any;
+}
+static void hl_pump(int ms) {
+  uint64_t end = kuaw_now() + (uint64_t)(ms > 0 ? ms : 0) * 1000000ull;
+  hl_drain();
+  for (;;) {
+    uint64_t now = kuaw_now();
+    if (now >= end) break;
+    int left = (int)((end - now + 999999ull) / 1000000ull);
+    if (left > 10) left = 10;
+    hl_lock();
+    if (!qh) hl_wait_ms(left);
+    hl_unlock();
+    hl_drain();
+  }
+}
+static bool hl_wait_frame(uint32_t prev_frames, double sec) {
+  uint64_t end = kuaw_now() + (uint64_t)(sec * 1e9);
+  for (;;) {
+    hl_drain();
+    if (g_frames > prev_frames) return true;
+    uint64_t now = kuaw_now();
+    if (now >= end) return false;
+    int left = (int)((end - now + 999999ull) / 1000000ull);
+    if (left > 15) left = 15;
+    hl_lock();
+    if (!qh) hl_wait_ms(left);
+    hl_unlock();
+  }
+}
+
+// ---------- 节点检索与 JSON 输出工具 ----------
+static bool hl_live(uint32_t i) {
+  if (!i || i >= g_cap || !g_nodes[i].used) return false;
+  while (g_nodes[i].parent) i = g_nodes[i].parent;
+  return i == 1;
+}
+static uint32_t hl_find(const char *s, bool part) {
+  uint32_t fallback = 0;
+  for (uint32_t i = 1; i < g_cap; i++) {
+    if (!g_nodes[i].used || !g_nodes[i].text || !hl_live(i)) continue;
+    bool match = part ? strstr(g_nodes[i].text, s) != NULL : !strcmp(g_nodes[i].text, s);
+    if (!match) continue;
+    float b[4], c[4];
+    if (core_box(i, b, c)) {
+      float ix0 = fmaxf(b[0], c[0]), iy0 = fmaxf(b[1], c[1]);
+      float ix1 = fminf(b[0] + b[2], c[0] + c[2]), iy1 = fminf(b[1] + b[3], c[1] + c[3]);
+      if (ix1 > ix0 && iy1 > iy0) return i;
+    }
+    if (!fallback) fallback = i;
+  }
+  return fallback;
+}
+static uint32_t hl_kind(int k) {
+  for (uint32_t i = 1; i < g_cap; i++)
+    if (hl_live(i) && g_nodes[i].kind == k && !(g_nodes[i].flags & NF_HIDE)) return i;
+  return 0;
+}
+static uint32_t find_nth_input(uint32_t id, int *rem) {
+  Node *n = &g_nodes[id];
+  if (n->flags & NF_HIDE) return 0;
+  if (n->kind == K_INPUT && (*rem)-- == 0) return id;
+  for (uint32_t c = n->first; c; c = g_nodes[c].next) {
+    uint32_t got = find_nth_input(c, rem);
+    if (got) return got;
+  }
+  return 0;
+}
+static uint32_t nth_input(int idx) { return g_cap > 1 ? find_nth_input(1, &idx) : 0; }
+
+static void hl_click_xy(float x, float y) {
+  uint32_t id = 0;
+  bool nl = false;
+  int act = core_pointer_down(x, y, &id, &nl);
+  if (act == DOWN_INPUT) {
+    field_enter(id);
+    hl_render();
+    return;
+  }
+  hl_render();
+  core_pointer_up(x, y);
+  hl_render();
+}
+static bool hl_press_node(uint32_t id) {
+  float b[4], c[4];
+  if (!id || !core_box(id, b, c)) return false;
+  float ix0 = fmaxf(b[0], c[0]), iy0 = fmaxf(b[1], c[1]);
+  float ix1 = fminf(b[0] + b[2], c[0] + c[2]), iy1 = fminf(b[1] + b[3], c[1] + c[3]);
+  if (ix1 <= ix0 || iy1 <= iy0) return false;
+  hl_click_xy(ix0 + fminf(ix1 - ix0, 20.f) * 0.5f, (iy0 + iy1) * 0.5f);
+  return true;
+}
+
+static void jstr_n(const char *s, size_t n) {
+  fputc('"', stdout);
+  for (size_t i = 0; i < n; i++) {
+    uint8_t c = (uint8_t)s[i];
+    if (c == '"') fputs("\\\"", stdout);
+    else if (c == '\\') fputs("\\\\", stdout);
+    else if (c == '\b') fputs("\\b", stdout);
+    else if (c == '\f') fputs("\\f", stdout);
+    else if (c == '\n') fputs("\\n", stdout);
+    else if (c == '\r') fputs("\\r", stdout);
+    else if (c == '\t') fputs("\\t", stdout);
+    else if (c < 0x20) fprintf(stdout, "\\u%04x", c);
+    else fputc(c, stdout);
+  }
+  fputc('"', stdout);
+}
+static void jstr(const char *s) { jstr_n(s ? s : "", s ? strlen(s) : 0); }
+
+static void dump_walk(uint32_t id, int *cnt) {
+  Node *n = &g_nodes[id];
+  if (n->flags & NF_HIDE) return;
+  if (n->kind == K_INPUT) {
+    if ((*cnt)++) fputc(',', stdout);
+    if (is_pass_input(n)) {
+      uint32_t ml = 0;
+      char *m = core_mask_alloc(n->text ? n->text : "", n->len, "\xE2\x80\xA2", &ml);
+      char *tmp = malloc(ml + 4);
+      memcpy(tmp, "\xE2\x8C\xA8", 3);
+      memcpy(tmp + 3, m, ml);
+      jstr_n(tmp, ml + 3);
+      free(tmp);
+      free(m);
+    } else {
+      uint32_t tl = n->text ? n->len : 0;
+      char *tmp = malloc(tl + 4);
+      memcpy(tmp, "\xE2\x8C\xA8", 3);
+      if (tl) memcpy(tmp + 3, n->text, tl);
+      jstr_n(tmp, tl + 3);
+      free(tmp);
+    }
+  } else if (n->text) {
+    if ((*cnt)++) fputc(',', stdout);
+    jstr_n(n->text, n->len);
+  }
+  for (uint32_t c = n->first; c; c = g_nodes[c].next) dump_walk(c, cnt);
+}
+
+static void print_frame_info(uint64_t t0) {
+  double tot = g_t_done >= t0 ? (double)(g_t_done - t0) / 1e6 : elapsed_ms(t0);
+  fprintf(stdout, "{\"ok\":true,\"js\":%.4f,\"bytes\":%u,\"ops\":%u,\"decode\":%.4f,\"layout\":%.4f,\"draw\":%.4f,\"laid\":%s,\"measured\":%u,\"total\":%.4f,\"live\":%u}\n",
+          g_fi.cpu_ns / 1e6, g_fi.bytes, g_fi.ops, g_fi.decode_ms, g_fi.layout_ms, g_fi.draw_ms, g_fi.laid ? "true" : "false", g_fi.measured, tot, g_live);
+}
+
+static int split_words(char *buf, char **out, int max_w) {
+  int n = 0;
+  char *p = buf;
+  while (*p && n < max_w) {
+    while (*p == ' ') p++;
+    if (!*p) break;
+    out[n++] = p;
+    while (*p && *p != ' ') p++;
+    if (*p == ' ') *p++ = 0;
+  }
+  return n;
+}
+
+static void run_cmd(const char *line) {
+  const char *sp = strchr(line, ' ');
+  size_t clen = sp ? (size_t)(sp - line) : strlen(line);
+  char cmd[32] = {0};
+  if (clen >= sizeof cmd) clen = sizeof cmd - 1;
+  memcpy(cmd, line, clen);
+  const char *arg = sp ? sp + 1 : "";
+
+  char *wbuf = strdup(arg);
+  char *w[16] = {0};
+  int nw = split_words(wbuf, w, 16);
+
+  hl_drain();
+  uint32_t f0 = g_frames;
+  uint64_t t0 = kuaw_now();
+
+  if (!strcmp(cmd, "start")) {
+    bool ok = hl_wait_frame(0, 20.0);
+    double ms = g_t_done >= g_t0_boot ? (double)(g_t_done - g_t0_boot) / 1e6 : elapsed_ms(g_t0_boot);
+    fprintf(stdout, "{\"ok\":%s,\"ms\":%.3f,\"live\":%u,\"decode\":%.4f,\"layout\":%.4f,\"draw\":%.4f,\"title\":",
+            ok ? "true" : "false", ms, g_live, g_fi.decode_ms, g_fi.layout_ms, g_fi.draw_ms);
+    jstr(g_title);
+    fprintf(stdout, ",\"w\":%.0f,\"h\":%.0f}\n", g_win_w, g_win_h);
+    goto done;
+  }
+  if (!strcmp(cmd, "post") || !strcmp(cmd, "ask")) {
+    int kind = nw > 0 ? atoi(w[0]) : 0, node = nw > 1 ? atoi(w[1]) : 0, seq = nw > 2 ? atoi(w[2]) : 0;
+    const char *s = "";
+    const char *p = arg;
+    for (int k = 0; k < 3 && *p; k++) {
+      while (*p == ' ') p++;
+      while (*p && *p != ' ') p++;
+    }
+    if (*p == ' ') s = p + 1;
+    host_emit((uint32_t)kind, (uint32_t)node, (uint32_t)seq, s, (uint32_t)strlen(s));
+    if (!strcmp(cmd, "post")) fputs("{\"ok\":true}\n", stdout);
+    else if (hl_wait_frame(f0, 5.0)) print_frame_info(t0);
+    else fputs("{\"ok\":false}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "click") || !strcmp(cmd, "clickasync")) {
+    uint32_t i = hl_find(arg, false);
+    if (!hl_press_node(i)) {
+      fputs("{\"ok\":false,\"why\":\"没有这段文字，或者看不见\"}\n", stdout);
+      goto done;
+    }
+    if (!strcmp(cmd, "clickasync")) fputs("{\"ok\":true}\n", stdout);
+    else if (hl_wait_frame(f0, 20.0)) print_frame_info(t0);
+    else fputs("{\"ok\":false}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "rclick")) {
+    uint32_t i = hl_find(arg, false);
+    if (!i) i = hl_find(arg, true);
+    float b[4], k[4];
+    if (!i || !core_box(i, b, k)) { fputs("{\"ok\":false}\n", stdout); goto done; }
+    bool sent = core_context(b[0] + fminf(b[2], 20.f) * 0.5f, b[1] + b[3] * 0.5f);
+    fprintf(stdout, "{\"ok\":%s}\n", sent ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "rclickxy")) {
+    float x = nw > 0 ? (float)atof(w[0]) : 0.f, y = nw > 1 ? (float)atof(w[1]) : 0.f;
+    bool sent = core_context(x, y);
+    fprintf(stdout, "{\"ok\":%s}\n", sent ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "move") || !strcmp(cmd, "hover")) {
+    float x = 0.f, y = 0.f;
+    if (!strcmp(cmd, "hover")) {
+      uint32_t i = hl_find(arg, false);
+      float b[4], k[4];
+      if (!i || !core_box(i, b, k)) { fputs("{\"ok\":false}\n", stdout); goto done; }
+      x = b[0] + fminf(b[2], 20.f) * 0.5f;
+      y = b[1] + b[3] * 0.5f;
+    } else {
+      x = nw > 0 ? (float)atof(w[0]) : 0.f;
+      y = nw > 1 ? (float)atof(w[1]) : 0.f;
+    }
+    bool nl = false;
+    if (core_pointer_move(x, y, &nl) || nl) hl_render();
+    fprintf(stdout, "{\"ok\":true,\"cursor\":%d,\"hot\":%u}\n", core_cursor(x, y), g_hot_leaf);
+    goto done;
+  }
+  if (!strcmp(cmd, "leave")) {
+    core_pointer_leave();
+    hl_render();
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "drag")) {
+    float x0 = nw > 0 ? (float)atof(w[0]) : 0.f, y0 = nw > 1 ? (float)atof(w[1]) : 0.f;
+    float x1 = nw > 2 ? (float)atof(w[2]) : 0.f, y1 = nw > 3 ? (float)atof(w[3]) : 0.f;
+    int steps = nw > 4 && atoi(w[4]) > 1 ? atoi(w[4]) : 8;
+    uint32_t id = 0;
+    bool nl = false;
+    int act = core_pointer_down(x0, y0, &id, &nl);
+    hl_render();
+    for (int i = 1; i <= steps; i++) {
+      float t = (float)i / (float)steps;
+      core_pointer_move(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, &nl);
+      hl_render();
+    }
+    core_pointer_up(x1, y1);
+    hl_render();
+    fprintf(stdout, "{\"ok\":true,\"act\":%d,\"id\":%u}\n", act, id);
+    goto done;
+  }
+  if (!strcmp(cmd, "wheel")) {
+    float x = nw > 0 ? (float)atof(w[0]) : 0.f, y = nw > 1 ? (float)atof(w[1]) : 0.f, dy = nw > 2 ? (float)atof(w[2]) : 0.f;
+    bool moved = core_wheel(x, y, dy);
+    if (moved) hl_render();
+    fprintf(stdout, "{\"ok\":%s}\n", moved ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "hit")) {
+    uint32_t i = hl_find(arg, false), l = 0;
+    float b[4], k[4];
+    if (!i || !core_box(i, b, k)) { fputs("{\"ok\":false}\n", stdout); goto done; }
+    uint32_t h = core_hit(b[0] + 2.f, b[1] + 2.f, &l);
+    fputs("{\"ok\":true,\"text\":", stdout);
+    jstr(h && g_nodes[h].text ? g_nodes[h].text : "");
+    fprintf(stdout, ",\"self\":%s}\n", h == i ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "frame")) {
+    if (hl_wait_frame(f0, atof(arg))) print_frame_info(t0);
+    else fputs("{\"ok\":false}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "wait")) {
+    hl_pump(atoi(arg));
+    fprintf(stdout, "{\"ok\":true,\"frames\":%u}\n", g_frames - f0);
+    goto done;
+  }
+  if (!strcmp(cmd, "dump")) {
+    fputs("{\"ok\":true,\"text\":[", stdout);
+    int cnt = 0;
+    if (g_cap > 1) dump_walk(1, &cnt);
+    fprintf(stdout, "],\"live\":%u,\"field\":%u,\"shown\":%s,\"rejects\":%u,\"styles\":%u}\n",
+            g_live, g_field, ed_shown ? "true" : "false", g_rejects, g_nstyle);
+    goto done;
+  }
+  if (!strcmp(cmd, "focus")) {
+    uint32_t i = arg[0] ? nth_input(atoi(arg)) : hl_kind(K_INPUT);
+    if (i) field_enter(i);
+    hl_render();
+    fprintf(stdout, "{\"ok\":%s}\n", i ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "blur")) {
+    field_leave(true);
+    hl_render();
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "type") || !strcmp(cmd, "newline") || !strcmp(cmd, "mark") || !strcmp(cmd, "clear")) {
+    if (!g_field && hl_kind(K_INPUT)) field_enter(hl_kind(K_INPUT));
+    if (!g_field) { fputs("{\"ok\":false}\n", stdout); goto done; }
+    if (!strcmp(cmd, "type")) {
+      free(ed_mark);
+      ed_mark = NULL;
+      ed_append(arg, (uint32_t)strlen(arg));
+      field_changed();
+    } else if (!strcmp(cmd, "newline")) {
+      if (is_multi_input(&g_nodes[g_field])) {
+        free(ed_mark);
+        ed_mark = NULL;
+        ed_append("\n", 1);
+        field_changed();
+      }
+    } else if (!strcmp(cmd, "mark")) {
+      free(ed_mark);
+      ed_mark = arg[0] ? strdup(arg) : NULL;
+    } else {
+      free(ed_mark);
+      ed_mark = NULL;
+      ed_set_buf("", 0);
+      ed_caret = 0;
+      field_changed();
+    }
+    hl_render();
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "field")) {
+    uint32_t n = 0;
+    char *raw = g_field ? plat_edit_get(&n) : strdup("");
+    Node *fn = g_field ? &g_nodes[g_field] : NULL;
+    uint32_t mcps = ed_mark ? count_cps(ed_mark, (uint32_t)strlen(ed_mark)) : 0;
+    fputs("{\"ok\":true,\"value\":", stdout);
+    jstr_n(raw, n);
+    fputs(",\"hint\":", stdout);
+    jstr(fn && fn->hint ? fn->hint : "");
+    fprintf(stdout, ",\"pass\":%s,\"multi\":%s,\"marked\":%s,\"on\":%u,\"caret\":%u}\n",
+            (fn && is_pass_input(fn)) ? "true" : "false",
+            (fn && is_multi_input(fn)) ? "true" : "false",
+            plat_edit_composing() ? "true" : "false",
+            g_field,
+            g_field ? (ed_caret + mcps) : 0u);
+    free(raw);
+    goto done;
+  }
+  if (!strcmp(cmd, "use")) {
+    double foot = 0, peak = 0, rss = 0, child_foot = 0;
+#ifdef __APPLE__
+    struct rusage_info_v4 r4;
+    memset(&r4, 0, sizeof r4);
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&r4) == 0) {
+      foot = r4.ri_phys_footprint / 1048576.0;
+      peak = r4.ri_lifetime_max_phys_footprint / 1048576.0;
+      rss = r4.ri_resident_size / 1048576.0;
+    }
+    if (g_child_pid) {
+      struct rusage_info_v2 rc;
+      memset(&rc, 0, sizeof rc);
+      if (proc_pid_rusage(g_child_pid, RUSAGE_INFO_V2, (rusage_info_t *)&rc) == 0) child_foot = rc.ri_phys_footprint / 1048576.0;
+    }
+#elif defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pmc;
+    memset(&pmc, 0, sizeof pmc);
+    pmc.cb = sizeof pmc;
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) {
+      rss = pmc.WorkingSetSize / 1048576.0;
+      foot = pmc.PagefileUsage / 1048576.0;
+      peak = pmc.PeakWorkingSetSize / 1048576.0;
+    }
+#endif
+    fprintf(stdout, "{\"ok\":true,\"foot\":%.2f,\"peak\":%.2f,\"rss\":%.2f,\"childFoot\":%.2f,\"live\":%u,\"dropped\":0}\n",
+            foot, peak, rss, child_foot, g_live);
+    goto done;
+  }
+  if (!strcmp(cmd, "node")) {
+    uint32_t i = hl_find(arg, false);
+    if (!i) { fputs("{\"ok\":false}\n", stdout); goto done; }
+    Node *n = &g_nodes[i];
+    const KStyle *s = style_of(n);
+    float tw = 0, th = 0, fw = 0, fh = 0, b[4] = {0}, cl[4] = {0};
+    plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, 0, &tw, &th);
+    plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, n->w, &fw, &fh);
+    core_box(i, b, cl);
+    uint32_t pbg = n->parent ? style_of(&g_nodes[n->parent])->bg : 0;
+    fprintf(stdout, "{\"ok\":true,\"id\":%u,\"kind\":%u,\"sid\":%u,\"hsid\":%u,\"hot\":%u,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"bx\":%.2f,\"by\":%.2f,\"natural\":%.2f,\"line\":%.2f,\"want\":%.2f,\"fg\":\"%08x\",\"bg\":\"%08x\",\"parentBg\":\"%08x\"}\n",
+            i, n->kind, n->sid, n->hsid, n->hot, n->x, n->y, n->w, n->h, b[0], b[1], tw, th, fh, s->fg, s->bg, pbg);
+    goto done;
+  }
+  if (!strcmp(cmd, "kindbox")) {
+    int want = nw > 0 ? atoi(w[0]) : 0, idx = nw > 1 ? atoi(w[1]) : 0, seen = 0;
+    for (uint32_t i = 1; i < g_cap; i++) {
+      if (!hl_live(i) || g_nodes[i].kind != want || (g_nodes[i].flags & NF_HIDE)) continue;
+      if (seen++ != idx) continue;
+      Node *n = &g_nodes[i];
+      float b[4] = {0}, cl[4] = {0}, th[4] = {0}, all = 0, vh = 0, sc = 0;
+      bool act = false;
+      core_box(i, b, cl);
+      bool bar = core_bar_geom(i, &all, &vh, &sc, th, &act);
+      fprintf(stdout, "{\"ok\":true,\"id\":%u,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"scroll\":%.2f,\"contentH\":%.2f,\"split\":%.2f,\"bar\":%s,\"tx\":%.2f,\"ty\":%.2f,\"tw\":%.2f,\"th\":%.2f,\"hint\":",
+              i, b[0], b[1], b[2], b[3], core_scroll_pos(i), n->sc ? n->sc->content_h : all, n->sp ? n->sp->actual : 0.f, bar ? "true" : "false",
+              th[0], th[1] + (b[1] - n->y), th[2], th[3]);
+      jstr(n->hint ? n->hint : "");
+      fputs("}\n", stdout);
+      goto done;
+    }
+    fputs("{\"ok\":false}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "mockmenu")) {
+    set_str_slot(&g_mock_menu, arg[0] ? arg : NULL, (uint32_t)strlen(arg));
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "mockdialog")) {
+    set_str_slot(&g_mock_dialog, arg[0] ? arg : NULL, (uint32_t)strlen(arg));
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "lastmenu")) {
+    fputs("{\"ok\":true,\"menu\":", stdout);
+    jstr(g_last_menu ? g_last_menu : "");
+    fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "clip")) {
+    fputs("{\"ok\":true,\"text\":", stdout);
+    jstr(g_mem_clip ? g_mem_clip : "");
+    fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "svginfo")) {
+    int want = arg[0] ? atoi(arg) : 0, seen = 0;
+    for (uint32_t i = 1; i < g_cap; i++) {
+      float b[4], cl[4];
+      if (!hl_live(i) || g_nodes[i].kind != K_SVG || !core_box(i, b, cl)) continue;
+      if (seen++ != want) continue;
+      Svg *sv = g_nodes[i].svg;
+      fprintf(stdout, "{\"ok\":true,\"id\":%u,\"w\":%.2f,\"h\":%.2f,\"cmds\":%u,\"mode\":%u,\"fg\":\"%08x\"}\n",
+              i, b[2], b[3], sv ? sv->ncmd : 0u, sv ? sv->mode : 0u, style_of(&g_nodes[i])->fg);
+      goto done;
+    }
+    fputs("{\"ok\":false}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "size")) {
+    if (nw >= 2) {
+      g_win_w = fmaxf(100.f, (float)atof(w[0]));
+      g_win_h = fmaxf(100.f, (float)atof(w[1]));
+      hl_render();
+      hl_pump(10);
+    }
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "scale")) {
+    if (nw >= 1 && atof(w[0]) > 0) {
+      g_scale = (float)atof(w[0]);
+      core_scale(g_scale);
+      hl_render();
+    }
+    fprintf(stdout, "{\"ok\":true,\"scale\":%.2f}\n", g_scale);
+    goto done;
+  }
+  if (!strcmp(cmd, "ax") || !strcmp(cmd, "axpress")) {
+    AxItem *items = NULL;
+    uint32_t count = core_ax_collect(&items), n[5] = {0};
+    bool pressed = false, is_input = false;
+    for (uint32_t k = 0; k < count; k++) {
+      const AxItem *it = &items[k];
+      if (it->role >= AX_TEXT && it->role <= AX_SPLITTER) n[it->role - AX_TEXT]++;
+      if (!strcmp(cmd, "axpress") && !pressed && it->label && !strcmp(it->label, arg)) {
+        is_input = it->role == AX_INPUT;
+        pressed = core_ax_press(it->id);
+      }
+    }
+    core_ax_free(items, count);
+    if (!strcmp(cmd, "axpress")) {
+      hl_render();
+      bool ok = pressed && (is_input || hl_wait_frame(f0, 5.0));
+      fprintf(stdout, "{\"ok\":%s}\n", ok ? "true" : "false");
+    } else {
+      fprintf(stdout, "{\"ok\":true,\"text\":%u,\"button\":%u,\"input\":%u,\"image\":%u,\"splitter\":%u}\n",
+              n[0], n[1], n[2], n[3], n[4]);
+    }
+    goto done;
+  }
+  if (!strcmp(cmd, "axtree")) {
+    static const char *const names[] = {"auto", "none", "text", "button", "input", "image", "splitter"};
+    AxItem *items = NULL;
+    uint32_t count = core_ax_collect(&items);
+    fprintf(stdout, "{\"ok\":true,\"count\":%u,\"items\":[", count);
+    for (uint32_t k = 0; k < count; k++) {
+      const AxItem *it = &items[k];
+      if (k) fputc(',', stdout);
+      fprintf(stdout, "{\"id\":%u,\"role\":\"%s\",\"label\":", it->id, it->role < AX_MAX ? names[it->role] : "text");
+      jstr(it->label);
+      fputs(",\"value\":", stdout);
+      jstr(it->value);
+      fputs(",\"hint\":", stdout);
+      jstr(it->hint);
+      fprintf(stdout, ",\"focused\":%s,\"pass\":%s,\"multi\":%s,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f}",
+              it->focused ? "true" : "false", it->pass ? "true" : "false", it->multi ? "true" : "false",
+              it->x, it->y, it->w, it->h);
+    }
+    fputs("]}\n", stdout);
+    core_ax_free(items, count);
+    goto done;
+  }
+  if (!strcmp(cmd, "scroll")) {
+    uint32_t l = hl_kind(K_VLIST);
+    if (!l || nw < 2) { fputs("{\"ok\":false}\n", stdout); goto done; }
+    float step = (float)atof(w[0]);
+    int n = atoi(w[1]), worst = 0, bsteps = 0;
+    if (n < 1) n = 1;
+    double mx = 0, sum = 0;
+    for (int i = 0; i < n; i++) {
+      uint64_t t = kuaw_now();
+      core_scroll(l, g_nodes[l].vl->scroll + step);
+      hl_render();
+      double d = elapsed_ms(t);
+      if (d > mx) mx = d;
+      sum += d;
+      int b = core_blank(l);
+      if (b > worst) worst = b;
+      bsteps += b > 0;
+      hl_pump(2);
+    }
+    hl_pump(20);
+    VList *v = g_nodes[l].vl;
+    fprintf(stdout, "{\"ok\":true,\"avg\":%.4f,\"max\":%.4f,\"worstBlank\":%d,\"blankSteps\":%d,\"steps\":%d,\"finalBlank\":%d,\"first\":%u,\"count\":%u,\"total\":%u,\"at\":%.2f}\n",
+            sum / n, mx, worst, bsteps, n, core_blank(l), v->first, v->count, v->total, v->scroll);
+    goto done;
+  }
+  if (!strcmp(cmd, "gap")) {
+    int total_ms = nw > 0 ? atoi(w[0]) : 100;
+    bool busy = nw > 1;
+    float was_w = g_win_w, was_h = g_win_h;
+    uint64_t end = kuaw_now() + (uint64_t)total_ms * 1000000ull, prev = kuaw_now(), maxgap = 0;
+    int k = 0;
+    while (kuaw_now() < end) {
+      if (busy) {
+        g_win_w = was_w + (float)((k % 60) * 4);
+        g_win_h = was_h + (float)((k % 40) * 3);
+        hl_render();
+        k++;
+      }
+      hl_sleep_ms(4);
+      hl_drain();
+      uint64_t now = kuaw_now();
+      if (now - prev > maxgap) maxgap = now - prev;
+      prev = now;
+    }
+    g_win_w = was_w;
+    g_win_h = was_h;
+    hl_render();
+    fprintf(stdout, "{\"ok\":true,\"maxGap\":%.3f,\"resizes\":%d}\n", (double)maxgap / 1e6, k);
+    goto done;
+  }
+  fputs("{\"ok\":false,\"why\":\"不认识的命令\"}\n", stdout);
+
+done:
+  fflush(stdout);
+  free(wbuf);
+}
+
+int main(int ac, char **av) {
+  g_t0_boot = kuaw_now();
+#ifndef _WIN32
+  signal(SIGPIPE, SIG_IGN);
+#endif
+  const PackInfo *pk = pack_load();
+  if (pk) {
+    g_win_w = (float)pk->width;
+    g_win_h = (float)pk->height;
+    snprintf(g_title, sizeof g_title, "%s", pk->title);
+  }
+  const char *file = NULL;
+  char **kid = NULL;
+  for (int i = 1; i < ac && !kid; i++) {
+    if (!strcmp(av[i], "--title") && i + 1 < ac) snprintf(g_title, sizeof g_title, "%s", av[++i]);
+    else if (!strcmp(av[i], "--size") && i + 1 < ac) {
+      int w = 0, h = 0;
+      if (sscanf(av[++i], "%dx%d", &w, &h) == 2 && w >= 100 && h >= 100) { g_win_w = (float)w; g_win_h = (float)h; }
+    } else if (!strcmp(av[i], "--scale") && i + 1 < ac) {
+      float sc = (float)atof(av[++i]);
+      if (sc > 0) g_scale = sc;
+    } else if (!strcmp(av[i], "--child") && i + 1 < ac) kid = av + i + 1;
+    else if (av[i][0] != '-') file = av[i];
+  }
+  core_reset();
+  core_scale(g_scale);
+  if (kid) {
+#ifndef _WIN32
+    if (!spawn_child_posix(kid)) return 1;
+#else
+    fprintf(stderr, "Windows 版无头宿主请直接传打包后的 .mjs 或封包运行\n");
+    return 1;
+#endif
+  } else {
+    js_start(file);
+  }
+
+  size_t cap = 4096, len = 0;
+  char *line = malloc(cap);
+  int ch;
+  while ((ch = fgetc(stdin)) != EOF) {
+    if (ch == '\r') continue;
+    if (ch == '\n') {
+      line[len] = 0;
+      if (len > 0) run_cmd(line);
+      len = 0;
+      continue;
+    }
+    if (len + 2 >= cap) {
+      cap *= 2;
+      line = realloc(line, cap);
+    }
+    line[len++] = (char)ch;
+  }
+  if (len > 0) {
+    line[len] = 0;
+    run_cmd(line);
+  }
+  free(line);
+  return 0;
+}

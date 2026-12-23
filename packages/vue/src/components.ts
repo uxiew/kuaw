@@ -6,6 +6,7 @@ import {
 import { alloc, batch, f, FLAG, hold, KIND, OP, release, sidOf, SLOT, type StyleProps } from '@kuaw/runtime';
 import type { HostNode } from './renderer.ts';
 
+export type AriaRole = 'none' | 'text' | 'button' | 'input' | 'image' | 'splitter';
 export interface ClickEvent { type: 'click'; stopPropagation(): void }
 export interface ContextEvent { type: 'contextmenu'; x: number; y: number; stopPropagation(): void }
 export interface BaseProps {
@@ -13,6 +14,14 @@ export interface BaseProps {
   style?: StyleProps;
   hoverClass?: string;
   hoverStyle?: StyleProps;
+  /** 读屏语义标签（macOS VoiceOver / Windows UIA 通用） */
+  ariaLabel?: string;
+  'aria-label'?: string;
+  /** 是否对读屏隐藏当前节点及其子树 */
+  ariaHidden?: boolean;
+  'aria-hidden'?: boolean;
+  /** 显式覆盖无障碍角色 */
+  role?: AriaRole;
   onClick?: (e: ClickEvent) => void;
   onContextmenu?: (e: ContextEvent) => void;
   onContextMenu?: (e: ContextEvent) => void;
@@ -110,6 +119,9 @@ export const Icon: FunctionalComponent<IconProps> = (p, { attrs }) => {
     style: p.style ?? (attrs.style as StyleProps | undefined),
     hoverClass: p.hoverClass,
     hoverStyle: p.hoverStyle,
+    ariaLabel: p.ariaLabel ?? (attrs['aria-label'] as string | undefined),
+    ariaHidden: p.ariaHidden ?? (attrs['aria-hidden'] as boolean | undefined),
+    role: p.role ?? (attrs.role as AriaRole | undefined),
     onClick: p.onClick,
     onContextmenu: p.onContextmenu,
     d: p.path ?? (p.name ? ICONS[p.name] : ''),
@@ -118,7 +130,7 @@ export const Icon: FunctionalComponent<IconProps> = (p, { attrs }) => {
     fill: p.fill,
   });
 };
-Icon.props = ['name', 'path', 'size', 'strokeWidth', 'fill', 'class', 'style', 'hoverClass', 'hoverStyle', 'onClick', 'onContextmenu'] as any;
+Icon.props = ['name', 'path', 'size', 'strokeWidth', 'fill', 'class', 'style', 'hoverClass', 'hoverStyle', 'ariaLabel', 'ariaHidden', 'role', 'onClick', 'onContextmenu'] as any;
 
 export interface SplitProps {
   /** 分栏方向：horizontal 左右分栏（默认），vertical 上下分栏 */
@@ -134,6 +146,8 @@ export interface SplitProps {
   /** 分隔条视觉厚度（默认 4，C 端自动附带 ±4px 加宽抓取热区与原生缩放鼠标指针） */
   barSize?: number;
   barClass?: string;
+  ariaLabel?: string;
+  'aria-label'?: string;
   'onUpdate:size'?: (size: number) => void;
   onChange?: (size: number) => void;
   class?: any;
@@ -194,12 +208,13 @@ export const Split = defineComponent({
         {
           class: `${row ? 'row' : 'col'} grow ${(attrs.class as string) ?? ''}`,
           style: attrs.style,
+          ariaLabel: (attrs.ariaLabel ?? attrs['aria-label']) as string | undefined,
           splitCfg: [sz > 0 ? sz : 0, Math.max(0, p.min), Math.max(0, p.minSecond)],
           onSplit,
         },
         [
           h('view', { class: 'col' }, first as any),
-          h('view', { class: `${row ? `w-${bs}` : `h-${bs}`} ${p.barClass ?? 'bg-line'}`, hoverClass: 'bg-accent' }),
+          h('view', { class: `${row ? `w-${bs}` : `h-${bs}`} ${p.barClass ?? 'bg-line'}`, hoverClass: 'bg-accent', ariaHidden: true }),
           h('view', { class: 'col grow' }, second as any),
         ],
       );

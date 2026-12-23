@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-// ---------- 协议 v1（M2–M3 向后兼容扩展：只追加新指令、节点种类与标记位）----------
+// ---------- 协议 v1（M2–M4 向后兼容扩展：只追加新指令、节点种类与标记位）----------
 // 一帧 = 16 字节帧头 + 指令（全是 u32 / f32）+ 字符串池（UTF-8）。
 // 帧头四个字：magic、版本号<<24 | 帧序号、指令条数、字符串池偏移（4 字节对齐）。
 // 冻结后只能加新指令，不能改已有指令的参数；要改就升版本号，旧宿主会明确拒收，而不是花屏。
@@ -34,6 +34,7 @@ enum {
   OP_SPLIT,      // id, size_f32, min_a_f32, min_b_f32（K_SPLIT 分栏：size=0 默认对半）
   OP_SVG,        // id, mode_flags, vb_w_f32, vb_h_f32, stroke_w_f32, off, len（SVG 路径或完整 <svg> 片段）
   OP_CMD,        // req_id, cmd_kind, arg_a, arg_b, off, len（剪贴板 / 原生弹出菜单 / 原生文件对话框）
+  OP_ARIA,       // id, role, off, len（显式无障碍角色与读屏标签 aria-label）
   OP_MAX
 };
 enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG };
@@ -76,6 +77,16 @@ enum {
   CMD_MAX
 };
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
+enum {
+  AX_AUTO = 0,
+  AX_NONE = 1,     // aria-hidden / role="none"：从读屏树中隐藏
+  AX_TEXT = 2,     // 静态文本
+  AX_BUTTON = 3,   // 按钮或可点击交互控件
+  AX_INPUT = 4,    // 文本输入框（含密码子角色）
+  AX_IMAGE = 5,    // 带语义标签的矢量图标/图像
+  AX_SPLITTER = 6, // 可拖拽分栏器
+  AX_MAX
+};
 #define ACK_FORCE 0xFFFFFFFFu
 
 // 样式固定 12 个字（48 字节）。前 9 个字管布局，后 3 个只管颜色。
@@ -114,11 +125,11 @@ typedef struct VList VList;
 typedef struct Scroll Scroll;
 typedef struct Split Split;
 typedef struct {
-  uint8_t used, kind, flags, hot;
+  uint8_t used, kind, flags, hot, role;
   uint16_t sid, hsid;
   uint32_t parent, first, last, next, prev, seq, idx;
-  char *text, *hint;
-  uint32_t len, hlen;
+  char *text, *hint, *aria;
+  uint32_t len, hlen, alen;
   float tw, th, x, y, w, h; // tw < 0 表示文字还没量过
   void *yg, *view;          // view 归平台层
   VList *vl;
@@ -148,6 +159,26 @@ typedef struct {
   double decode_ms, layout_ms, draw_ms;
   bool laid;
 } FrameInfo;
+
+// 跨平台统一无障碍节点投影（macOS VoiceOver、Windows UIA/IAccessible 与 kuaw-headless 共用）
+typedef struct {
+  uint32_t id, role;
+  bool focused, pass, multi;
+  float x, y, w, h;
+  char *label, *value, *hint;
+} AxItem;
+
+// 零编译器秒级封包（kuaw pack）内嵌载荷头（128 字节）
+typedef struct {
+  uint32_t magic0, magic1, js_off, js_len, width, height;
+  char title[104];
+} KuawPackFooter;
+typedef struct {
+  char *js;
+  size_t js_len;
+  int width, height;
+  char title[104];
+} PackInfo;
 
 // ---------- 内核 ----------
 extern Node *g_nodes; // 1 号节点是根，永远在
@@ -180,6 +211,10 @@ uint32_t core_next_field(uint32_t from, bool back);                           //
 char *core_mask_alloc(const char *s, uint32_t len, const char *glyph, uint32_t *out_len); // 按 UTF-8 码点数生成密码掩码串（调用方 free）
 Svg *svg_compile(const char *src, uint32_t len, uint32_t mode, float vw, float vh, float sw); // 编译 SVG 路径或 <svg> 片段为三次贝塞尔指令流
 void svg_free(Svg *sv);
+uint32_t core_ax_collect(AxItem **out);            // 按可见树序生成统一读屏节点数组（调用方 core_ax_free）
+void core_ax_free(AxItem *items, uint32_t n);      // 释放读屏节点数组
+bool core_ax_press(uint32_t id);                   // 执行无障碍默认动作（按钮点击 / 输入框获焦）
+const PackInfo *pack_load(void);                   // O(1) 读取 kuaw pack 注入到可执行文件内的 JS 包与窗口元数据；无则返回 NULL
 
 static inline uint16_t active_sid(const Node *n) { return n->hot && n->hsid ? n->hsid : n->sid; }
 static inline const KStyle *style_of(const Node *n) { return &g_styles[active_sid(n)]; }
@@ -220,6 +255,8 @@ void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_
 #ifdef __cplusplus
 }
 static_assert(sizeof(KStyle) == KSTYLE_WORDS * 4, "KStyle 必须是 12 个字");
+static_assert(sizeof(KuawPackFooter) == 128, "KuawPackFooter 必须是 128 字节");
 #else
 _Static_assert(sizeof(KStyle) == KSTYLE_WORDS * 4, "KStyle 必须是 12 个字");
+_Static_assert(sizeof(KuawPackFooter) == 128, "KuawPackFooter 必须是 128 字节");
 #endif

@@ -1,5 +1,33 @@
 // Windows 自检的"手和眼"。流程在 native/tests/selftest.h，和 macOS 共用。只被 win.cpp 包含。
+static void win_ax_selftest();
+#define KUAW_WIN_AX_SELF_TEST win_ax_selftest
 #include "../../tests/selftest.h"
+static void win_ax_selftest() {
+  LRESULT lr = SendMessageW(g_win, WM_GETOBJECT, 0, (LPARAM)OBJID_CLIENT);
+  IAccessible *acc = nullptr;
+  HRESULT hr = lr ? ObjectFromLresult(lr, IID_IAccessible, 0, (void **)&acc) : E_FAIL;
+  long cnt = 0;
+  if (SUCCEEDED(hr) && acc) acc->get_accChildCount(&cnt);
+  VARIANT v1, v4, r1, s4;
+  VariantInit(&v1); VariantInit(&v4); VariantInit(&r1); VariantInit(&s4);
+  v1.vt = VT_I4; v1.lVal = 1;
+  v4.vt = VT_I4; v4.lVal = 4;
+  BSTR bname = nullptr, bval = nullptr;
+  if (acc && cnt == 4) {
+    acc->get_accName(v1, &bname);
+    acc->get_accRole(v1, &r1);
+    acc->get_accState(v4, &s4);
+    acc->get_accValue(v4, &bval);
+  }
+  bool ok = acc && cnt == 4 && bname && !wcscmp(bname, L"仅异常") && r1.vt == VT_I4 && r1.lVal == ROLE_SYSTEM_PUSHBUTTON &&
+            s4.vt == VT_I4 && (s4.lVal & STATE_SYSTEM_PROTECTED) && bval && !wcscmp(bval, L"\x2022\x2022\x2022");
+  memset(st_ev, 0, sizeof st_ev);
+  bool act_ok = acc && SUCCEEDED(acc->accDoDefaultAction(v1)) && st_ev[0] == 1 && st_ev[1] == EV_PRESS && st_ev[2] == SC_M4_PILL;
+  SysFreeString(bname);
+  SysFreeString(bval);
+  drop(acc);
+  st_check("Windows WM_GETOBJECT COM IAccessible / UIA 读屏桥接往返", ok && act_ok, "子节点 %ld 角色/密码保护%d 默认动作%d", cnt, ok, act_ok);
+}
 static wchar_t st_dir[MAX_PATH];
 static FILE *st_open(const char *name) {
   wchar_t p[MAX_PATH + 64];

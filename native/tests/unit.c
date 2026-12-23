@@ -407,6 +407,60 @@ static void m3_svg_and_cmd(void) {
   core_reset();
 }
 
+static void m4_accessibility(void) {
+  core_reset();
+  Fb badf = {0};
+  sc_style(&badf, 1, 0, 0, 0, 0, 0, 0, SC_INK);
+  sc_node(&badf, 10, K_BOX, 1, 1, NULL);
+  FB_OP(&badf, OP_ARIA, 10, AX_MAX);
+  fb_s(&badf, "越界角色");
+  ok("role >= AX_MAX 的非法 OP_ARIA 被拒收", fb_apply(&badf) != NULL);
+  FB_OP(&badf, OP_ARIA, 9999, AX_BUTTON);
+  fb_s(&badf, "不存在节点");
+  ok("指向不存在节点的 OP_ARIA 被拒收", fb_apply(&badf) != NULL);
+
+  core_reset();
+  ok("M4 统一无障碍场景被接受", !scene_m4());
+  core_layout(640, 320);
+  AxItem *ax = NULL;
+  uint32_t n = core_ax_collect(&ax);
+  ok("无障碍收集自动过滤纯装饰图标与 aria-hidden 子树，精确产出 4 个语义节点", n == 4);
+  ok("可点击容器 <View @click> 自动合成子文字为单个 AX_BUTTON，不重复暴露内部文字",
+     n >= 1 && ax[0].id == SC_M4_PILL && ax[0].role == AX_BUTTON && !strcmp(ax[0].label, "仅异常"));
+  ok("带 aria-label 的静态 <Svg> 映射为 AX_IMAGE，可点击 <Svg @click> 映射为 AX_BUTTON",
+     n >= 3 && ax[1].id == SC_M4_SVG_IMG && ax[1].role == AX_IMAGE && !strcmp(ax[1].label, "搜索图标") &&
+     ax[2].id == SC_M4_SVG_BTN && ax[2].role == AX_BUTTON && !strcmp(ax[2].label, "关闭详情"));
+  ok("密码输入框在无障碍树中携带显式标签与占位语，value 严格掩码为圆点绝不泄露明文",
+     n >= 4 && ax[3].id == SC_M4_PASS && ax[3].role == AX_INPUT && ax[3].pass &&
+     !strcmp(ax[3].label, "主密码") && !strcmp(ax[3].hint, "访问口令") && !strcmp(ax[3].value, "•" "•" "•"));
+  core_ax_free(ax, n);
+
+  ev_n = 0;
+  bool p1 = core_ax_press(SC_M4_PILL);
+  ok("core_ax_press 触发可点击容器的 EV_PRESS", p1 && ev_n == 1 && ev_last[0] == EV_PRESS && ev_last[1] == SC_M4_PILL);
+  bool p2 = core_ax_press(SC_M4_PASS);
+  ok("core_ax_press 触发输入框焦点切入 field_enter", p2 && g_field == SC_M4_PASS);
+  ok("core_ax_press 拒绝执行被 aria-hidden 屏蔽节点的动作", !core_ax_press(SC_M4_GHOST_BTN));
+
+  // 验证 Split 分栏器在无障碍树中的独立分隔条包围盒与双栏穿透
+  core_reset();
+  scene_m2();
+  core_layout(640, 320);
+  ax = NULL;
+  n = core_ax_collect(&ax);
+  bool found_split = false, found_left_in = false, found_right_txt = false;
+  for (uint32_t i = 0; i < n; i++) {
+    if (ax[i].id == SC_M2_SPLIT && ax[i].role == AX_SPLITTER) {
+      found_split = fabsf(ax[i].x - (g_nodes[SC_M2_BAR].x - 4.f)) < 0.5f && fabsf(ax[i].w - 13.f) < 0.5f && !strcmp(ax[i].value, "240");
+    }
+    if (ax[i].id == SC_M2_IN_HINT && ax[i].role == AX_INPUT) found_left_in = true;
+    if (ax[i].id == SC_M2_ITEM0 && ax[i].role == AX_TEXT) found_right_txt = true;
+  }
+  core_ax_free(ax, n);
+  ok("Split 容器在无障碍树中定位到分隔条热区且不遮挡左右两栏子控件", found_split && found_left_in && found_right_txt);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -417,6 +471,7 @@ int main(void) {
   table();
   m2_primitives();
   m3_svg_and_cmd();
+  m4_accessibility();
   shims();
   free(ed_text);
   free(clip_text);
