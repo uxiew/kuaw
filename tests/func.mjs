@@ -1,6 +1,7 @@
 // 功能回归：示例应用全流程、.vue 与 .tsx 混写、文字拼接、受控输入防吞字、样式与主题、2 万行滚动。
 // 用法：node tests/func.mjs [inspector|mix|input|table|leaks]…；KUAW_SAN=1 时用 ASan + UBSan 版宿主
 import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bundleApp, readApp } from '../packages/cli/src/compiler.ts';
 import { APP, check, finish, host, launch, note, ROOT, SAN, TMP } from './lib.mjs';
@@ -14,6 +15,9 @@ if (want('inspector')) {
   const h = await open(insp), c = h.cmd, has = async s => (await h.text()).includes(s);
   let d = h.firstText; note(`进程创建到第一帧画完 ${h.first.ms.toFixed(0)} ms，${h.first.live} 个节点`);
   check('第一帧就是完整界面：.vue 外壳 + .tsx 统计条 + 表格', d.includes('暂停') && d.includes('已匹配 20000 / 共 20000 条') && d.includes('接口.example.com/v1/items/0'), d.slice(0, 14));
+  const inBox = await c('kindbox 3 0'); check('搜索框携带占位提示语 placeholder', inBox.hint === '过滤请求 URL…', inBox);
+  const sp0 = await c('kindbox 6 0'); await c(`drag ${sp0.x + sp0.split + 2} ${sp0.y + 80} ${sp0.x + sp0.split - 80} ${sp0.y + 80} 6`); await c('wait 50'); const sp1 = await c('kindbox 6 0');
+  check('拖动示例应用 Split 分隔条：主栏实时缩窄 80 px', Math.abs(sp1.split - (sp0.split - 80)) < 3, [sp0.split, sp1.split]);
   let f = await c('click 暂停'); d = await h.text(); check('点按钮：按钮文字变，.tsx 通过 inject 看到暂停状态', d.includes('继续') && d.includes('已暂停抓包'), d.slice(0, 14));
   note(`点一次按钮：${f.ops} 条指令 ${f.bytes} 字节，业务 ${f.js.toFixed(2)} ms，解码 ${f.decode.toFixed(3)} 布局 ${f.layout.toFixed(3)} 绘制 ${f.draw.toFixed(2)} ms`);
   await c('type 图片'); f = await c('frame 3'); note(`过滤 2 万行：一帧 ${f.bytes} 字节，业务 ${f.js.toFixed(1)} 解码 ${f.decode.toFixed(2)} 布局 ${f.layout.toFixed(2)} 绘制 ${f.draw.toFixed(1)} ms`); await c('wait 100'); check('搜索：中文过滤 2 万行', await has('已匹配 6666 / 共 20000 条'), await h.text());
@@ -25,12 +29,27 @@ if (want('inspector')) {
   const before = await c('node 已匹配 20100 / 共 20100 条'), row = await c('node 接口.example.com/v1/items/3');
   f = await c('click 深色主题'); const after = await c('node 已匹配 20100 / 共 20100 条'); check('换主题：编号不变，颜色变了，选中状态还在', before.sid === after.sid && before.fg !== after.fg && await has('选中 接口.example.com/v1/items/3'), [before, after]);
   note(`换主题：${f.ops} 条指令，业务 ${f.js.toFixed(2)} ms，解码 ${f.decode.toFixed(3)} 绘制 ${f.draw.toFixed(2)} ms`); check('表格里的行也跟着换色', (await c('node 接口.example.com/v1/items/3')).fg !== row.fg);
+  const ic0 = await c('svginfo 0'); check('顶栏 SVG 搜索图标编译为硬件贝塞尔指令并按 15×15 渲染', ic0.ok && ic0.w === 15 && ic0.h === 15 && ic0.cmds >= 5, ic0);
+  await c('rclick /v1/items/5'); await c('wait 60'); const lm = await c('lastmenu');
+  check('右键表格行触发 @row-context、构建原生上下文菜单并在详情栏展示坐标', (await h.text()).some(x => x.includes('右键菜单 #5')) && await has('概览 #5') && lm.menu.includes('copy-curl') && lm.menu.includes('export-one'), [lm, (await h.text()).slice(-6)]);
+  await c('rclick 请求与响应头'); await c('wait 50'); check('右键右侧 ScrollView 详情面板触发 @contextmenu 并清除提示条', !(await h.text()).some(x => x.includes('右键菜单 #5')) && await has('概览 #5'), (await h.text()).slice(-6));
+  await c('mockmenu copy-curl'); await c('rclick /v1/items/5'); await c('wait 80'); const cp = await c('clip');
+  check('原生右键菜单点选「复制 cURL 命令」：真实写入剪贴板并回显提示', cp.text.includes('curl -X ') && cp.text.includes('/v1/items/5') && (await h.text()).some(x => x.includes('已复制 #5 cURL')), cp);
+  const expFile = join(TMP, `cap-out-${process.pid}.json`), impFile = join(TMP, `cap-in-${process.pid}.json`);
+  await c(`mockdialog ${expFile}`); await c('click 导出此条'); await c('wait 80');
+  const expJson = existsSync(expFile) ? JSON.parse(readFileSync(expFile, 'utf8')) : null;
+  check('通过原生保存对话框导出当前报文 JSON 到磁盘', Array.isArray(expJson) && expJson.length === 1 && expJson[0].id === 5, expJson);
   const ax = await c('ax'); check('读屏能看到按钮、输入框、文字', ax.button === 4 && ax.input === 1 && ax.text > 40, ax); check('读屏按下按钮有反应', (await c('axpress 清空')).ok && await has('已匹配 0 / 共 0 条'), (await h.text()).slice(0, 12));
+  writeFileSync(impFile, JSON.stringify([{ id: 10, method: 'GET', url: 'gw.internal/v1/health', status: 200, ms: 4 }, { id: 11, method: 'POST', url: 'gw.internal/v1/query', status: 502, ms: 91 }]));
+  await c(`mockdialog ${impFile}`); await c('click 导入'); await c('wait 100');
+  check('通过原生打开对话框导入外部抓包 JSON 并支持一键筛选 4xx/5xx 异常', await has('已匹配 2 / 共 2 条') && (await h.text()).some(x => x.includes('已导入 2 条')), (await h.text()).slice(0, 10));
+  await c('click 仅异常'); await c('wait 50'); check('点选「仅异常」筛选芯片：立即过滤出 502 错误请求', await has('已匹配 1 / 共 2 条'), (await h.text()).slice(0, 10));
+  rmSync(expFile, { force: true }); rmSync(impFile, { force: true });
   if (process.env.SHOT) await c(`shot ${process.env.SHOT}`);
   await clean(h, '示例应用');
 }
 if (want('mix')) {
-  const h = await open(mix), c = h.cmd, hook = (n, v = 0, s = '') => c(`ask 93 ${n} ${v} ${s}`), page = async s => { await hook(4, 0, s); await c('wait 30'); }, has = async s => (await h.text()).includes(s);
+  const h = await open(mix), c = h.cmd, hook = (n, v = 0, s = '') => c(`ask 93 ${n} ${v} ${s}`), page = async s => { await hook(4, 0, s); await c('wait 30'); }, has = async s => (await h.text()).includes(s), sub = async s => (await h.text()).some(x => x.includes(s));
   await page('text'); let d = await c('dump'); const live = d.live;
   check('多段插值拼成一整段', d.text.join('|') === '共 0 条|前后|[]|暂停 (0)', d.text); check('只有 4 个文字、按钮节点，片段没有变成原生子节点', live === 1 + 1 + 1 + 4, live);
   let f = await hook(1, 5); d = await c('dump'); check('改一个数：文字对，只发 2 条文字指令 + 1 条计时', d.text.join('|') === '共 5 条|前后|[]|暂停 (5)' && f.ops === 3, [d.text, f.ops]);
@@ -52,11 +71,50 @@ if (want('mix')) {
   await hook(6, 10, 'cut'); await c('wait 60'); d = await c('dump'); check('VirtualList 缩到 10 项：多余的槽位收走', d.text.includes('第 9 项') && d.text.filter(x => x.startsWith('第 ')).length === 10, d.text.length);
   await page('vtable'); await hook(6, 1000, 'append'); await c('wait 60'); check('VirtualTable.appendRows 1000 行', await has('行 0') && await has('值 3')); const sel = await c('node 行 2'), plain = await c('node 行 1'); check('选中行的底色和别的行不同', sel.parentBg === '5b9bff40' && plain.parentBg === '00000000', [sel, plain]);
   await c('click 行 3'); await c('wait 30'); check('VirtualTable 点行拿到序号和数据', await has('说 3:行 3'), (await h.text())[0]);
+  await c('rclick 行 4'); await c('wait 30'); check('VirtualTable 右键点行拿到序号和数据', await has('说 右键4:行 4'), (await h.text())[0]);
   await hook(6, 1, 'update'); check('VirtualTable.updateRows 改一行：文字和单元格颜色都变', await has('改过 1') && (await c('node 值 -1')).fg === 'cc0000ff', await c('node 值 -1'));
   await hook(6, 900, 'scroll'); await c('wait 30'); check('VirtualTable.scrollTo(900)', await has('行 900'), (await h.text()).slice(0, 5)); await hook(6, 5000, 'append'); await hook(6, 5999, 'scroll'); await c('wait 30'); check('再追加 5000 行滚到底', await has('行 5999'), (await h.text()).slice(-4));
   await hook(6, 40, 'set'); await c('wait 60'); check('VirtualTable.setRows 换成 40 行：内容全换、滚动位置收回', await has('行 78') && !(await has('行 5999')), (await h.text()).slice(-4));
   await hook(6, 0, 'alive'); check('表格被 KeepAlive 收起', await has('收起来了') && !(await has('行 78'))); await hook(6, 1, 'alive'); await c('wait 60'); check('再放回来：数据还在', await has('行 78'), (await h.text()).slice(-4));
-  await page('text'); const base = (await c('dump')).live; for (let i = 0; i < 12; i++) { await page('vtable'); await hook(6, 300, 'append'); await page('text'); } d = await c('dump'); check('表格反复建、拆 12 次：节点数回到原样，编号不冲突', d.live === base && d.rejects === 0, [base, d.live, d.rejects]);
+
+  // M2 全套桌面交互原语 E2E 回归
+  await page('m2'); await c('wait 60'); d = await c('dump');
+  check('密码框在 dump 与失焦态下严格脱敏为圆点，不明文泄露', d.text.includes('⌨•••') && !d.text.includes('⌨秘a1'), d.text.slice(0, 8));
+  await c('focus 1'); let fi = await c('field');
+  check('获焦密码框激活安全控件，业务值与占位语完整', fi.pass && !fi.multi && fi.value === '秘a1' && fi.hint === '密码占位语', fi);
+  await hook(9, 1); await c('wait 40'); fi = await c('field'); d = await c('dump');
+  check('获焦态热切换 password=false：无缝切到明文框且文字零丢失', !fi.pass && fi.value === '秘a1' && d.text.includes('⌨秘a1'), [fi, d.text.slice(0, 6)]);
+  await hook(9, 0); await c('wait 40');
+  await c('focus 2'); fi = await c('field');
+  check('获焦多行输入框激活多行编辑器，保留既有换行', fi.multi && !fi.pass && fi.value === '首行\n次行' && fi.hint === '多行占位语', fi);
+  await c('newline'); await c('type 末行'); await c('wait 60');
+  check('多行输入框回车换行并输入第三行：响应式行数变为 3', await sub('行数 3'), (await h.text()).slice(0, 8));
+  await c('blur');
+  let sp = await c('kindbox 6 0'); const gx = sp.x + sp.split + 2, gy = sp.y + 60;
+  check('鼠标移到 Split 分隔条显示左右缩放指针', (await c(`move ${gx} ${gy}`)).cursor === 2);
+  await c(`drag ${gx} ${gy} ${gx + 70} ${gy} 5`); await c('wait 60');
+  check('拖动 Split 分隔条同步更新 Vue v-model:size', await sub('分栏 310'), (await h.text())[0]);
+  await hook(8, 200); await c('wait 40'); sp = await c('kindbox 6 0');
+  check('Vue 编程式修改 :size="200" 同步驱动原生分栏宽度', Math.abs(sp.split - 200) < 2, sp);
+  let sv = await c('kindbox 5 0');
+  check('ScrollView 内容溢出并生成右侧可拖拽滚动条', sv.bar && sv.contentH > sv.h, sv);
+  await c(`wheel ${sv.x + 40} ${sv.y + 40} 110`); await c('wait 50');
+  check('ScrollView 滚轮滚动同步触发 @scroll', await sub('滚 110'), (await h.text())[0]);
+  await c(`drag ${sv.x + sv.w - 4} ${sv.ty + 10} ${sv.x + sv.w - 4} ${sv.y + sv.h - 10} 6`); await c('wait 50');
+  const svEnd = await c('kindbox 5 0');
+  check('按住 ScrollView 滚动条滑块拖到底部', svEnd.scroll > sv.contentH - sv.h - 30, svEnd);
+  const cardBefore = await c('node 悬停卡片标题');
+  await c('hover 悬停卡片标题'); await c('wait 40'); const cardHotLight = await c('node 悬停卡片标题');
+  await c('hover 悬停卡片副文'); await c('wait 40');
+  check('悬停进卡片：主线程立即切换 hoverClass 底色，移入兄弟子文字不重复触发进出事件', cardHotLight.parentBg !== cardBefore.parentBg && await sub('进 1 出 0'), [cardBefore.parentBg, cardHotLight.parentBg, (await h.text())[0]]);
+  await hook(5, 1); await c('wait 40'); const cardHotDark = await c('node 悬停卡片标题');
+  check('悬停状态下热切深色主题：hoverClass 里的 accent 颜色实时跟着变', cardHotDark.parentBg !== cardHotLight.parentBg, [cardHotLight.parentBg, cardHotDark.parentBg]);
+  await hook(5, 0); await c('leave'); await c('wait 40');
+  check('鼠标移出后恢复常态样式并触发 1 次 mouseleave', (await c('node 悬停卡片标题')).parentBg === cardBefore.parentBg && await sub('进 1 出 1'), (await h.text())[0]);
+  await c('rclick 悬停卡片副文'); await c('wait 40');
+  check('右键点击卡片内部：触发 @contextmenu 并被 stopPropagation 拦住不冒泡到外层', await sub('右 内层(') && !(await sub('右 外层')), (await h.text())[0]);
+
+  await page('text'); const base = (await c('dump')).live; for (let i = 0; i < 12; i++) { await page('vtable'); await hook(6, 300, 'append'); await page('m2'); await page('text'); } d = await c('dump'); check('表格与 M2 页面反复建、拆 12 次：节点数回到原样，编号不冲突', d.live === base && d.rejects === 0, [base, d.live, d.rejects]);
   await clean(h, '混写应用');
 }
 if (want('input')) {
@@ -76,8 +134,14 @@ if (want('table')) {
   let s = await c('scroll 260 120'); show('快甩（每步 10 行）', s); check('2 万行快甩：白屏 0 行', s.worstBlank === 0 && s.total === 20000, s); const u1 = await c('use');
   await c('post 91 0 1500'); s = await c('scroll 260 100'); show('业务卡死 1.5 秒时快甩', s); check('业务卡死时快甩：白屏 0 行', s.worstBlank === 0, s);
   const ids = (await h.text()).filter(x => x.includes('/items/')).map(x => +x.split('/').at(-1)); check(`停下来显示的确实是第 ${s.first} 行起`, Array.from({ length: s.count }, (_, i) => s.first + i).every(x => ids.includes(x)), ids);
-  await c('wait 1500'); const u2 = await c('use'); note(`内存（活动监视器显示的那个数）：刚打开 ${u0.foot.toFixed(1)}，刚滚完 ${u1.foot.toFixed(1)}，停下后 ${u2.foot.toFixed(1)}，全程最高 ${u2.peak.toFixed(1)} MB；RSS ${u2.rss.toFixed(1)} MB，其中约 77 MB 是系统共享库`);
-  if (!SAN) { check('2 万行表稳态内存 < 65 MB', u0.foot < 65 && u2.foot < 65, [u0, u2]); check('极限滚动内存峰值 < 85 MB', u2.peak < 85, u2); }
+  await c('click 开启实时流');
+  for (let k = 0; k < 4; k++) { await c('post 91 0 25'); await c('wait 120'); }
+  const sLive = await c('scroll 260 60');
+  await c('click 实时流 50/s');
+  show('50 条/秒实时灌流 + 负载下快甩', sLive);
+  check('M3 实时流（50 条/秒）突破 2 万行并叠加负载快甩：0 白屏行', sLive.worstBlank === 0 && sLive.total >= 20020, sLive);
+  await c('wait 1000'); const u2 = await c('use'); note(`内存（活动监视器显示的那个数）：刚打开 ${u0.foot.toFixed(1)}，刚滚完 ${u1.foot.toFixed(1)}，实时流停下后 ${u2.foot.toFixed(1)}，全程最高 ${u2.peak.toFixed(1)} MB；RSS ${u2.rss.toFixed(1)} MB，其中约 77 MB 是系统共享库`);
+  if (!SAN) { check('2 万+ 行实时流稳态内存 < 65 MB', u0.foot < 65 && u2.foot < 65, [u0, u2]); check('极限滚动与实时流内存峰值 < 85 MB', u2.peak < 85, u2); }
   await clean(h, '大表');
 }
 if (want('leaks') && !SAN) { // 单独起一个：记录调用栈本身要多占几十 MB，会把上面的内存数字弄脏

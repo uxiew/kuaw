@@ -1,5 +1,5 @@
 // 让业务跑在标准 Node 子进程里：fd 0 收事件，fd 3 交帧。加 --inspect 就能用任何 Node 调试器。必须最先执行，所以用 node --import 加载。
-import { writeSync } from 'node:fs';
+import { readFileSync, writeFileSync, writeSync } from 'node:fs';
 import './protocol.ts';
 
 const write = (b: Uint8Array) => {
@@ -12,6 +12,12 @@ globalThis.kuaw = {
   cpu: () => process.cpuUsage().user * 1e3,
   log: s => console.error(s),
   mem: () => process.memoryUsage().heapUsed,
+  readFile(path) {
+    try { return readFileSync(path, 'utf8'); } catch { return null; }
+  },
+  writeFile(path, content) {
+    try { writeFileSync(path, content, 'utf8'); return true; } catch { return false; }
+  },
   strs(list, ab, n, off) {
     const b = Buffer.from(ab), u = new Uint32Array(ab);
     let o = 0;

@@ -17,3 +17,23 @@ export function append(n: number) {
   packets.value = packets.value.concat(Array.from({ length: n }, (_, i) => make(at + i)));
 }
 export const clear = () => { packets.value = []; };
+export function replacePackets(next: readonly Packet[]) { packets.value = next; }
+export const formatCurl = (p: Packet) => `curl -X ${p.method} -H "Accept: application/json" "tls://${p.url}"`;
+export const formatPayload = (p: Packet) => JSON.stringify({ id: p.id, ok: p.status < 400, status: p.status, latencyMs: p.ms, target: p.url }, null, 2);
+export function parseCaptureJson(raw: string): Packet[] | null {
+  try {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return null;
+    return arr
+      .filter(x => x && typeof x.url === 'string')
+      .map((x, i) => ({
+        id: typeof x.id === 'number' ? x.id : i,
+        method: x.method === 'POST' ? 'POST' : 'GET',
+        url: String(x.url),
+        status: typeof x.status === 'number' ? x.status : 200,
+        ms: typeof x.ms === 'number' ? x.ms : 0,
+      }));
+  } catch {
+    return null;
+  }
+}

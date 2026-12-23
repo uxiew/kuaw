@@ -31,6 +31,10 @@ let p = await bp('src/App.vue', 'paused.value = !before', () => c('clickasync �
 const v = { before: await read(p.top, 'before'), paused: await read(p.top, 'paused.value') }; check(`读得到局部变量和 ref ${JSON.stringify(v)}`, v.before === false && v.paused === false, v);
 const idle = await c('gap 500'), g = await c(`gap ${busy} busy`); check(`断点停住 ${busy / 1000} 秒，期间改了 ${g.resizes} 次窗口大小：主线程最长间隔 ${g.maxGap.toFixed(1)} ms < 50（空闲时 ${idle.maxGap.toFixed(1)}）`, g.maxGap < 50 && g.resizes > 50, g);
 const s = await c('scroll 260 100'); check(`断点停住时快甩表格：白屏 ${s.worstBlank} 行，每步最长 ${s.max.toFixed(1)} ms`, s.worstBlank === 0, s);
+const spA = await c('kindbox 6 0'); await c(`drag ${spA.x + spA.split + 2} ${spA.y + 80} ${spA.x + spA.split - 60} ${spA.y + 80} 5`); const spB = await c('kindbox 6 0');
+check('断点停住 JS 进程期间拖拽 Split 分隔条：C 主线程照样实时跟手改变分栏宽度', Math.abs(spB.split - (spA.split - 60)) < 3, [spA.split, spB.split]);
+const tbA = await c('kindbox 4 0'); await c(`drag ${tbA.x + tbA.w - 4} ${tbA.ty + 8} ${tbA.x + tbA.w - 4} ${tbA.y + tbA.h - 12} 5`); const tbB = await c('kindbox 4 0');
+check('断点停住 JS 进程期间按住滚动条滑块拖拽：C 主线程实时滚到底部零白屏', tbB.scroll > tbA.scroll + 5000, [tbA.scroll, tbB.scroll]);
 await c('mark ni hao'); await c('type 图片'); check('断点停住时输入框照常打字', (await c('field')).value === '图片'); let d = await h.text(); check('业务没跑，界面保持原样', d.includes('暂停') && d.includes('已匹配 20000 / 共 20000 条'), d.slice(0, 8));
 const next = event('Debugger.paused'); await cdp('Debugger.stepOver'); const q = await next; check('单步走一行，变量变了', (await read(q.callFrames[0], 'paused.value')) === true); await p.off(); await cdp('Debugger.resume'); await c('wait 300');
 d = await h.text(); check('放行后：按钮、过滤都补上，事件一个没丢', d.includes('继续') && d.includes('已匹配 6666 / 共 20000 条') && (await c('use')).dropped === 0, d.slice(0, 10));

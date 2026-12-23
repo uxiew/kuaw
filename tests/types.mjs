@@ -17,7 +17,20 @@ function run(name, include, from = ROOT) {
 const good = run('all', [`${ROOT}/packages/*/src`, `${ROOT}/examples/*/src`]);
 check('vue-tsc 严格检查 packages/* 和 examples/*：0 错误', good.ok, `${good.errors.length} 个错误\n${good.out.slice(0, 6000)}`);
 if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那一行
-  const cases = [['.vue 模板里属性类型写错', 'App.vue', ':matched="shown.length"', ':matched="keyword"'], ['.vue 模板里用了不存在的变量', 'App.vue', '@click="flip"', '@click="flop"'], ['.vue 里给内置组件传了不存在的属性', 'App.vue', '<View class="row items-center gap-8">', '<View class="row items-center gap-8" :colour="1">'], ['.tsx 里泛型推断出的参数类型用错', 'SummaryBar.tsx', "tone={v => (v === 0 ? 'idle' : 'ok')}", "tone={v => (v.length ? 'idle' : 'ok')}"], ['.tsx 里漏传必填属性', 'SummaryBar.tsx', ' value={percent}', ''], ['样式对象写了不存在的值', 'StatusBadge.tsx', '<View class="row', "<View style={{ flexDirection: 'diagonal' }} class=\"row"], ['表格列的字段名写错', 'App.vue', "{ key: 'url' }", "{ key: 'uri' }"]];
+  const cases = [
+    ['.vue 模板里属性类型写错', 'App.vue', ':matched="shown.length"', ':matched="keyword"'],
+    ['.vue 模板里用了不存在的变量', 'App.vue', '@click="flip"', '@click="flop"'],
+    ['.vue 里给内置组件传了不存在的属性', 'App.vue', '<View class="row items-center gap-8">', '<View class="row items-center gap-8" :colour="1">'],
+    ['.tsx 里泛型推断出的参数类型用错', 'SummaryBar.tsx', "tone={v => (v === 0 ? 'idle' : 'ok')}", "tone={v => (v.length ? 'idle' : 'ok')}"],
+    ['.tsx 里漏传必填属性', 'SummaryBar.tsx', ' value={percent}', ''],
+    ['样式对象写了不存在的值', 'StatusBadge.tsx', '<View class="row', "<View style={{ flexDirection: 'diagonal' }} class=\"row"],
+    ['表格列的字段名写错', 'App.vue', "{ key: 'url' }", "{ key: 'uri' }"],
+    ['Split 方向枚举值写错', 'App.vue', 'v-model:size="splitWidth"', 'v-model:size="splitWidth" direction="diagonal"'],
+    ['ScrollView 的 scrollTop 类型写错', 'PacketDetail.tsx', '<ScrollView', '<ScrollView scrollTop={"bad" as never ? 0 : ("bad" as any as string)}'.replace(' as any as string', '')],
+    ['Input 的 multiline 布尔类型写错', 'App.vue', 'placeholder="过滤请求 URL…"', 'placeholder="过滤请求 URL…" :multiline="123"'],
+    ['Icon 的内置图标名拼错', 'App.vue', 'name="search"', 'name="nonexistent-icon"'],
+    ['文件选择框 extensions 元素类型写错', 'App.vue', "extensions: ['json']", 'extensions: [123]'],
+  ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });
   const r = run('bad', [base, `${ROOT}/packages/vue/src/env.d.ts`]); cases.forEach(([n, f], i) => { const e = r.errors.filter(l => l.includes(`/${i}/`)); check(`故意写错 → 查得出来：${n}`, e.length > 0 && e.every(l => l.includes(`/${i}/${f}`)), e.length ? e : r.out.slice(0, 500)); }); rmSync(base, { recursive: true, force: true });

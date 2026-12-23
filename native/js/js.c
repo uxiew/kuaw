@@ -24,9 +24,9 @@ static void nap(uint64_t until) {
 }
 static unsigned __stdcall thread(void *p);
 static void spawn_thread(void *p) { _beginthreadex(NULL, 8 << 20, thread, p, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL); }
-static FILE *open_utf8(const char *p) {
-  wchar_t w[1024];
-  return MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1024) ? _wfopen(w, L"rb") : NULL;
+static FILE *open_utf8(const char *p, const char *mode) {
+  wchar_t w[1024], m[16];
+  return MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1024) && MultiByteToWideChar(CP_UTF8, 0, mode, -1, m, 16) ? _wfopen(w, m) : NULL;
 }
 #else
 #include <pthread.h>
@@ -56,7 +56,7 @@ static void spawn_thread(void *p) {
   pthread_create(&t, &a, thread, p);
   pthread_attr_destroy(&a);
 }
-static FILE *open_utf8(const char *p) { return fopen(p, "rb"); }
+static FILE *open_utf8(const char *p, const char *mode) { return fopen(p, mode); }
 #endif
 
 typedef struct Ev {
@@ -67,6 +67,19 @@ typedef struct Ev {
 static Ev *head, **tail = &head;
 static JSContext *ctx;
 static JSRuntime *rt;
+
+static char *slurp(const char *p, size_t *n) {
+  FILE *f = open_utf8(p, "rb");
+  if (!f) return NULL;
+  fseek(f, 0, SEEK_END);
+  long z = ftell(f);
+  rewind(f);
+  char *b = malloc((z < 0 ? 0 : (size_t)z) + 1);
+  *n = fread(b, 1, z < 0 ? 0 : (size_t)z, f);
+  b[*n] = 0;
+  fclose(f);
+  return b;
+}
 
 #define FN(name) static JSValue name(JSContext *c, JSValueConst t, int ac, JSValueConst *av)
 FN(f_now) { return JS_NewFloat64(c, (double)kuaw_now()); }
@@ -118,6 +131,32 @@ FN(f_mem) {
   JS_ComputeMemoryUsage(rt, &u);
   return JS_NewFloat64(c, (double)u.malloc_size);
 }
+FN(f_read_file) {
+  const char *p = JS_ToCString(c, av[0]);
+  if (!p) return JS_EXCEPTION;
+  size_t n = 0;
+  char *b = slurp(p, &n);
+  JS_FreeCString(c, p);
+  if (!b) return JS_NULL;
+  JSValue v = JS_NewStringLen(c, b, n);
+  free(b);
+  return v;
+}
+FN(f_write_file) {
+  size_t n = 0;
+  const char *p = JS_ToCString(c, av[0]);
+  const char *s = p ? JS_ToCStringLen(c, &n, av[1]) : NULL;
+  if (!p || !s) {
+    JS_FreeCString(c, p);
+    return JS_EXCEPTION;
+  }
+  FILE *f = open_utf8(p, "wb");
+  bool ok = f && (!n || fwrite(s, 1, n, f) == n) && fclose(f) == 0;
+  if (f && !ok) fclose(f);
+  JS_FreeCString(c, s);
+  JS_FreeCString(c, p);
+  return JS_NewBool(c, ok);
+}
 
 static void report(const char *what, JSValueConst x) {
   const char *s = JS_ToCString(ctx, x);
@@ -147,24 +186,12 @@ static void jobs(void) {
   while ((r = JS_ExecutePendingJob(rt, &c)))
     if (r < 0) failed(JS_EXCEPTION);
 }
-static char *slurp(const char *p, size_t *n) {
-  FILE *f = open_utf8(p);
-  if (!f) return NULL;
-  fseek(f, 0, SEEK_END);
-  long z = ftell(f);
-  rewind(f);
-  char *b = malloc((z < 0 ? 0 : (size_t)z) + 1);
-  *n = fread(b, 1, z < 0 ? 0 : (size_t)z, f);
-  b[*n] = 0;
-  fclose(f);
-  return b;
-}
 static bool boot(const char *path) {
   static const struct {
     const char *n;
     JSCFunction *f;
     int c;
-  } fs[] = {{"now", f_now, 0}, {"cpu", f_cpu, 0}, {"submit", f_submit, 2}, {"strs", f_strs, 4}, {"log", f_log, 1}, {"mem", f_mem, 0}};
+  } fs[] = {{"now", f_now, 0}, {"cpu", f_cpu, 0}, {"submit", f_submit, 2}, {"strs", f_strs, 4}, {"log", f_log, 1}, {"mem", f_mem, 0}, {"readFile", f_read_file, 1}, {"writeFile", f_write_file, 2}};
   rt = JS_NewRuntime();
   JS_SetMaxStackSize(rt, 4 << 20);
   JS_SetHostPromiseRejectionTracker(rt, rejected, NULL);

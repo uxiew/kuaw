@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-// ---------- 协议 v1 ----------
+// ---------- 协议 v1（M2–M3 向后兼容扩展：只追加新指令、节点种类与标记位）----------
 // 一帧 = 16 字节帧头 + 指令（全是 u32 / f32）+ 字符串池（UTF-8）。
 // 帧头四个字：magic、版本号<<24 | 帧序号、指令条数、字符串池偏移（4 字节对齐）。
 // 冻结后只能加新指令，不能改已有指令的参数；要改就升版本号，旧宿主会明确拒收，而不是花屏。
@@ -28,13 +28,54 @@ enum {
   OP_INDEX,      // id, 行号（父节点必须是虚拟列表）
   OP_VDATA,      // id, bp, 起始编号, 槽位上限 —— 数据归 C 管，槽位按视口高度由 C 自己建
   OP_ROWS,       // id, 起始行, 行数, 列数, 行数×{行 sid, 列数×{off, len, 单元格 sid}}；sid 为 0 用蓝图里的
-  OP_SCROLL,     // id, 滚到的位置 f32（超出会被夹到末尾）
+  OP_SCROLL,     // id, 滚到的位置 f32（超出会被夹到末尾；支持 K_VLIST 与 K_SCROLL）
+  OP_HINT,       // id, off, len（输入框占位提示语 placeholder）
+  OP_HOVER,      // id, hover_sid（0 = 清除；C 主线程零延迟切换悬停样式，天然跟随换主题）
+  OP_SPLIT,      // id, size_f32, min_a_f32, min_b_f32（K_SPLIT 分栏：size=0 默认对半）
+  OP_SVG,        // id, mode_flags, vb_w_f32, vb_h_f32, stroke_w_f32, off, len（SVG 路径或完整 <svg> 片段）
+  OP_CMD,        // req_id, cmd_kind, arg_a, arg_b, off, len（剪贴板 / 原生弹出菜单 / 原生文件对话框）
   OP_MAX
 };
-enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST };
-enum { NF_CLICK = 1, NF_HIDE = 2 };                // 节点标记：可点、隐藏（v-show）
+enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG };
+enum {
+  NF_CLICK = 1,  // 可左键点击（@click）
+  NF_HIDE = 2,   // 隐藏（v-show="false"）
+  NF_HOVER = 4,  // 监听子树悬停进出（@mouseenter / @mouseleave）
+  NF_CTX = 8,    // 监听右键上下文菜单（@contextmenu / @row-context）
+  NF_PASS = 16,  // 输入框密码态（password）
+  NF_MULTI = 32, // 输入框多行态（multiline）
+  NF_ALL = 63
+};
 enum { BP_TEXT = 1, BP_STYLE = 2, BP_STATIC = 4 }; // 蓝图节点的槽
-enum { EV_PRESS = 1, EV_INPUT, EV_RANGE, EV_ROW, EV_BLOCK = 91, EV_MEM = 92, EV_TEST = 93 };
+enum {
+  EV_PRESS = 1,
+  EV_INPUT,
+  EV_RANGE,
+  EV_ROW,
+  EV_ENTER,   // 鼠标进入节点子树
+  EV_LEAVE,   // 鼠标离开节点子树
+  EV_CONTEXT, // 右键节点：payload 为 "x,y"（窗口布局坐标）
+  EV_SPLIT,   // 拖动分栏条：payload 为新主栏尺寸 "size"
+  EV_SCROLL,  // 用户滚动 ScrollView / 拖动滚动条：payload 为当前滚动偏移 "scroll"
+  EV_ROW_CTX, // 右键 VirtualTable 某一行：seq 为行号，payload 为 "x,y"
+  EV_REPLY,   // OP_CMD 原生桌面能力异步结果：node 为 req_id，seq 为状态（1=成功/选中，0=取消/空），payload 为 UTF-8 结果
+  EV_BLOCK = 91,
+  EV_MEM = 92,
+  EV_TEST = 93
+};
+enum { CUR_ARROW = 0, CUR_IBEAM = 1, CUR_COL_RESIZE = 2, CUR_ROW_RESIZE = 3 };
+enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3 };
+enum { SVG_STROKE = 1, SVG_FILL = 2, SVG_EVENODD = 4 };
+enum { SVG_M = 0, SVG_L = 1, SVG_C = 2, SVG_Z = 3 };
+enum {
+  CMD_CLIP_GET = 1,  // 读取系统剪贴板纯文本
+  CMD_CLIP_SET = 2,  // 写入系统剪贴板纯文本
+  CMD_MENU = 3,      // 弹出系统原生上下文菜单（NSMenu / TrackPopupMenuEx）
+  CMD_OPEN_FILE = 4, // 系统原生打开文件/目录对话框（NSOpenPanel / IFileOpenDialog）
+  CMD_SAVE_FILE = 5, // 系统原生保存文件对话框（NSSavePanel / IFileSaveDialog）
+  CMD_MAX
+};
+enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
 #define ACK_FORCE 0xFFFFFFFFu
 
 // 样式固定 12 个字（48 字节）。前 9 个字管布局，后 3 个只管颜色。
@@ -59,16 +100,31 @@ enum {
 #define KSTYLE_WORDS 12
 #define KSTYLE_LAYOUT_BYTES 36
 
-typedef struct VList VList;
 typedef struct {
-  uint8_t used, kind, flags;
-  uint16_t sid;
+  uint8_t op;
+  float p[6];
+} SvgCmd;
+typedef struct Svg {
+  float vx, vy, vw, vh, sw;
+  uint32_t mode, ncmd;
+  SvgCmd *cmds;
+} Svg;
+
+typedef struct VList VList;
+typedef struct Scroll Scroll;
+typedef struct Split Split;
+typedef struct {
+  uint8_t used, kind, flags, hot;
+  uint16_t sid, hsid;
   uint32_t parent, first, last, next, prev, seq, idx;
-  char *text;
-  uint32_t len;
+  char *text, *hint;
+  uint32_t len, hlen;
   float tw, th, x, y, w, h; // tw < 0 表示文字还没量过
   void *yg, *view;          // view 归平台层
   VList *vl;
+  Scroll *sc;
+  Split *sp;
+  Svg *svg;
 } Node;
 struct VList {
   uint32_t total;
@@ -77,6 +133,14 @@ struct VList {
   uint32_t bp, base, nslot, maxslot, cols, rowcap; // 以下只有数据表用
   char **row;
   int32_t *held;
+};
+struct Scroll {
+  float scroll, content_h, last_w;
+  void *yg; // 内部内容排版根（宽度受视口约束，高度不限，防止纵向子项被压缩）
+};
+struct Split {
+  float size, min_a, min_b, actual;
+  bool dirty;
 };
 typedef struct {
   uint64_t stamp;
@@ -88,13 +152,23 @@ typedef struct {
 // ---------- 内核 ----------
 extern Node *g_nodes; // 1 号节点是根，永远在
 extern KStyle *g_styles;
-extern uint32_t g_cap, g_live, g_measured, g_nstyle;
+extern uint32_t g_cap, g_live, g_measured, g_nstyle, g_hot_leaf, g_down_node;
 uint64_t kuaw_now(void), kuaw_cpu(void);
 const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi); // 返回 NULL 表示成功，否则是拒收原因
 bool core_layout(float w, float h);                                // 返回是否真的重排过
 void core_reset(void);
 void core_scale(float s);                                                     // 1 个布局单位 = 几个物理像素
-bool core_scroll(uint32_t list, float to);                                    // 主线程直接滚，不等业务
+bool core_scroll(uint32_t list, float to);                                    // 主线程直接滚（支持 K_VLIST 与 K_SCROLL）
+float core_scroll_pos(uint32_t id);                                           // 当前滚动偏移
+bool core_bar_geom(uint32_t id, float *total_h, float *view_h, float *scroll_y, float thumb[4], bool *active);
+int core_cursor(float x, float y);                                            // 当前位置应显示的系统鼠标指针
+bool core_pointer_move(float x, float y, bool *need_layout);                  // 处理拖拽（滚动条/分栏）与悬停链；返回是否需重画
+int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout); // 处理按下（滚动条/分栏/输入框/按钮）
+void core_pointer_up(float x, float y);                                       // 处理松开
+void core_pointer_leave(void);                                                // 鼠标移出窗口
+bool core_wheel(float x, float y, float dy);                                  // 滚轮滚动（内层到底自动向父级冒泡）
+bool core_context(float x, float y);                                          // 右键菜单事件（支持冒泡与表格行）
+bool core_dragging(void);                                                     // 是否正在拖拽滚动条或分栏条
 uint32_t core_hit(float x, float y, uint32_t *list);                          // 最里面的、能点的节点或输入框
 void core_press(uint32_t id);                                                 // 点中了 id：告诉业务
 uint32_t core_row(uint32_t id, uint32_t *row);                                // id 在数据表的某一行里：返回表，row 是行号
@@ -103,15 +177,24 @@ bool core_box(uint32_t id, float box[4], float clip[4]);                      //
 bool core_single(const Node *n);                                              // 这段文字是不是只排一行
 void core_inner(const Node *n, float *x, float *y, float *w, float *h);       // 去掉边框和内边距后的内容区
 uint32_t core_next_field(uint32_t from, bool back);                           // Tab 顺序 = 树的顺序
-static inline const KStyle *style_of(const Node *n) { return &g_styles[n->sid]; }
+char *core_mask_alloc(const char *s, uint32_t len, const char *glyph, uint32_t *out_len); // 按 UTF-8 码点数生成密码掩码串（调用方 free）
+Svg *svg_compile(const char *src, uint32_t len, uint32_t mode, float vw, float vh, float sw); // 编译 SVG 路径或 <svg> 片段为三次贝塞尔指令流
+void svg_free(Svg *sv);
+
+static inline uint16_t active_sid(const Node *n) { return n->hot && n->hsid ? n->hsid : n->sid; }
+static inline const KStyle *style_of(const Node *n) { return &g_styles[active_sid(n)]; }
 static inline float font_of(const KStyle *s) { uint32_t f = s->gap_font >> 16; return f ? f : 13; }
 static inline float border_of(const KStyle *s) { return s->flags >> S_BORDER & 255; }
 static inline float radius_of(const KStyle *s) { return s->flags >> S_RADIUS; }
+static inline uint32_t hint_color_of(const KStyle *s) { return (s->fg & 0xffffff00u) | (((s->fg & 0xffu) * 115u) / 255u); }
+static inline bool is_multi_input(const Node *n) { return n->kind == K_INPUT && (n->flags & NF_MULTI) && !(n->flags & NF_PASS); }
+static inline bool is_pass_input(const Node *n) { return n->kind == K_INPUT && (n->flags & NF_PASS); }
 
-// ---------- 唯一的原生输入框（core/field.c）----------
-// 全窗口只有一个系统输入控件，谁被点中就归谁。版本号、预编辑、收起时机都在公共代码里，两个平台走同一套逻辑。
+// ---------- 共享原生输入框状态机（core/field.c）----------
+// 全窗口按模式（单行 / 多行 / 密码）共享常数个系统输入控件，谁被点中就归谁。版本号、预编辑、收起时机都在公共代码里。
 extern uint32_t g_field; // 正在编辑的输入框，0 = 没有
 void field_text(uint32_t id, const char *s, uint32_t n, uint32_t ack); // 业务写入输入框
+void field_hint(uint32_t id);                                          // 占位提示语或输入模式改变时刷新活跃控件
 void field_enter(uint32_t id);
 void field_leave(bool commit); // commit=false：节点正在被删，不能再往外发事件
 void field_changed(void);      // 控件内容变了
@@ -119,14 +202,15 @@ void field_sync(void);         // 布局、滚动、缩放、换主题之后调�
 
 // ---------- 平台层要实现的 ----------
 void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h); // maxw <= 0 不限宽
-void plat_destroy(uint32_t id); // 节点要没了：释放 view，忘掉记着的编号
+void plat_destroy(uint32_t id); // 节点要没了或几何缓存失效：释放 view，忘掉记着的编号
 void plat_damage(uint32_t id);  // 这个节点的内容或样式变了，要重画
 bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle); // 摆到这里；false = 一点都看不见
 void plat_edit_hide(void);
 void plat_edit_set(const char *s, uint32_t n);  // 程序改内容，不能当成用户输入
-char *plat_edit_get(uint32_t *n);               // 返回的内存由调用方 free
+char *plat_edit_get(uint32_t *n);               // 返回的内存由调用方 free（换行统一规范化为 '\n'）
 bool plat_edit_composing(void);                 // 有没有半截拼音
 void plat_edit_end_composition(bool commit);
+void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len); // 原生桌面能力调用，完成后发 EV_REPLY
 
 // ---------- 宿主 ----------
 void host_submit(const uint8_t *b, size_t n); // 任意线程可调，内部复制一份

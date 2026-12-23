@@ -5,36 +5,58 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, batch, drop, EV, FLAG, hold, KIND, OP, release, ROOT, sidOf, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, batch, drop, EV, f, FLAG, hold, KIND, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type StyleProps } from '@kuaw/runtime';
 
 type Handler = ((...a: any[]) => void) | ((...a: any[]) => void)[];
+interface SvgState {
+  src: string;
+  vw: number;
+  vh: number;
+  sw: number;
+  fill?: boolean;
+  stroke?: boolean;
+  evenOdd?: boolean;
+}
 export interface HostNode {
   id: number;
   kind: number;
   parent: HostNode | null; prev: HostNode | null; next: HostNode | null; first: HostNode | null; last: HostNode | null;
   tag: string;
   sid: number;
+  hsid: number;
   flags: number;
   cls: string | null;
   style: StyleProps | null;
+  hcls: string | null;
+  hstyle: StyleProps | null;
   /** 文字节点、文字片段、按钮自己的文字 */
   str: string;
   /** 已经发给 C 的文字或输入框内容 */
   sent: string | undefined;
+  /** 已经发给 C 的输入框占位提示语 */
+  hint: string | undefined;
   /** 输入框：见过的最新编辑版本号 */
   seq: number;
   on: Record<string, Handler | null | undefined> | null;
   total?: number;
   row?: number;
+  svg?: SvgState;
 }
 const STR = -1;
-const TAGS: Record<string, number> = { view: KIND.BOX, text: KIND.TEXT, button: KIND.BUTTON, input: KIND.INPUT, vlist: KIND.VLIST, View: KIND.BOX, Text: KIND.TEXT, Button: KIND.BUTTON, Input: KIND.INPUT };
+const TAGS: Record<string, number> = {
+  view: KIND.BOX, text: KIND.TEXT, button: KIND.BUTTON, input: KIND.INPUT, vlist: KIND.VLIST, scroll: KIND.SCROLL, split: KIND.SPLIT, svg: KIND.SVG,
+  View: KIND.BOX, Text: KIND.TEXT, Button: KIND.BUTTON, Input: KIND.INPUT, ScrollView: KIND.SCROLL, Svg: KIND.SVG,
+};
 /** 标签自带的样子，全用主题 token，class 和 style 可以覆盖 */
 const BASE: Record<number, string> = { [KIND.BUTTON]: 'bg-control border-1 border-line rounded-5', [KIND.INPUT]: 'bg-field border-1 border-line rounded-5' };
 const leaf = (n: HostNode | null) => !!n && (n.kind === KIND.TEXT || n.kind === KIND.BUTTON);
+const boolAttr = (v: unknown) => v === '' || (!!v && v !== 'false');
 
 const byId: (HostNode | undefined)[] = [];
-const make = (id: number, kind: number, tag = '', str = ''): HostNode => ({ id, kind, tag, str, parent: null, prev: null, next: null, first: null, last: null, sid: 0, flags: 0, cls: null, style: null, sent: undefined, seq: 0, on: null });
+const make = (id: number, kind: number, tag = '', str = ''): HostNode => ({
+  id, kind, tag, str, parent: null, prev: null, next: null, first: null, last: null,
+  sid: 0, hsid: 0, flags: 0, cls: null, style: null, hcls: null, hstyle: null, sent: undefined, hint: undefined, seq: 0, on: null,
+});
 export const root = make(ROOT, KIND.BOX);
 
 // ---------- 影子树 ----------
@@ -64,6 +86,7 @@ function forget(n: HostNode) { // 原生节点没了：编号、样式引用都�
   release(n.id);
   byId[n.id] = undefined;
   drop(n.sid);
+  if (n.hsid) { drop(n.hsid); n.hsid = 0; }
   n.id = 0;
 }
 function recycle(n: HostNode) {
@@ -90,31 +113,60 @@ function materialize(n: HostNode) {
   attach(n);
 }
 
-// ---------- 文字拼接 ----------
-const dirty = new Set<HostNode>();
+// ---------- 文字拼接与 SVG 属性合并 ----------
+const dirty = new Set<HostNode>(), dirtySvg = new Set<HostNode>();
 function touch(n: HostNode) { dirty.add(n); batch.schedule(); }
+function touchSvg(n: HostNode) { dirtySvg.add(n); batch.schedule(); }
 function send(n: HostNode, s: string) { if (s !== n.sent) { n.sent = s; batch.text(n.id, s, ACK_FORCE); } }
 function collect(n: HostNode): string { let s = n.str; for (let c = n.first; c; c = c.next) s += collect(c); return s; }
-batch.beforeCommit.push(() => { for (const n of dirty) if (n.id) send(n, collect(n)); dirty.clear(); });
+batch.beforeCommit.push(() => {
+  for (const n of dirty) if (n.id) send(n, collect(n));
+  dirty.clear();
+  for (const n of dirtySvg) {
+    if (!n.id || !n.svg) continue;
+    const s = n.svg;
+    const mode = (s.fill ? SVG_MODE.FILL : 0) | ((s.stroke ?? !s.fill) ? SVG_MODE.STROKE : 0) | (s.evenOdd ? SVG_MODE.EVENODD : 0);
+    batch.words(OP.SVG, [n.id, mode || SVG_MODE.STROKE, f(s.vw), f(s.vh), f(s.sw), s.src]);
+  }
+  dirtySvg.clear();
+});
 /** n 的文字变了：找到最外面那个文字节点，提交前统一重拼一次 */
 function changed(n: HostNode | null) { for (; n; n = n.parent) if (leaf(n) && !leaf(n.parent)) return touch(n); }
 
 // ---------- 属性 ----------
 const styleOf = (n: HostNode) => sidOf(BASE[n.kind] ?? '', n.cls, n.style);
+const hoverStyleOf = (n: HostNode) => (n.hcls || n.hstyle ? sidOf(BASE[n.kind] ?? '', `${n.cls ?? ''} ${n.hcls ?? ''}`, n.hstyle ? { ...n.style, ...n.hstyle } : n.style) : 0);
+function rehover(n: HostNode) {
+  if (!n.id) return;
+  const h = hoverStyleOf(n);
+  if (h === n.hsid) return;
+  if (h) hold(h);
+  if (n.hsid) drop(n.hsid);
+  n.hsid = h;
+  batch.op(OP.HOVER, n.id, h);
+}
 function restyle(n: HostNode) {
   if (!n.id) return;
   const s = styleOf(n);
-  if (s === n.sid) return;
-  hold(s);
-  drop(n.sid);
-  n.sid = s;
-  batch.op(OP.STYLE, n.id, s | n.flags);
+  if (s !== n.sid) {
+    hold(s);
+    drop(n.sid);
+    n.sid = s;
+    batch.op(OP.STYLE, n.id, s | n.flags);
+  }
+  if (n.hsid || n.hcls || n.hstyle) rehover(n);
 }
 function reflag(n: HostNode, bit: number, on: boolean) {
-  const f = on ? n.flags | bit : n.flags & ~bit;
-  if (f === n.flags) return;
-  n.flags = f;
-  if (n.id) batch.op(OP.STYLE, n.id, n.sid | f);
+  const fl = on ? n.flags | bit : n.flags & ~bit;
+  if (fl === n.flags) return;
+  n.flags = fl;
+  if (n.id) batch.op(OP.STYLE, n.id, n.sid | fl);
+}
+function syncEventFlags(n: HostNode) {
+  const o = n.on;
+  if (n.kind !== KIND.BUTTON) reflag(n, FLAG.CLICK, !!o?.onClick);
+  reflag(n, FLAG.HOVER, !!(o?.onMouseenter || o?.onMouseEnter || o?.onMouseleave || o?.onMouseLeave));
+  reflag(n, FLAG.CTX, !!(o?.onContextmenu || o?.onContextMenu || o?.onRowContext));
 }
 /** 回写输入框时带上"我见过的最新编辑版本"，C 端对不上就丢掉，不会吞字 */
 function setValue(n: HostNode, v: unknown) {
@@ -123,18 +175,33 @@ function setValue(n: HostNode, v: unknown) {
   n.sent = s;
   if (n.id) batch.text(n.id, s, n.seq);
 }
+function setHint(n: HostNode, v: unknown) {
+  const s = v == null ? '' : String(v);
+  if (s === (n.hint ?? '')) return;
+  n.hint = s;
+  if (n.id) batch.hint(n.id, s);
+}
+function ensureSvg(n: HostNode): SvgState {
+  return (n.svg ??= { src: '', vw: 0, vh: 0, sw: 1.85 });
+}
 const IGNORED = new Set(['key', 'ref', 'modelModifiers']);
 
 const options = {
   createElement(tag: string, _ns?: unknown, _is?: unknown, props?: Record<string, any> | null): HostNode {
     if (tag === 'div') return shelf();
     const kind = TAGS[tag];
-    if (kind === undefined) throw Error(`不认识的标签 <${tag}>，能用的有 View Text Button Input VirtualList VirtualTable`);
+    if (kind === undefined) throw Error(`不认识的标签 <${tag}>，能用的有 View Text Button Input ScrollView Split Svg Icon VirtualList VirtualTable`);
     const n = make(0, kind, tag);
-    if (props) { // 样式和点击标记在建节点时一起带上，省一条指令
+    if (props) { // 样式和标记位在建节点时一起带上，省一条指令
       if (typeof props.class === 'string') n.cls = props.class;
       if (props.style && typeof props.style === 'object') n.style = props.style;
-      if (props.onClick) n.flags = FLAG.CLICK;
+      if (props.onClick) n.flags |= FLAG.CLICK;
+      if (props.onMouseenter || props.onMouseEnter || props.onMouseleave || props.onMouseLeave) n.flags |= FLAG.HOVER;
+      if (props.onContextmenu || props.onContextMenu || props.onRowContext) n.flags |= FLAG.CTX;
+      if (kind === KIND.INPUT) {
+        if (boolAttr(props.password) || props.type === 'password') n.flags |= FLAG.PASS;
+        if (boolAttr(props.multiline)) n.flags |= FLAG.MULTI;
+      }
     }
     if (kind === KIND.BUTTON) n.flags |= FLAG.CLICK; // 按钮总是接住点击，不会漏给后面的
     n.sid = styleOf(n);
@@ -181,12 +248,45 @@ const options = {
   patchProp(n: HostNode, key: string, _prev: any, next: any) {
     if (key === 'class') { n.cls = next || null; return restyle(n); }
     if (key === 'style') { n.style = next && typeof next === 'object' ? next : null; return restyle(n); }
+    if (key === 'hoverClass' || key === 'hover-class') { n.hcls = next || null; return rehover(n); }
+    if (key === 'hoverStyle' || key === 'hover-style') { n.hstyle = next && typeof next === 'object' ? next : null; return rehover(n); }
     if (key.charCodeAt(0) === 111 && key.charCodeAt(1) === 110) { // onXxx
       (n.on ??= {})[key] = next;
-      if (key === 'onClick' && n.kind !== KIND.BUTTON) reflag(n, FLAG.CLICK, !!next);
+      syncEventFlags(n);
       return;
     }
-    if (n.kind === KIND.INPUT && (key === 'value' || key === 'modelValue')) return setValue(n, next);
+    if (n.kind === KIND.INPUT) {
+      if (key === 'value' || key === 'modelValue') return setValue(n, next);
+      if (key === 'placeholder') return setHint(n, next);
+      if (key === 'password') return reflag(n, FLAG.PASS, boolAttr(next));
+      if (key === 'type') return reflag(n, FLAG.PASS, next === 'password');
+      if (key === 'multiline') return reflag(n, FLAG.MULTI, boolAttr(next));
+    }
+    if (n.kind === KIND.SVG) {
+      const s = ensureSvg(n);
+      if (key === 'd' || key === 'content') { s.src = next == null ? '' : String(next); return touchSvg(n); }
+      if (key === 'viewBox' || key === 'view-box') {
+        if (Array.isArray(next)) { s.vw = +next[0] || 24; s.vh = +next[1] || 24; }
+        else if (typeof next === 'string') {
+          const ns = next.trim().split(/[\s,]+/).map(Number);
+          s.vw = (ns.length >= 4 ? ns[2] : ns[0]) || 0;
+          s.vh = (ns.length >= 4 ? ns[3] : ns[1]) || 0;
+        } else { s.vw = 0; s.vh = 0; }
+        return touchSvg(n);
+      }
+      if (key === 'strokeWidth' || key === 'stroke-width') { s.sw = next == null ? 1.85 : Math.max(0, +next || 0); return touchSvg(n); }
+      if (key === 'fill') { s.fill = next == null ? undefined : boolAttr(next); return touchSvg(n); }
+      if (key === 'stroke') { s.stroke = next == null ? undefined : boolAttr(next); return touchSvg(n); }
+      if (key === 'evenOdd' || key === 'even-odd') { s.evenOdd = next == null ? undefined : boolAttr(next); return touchSvg(n); }
+    }
+    if (n.kind === KIND.SCROLL && (key === 'scrollTop' || key === 'scroll-top')) {
+      if (typeof next === 'number' && n.id) batch.op(OP.SCROLL, n.id, f(Math.max(0, next)));
+      return;
+    }
+    if (n.kind === KIND.SPLIT && key === 'splitCfg') {
+      if (Array.isArray(next) && n.id) batch.words(OP.SPLIT, [n.id, f(next[0] ?? 0), f(next[1] ?? 48), f(next[2] ?? 48)]);
+      return;
+    }
     if (n.kind === KIND.VLIST) {
       if (key === 'total' || key === 'row') { n[key] = next; if (n.total !== undefined && n.row) batch.op(OP.VLIST, n.id, n.total, n.row); return; }
     }
@@ -209,7 +309,8 @@ export const vShow: ObjectDirective<HostNode> = { beforeMount: show, updated: sh
 let onError: (e: unknown) => void = e => { throw e; }, dev = false;
 /** 开发态：所有出错都交给 f，不往外抛 */
 export const setErrorSink = (f: (e: unknown) => void) => { onError = f; dev = true; };
-function call(h: Handler | null | undefined, ...a: unknown[]) { if (Array.isArray(h)) for (const f of h) f(...a); else h?.(...a); }
+function call(h: Handler | null | undefined, ...a: unknown[]) { if (Array.isArray(h)) for (const fn of h) fn(...a); else h?.(...a); }
+const parseXY = (text: string) => { const [a, b] = text.split(','); return { x: +(a ?? 0) || 0, y: +(b ?? 0) || 0 }; };
 /** 测试用：宿主发来 EV.TEST 时调 */
 export const testHooks: Record<number, (seq: number, text: string) => void> = {};
 kuaw.onevent = (kind, id, seq, text) => {
@@ -219,20 +320,41 @@ kuaw.onevent = (kind, id, seq, text) => {
     switch (kind) {
       case EV.PRESS: { // 从点中的节点往上找第一个有处理函数的
         let stop = false;
-        const e = { type: 'click', stopPropagation: () => { stop = true; } };
+        const e = { type: 'click' as const, stopPropagation: () => { stop = true; } };
         for (let t = n; t && !stop; t = t.parent ?? undefined) if (t.on?.onClick) call(t.on.onClick, e);
         return;
       }
+      case EV.CONTEXT: {
+        let stop = false;
+        const { x, y } = parseXY(text);
+        const e = { type: 'contextmenu' as const, x, y, stopPropagation: () => { stop = true; } };
+        for (let t = n; t && !stop; t = t.parent ?? undefined) {
+          if (t.on?.onContextmenu) call(t.on.onContextmenu, e);
+          if (!stop && t.on?.onContextMenu) call(t.on.onContextMenu, e);
+        }
+        return;
+      }
+      case EV.ENTER:
+        call(n?.on?.onMouseenter);
+        call(n?.on?.onMouseEnter);
+        return;
+      case EV.LEAVE:
+        call(n?.on?.onMouseleave);
+        call(n?.on?.onMouseLeave);
+        return;
       case EV.INPUT:
         if (!n) return;
         n.seq = seq;
         n.sent = text;
         call(n.on?.['onUpdate:modelValue'], text);
         call(n.on?.onInput, text);
-        // 业务可能没接受这个值（比如过滤掉了数字）：下次渲染时 sent 和它的值不同，就会写回来
         return;
       case EV.RANGE: return call(n?.on?.onRange, seq, +text);
       case EV.ROW: return call(n?.on?.onRow, seq);
+      case EV.ROW_CTX: return call(n?.on?.onRowContext, seq, parseXY(text));
+      case EV.SPLIT: return call(n?.on?.onSplit, +text);
+      case EV.SCROLL: return call(n?.on?.onScroll, +text);
+      case EV.REPLY: return resolveCmdReply(id, seq, text);
       case EV.BLOCK: { const end = kuaw.now() + seq * 1e6; while (kuaw.now() < end); return; }
       case EV.MEM: return kuaw.log(`JS堆 ${kuaw.mem()}`);
       case EV.TEST: return testHooks[id]?.(seq, text);
@@ -246,7 +368,6 @@ export const mounted = () => apps;
 export function createAppWith(globals: Record<string, Component>, comp: Component, props?: Record<string, unknown> | null): Omit<App<HostNode>, 'mount'> & { mount(at?: HostNode): any } {
   const app = renderer.createApp(comp as any, props), mount = app.mount, unmount = app.unmount;
   for (const k in globals) app.component(k, globals[k]!);
-  // 不接住的话，开发版 Vue 会把渲染错误直接抛出来，组件树停在半截；接住了它会用占位节点代替，改好代码还能接着用
   if (dev) app.config.errorHandler = e => onError(e);
   app.mount = ((at: HostNode = root) => { apps.add(app as App); return mount(at); }) as typeof app.mount;
   app.unmount = () => { apps.delete(app as App); unmount(); };

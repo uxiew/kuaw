@@ -4,7 +4,7 @@
 // 改了哪个就只重编哪个，再让子进程换掉对应的组件，所以窗口不关、状态不丢，断点也按源文件对得上。
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative } from 'node:path';
@@ -177,18 +177,39 @@ export async function dev(dir: string, { port = 9229, host: given }: { port?: nu
 
   const queue = new Map<string, NodeJS.Timeout>();
   let chain = Promise.resolve();
-  const watcher = watch(app.dir, { recursive: true }, (_, f) => {
-    if (!f) return;
-    const file = join(app.dir, f.toString());
+  const schedule = (file: string) => {
     if (!g.mods.has(file) && !(broken && extname(file))) return;
     clearTimeout(queue.get(file));
     queue.set(file, setTimeout(() => { chain = chain.then(() => changed(file)); }, 4)); // 存一次盘会触发好几个事件，合并一下
-  });
+  };
+  let watcher: FSWatcher | undefined, poller: NodeJS.Timeout | undefined;
+  const startPoll = () => {
+    if (poller) return;
+    try { watcher?.close(); } catch {}
+    watcher = undefined;
+    const mtimes = new Map<string, number>();
+    const scan = (d: string): string[] => existsSync(d) ? readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? (e.name === 'node_modules' || e.name.startsWith('.') ? [] : scan(join(d, e.name))) : [join(d, e.name)]) : [];
+    for (const f of scan(app.dir)) try { mtimes.set(f, statSync(f).mtimeMs); } catch {}
+    poller = setInterval(() => {
+      for (const f of new Set([...g.mods.keys(), ...(broken ? scan(app.dir) : [])])) {
+        try {
+          const mt = statSync(f).mtimeMs, prev = mtimes.get(f);
+          mtimes.set(f, mt);
+          if (prev !== undefined && mt !== prev) schedule(f);
+        } catch {}
+      }
+    }, 20);
+  };
+  try {
+    watcher = watch(app.dir, { recursive: true }, (_, f) => { if (f) schedule(join(app.dir, f.toString())); });
+    watcher.on('error', startPoll);
+  } catch { startPoll(); }
   let done = false;
   const stop = (code: number) => {
     if (done) return;
     done = true;
-    watcher.close();
+    if (poller) clearInterval(poller);
+    try { watcher?.close(); } catch {}
     server.close();
     p.kill();
     rmSync(out, { recursive: true, force: true });

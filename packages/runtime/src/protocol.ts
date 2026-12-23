@@ -1,9 +1,22 @@
 // 帧协议 v1 的编码器。一次事件里的全部改动合成一帧，在微任务里提交。参数含义见 native/include/kuaw.h。
 export const MAGIC = 0x5741554b, VERSION = 1;
-export const OP = { CREATE: 1, STYLE: 2, INSERT: 3, TEXT: 4, REMOVE: 5, DEFSTYLE: 6, DEFBP: 7, INST: 8, STAMP: 9, VLIST: 10, INDEX: 11, VDATA: 12, ROWS: 13, SCROLL: 14 } as const;
-export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4 } as const;
-export const EV = { PRESS: 1, INPUT: 2, RANGE: 3, ROW: 4, BLOCK: 91, MEM: 92, TEST: 93 } as const;
-export const FLAG = { CLICK: 1 << 16, HIDE: 2 << 16 } as const;
+export const OP = {
+  CREATE: 1, STYLE: 2, INSERT: 3, TEXT: 4, REMOVE: 5, DEFSTYLE: 6, DEFBP: 7, INST: 8,
+  STAMP: 9, VLIST: 10, INDEX: 11, VDATA: 12, ROWS: 13, SCROLL: 14, HINT: 15, HOVER: 16, SPLIT: 17,
+  SVG: 18, CMD: 19,
+} as const;
+export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4, SCROLL: 5, SPLIT: 6, SVG: 7 } as const;
+export const EV = {
+  PRESS: 1, INPUT: 2, RANGE: 3, ROW: 4, ENTER: 5, LEAVE: 6, CONTEXT: 7, SPLIT: 8, SCROLL: 9, ROW_CTX: 10,
+  REPLY: 11,
+  BLOCK: 91, MEM: 92, TEST: 93,
+} as const;
+export const FLAG = {
+  CLICK: 1 << 16, HIDE: 2 << 16, HOVER: 4 << 16, CTX: 8 << 16, PASS: 16 << 16, MULTI: 32 << 16,
+} as const;
+export const SVG_MODE = { STROKE: 1, FILL: 2, EVENODD: 4 } as const;
+export const CMD = { CLIP_GET: 1, CLIP_SET: 2, MENU: 3, OPEN_FILE: 4, SAVE_FILE: 5 } as const;
+export const MENU_FLAG = { DISABLED: 1, CHECKED: 2, SEP: 4 } as const;
 export const SLOT = { TEXT: 1, STYLE: 2, STATIC: 4 } as const;
 export const ACK_FORCE = 0xffffffff, ROOT = 1;
 
@@ -13,6 +26,8 @@ export interface KuawHost {
   cpu(): number;
   log(s: string): void;
   mem(): number;
+  readFile(path: string): string | null;
+  writeFile(path: string, content: string): boolean;
   submit(buf: ArrayBuffer, bytes: number): void;
   strs(list: (number | string)[], buf: ArrayBuffer, n: number, offset: number): number;
   onevent?: (kind: number, node: number, seq: number, text: string) => void;
@@ -24,7 +39,7 @@ const f32 = new Float32Array(1), bits = new Uint32Array(f32.buffer);
 export const f = (v: number): number => { f32[0] = v; return bits[0]!; };
 
 export class FrameBatch {
-  /** 提交前最后一刻跑，用来把攒着的改动（比如拼接文字）写进同一帧 */
+  /** 提交前最后一刻跑，用来把攒着的改动（比如拼接文字、合并 SVG 属性）写进同一帧 */
   readonly beforeCommit: (() => void)[] = [];
   private buf = new ArrayBuffer(1 << 16);
   private u = new Uint32Array(this.buf);
@@ -71,6 +86,14 @@ export class FrameBatch {
     this.strs.push(p + 2, s);
     u[p + 4] = ack;
     this.p = p + 5;
+  }
+  hint(id: number, s: string) {
+    this.open(4);
+    const u = this.u, p = this.p;
+    u[p] = OP.HINT;
+    u[p + 1] = id;
+    this.strs.push(p + 2, s);
+    this.p = p + 4;
   }
   /** 参数个数不定的指令。字符串占两个字（偏移、长度），提交时回填 */
   words(o: number, a: (number | string)[]) {

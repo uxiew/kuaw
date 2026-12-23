@@ -33,11 +33,34 @@ static double rss(pid_t p) {
 static void dump(uint32_t id, NSMutableArray *a) {
   Node *n = &g_nodes[id];
   if (n->flags & NF_HIDE) return;
-  NSString *t = @(n->text ?: "");
-  if (n->kind == K_INPUT) [a addObject:[@"⌨" stringByAppendingString:t ?: @"?"]];
-  else if (n->text) [a addObject:t ?: @"?"];
+  if (n->kind == K_INPUT) {
+    if (is_pass_input(n)) {
+      uint32_t ml = 0;
+      char *m = core_mask_alloc(n->text ?: "", n->len, "\xE2\x80\xA2", &ml);
+      NSString *s = [[NSString alloc] initWithBytes:m length:ml encoding:NSUTF8StringEncoding] ?: @"";
+      free(m);
+      [a addObject:[@"⌨" stringByAppendingString:s]];
+    } else {
+      NSString *t = @(n->text ?: "");
+      [a addObject:[@"⌨" stringByAppendingString:t ?: @"?"]];
+    }
+  } else if (n->text) {
+    NSString *t = @(n->text ?: "");
+    [a addObject:t ?: @"?"];
+  }
   for (uint32_t c = n->first; c; c = g_nodes[c].next) dump(c, a);
 }
+static uint32_t find_nth_input(uint32_t id, int *rem) {
+  Node *n = &g_nodes[id];
+  if (n->flags & NF_HIDE) return 0;
+  if (n->kind == K_INPUT && (*rem)-- == 0) return id;
+  for (uint32_t c = n->first; c; c = g_nodes[c].next) {
+    uint32_t got = find_nth_input(c, rem);
+    if (got) return got;
+  }
+  return 0;
+}
+static uint32_t nth_input(int idx) { return g_cap > 1 ? find_nth_input(1, &idx) : 0; }
 static NSString *hex(uint32_t c) { return [NSString stringWithFormat:@"%08x", c]; }
 static NSDictionary *frame_info(uint64_t t0) {
   return @{@"ok" : @YES, @"js" : @(g_fi.cpu_ns / 1e6), @"bytes" : @(g_fi.bytes), @"ops" : @(g_fi.ops), @"decode" : @(g_fi.decode_ms), @"layout" : @(g_fi.layout_ms), @"draw" : @(g_fi.draw_ms), @"laid" : @(g_fi.laid), @"measured" : @(g_fi.measured), @"total" : @((t_done - t0) / 1e6), @"live" : @(g_live)};
@@ -69,6 +92,60 @@ static NSDictionary *run(NSString *line) {
     if ([c isEqual:@"clickasync"]) return OK;
     return framed(20) ? frame_info(t0) : NO_;
   }
+  if ([c isEqual:@"rclick"]) { // 右键点击文字所在节点中心（精确优先，退回子串匹配）
+    uint32_t i = st_find(a.UTF8String, false) ?: st_find(a.UTF8String, true);
+    float b[4], k[4];
+    if (!i || !core_box(i, b, k)) return NO_;
+    bool sent = core_context(b[0] + fminf(b[2], 20) / 2, b[1] + b[3] / 2);
+    return @{@"ok" : @(sent)};
+  }
+  if ([c isEqual:@"rclickxy"]) {
+    bool sent = core_context(w[0].floatValue, w[1].floatValue);
+    return @{@"ok" : @(sent)};
+  }
+  if ([c isEqual:@"move"] || [c isEqual:@"hover"]) {
+    float x, y;
+    if ([c isEqual:@"hover"]) {
+      uint32_t i = st_find(a.UTF8String, false);
+      float b[4], k[4];
+      if (!i || !core_box(i, b, k)) return NO_;
+      x = b[0] + fminf(b[2], 20) / 2;
+      y = b[1] + b[3] / 2;
+    } else {
+      x = w[0].floatValue;
+      y = w[1].floatValue;
+    }
+    bool nl = false;
+    bool dirty = core_pointer_move(x, y, &nl);
+    if (dirty || nl) mac_render();
+    return @{@"ok" : @YES, @"cursor" : @(core_cursor(x, y)), @"hot" : @(g_hot_leaf)};
+  }
+  if ([c isEqual:@"leave"]) {
+    core_pointer_leave();
+    mac_render();
+    return OK;
+  }
+  if ([c isEqual:@"drag"]) { // drag <x0> <y0> <x1> <y1> [steps]
+    float x0 = w[0].floatValue, y0 = w[1].floatValue, x1 = w[2].floatValue, y1 = w[3].floatValue;
+    int steps = w.count > 4 ? MAX(1, w[4].intValue) : 8;
+    uint32_t id = 0;
+    bool nl = false;
+    int act = core_pointer_down(x0, y0, &id, &nl);
+    mac_render();
+    for (int i = 1; i <= steps; i++) {
+      float t = (float)i / steps;
+      core_pointer_move(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, &nl);
+      mac_render();
+    }
+    core_pointer_up(x1, y1);
+    mac_render();
+    return @{@"ok" : @YES, @"act" : @(act), @"id" : @(id)};
+  }
+  if ([c isEqual:@"wheel"]) { // wheel <x> <y> <dy>
+    bool moved = core_wheel(w[0].floatValue, w[1].floatValue, w[2].floatValue);
+    if (moved) mac_render();
+    return @{@"ok" : @(moved)};
+  }
   if ([c isEqual:@"hit"]) { // 这段文字所在的位置，实际点中的是谁
     uint32_t i = st_find(a.UTF8String, false), l;
     float b[4], k[4];
@@ -84,32 +161,103 @@ static NSDictionary *run(NSString *line) {
   if ([c isEqual:@"dump"]) {
     NSMutableArray *t = [NSMutableArray array];
     dump(1, t);
-    return @{@"ok" : @YES, @"text" : t, @"live" : @(g_live), @"field" : @(g_field), @"shown" : @(!g_edit.superview.hidden), @"rejects" : @(g_rejects), @"styles" : @(g_nstyle)};
+    return @{@"ok" : @YES, @"text" : t, @"live" : @(g_live), @"field" : @(g_field), @"shown" : @(mac_edit_visible()), @"rejects" : @(g_rejects), @"styles" : @(g_nstyle)};
   }
   if ([c isEqual:@"focus"]) {
-    uint32_t i = st_kind(K_INPUT);
+    uint32_t i = a.length ? nth_input(a.intValue) : st_kind(K_INPUT);
     if (i) field_enter(i);
+    mac_render();
     return i ? OK : NO_;
   }
-  if ([c isEqual:@"type"] || [c isEqual:@"mark"] || [c isEqual:@"clear"]) {
+  if ([c isEqual:@"blur"]) {
+    field_leave(true);
+    mac_render();
+    return OK;
+  }
+  if ([c isEqual:@"type"] || [c isEqual:@"newline"] || [c isEqual:@"mark"] || [c isEqual:@"clear"]) {
     if (!g_field && st_kind(K_INPUT)) field_enter(st_kind(K_INPUT));
     if (!g_field) return NO_;
     if ([c isEqual:@"type"]) st_type(a.UTF8String);
+    else if ([c isEqual:@"newline"]) [st_editor() doCommandBySelector:@selector(insertNewline:)];
     else if ([c isEqual:@"mark"]) [st_editor() setMarkedText:a selectedRange:NSMakeRange(a.length, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
     else st_clear();
+    mac_render();
     return OK;
   }
-  if ([c isEqual:@"field"]) return @{@"ok" : @YES, @"value" : [(st_editor() ? st_editor().string : g_edit.stringValue) copy], @"marked" : @(plat_edit_composing()), @"on" : @(g_field), @"caret" : @(st_editor().selectedRange.location)};
+  if ([c isEqual:@"field"]) {
+    uint32_t n = 0;
+    char *raw = g_field ? plat_edit_get(&n) : strdup("");
+    NSString *val = @(raw ?: "");
+    free(raw);
+    Node *fn = g_field ? &g_nodes[g_field] : NULL;
+    return @{
+      @"ok" : @YES,
+      @"value" : val,
+      @"hint" : fn && fn->hint ? @(fn->hint) : @"",
+      @"pass" : @(fn ? is_pass_input(fn) : false),
+      @"multi" : @(fn ? is_multi_input(fn) : false),
+      @"marked" : @(plat_edit_composing()),
+      @"on" : @(g_field),
+      @"caret" : @(st_editor() ? st_editor().selectedRange.location : 0)
+    };
+  }
   if ([c isEqual:@"use"]) return @{@"ok" : @YES, @"foot" : @(foot(getpid())), @"peak" : @(foot_peak(getpid())), @"rss" : @(rss(getpid())), @"childFoot" : @(child ? foot(child) : 0), @"live" : @(g_live), @"dropped" : @(ev_dropped)};
   if ([c isEqual:@"node"]) {
     uint32_t i = st_find(a.UTF8String, false);
     if (!i) return NO_;
     Node *n = &g_nodes[i];
     const KStyle *s = style_of(n);
-    float tw, th, fw, fh;
-    plat_measure(n->text, n->len, font_of(s), s->flags & S_BOLD, 0, &tw, &th);
-    plat_measure(n->text, n->len, font_of(s), s->flags & S_BOLD, n->w, &fw, &fh);
-    return @{@"ok" : @YES, @"id" : @(i), @"kind" : @(n->kind), @"sid" : @(n->sid), @"x" : @(n->x), @"y" : @(n->y), @"w" : @(n->w), @"h" : @(n->h), @"natural" : @(tw), @"line" : @(th), @"want" : @(fh), @"fg" : hex(s->fg), @"bg" : hex(s->bg), @"parentBg" : hex(style_of(&g_nodes[n->parent])->bg)};
+    float tw, th, fw, fh, b[4] = {0}, cl[4] = {0};
+    plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, 0, &tw, &th);
+    plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, n->w, &fw, &fh);
+    core_box(i, b, cl);
+    return @{
+      @"ok" : @YES, @"id" : @(i), @"kind" : @(n->kind), @"sid" : @(n->sid), @"hsid" : @(n->hsid), @"hot" : @(n->hot),
+      @"x" : @(n->x), @"y" : @(n->y), @"w" : @(n->w), @"h" : @(n->h), @"bx" : @(b[0]), @"by" : @(b[1]),
+      @"natural" : @(tw), @"line" : @(th), @"want" : @(fh),
+      @"fg" : hex(s->fg), @"bg" : hex(s->bg), @"parentBg" : hex(style_of(&g_nodes[n->parent])->bg)
+    };
+  }
+  if ([c isEqual:@"kindbox"]) { // kindbox <kind> [index]：查容器（ScrollView / Split / Input）的布局、滚动与滚动条状态
+    int want = w[0].intValue, idx = w.count > 1 ? w[1].intValue : 0, seen = 0;
+    for (uint32_t i = 1; i < g_cap; i++) {
+      if (!st_live(i) || g_nodes[i].kind != want || (g_nodes[i].flags & NF_HIDE)) continue;
+      if (seen++ != idx) continue;
+      Node *n = &g_nodes[i];
+      float b[4] = {0}, cl[4] = {0}, th[4] = {0}, all = 0, vh = 0, sc = 0;
+      bool act = false;
+      core_box(i, b, cl);
+      bool bar = core_bar_geom(i, &all, &vh, &sc, th, &act);
+      return @{
+        @"ok" : @YES, @"id" : @(i), @"x" : @(b[0]), @"y" : @(b[1]), @"w" : @(b[2]), @"h" : @(b[3]),
+        @"scroll" : @(core_scroll_pos(i)), @"contentH" : @(n->sc ? n->sc->content_h : all),
+        @"split" : @(n->sp ? n->sp->actual : 0), @"bar" : @(bar),
+        @"tx" : @(th[0]), @"ty" : @(th[1] + (b[1] - n->y)), @"tw" : @(th[2]), @"th" : @(th[3]),
+        @"hint" : n->hint ? @(n->hint) : @""
+      };
+    }
+    return NO_;
+  }
+  if ([c isEqual:@"mockmenu"]) {
+    mac_mock_menu(a.length ? a.UTF8String : NULL);
+    return OK;
+  }
+  if ([c isEqual:@"mockdialog"]) {
+    mac_mock_dialog(a.length ? a.UTF8String : NULL);
+    return OK;
+  }
+  if ([c isEqual:@"lastmenu"]) return @{@"ok" : @YES, @"menu" : @(mac_last_menu())};
+  if ([c isEqual:@"clip"]) return @{@"ok" : @YES, @"text" : @(mac_clip_peek())};
+  if ([c isEqual:@"svginfo"]) { // svginfo [index]：查询第 N 个可见 K_SVG 节点的编译后命令数与尺寸
+    int want = a.length ? a.intValue : 0, seen = 0;
+    for (uint32_t i = 1; i < g_cap; i++) {
+      float b[4], cl[4];
+      if (!st_live(i) || g_nodes[i].kind != K_SVG || !core_box(i, b, cl)) continue;
+      if (seen++ != want) continue;
+      Svg *sv = g_nodes[i].svg;
+      return @{@"ok" : @YES, @"id" : @(i), @"w" : @(b[2]), @"h" : @(b[3]), @"cmds" : @(sv ? sv->ncmd : 0), @"mode" : @(sv ? sv->mode : 0), @"fg" : hex(style_of(&g_nodes[i])->fg)};
+    }
+    return NO_;
   }
   if ([c isEqual:@"shot"]) return @{@"ok" : @([[snapshot() representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:a atomically:YES])};
   if ([c isEqual:@"size"]) {

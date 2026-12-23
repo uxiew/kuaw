@@ -174,7 +174,7 @@ static void st_click(float x, float y) {
   [g_doc mouseDown:at(NSEventTypeLeftMouseDown)];
   if (!(id && g_nodes[id].kind == K_INPUT)) [g_doc mouseUp:up];
 }
-static NSTextView *st_editor(void) { return (NSTextView *)g_edit.currentEditor; }
+static NSTextView *st_editor(void) { return mac_editor(); }
 static void st_type(const char *s) { [st_editor() insertText:@(s) replacementRange:NSMakeRange(NSNotFound, 0)]; }
 static void st_clear(void) {
   [st_editor() selectAll:nil];
@@ -185,8 +185,9 @@ static void st_compose(const char *s) {
   else st_type("你");
 }
 static bool st_edit_box(float b[4]) {
-  if (g_edit.superview.hidden) return false;
-  NSRect r = [g_edit convertRect:g_edit.bounds toView:g_doc];
+  if (!mac_edit_visible()) return false;
+  NSView *ev = mac_edit_box_view();
+  NSRect r = [ev convertRect:ev.bounds toView:g_doc];
   b[0] = r.origin.x, b[1] = r.origin.y, b[2] = r.size.width, b[3] = r.size.height;
   return true;
 }
@@ -206,11 +207,12 @@ static NSBitmapImageRep *snapshot(void) {
 }
 static bool st_shot(const char *name, bool own, StLook *look) {
   uint32_t f = g_field;
-  g_edit.superview.hidden = own || !f;
+  NSView *clip = g_edit.superview;
+  clip.hidden = own || !f;
   if (own) g_field = 0; // 当作没在编辑：自绘文字会画出来，正好和整窗截图里的系统控件对比
   NSBitmapImageRep *b = snapshot();
   g_field = f;
-  g_edit.superview.hidden = !f;
+  clip.hidden = !f;
   NSData *d = [b representationUsingType:NSBitmapImageFileTypeBMP properties:@{}];
   FILE *o = st_open(name);
   if (!o) return false;

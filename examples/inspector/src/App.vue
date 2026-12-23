@@ -1,24 +1,50 @@
 <script setup lang="ts">
-import { computed, provide, ref } from 'vue'
-import { Button, defineTheme, Input, setTheme, Text, View, VirtualTable, type Column } from '@kuaw/vue'
-import { append, clear, packets, type Packet } from './packets'
+import { computed, onBeforeUnmount, provide, ref } from 'vue'
+import {
+  Button, clipboard, defineTheme, fs, Icon, Input, openFileDialog,
+  saveFileDialog, setTheme, showMenu, Split, Text, View, VirtualTable, type Column,
+} from '@kuaw/vue'
+import { append, clear, formatCurl, formatPayload, packets, parseCaptureJson, replacePackets, type Packet } from './packets'
 import { pausedKey } from './keys'
+import { PacketDetail } from './PacketDetail'
 import { SummaryBar } from './SummaryBar'
 
-defineTheme('light', { ok: '#2e7d32', bad: '#c62828', warn: '#b45309', select: '#d6e8ff' })
-defineTheme('dark', { ok: '#7bd88f', bad: '#ff8a80', warn: '#ffb74d', select: '#24405f' })
+defineTheme('light', { ok: '#15803d', bad: '#dc2626', warn: '#d97706', select: '#dbeafe' })
+defineTheme('dark', { ok: '#4ade80', bad: '#f87171', warn: '#fbbf24', select: '#1e3a5f' })
 
 const keyword = ref(''), paused = ref(false), dark = ref(false), picked = ref(-1)
+const splitWidth = ref(600), ctxNote = ref(''), onlyErr = ref(false), live = ref(false)
 provide(pausedKey, paused)
+
+let streamTimer: ReturnType<typeof setInterval> | null = null
+function stopStream() {
+  if (streamTimer !== null) {
+    clearInterval(streamTimer)
+    streamTimer = null
+  }
+  live.value = false
+}
+function toggleLive() {
+  if (live.value) return stopStream()
+  live.value = true
+  // 50 条/秒实时抓包流（每 100 ms 批量灌入 5 条），暂停抓包时自动挂起
+  streamTimer = setInterval(() => {
+    if (!paused.value) append(5)
+  }, 100)
+}
+onBeforeUnmount(stopStream)
 
 const shown = computed(() => {
   const k = keyword.value.trim()
-  return k ? packets.value.filter(p => p.url.includes(k)) : packets.value
+  let list = packets.value
+  if (onlyErr.value) list = list.filter(p => p.status >= 400)
+  if (k) list = list.filter(p => p.url.includes(k))
+  return list
 })
 const errors = computed(() => shown.value.filter(p => p.status >= 400).length)
 
 const columns: Column<Packet>[] = [
-  { key: 'method', width: 56, class: 'text-accent' },
+  { key: 'method', width: 56, class: 'text-accent bold' },
   { key: 'url' },
   { text: p => String(p.status), width: 48, class: 'text-ok', cellClass: p => (p.status >= 400 ? 'text-bad bold' : undefined) },
   { text: p => `${p.ms} ms`, width: 72, class: 'text-muted' },
@@ -32,24 +58,115 @@ function flip() {
   dark.value = !dark.value
   setTheme(dark.value ? 'dark' : 'light')
 }
+async function copyCurl(row: Packet) {
+  await clipboard.writeText(formatCurl(row))
+  ctxNote.value = `已复制 #${row.id} cURL 到剪贴板`
+}
+async function exportCapture(rows: readonly Packet[], defaultName: string) {
+  const target = await saveFileDialog({ title: '导出抓包记录', defaultName, extensions: ['json'] })
+  if (!target) return
+  const ok = fs.writeText(target, JSON.stringify(rows, null, 2))
+  ctxNote.value = ok ? `已导出 ${rows.length} 条至 ${target.split(/[/\\]/).at(-1)}` : '导出文件失败'
+}
+async function importCapture() {
+  const src = await openFileDialog({ title: '导入抓包记录', extensions: ['json'] })
+  if (!src) return
+  const raw = fs.readText(src)
+  const parsed = raw ? parseCaptureJson(raw) : null
+  if (!parsed) {
+    ctxNote.value = '导入失败：文件不是合法的抓包 JSON'
+    return
+  }
+  picked.value = -1
+  replacePackets(parsed)
+  ctxNote.value = `已导入 ${parsed.length} 条抓包记录`
+}
+async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number }) {
+  picked.value = index
+  ctxNote.value = `右键菜单 #${index} ${row.method} (${Math.round(pos.x)},${Math.round(pos.y)})`
+  const act = await showMenu([
+    { id: 'copy-curl', label: '复制 cURL 命令', shortcut: '⌘C' },
+    { id: 'copy-url', label: '复制请求 URL' },
+    { id: 'copy-json', label: '复制响应载荷 JSON' },
+    { separator: true },
+    { id: 'toggle-errors', label: '仅看 4xx/5xx 异常请求', checked: onlyErr.value },
+    { id: 'export-one', label: '导出当前报文 (.json)…' },
+    { id: 'export-all', label: `导出当前匹配列表 (${shown.value.length} 条)…`, disabled: shown.value.length === 0 },
+  ], pos)
+  if (act === 'copy-curl') await copyCurl(row)
+  else if (act === 'copy-url') { await clipboard.writeText(row.url); ctxNote.value = `已复制 URL ${row.url}` }
+  else if (act === 'copy-json') { await clipboard.writeText(formatPayload(row)); ctxNote.value = `已复制 #${row.id} JSON` }
+  else if (act === 'toggle-errors') onlyErr.value = !onlyErr.value
+  else if (act === 'export-one') await exportCapture([row], `packet-${row.id}.json`)
+  else if (act === 'export-all') await exportCapture(shown.value, 'capture-export.json')
+}
 </script>
 
 <template>
   <View class="col grow gap-8 p-12 bg-surface">
-    <View class="row items-center gap-8">
-      <Input v-model="keyword" class="w-300 h-28" />
-      <Button class="w-72 h-28" @click="toggle">{{ paused ? '继续' : '暂停' }}</Button>
-      <Button class="h-28" @click="append(100)">再来 100 条</Button>
-      <Button class="w-72 h-28" @click="clear">清空</Button>
-      <Button class="h-28" @click="flip">{{ dark ? '浅色' : '深色' }}主题</Button>
+    <View class="col gap-6 px-10 py-8 rounded-6 border-1 border-line bg-panel">
+      <View class="row items-center justify-between gap-8">
+        <View class="row items-center gap-8">
+          <Icon name="search" :size="15" class="text-muted" />
+          <Input v-model="keyword" placeholder="过滤请求 URL…" class="w-260 h-28 rounded-6 bg-field border-line" />
+          <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="toggle">{{ paused ? '继续' : '暂停' }}</Button>
+          <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="append(100)">再来 100 条</Button>
+          <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="clear">清空</Button>
+          <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="flip">{{ dark ? '浅色' : '深色' }}主题</Button>
+        </View>
+        <View class="row items-center gap-6">
+          <View
+            :class="live ? 'row items-center gap-4 px-8 h-26 rounded-6 bg-select border-1 border-accent' : 'row items-center gap-4 px-8 h-26 rounded-6 bg-control border-1 border-line'"
+            hover-class="border-accent"
+            @click="toggleLive"
+          >
+            <Icon name="activity" :size="13" :class="live ? 'text-accent' : 'text-muted'" />
+            <Text :class="live ? 'text-12 text-accent bold' : 'text-12'">{{ live ? '实时流 50/s' : '开启实时流' }}</Text>
+          </View>
+          <View
+            :class="onlyErr ? 'row items-center gap-4 px-8 h-26 rounded-6 bg-select border-1 border-accent' : 'row items-center gap-4 px-8 h-26 rounded-6 bg-control border-1 border-line'"
+            hover-class="border-accent"
+            @click="onlyErr = !onlyErr"
+          >
+            <Icon name="filter" :size="13" :class="onlyErr ? 'text-bad' : 'text-muted'" />
+            <Text :class="onlyErr ? 'text-12 text-bad bold' : 'text-12'">仅异常</Text>
+          </View>
+          <View class="row items-center gap-4 px-8 h-26 rounded-6 bg-control border-1 border-line" hover-class="bg-surface border-accent" @click="importCapture">
+            <Icon name="upload" :size="13" class="text-accent" />
+            <Text class="text-12">导入</Text>
+          </View>
+          <View class="row items-center gap-4 px-8 h-26 rounded-6 bg-control border-1 border-line" hover-class="bg-surface border-accent" @click="exportCapture(shown, 'capture.json')">
+            <Icon name="download" :size="13" class="text-accent" />
+            <Text class="text-12">导出</Text>
+          </View>
+        </View>
+      </View>
+      <SummaryBar :matched="shown.length" :total="packets.length" :errors="errors" />
     </View>
-    <SummaryBar :matched="shown.length" :total="packets.length" :errors="errors" />
-    <VirtualTable
-      class="grow border-1 border-line rounded-4 bg-panel"
-      :columns="columns" :rows="shown" :row-height="26"
-      :selected="picked" selected-class="bg-select"
-      @row-click="picked = $event"
-    />
-    <Text v-show="picked >= 0" class="text-12 text-muted ellipsis">选中 {{ shown[picked]?.url }}</Text>
+    <Split v-model:size="splitWidth" :min="320" :min-second="240" class="grow gap-6">
+      <View class="col grow rounded-6 border-1 border-line bg-panel">
+        <View class="row items-center h-28 px-8 gap-8 bg-control">
+          <Text class="w-56 text-12 text-muted bold">方法</Text>
+          <Text class="grow text-12 text-muted bold">请求地址</Text>
+          <Text class="w-48 text-12 text-muted bold">状态</Text>
+          <Text class="w-72 text-12 text-muted bold">耗时</Text>
+        </View>
+        <VirtualTable
+          class="grow bg-panel"
+          :columns="columns" :rows="shown" :row-height="26"
+          :selected="picked" selected-class="bg-select"
+          @row-click="picked = $event"
+          @row-context="onRowCtx"
+        />
+      </View>
+      <PacketDetail
+        :packet="picked >= 0 ? shown[picked] : undefined"
+        :index="picked"
+        :note="ctxNote"
+        @dismiss="ctxNote = ''"
+        @copy-curl="copyCurl"
+        @export-one="p => exportCapture([p], `packet-${p.id}.json`)"
+      />
+    </Split>
   </View>
 </template>

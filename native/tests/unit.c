@@ -1,4 +1,4 @@
-// 微内核单元测试：M1 要求的历史遗留项、样式表扩容、换主题、协议版本、输入框规则。
+// 微内核单元测试：M1 历史遗留项 + M2 新增原语（Split / ScrollView / 可拖拽滚动条 / Input 三态 / 悬停与右键）、100%~150% 像素对齐。
 #include "stubs.h"
 #include "../platform/windows/shim.h"
 static int bad, cnt;
@@ -38,6 +38,18 @@ static void protocol(void) {
   sc_node(&f, 10, K_TEXT, 1, 1, "甲");
   sc_node(&f, 11, K_TEXT, 1, 10, "乙");
   ok("文字节点下面挂子节点被拒收（要由业务侧拼好）", fb_apply(&f) != NULL);
+  sc_style(&f, 1, 0, 0, 0, 0, 0, 0, 0);
+  sc_node(&f, 12, K_BOX, 1, 1, NULL);
+  sc_hint(&f, 12, "非法占位");
+  ok("给非输入框节点发 OP_HINT 被拒收", fb_apply(&f) != NULL);
+  sc_style(&f, 1, 0, 0, 0, 0, 0, 0, 0);
+  sc_node(&f, 13, K_BOX, 1, 1, NULL);
+  FB_OP(&f, OP_HOVER, 13, 999);
+  ok("用未定义样式发 OP_HOVER 被拒收", fb_apply(&f) != NULL);
+  sc_style(&f, 1, 0, 0, 0, 0, 0, 0, 0);
+  sc_node(&f, 14, K_BOX, 1, 1, NULL);
+  FB_OP(&f, OP_SPLIT, 14, sc_f(100), sc_f(50), sc_f(50));
+  ok("给非 Split 节点发 OP_SPLIT 被拒收", fb_apply(&f) != NULL);
   core_reset();
 }
 static void hidden(void) {
@@ -173,6 +185,9 @@ static void table(void) {
   ok("只建了视口那么多行的节点", n < 3 + SC_SLOTS * 5 + 1);
   uint32_t hit = core_hit(30, 20 + 26 * 3, &l), row = 0;
   ok("点中的是第几行说得对", hit && core_row(hit, &row) == SC_LIST && row == g_nodes[SC_LIST].vl->first + 3);
+  ev_n = 0;
+  bool rctx = core_context(30, 20 + 26 * 3);
+  ok("右键表格某一行：准确上报 EV_ROW_CTX 与行号", rctx && ev_n == 1 && ev_last[0] == EV_ROW_CTX && ev_last[1] == SC_LIST && ev_last[2] == g_nodes[SC_LIST].vl->first + 3);
   Fb f = {0};
   FB_OP(&f, OP_VLIST, SC_LIST, 30000, 26);
   FB_OP(&f, OP_ROWS, SC_LIST, 29999, 1, 4);
@@ -187,6 +202,117 @@ static void table(void) {
   e = fb_apply(&f);
   core_layout(640, 480);
   ok("缩到 3 行：滚动位置归零，多余的行收走", !e && v->scroll == 0 && v->count == 3 && core_blank(SC_LIST) == 0);
+  core_reset();
+}
+
+static bool aligned_all(float s) {
+  for (uint32_t i = 1; i < g_cap; i++) {
+    if (!g_nodes[i].used || (g_nodes[i].flags & NF_HIDE)) continue;
+    uint32_t p = i;
+    while (g_nodes[p].parent) p = g_nodes[p].parent;
+    if (p != 1) continue;
+    float x = g_nodes[i].x * s, y = g_nodes[i].y * s, w = g_nodes[i].w * s, h = g_nodes[i].h * s;
+    if (fabsf(x - roundf(x)) > .025f || fabsf(y - roundf(y)) > .025f || fabsf(w - roundf(w)) > .025f || fabsf(h - roundf(h)) > .025f) return false;
+  }
+  return true;
+}
+
+static void m2_primitives(void) {
+  core_reset();
+  ok("M2 综合交互场景被接受", !scene_m2());
+  core_layout(640, 320);
+
+  // 1. Split 布局、双向夹紧、热区光标与主线程拖拽
+  ok("Split 初始按 240 px 分配左栏，右栏自动填满剩余宽度", fabsf(g_nodes[SC_M2_LEFT].w - 240.f) < .5f && fabsf(g_nodes[SC_M2_BAR].w - 5.f) < .5f && fabsf(g_nodes[SC_M2_RIGHT].w - (640 - 16 - 240 - 5)) < 1.f);
+  float bx = g_nodes[SC_M2_BAR].x + 2.f, by = g_nodes[SC_M2_BAR].y + 40.f;
+  ok("鼠标在分隔条及 ±3 px 扩宽热区显示左右拖拽光标", core_cursor(bx, by) == CUR_COL_RESIZE && core_cursor(g_nodes[SC_M2_BAR].x - 3.f, by) == CUR_COL_RESIZE);
+  uint32_t hit_id = 0;
+  bool nl = false;
+  ev_n = 0;
+  float x0 = g_nodes[SC_M2_BAR].x - 2.f;
+  int act = core_pointer_down(x0, by, &hit_id, &nl);
+  ok("按下分隔条热区进入 C 端拖拽状态", act == DOWN_DRAG && hit_id == SC_M2_SPLIT && core_dragging());
+  core_pointer_move(x0 + 80.f, by, &nl);
+  core_layout(640, 320);
+  ok("向右拖 80 px：左栏同步变宽为 320 px 并向 JS 发 EV_SPLIT", nl && fabsf(g_nodes[SC_M2_LEFT].w - 320.f) < 1.f && ev_last[0] == EV_SPLIT && ev_last[1] == SC_M2_SPLIT);
+  core_pointer_move(10.f, by, &nl); // 拖过最小下限
+  core_layout(640, 320);
+  ok("向左猛拖越界：被 min_a=140 严密夹紧", fabsf(g_nodes[SC_M2_LEFT].w - 140.f) < 1.f);
+  core_pointer_move(630.f, by, &nl); // 拖过最大上限
+  core_layout(640, 320);
+  ok("向右猛拖越界：保留右栏至少 min_b=160", fabsf(g_nodes[SC_M2_RIGHT].w - 160.f) < 1.f);
+  core_pointer_up(630.f, by);
+  ok("松开鼠标后退出拖拽态", !core_dragging());
+
+  // 窗口缩小时自动夹紧，以及 100% / 125% / 150% DPI 整像素对齐
+  static const float zooms[] = {1.f, 1.25f, 1.5f};
+  for (int i = 0; i < 3; i++) {
+    char msg[96];
+    core_scale(zooms[i]);
+    core_layout(520, 320);
+    snprintf(msg, sizeof msg, "M2 全原语在 %.0f%% 缩放下坐标与宽高全部严格对齐物理整像素", zooms[i] * 100);
+    ok(msg, aligned_all(zooms[i]) && g_nodes[SC_M2_RIGHT].w >= 159.f);
+  }
+  core_scale(2.f);
+  core_layout(640, 320);
+
+  // 2. ScrollView 不压缩子项、滚轮滚动与滚动条拖拽/点击轨道跳转
+  Node *sv = &g_nodes[SC_M2_SCROLL];
+  ok("ScrollView 内部 24 个子项不被压缩，总内容高度 > 视口 2 倍", g_nodes[SC_M2_ITEM0].h == 28 && sv->sc->content_h > sv->h * 2);
+  float all = 0, vh = 0, sc = 0, th[4] = {0}, sbox[4] = {0}, sclip[4] = {0};
+  core_box(SC_M2_SCROLL, sbox, sclip);
+  ok("ScrollView 自动算出右侧可拖拽滚动条几何", core_bar_geom(SC_M2_SCROLL, &all, &vh, &sc, th, NULL) && th[3] >= 24.f && sc == 0);
+  ev_n = 0;
+  bool wh = core_wheel(sbox[0] + 30.f, sbox[1] + 40.f, 120.f);
+  ok("滚轮滚动 ScrollView：偏移准确增加 120 px 并上报 EV_SCROLL", wh && fabsf(core_scroll_pos(SC_M2_SCROLL) - 120.f) < .5f && ev_last[0] == EV_SCROLL);
+  // 点击轨道底部空白处直接跳转，再往上拖滑块
+  float bar_x = sbox[0] + sbox[2] - 4.f;
+  act = core_pointer_down(bar_x, sbox[1] + sbox[3] - 6.f, &hit_id, &nl);
+  ok("点击 ScrollView 滚动条轨道底部：滑块直接跳到底部并进入拖拽", act == DOWN_DRAG && hit_id == SC_M2_SCROLL && core_scroll_pos(SC_M2_SCROLL) > all - vh - 20.f);
+  core_pointer_move(bar_x, sbox[1] + 10.f, &nl);
+  core_pointer_up(bar_x, sbox[1] + 10.f);
+  ok("按住滑块拖回顶部：偏移归零", core_scroll_pos(SC_M2_SCROLL) < 1.f);
+
+  // 嵌套 ScrollView 滚轮冒泡测试（挂到外层 ScrollView 顶部可见区）
+  Fb nf = {0};
+  sc_style(&nf, 30, 1u << S_BORDER, 0, 80, 4, 4, SC_WHITE, SC_INK);
+  FB_OP(&nf, OP_CREATE, 490, K_SCROLL, 30);
+  FB_OP(&nf, OP_INSERT, SC_M2_SCROLL, 490, SC_M2_ITEM0);
+  for (int i = 0; i < 6; i++) sc_node(&nf, 491 + i, K_TEXT, 11, 490, "内层子项");
+  fb_apply(&nf);
+  core_layout(640, 320);
+  float ibox[4], iclip[4];
+  core_box(490, ibox, iclip);
+  core_wheel(ibox[0] + 10.f, ibox[1] + 10.f, 50.f);
+  bool inner_first = core_scroll_pos(490) > 0 && core_scroll_pos(SC_M2_SCROLL) == 0;
+  core_wheel(ibox[0] + 10.f, ibox[1] + 10.f, 5000.f); // 把内层滚到底
+  core_wheel(ibox[0] + 10.f, ibox[1] + 10.f, 60.f);   // 再滚一下：自动冒泡滚外层
+  ok("嵌套 ScrollView：先滚内层，内层到底后自动向外层冒泡滚动", inner_first && core_scroll_pos(SC_M2_SCROLL) >= 59.f);
+
+  // 3. Input 占位符、多行与 UTF-8 密码掩码
+  ok("Input 占位提示语写入成功", g_nodes[SC_M2_IN_HINT].hlen > 0 && !strcmp(g_nodes[SC_M2_IN_HINT].hint, "请输入关键字…"));
+  uint32_t mlen = 0;
+  char *masked = core_mask_alloc("密a🚀", (uint32_t)strlen("密a🚀"), "•", &mlen);
+  ok("密码掩码按 UTF-8 真实码点数（而非字节数）生成圆点", !strcmp(masked, "•••") && mlen == 9);
+  free(masked);
+  ok("多行 Input 允许多行折行且默认高于单行框", !core_single(&g_nodes[SC_M2_IN_MULTI]) && is_multi_input(&g_nodes[SC_M2_IN_MULTI]) && !is_multi_input(&g_nodes[SC_M2_IN_PASS]));
+
+  // 4. 悬停样式（OP_HOVER）零延迟切换 + 子节点移动不抖动 EV_ENTER/EV_LEAVE + 右键冒泡
+  float cbox[4], cclip[4], tbox[4], tclip[4];
+  core_box(SC_M2_CARD, cbox, cclip);
+  core_box(SC_M2_CARD_TXT, tbox, tclip);
+  ev_n = 0;
+  core_pointer_move(cbox[0] + 2.f, cbox[1] + 2.f, &nl);
+  bool entered_once = ev_n == 1 && ev_last[0] == EV_ENTER && ev_last[1] == SC_M2_CARD && active_sid(&g_nodes[SC_M2_CARD]) == 9;
+  core_pointer_move(tbox[0] + 4.f, tbox[1] + 4.f, &nl); // 从父卡片移入内部子文字
+  bool no_jitter = ev_n == 1 && active_sid(&g_nodes[SC_M2_CARD]) == 9;
+  core_pointer_leave();
+  bool left_clean = ev_n == 2 && ev_last[0] == EV_LEAVE && ev_last[1] == SC_M2_CARD && active_sid(&g_nodes[SC_M2_CARD]) == 8;
+  ok("悬停：进卡片秒切 hover_sid 并触发 1 次 EV_ENTER，移入子文字零抖动，移出恢复原样式并触发 EV_LEAVE", entered_once && no_jitter && left_clean);
+
+  ev_n = 0;
+  bool ctx_ok = core_context(tbox[0] + 4.f, tbox[1] + 4.f);
+  ok("在子文字上点右键：准确向父卡片冒泡触发 EV_CONTEXT 并携带坐标", ctx_ok && ev_n == 1 && ev_last[0] == EV_CONTEXT && ev_last[1] == SC_M2_CARD && strchr(ev_text, ',') != NULL);
   core_reset();
 }
 
@@ -233,6 +359,54 @@ static void shims(void) {
   ok("别的程序的 .cmd：明确失败", resolves("tsx", (const char *const[]){"C:\\shims\\tsx.cmd", NULL}, "x", NULL) && !fs_ran[0]);
   ok("找不到：明确失败", resolves("node", (const char *const[]){NULL}, NULL, NULL));
 }
+static void m3_svg_and_cmd(void) {
+  core_reset();
+  // 1. 协议非法参数拒收校验
+  Fb badf = {0};
+  sc_style(&badf, 1, 0, 0, 0, 0, 0, 0, SC_INK);
+  sc_node(&badf, 10, K_BOX, 1, 1, NULL);
+  sc_svg(&badf, 10, SVG_STROKE, 24, 24, 2.f, "M0 0L10 10");
+  ok("给非 K_SVG 节点发 OP_SVG 被拒收", fb_apply(&badf) != NULL);
+  sc_cmd(&badf, 0, CMD_CLIP_GET, 0, 0, "");
+  ok("req_id 为 0 的 OP_CMD 被拒收", fb_apply(&badf) != NULL);
+  sc_cmd(&badf, 1, 99, 0, 0, "");
+  ok("未知命令号的 OP_CMD 被拒收", fb_apply(&badf) != NULL);
+  sc_cmd(&badf, 2, CMD_MENU, 0x7fc00000u, 0, "a\t0\t菜单");
+  ok("带 NaN 坐标的 CMD_MENU 被拒收", fb_apply(&badf) != NULL);
+
+  // 2. W3C SVG Path（含椭圆弧 A、二次曲线 Q/T、紧贴负号/小数点压缩数字）与 <svg> 复合元素编译
+  core_reset();
+  ok("M3 矢量与长文字混排场景被接受", !scene_m3());
+  core_layout(640, 320);
+  Svg *sv1 = g_nodes[SC_M3_SVG_PATH].svg, *sv2 = g_nodes[SC_M3_SVG_DOC].svg;
+  ok("W3C 椭圆弧与二次贝塞尔路径成功升阶为三次贝塞尔指令流", sv1 && sv1->ncmd >= 8 && sv1->vw == 24.f && sv1->vh == 24.f);
+  ok("完整 <svg viewBox> 自动提取 32×32 视口并编译圆角矩形、圆与折线", sv2 && sv2->vw == 32.f && sv2->vh == 32.f && sv2->ncmd >= 12);
+  Svg *compact = svg_compile("M10-5.5.25-1.5h4v-3c1-2 3-4 5-6s2 1 4 3z", 39, SVG_FILL | SVG_EVENODD, 16, 16, 0);
+  ok("SVG 紧贴负号与双小数点压缩路径解析无误", compact && compact->ncmd == 6 && (compact->mode & SVG_EVENODD));
+  svg_free(compact);
+
+  // 3. K_SVG 默认 16×16 尺寸且 flexShrink=0 防挤压 + 100%/125%/150% DPI 物理整像素对齐
+  ok("K_SVG 默认占 16×16 且在窄行长文字旁不被挤压变形", g_nodes[SC_M3_SVG_PATH].w == 16.f && g_nodes[SC_M3_SVG_PATH].h == 16.f && g_nodes[SC_M3_SVG_DOC].w == 24.f);
+  static const float zooms[] = {1.f, 1.25f, 1.5f};
+  bool all_dpi = true;
+  for (int i = 0; i < 3; i++) {
+    core_scale(zooms[i]);
+    core_layout(360, 200);
+    all_dpi &= aligned_all(zooms[i]);
+  }
+  core_scale(2.f);
+  ok("K_SVG 在 100% / 125% / 150% 缩放下全部严格对齐物理整像素", all_dpi);
+
+  // 4. OP_CMD 剪贴板读写 UTF-8 + Emoji 异步 EV_REPLY 往返
+  ev_n = 0;
+  Fb cf = {0};
+  sc_cmd(&cf, 42, CMD_CLIP_SET, 0, 0, "curl -X POST '中文报文🚀'");
+  sc_cmd(&cf, 43, CMD_CLIP_GET, 0, 0, "");
+  const char *ce = fb_apply(&cf);
+  ok("OP_CMD 剪贴板 UTF-8 读写往返并通过 EV_REPLY 准确回传", !ce && ev_n == 2 && ev_last[0] == EV_REPLY && ev_last[1] == 43 && ev_last[2] == 1 && !strcmp(ev_text, "curl -X POST '中文报文🚀'"));
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -241,9 +415,12 @@ int main(void) {
   layout_fields();
   input();
   table();
+  m2_primitives();
+  m3_svg_and_cmd();
   shims();
   free(ed_text);
-  ed_text = NULL;
+  free(clip_text);
+  ed_text = clip_text = NULL;
   printf("单元测试：%d 项，失败 %d\n", cnt, bad);
   return bad ? 1 : 0;
 }

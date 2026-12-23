@@ -1,6 +1,6 @@
 // .tsx 的运行时。esbuild 和 TypeScript 自带的 automatic JSX 直接认它，不需要 Babel。
 import { createVNode, Fragment, isVNode, type VNode } from '@vue/runtime-core';
-import type { BaseProps, ButtonProps, InputProps, TextProps, ViewProps } from './components.ts';
+import type { BaseProps, ButtonProps, InputProps, ScrollViewProps, SvgProps, TextProps, ViewProps } from './components.ts';
 
 export { Fragment };
 export function jsx(type: any, props: Record<string, any> | null, key?: string | number): VNode {
@@ -27,5 +27,7 @@ export namespace JSX {
     text: WithChildren<TextProps>;
     button: WithChildren<ButtonProps>;
     input: WithChildren<InputProps>;
+    scroll: WithChildren<ScrollViewProps>;
+    svg: WithChildren<SvgProps>;
   }
 }

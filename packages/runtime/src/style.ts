@@ -28,8 +28,8 @@ const ALIGN = { stretch: 0, 'flex-start': 1, start: 1, center: 2, 'flex-end': 3,
 /** 主题。内置 token 有默认值，可以覆盖，也可以加自己的 */
 export type Theme = Record<string, `#${string}`>;
 const themes: Record<string, Theme> = {
-  light: { text: '#222222', muted: '#666666', surface: '#ffffff', panel: '#f6f7f9', control: '#fbfbfb', field: '#ffffff', line: '#d0d4da', accent: '#0a62c4' },
-  dark: { text: '#e6e6e6', muted: '#9aa0a6', surface: '#1b1c1f', panel: '#242529', control: '#303237', field: '#141517', line: '#43464d', accent: '#6cb2ff' },
+  light: { text: '#0f172a', muted: '#64748b', surface: '#f8fafc', panel: '#ffffff', control: '#f1f5f9', field: '#ffffff', line: '#e2e8f0', accent: '#2563eb' },
+  dark: { text: '#f1f5f9', muted: '#94a3b8', surface: '#0f172a', panel: '#1e293b', control: '#334155', field: '#0b1120', line: '#334155', accent: '#60a5fa' },
 };
 let current = 'light';
 

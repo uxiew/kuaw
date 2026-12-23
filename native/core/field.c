@@ -5,7 +5,8 @@
 uint32_t g_field;
 static bool muted; // 程序在改控件，不算用户输入
 static uint16_t dressed;
-static KStyle dress; // 控件现在穿的样式，换主题后要跟着换
+static uint8_t dressed_mode;
+static KStyle dress; // 控件现在穿的样式，换主题或切密码/多行模式后要跟着换
 
 static void keep(Node *n, const char *s, uint32_t len) {
   char *t = malloc(len + 1);
@@ -53,6 +54,11 @@ void field_text(uint32_t id, const char *s, uint32_t n, uint32_t ack) {
   }
   plat_damage(id);
 }
+void field_hint(uint32_t id) {
+  if (id != g_field) return;
+  memset(&dress, 0xff, sizeof dress);
+  field_sync();
+}
 void field_leave(bool commit) {
   if (!g_field) return;
   if (plat_edit_composing()) {
@@ -73,20 +79,30 @@ void field_sync(void) {
     field_leave(true);
     return;
   }
-  const KStyle *s = style_of(&g_nodes[g_field]);
-  bool re = dressed != g_nodes[g_field].sid || memcmp(&dress, s, sizeof dress);
-  dressed = g_nodes[g_field].sid;
+  Node *n = &g_nodes[g_field];
+  const KStyle *s = style_of(n);
+  uint16_t sid = active_sid(n);
+  uint8_t mode = n->flags & (NF_PASS | NF_MULTI);
+  bool mode_swapped = mode != dressed_mode;
+  bool re = mode_swapped || dressed != sid || memcmp(&dress, s, sizeof dress);
+  dressed = sid;
+  dressed_mode = mode;
   dress = *s;
   muted = true; // 换字体、换颜色有的控件也会报"内容变了"
   bool seen = plat_edit_show(g_field, box, clip, re);
   muted = false;
-  if (!seen) field_leave(true);
+  if (!seen) {
+    field_leave(true);
+    return;
+  }
+  if (mode_swapped) set_control(n->text ? n->text : "", n->len);
 }
 void field_enter(uint32_t id) {
   if (g_field == id) return;
   field_leave(true);
   if (g_nodes[id].kind != K_INPUT) return;
   g_field = id;
+  dressed_mode = g_nodes[id].flags & (NF_PASS | NF_MULTI);
   memset(&dress, 0xff, sizeof dress); // 强制重新穿一遍
   field_sync();
   if (!g_field) return;

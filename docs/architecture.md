@@ -150,10 +150,41 @@ kuaw/
 - `kuaw build <app> --target macos|windows` 开启生产态摇树（`__VUE_OPTIONS_API__: false`、`__VUE_PROD_DEVTOOLS__: false`、esbuild minify），将 JS 产物嵌入 `QuickJS-NG` 并与 `core.c + field.c + js.c + Yoga + 平台壳` 静态链接、剥离调试符号，输出**零外部依赖的单一可执行文件**。
 - **构建产物与缓存强隔离**：第三方 C/C++ 源码（`Yoga`、`QuickJS-NG`）、`.o` 目标文件、Zig 全局/本地缓存、自动化测试临时依赖一律位于 `${KUAW_BUILD_DIR:-/tmp/kuaw-build}`，仓库目录内始终保持 **0 二进制构建垃圾、0 Rust Cargo 产物**。
 
-## 4. M1 量化验收门禁
+## 4. M2 桌面交互原语与协议扩展（向后兼容 v1）
+
+在不改变 `KUAW_VERSION = 1` 与 48 字节 `KStyle` 内存布局的前提下，M2 新增 3 条指令（`OP_HINT = 15`、`OP_HOVER = 16`、`OP_SPLIT = 17`）、2 种容器节点（`K_SCROLL = 5`、`K_SPLIT = 6`）、4 个节点标志位（`NF_HOVER`、`NF_CTX`、`NF_PASS`、`NF_MULTI`）与 6 类上行事件（`EV_ENTER..EV_ROW_CTX`）：
+
+1. **`<Split>` C 主线程 120Hz 可拖拽分栏（`K_SPLIT` / `OP_SPLIT` / `EV_SPLIT`）**：
+   - 支持 `direction="horizontal" | "vertical"`、`min` / `minSecond` 双向最小尺寸夹紧、`±4 DIP` 扩宽抓取热区与系统原生双向缩放鼠标指针（`CUR_COL_RESIZE` / `CUR_ROW_RESIZE`）。
+   - 分隔条拖拽与窗口缩放重夹紧均在 C 主线程同步计算并写回首栏 Yoga 尺寸，**即使业务 JS 线程停在 VS Code / CDP 断点上，拖拽分栏依然 120Hz 实时跟手**，同时异步派发 `EV_SPLIT` 同步 Vue `v-model:size`。
+2. **`<ScrollView>` 双 Yoga 根滚动容器与统一可拖拽滚动条（`K_SCROLL` / `core_bar_geom`）**：
+   - **双 Yoga 根节点解耦**：外层 `n->yg` 在主树中承担视口尺寸与外边距（0 个 Yoga 子节点，防止内容撑爆父容器或被默认 `flexShrink` 纵向压扁）；内层 `n->sc->yg` 保留边框、内边距与间距，以视口实宽、`YGUndefined` 无限高度独立排版任意子组件树，并在 `core_scale` 切换屏幕 DPI 时同步失效内层缓存，保证 `100% / 125% / 150% / 200%` 缩放下全节点严格落在物理整像素上。
+   - **嵌套滚轮链与可拖拽滚动条**：内层 `<ScrollView>` 滚到底部/顶部后自动向祖先滚动容器冒泡；`<ScrollView>` 与 `<VirtualList>` / `<VirtualTable>` 共用 C 原生滚动条几何与拖拽状态机（悬停/按住滑块由 `4px` 自动扩宽至 `6px`，支持滑块跟手拖拽与点击轨道空白处直接跳转）。
+3. **`<Input>` 占位符 / 多行 / 密码三态（`OP_HINT` / `NF_MULTI` / `NF_PASS`）**：
+   - **占位提示语（`placeholder`）**：C 端按当前文字色自动派生 `45%` 透明度绘制提示色，失焦与获焦未输入态均保留显示，敲字或拼音预编辑瞬间隐藏。
+   - **多行编辑（`multiline`）**：顶对齐多行折行，`Enter` 插入换行符，双平台读写统一将 `\r\n` 规范化为 `\n`。
+   - **密码安全态（`password` / `type="password"`）**：自绘层、测试快照与无障碍树统一走 `core_mask_alloc` 按真实 UTF-8 码点数生成 `•` 掩码（绝不泄露明文或字节数）；获焦时 macOS 按需惰性挂载系统 `NSSecureTextField`（带防重入守卫支持获焦态明密文热切换零丢字），Windows 独立挂载 `ES_PASSWORD` `MSFTEDIT_CLASS` 安全编辑框。
+4. **零 IPC 悬停样式与右键上下文事件（`OP_HOVER` / `EV_ENTER` / `EV_LEAVE` / `EV_CONTEXT` / `EV_ROW_CTX`）**：
+   - `hoverClass` / `hoverStyle` 在 JS 侧预先驻留为 `hsid` 下发 C 端，鼠标滑过时 C 主线程直接切换 `active_sid(n)` 并天然继承主题热切，零跨线程往返。
+   - `@mouseenter` / `@mouseleave` 在 C 端维护悬停祖先链并按最近公共祖先（LCA）差分派发，鼠标在卡片内部子节点之间移动**零抖动**；`@contextmenu` 支持树级冒泡、坐标回传与 `stopPropagation()`，`<VirtualTable @row-context>` 原生回传行号、行数据与点击坐标。
+
+## 5. M3 硬件矢量图形、系统桌面服务与实时抓包工作台（向后兼容 v1）
+
+M3 继续沿用 `KUAW_VERSION = 1` 帧头契约，追加 `OP_SVG = 18`、`OP_CMD = 19`、`K_SVG = 7` 与 `EV_REPLY = 11`：
+
+1. **零依赖 C11 SVG 编译器与硬件矢量绘制（`native/core/svg.c` + `<Svg>` / `<Icon>`）**：
+   - `svg_compile()` 在纯 C11 内完整支持 W3C SVG Path 指令集（`M/m`、`L/l`、`H/h`、`V/v`、`C/c`、`S/s`、`Q/q`、`T/t` 二次曲线精确升阶、`A/a` 椭圆弧分段 $\le 90^\circ$ 三次贝塞尔逼近、`Z/z` 及紧贴负号/双小数点压缩坐标），并支持直接解析 `<svg viewBox="...">` 复合片段（`<path>` / `<circle>` / `<ellipse>` / `<rect>` / `<line>` / `<polyline>` / `<polygon>`），设 `MAX_SVG_CMDS = 8192` 硬上限抵御畸形输入炸弹。
+   - **GPU/系统硬件矢量直绘**：macOS 端通过 `CoreGraphics CGMutablePathRef` 绘制，Windows 端在节点 `Cache` 上缓存 `Direct2D ID2D1PathGeometry` 并配合圆头/圆角 `ID2D1StrokeStyle` 硬件抗锯齿光栅化；矢量色直接使用 `style_of(n)->fg`（即 `currentColor`），切换亮/暗主题或触发 `hoverClass` 时**零重解析、零位图模糊**，默认 `16×16` 内禀尺寸且固定 `flexShrink = 0` 防止在窄行长文本旁被挤压变形。
+2. **双端同构系统桌面服务通道（`OP_CMD` / `EV_REPLY` + `packages/runtime/src/desktop.ts`）**：
+   - 桌面模态框与菜单必须在 UI 主线程调用，且需在发布态（嵌入式 QuickJS 线程）与开发态（独立 `node --inspect` 子进程）下表现完全一致。`OP_CMD` 携带 `req_id` 将系统能力调用投递至主线程，完成后以 `EV_REPLY` 异步唤醒 JS `Promise`：
+     - **系统剪贴板（`CMD_CLIP_GET` / `CMD_CLIP_SET`）**：对接 macOS `NSPasteboard` 与 Windows `OpenClipboard`（`CF_UNICODETEXT` UTF-16 $\leftrightarrow$ UTF-8 双向无损转换）；无头自动化测试模式下自动隔离为进程内剪贴板，不污染开发者宿主机剪贴板。
+     - **原生弹出上下文菜单（`CMD_MENU` / `showMenu`）**：对接 macOS `NSMenu popUpMenuPositioningItem:` 与 Windows `CreatePopupMenu` + `TrackPopupMenuEx`，完整支持禁用态、勾选态、分隔线与快捷键标注，异步回传点选 `id`。
+     - **原生文件打开/保存对话框（`CMD_OPEN_FILE` / `CMD_SAVE_FILE`）与 UTF-8 文件读写**：对接 macOS `NSOpenPanel` / `NSSavePanel`（动态 `UTType` 过滤）与 Windows Vista+ COM `IFileOpenDialog` / `IFileSaveDialog`，配合宿主直通的 UTF-8 `fs.readText` / `fs.writeText`（Windows `_wfopen` 宽路径安全）完成报文导入导出。
+
+## 6. M1–M3 量化验收门禁
 
 所有门禁由 `pnpm test`（`kuaw test`）自动化套件与双端真机自检共同把关：
 
-1. **M0-B 五项历史遗留清零**：`NF_HIDE` 隐藏节点 0 误点；`.tsx` / `.vue` 多段插值文本 0 拒收帧；动态样式表 1,000+ 样式扩容与主题热切 0 误差；Windows `.cmd` 垫片穿透启动正常；Windows 11 真机 `--self-test` **25/25 全项 100% 通过**。
-2. **开发体验（DX）验证**：`.vue` 与 `.tsx` 同树混写及状态互通全绿；`vue-tsc` 类型检查（含 7 项反向故意犯错校验）0 漏检、0 错误；双端 HMR `< 100 ms`；CDP 源码断点精确命中且停住期间拖拽缩放窗口主线程间隔 `< 50 ms`。
-3. **体积、性能与安全验证**：macOS arm64 单文件 `< 1.2 MB`，Windows x64 单文件 `< 1.5 MB`（导入表 100% 系统自带库）；`ASan + UBSan` 40 万帧畸形协议 Fuzz + `leaks` 检查 **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节；冷启动与独占内存全部满足 1.2 节红线。
+1. **微内核与跨平台原语全覆盖**：`unit` 微内核单测 **92/92 全过**（含 `100% / 125% / 150%` 缩放全原语物理整像素对齐、W3C SVG 椭圆弧/二次曲线升阶、嵌套 `<ScrollView>` 滚轮冒泡、`<Split>` 极值夹紧、UTF-8 码点密码脱敏与 `OP_CMD` 往返）；双端 `--self-test` 全绿通过。
+2. **开发体验（DX）与工作台验证**：`.vue` 与 `.tsx` 同树混写、`vue-tsc` 严格类型检查（含 **12 项**反向故障注入校验，总计 **13/13**）0 漏检 0 错误；双端 HMR `< 100 ms`；CDP 源码断点停住期间窗口缩放、2 万行滚屏、`<Split>` 分栏拖拽与滚动条拖拽全部实时响应；完整抓包工作台原生菜单、剪贴板与 JSON 导入导出端到端打通。
+3. **体积、实时流压测与安全验证**：macOS arm64 单文件 **`0.97 MB`（`< 1.2 MB`）**，Windows x64 单文件 **`1.22 MB`（`< 1.5 MB`）**，导入表 100% 系统自带库；50 条/秒实时灌流突破 **20,000+ 行**并叠加业务重负载快速滚动平均 **`0.56 ms`/步、0 白屏行**，独占物理内存稳态 **`27.8～34.3 MB`（`< 65 MB`）**；`ASan + UBSan` 40 万帧 19 指令畸形协议 Fuzz + 全流程功能回归 **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。

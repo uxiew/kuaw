@@ -74,6 +74,10 @@ static void sc_node(Fb *f, uint32_t id, uint32_t kind, uint32_t sf, uint32_t par
   }
   if (parent) FB_OP(f, OP_INSERT, parent, id, 0);
 }
+static void sc_hint(Fb *f, uint32_t id, const char *t) {
+  FB_OP(f, OP_HINT, id);
+  fb_s(f, t);
+}
 
 static const char *const SC_NAME[4] = {"纯中文", "中英混排", "超长网址", "短句"};
 static const char *const SC_TEXT[4] = {
@@ -105,7 +109,7 @@ static const char *scene_detach(bool out) { // KeepAlive：把输入框所在的
   FB_OP(&f, OP_INSERT, out ? SC_ROOM : 100u, SC_BOX, 0);
   return fb_apply(&f);
 }
-static const char *scene_table(void) { // 2 万行，数据全在 C 里；整行可点
+static const char *scene_table(void) { // 2 万行，数据全在 C 里；整行可点、可右键
   static const char *const HOST[3] = {"接口.example.com", "cdn.example.com", "图片.example.com"};
   static const float W[4] = {50, 330, 40, 70};
   Fb f;
@@ -117,7 +121,7 @@ static const char *scene_table(void) { // 2 万行，数据全在 C 里；整行
   for (uint32_t i = 0; i < 4; i++) sc_style(&f, 7 + i, 0, W[i], 0, 0, 0, 0, i ? SC_INK : 0x1565c0ffu);
   sc_style(&f, 11, 0, W[2], 0, 0, 0, 0, 0xc62828ffu); // 出错的状态码用红字，走"单元格自带样式"
   sc_node(&f, 200, K_BOX, 1, 1, NULL);
-  sc_node(&f, SC_LIST, K_VLIST, 5, 200, NULL);
+  sc_node(&f, SC_LIST, K_VLIST, 5 | NF_CTX << 16, 200, NULL);
   FB_OP(&f, OP_DEFBP, 0, 5, K_BOX, 0, 6 | NF_CLICK << 16, 0, 0, 0);
   for (uint32_t i = 0; i < 4; i++) {
     const uint32_t t[6] = {K_TEXT, 0, 7 + i, BP_TEXT, 0, 0};
@@ -138,7 +142,6 @@ static const char *scene_table(void) { // 2 万行，数据全在 C 里；整行
   }
   return fb_apply(&f);
 }
-// 视口里每一行显示的网址，编号必须正好是那一行，出错的行必须是红字；返回对不上的行数
 static int scene_wrong_rows(void) {
   VList *v = g_nodes[SC_LIST].vl;
   int bad = 0;
@@ -151,7 +154,6 @@ static int scene_wrong_rows(void) {
   }
   return bad;
 }
-// 深浅色热切：先建 1000 个不同样式的盒子，再把这 1000 个样式整批换色、换高度
 enum { SC_THEME = 3000, SC_NTHEME = 1000 };
 static const char *scene_theme(bool dark) {
   Fb f;
@@ -163,21 +165,17 @@ static const char *scene_theme(bool dark) {
   for (uint32_t i = 0; fresh && i < SC_NTHEME; i++) sc_node(&f, SC_THEME + 1 + i, K_BOX, 1000 + i, SC_THEME, NULL);
   return fb_apply(&f);
 }
-// 每个盒子的宽、高、纵向位置、颜色都要对。scale：1 个布局单位等于几个物理像素。
-// Yoga 把上边、下边各自对齐到整像素，所以高度不能直接和 3 比：150% 下 3 是 4.5 像素，盒子会一个高 5、一个高 4。
-// 也不能放宽成"差不到 1 像素就算对"：100% 下浅色的 2 和深色的 3 正好差 1 像素，换主题没生效也会放过
 static int scene_theme_wrong(bool dark, float scale) {
   double h = (dark ? 3 : 2) * (double)scale;
   int bad = 0;
   for (uint32_t i = 0; i < SC_NTHEME; i++) {
     Node *n = &g_nodes[SC_THEME + 1 + i];
     float w = 10 + (float)i / 4;
-    double top = floor(i * h + .501), bottom = floor((i + 1) * h + .501); // 四舍五入；多加的 .001 是防止正好半个像素时被浮点误差带成舍去
+    double top = floor(i * h + .501), bottom = floor((i + 1) * h + .501);
     bad += fabs(n->y * scale - top) > .02 || fabs((n->y + n->h) * scale - bottom) > .02 || n->w < w - .5f || n->w > w + .5f || style_of(n)->bg != (dark ? 0x102030ffu + (i << 8) : 0xf0e0d0ffu - (i << 8));
   }
   return bad;
 }
-// v-show：两个叠在同一处的可点盒子，上面那个被隐藏
 enum { SC_UNDER = 140, SC_OVER = 141 };
 static const char *scene_stack(void) {
   Fb f;
@@ -192,5 +190,91 @@ static const char *scene_hide(bool hide) {
   Fb f;
   memset(&f, 0, sizeof f);
   FB_OP(&f, OP_STYLE, SC_OVER, 2u | (NF_CLICK | (hide ? NF_HIDE : 0)) << 16);
+  return fb_apply(&f);
+}
+
+// ---------- M2 桌面交互综合场景：Split + ScrollView + 三态 Input + 悬停样式 + 右键 ----------
+enum {
+  SC_M2_SPLIT = 400,
+  SC_M2_LEFT = 401,
+  SC_M2_BAR = 402,
+  SC_M2_RIGHT = 403,
+  SC_M2_IN_HINT = 410,
+  SC_M2_IN_PASS = 411,
+  SC_M2_IN_MULTI = 412,
+  SC_M2_CARD = 420,
+  SC_M2_CARD_TXT = 421,
+  SC_M2_SCROLL = 430,
+  SC_M2_ITEM0 = 440,
+  SC_M2_NITEMS = 24
+};
+static const char *scene_m2(void) {
+  Fb f;
+  memset(&f, 0, sizeof f);
+  sc_style(&f, 1, S_ROW | S_GROW, 0, 0, 8, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 0, 0, 8, 8, 0xf6f7f9ffu, SC_INK);
+  sc_style(&f, 3, 0, 5, 0, 0, 0, 0xd0d4daffu, SC_INK);                     // 分隔条默认
+  sc_style(&f, 4, 0, 5, 0, 0, 0, 0x0a62c4ffu, SC_INK);                     // 分隔条悬停高亮
+  sc_style(&f, 5, S_GROW, 0, 0, 0, 0, 0xfefefeffu, SC_INK);                // 右栏外壳
+  sc_style(&f, 6, 1u << S_BORDER | 4u << S_RADIUS, 0, 28, 0, 0, SC_WHITE, SC_INK); // 单行/密码框
+  sc_style(&f, 7, 1u << S_BORDER | 4u << S_RADIUS, 0, 68, 0, 0, SC_WHITE, SC_INK); // 多行框
+  sc_style(&f, 8, 1u << S_BORDER | 6u << S_RADIUS, 0, 44, 8, 4, SC_WHITE, SC_INK); // 卡片常态
+  sc_style(&f, 9, 1u << S_BORDER | 6u << S_RADIUS, 0, 44, 8, 4, 0xe8f1fcffu, 0x0a62c4ffu); // 卡片悬停态
+  sc_style(&f, 10, 1u << S_BORDER, 0, 0, 8, 6, 0xf9fafbffu, SC_INK);       // ScrollView（带内边距与间距）
+  sc_style(&f, 11, 4u << S_RADIUS, 0, 28, 6, 0, SC_WHITE, SC_INK);         // ScrollView 子项
+  sc_style(&f, 12, 0, 0, 0, 0, 0, 0, SC_INK);
+
+  sc_node(&f, SC_M2_SPLIT, K_SPLIT, 1, 1, NULL);
+  FB_OP(&f, OP_SPLIT, SC_M2_SPLIT, sc_f(240), sc_f(140), sc_f(160));
+  sc_node(&f, SC_M2_LEFT, K_BOX, 2, SC_M2_SPLIT, NULL);
+  sc_node(&f, SC_M2_BAR, K_BOX, 3, SC_M2_SPLIT, NULL);
+  FB_OP(&f, OP_HOVER, SC_M2_BAR, 4);
+  sc_node(&f, SC_M2_RIGHT, K_BOX, 5, SC_M2_SPLIT, NULL);
+
+  sc_node(&f, SC_M2_IN_HINT, K_INPUT, 6, SC_M2_LEFT, "");
+  sc_hint(&f, SC_M2_IN_HINT, "请输入关键字…");
+  sc_node(&f, SC_M2_IN_PASS, K_INPUT, 6 | NF_PASS << 16, SC_M2_LEFT, "密a1");
+  sc_hint(&f, SC_M2_IN_PASS, "访问口令");
+  sc_node(&f, SC_M2_IN_MULTI, K_INPUT, 7 | NF_MULTI << 16, SC_M2_LEFT, "第一行\n第二行");
+  sc_hint(&f, SC_M2_IN_MULTI, "输入多行备注…");
+
+  sc_node(&f, SC_M2_CARD, K_BOX, 8 | (NF_HOVER | NF_CTX) << 16, SC_M2_LEFT, NULL);
+  FB_OP(&f, OP_HOVER, SC_M2_CARD, 9);
+  sc_node(&f, SC_M2_CARD_TXT, K_TEXT, 12, SC_M2_CARD, "悬停与右键卡片");
+
+  sc_node(&f, SC_M2_SCROLL, K_SCROLL, 10, SC_M2_RIGHT, NULL);
+  for (int i = 0; i < SC_M2_NITEMS; i++) {
+    char t[32];
+    snprintf(t, sizeof t, "详情条目 #%d", i);
+    sc_node(&f, SC_M2_ITEM0 + i, K_TEXT, 11, SC_M2_SCROLL, t);
+  }
+  return fb_apply(&f);
+}
+
+// ---------- M3 矢量图标与系统桌面服务场景 ----------
+enum { SC_M3_ROW = 500, SC_M3_SVG_PATH = 510, SC_M3_SVG_DOC = 511, SC_M3_WIDE_TXT = 512 };
+static void sc_svg(Fb *f, uint32_t id, uint32_t mode, float vw, float vh, float sw, const char *src) {
+  FB_OP(f, OP_SVG, id, mode, sc_f(vw), sc_f(vh), sc_f(sw));
+  fb_s(f, src);
+}
+static void sc_cmd(Fb *f, uint32_t req, uint32_t cmd, uint32_t a, uint32_t b, const char *s) {
+  FB_OP(f, OP_CMD, req, cmd, a, b);
+  fb_s(f, s);
+}
+static const char *scene_m3(void) {
+  Fb f;
+  memset(&f, 0, sizeof f);
+  sc_style(&f, 1, S_ROW | SC_CENTER, 180, 36, 8, 6, SC_WHITE, 0x2563ebffu);
+  sc_style(&f, 2, 0, 0, 0, 0, 0, 0, 0x2563ebffu);         // 默认 16×16 图标且不被长文字挤扁
+  sc_style(&f, 3, 0, 24, 24, 0, 0, 0, 0x15803dffu);       // 显式 24×24 <svg> 复合矢量图
+  sc_style(&f, 4, S_ELLIPSIS, 0, 0, 0, 0, 0, SC_INK);
+  sc_node(&f, SC_M3_ROW, K_BOX, 1, 1, NULL);
+  sc_node(&f, SC_M3_SVG_PATH, K_SVG, 2, SC_M3_ROW, NULL);
+  sc_svg(&f, SC_M3_SVG_PATH, SVG_STROKE, 24, 24, 2.f,
+         "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.35-4.35M4 12Q8 4 12 12T20 12");
+  sc_node(&f, SC_M3_SVG_DOC, K_SVG, 3, SC_M3_ROW, NULL);
+  sc_svg(&f, SC_M3_SVG_DOC, SVG_STROKE | SVG_FILL, 0, 0, 1.5f,
+         "<svg viewBox=\"0 0 32 32\"><rect x=\"3\" y=\"3\" width=\"26\" height=\"26\" rx=\"5\"/><circle cx=\"16\" cy=\"16\" r=\"8\"/><polyline points=\"10,16 14,20 22,12\"/></svg>");
+  sc_node(&f, SC_M3_WIDE_TXT, K_TEXT, 4, SC_M3_ROW, "一段很长很长的抓包接口路径文本，验证左侧矢量图标不会被 flexShrink 挤扁");
   return fb_apply(&f);
 }

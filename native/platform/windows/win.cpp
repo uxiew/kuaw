@@ -1,5 +1,5 @@
-// Windows 平台层和宿主。整个界面只有一个顶层窗口：文字、按钮、列表都用 Direct2D 自己画；
-// 输入框只有一个系统 RichEdit，谁被点中就挪到谁那里（FieldEditor 模式），输入法、光标、撤销都归它管。
+// Windows 平台层和宿主。整个界面只有一个顶层窗口：文字、按钮、列表、滚动条都用 Direct2D 自己画；
+// 输入框按模式（单行 / 多行 / 密码）共享三个隐藏的系统 RichEdit，谁被点中就挪到谁那里（FieldEditor 模式），输入法、光标、撤销都归它管。
 //
 //   kuaw.exe [--title 标题] [--size 宽x高]      业务内嵌在程序里（QuickJS-NG）
 //   kuaw.exe … --child <程序> [参数…]          业务在独立子进程（管道：fd 0 收事件，fd 3 交帧），可配 node --inspect
@@ -14,6 +14,7 @@
 #include <windowsx.h>
 #include <ole2.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <imm.h>
 #include <richedit.h>
 #include <d2d1.h>
@@ -23,6 +24,7 @@
 #include <math.h>
 #include <process.h>
 #include <stdio.h>
+#include <string.h>
 #include "kuaw.h"
 #include "shim.h"
 #ifdef KUAW_CONFIG
@@ -38,6 +40,7 @@ static_assert(sizeof(CHARFORMAT2W) == 116 && sizeof(CHARRANGE) == 8 && sizeof(ST
 static_assert(sizeof(TRACKMOUSEEVENT) == 24 && sizeof(D2D1_HWND_RENDER_TARGET_PROPERTIES) == 24 && sizeof(DWRITE_TEXT_METRICS) == 36);
 #define WM_FRAMES (WM_APP + 1)
 #define WM_CHILD_GONE (WM_APP + 2)
+#define WM_RUN_CMD (WM_APP + 3)
 #define FACE L"Microsoft YaHei UI" // 中英文都有，自绘和 RichEdit 用同一套，切换焦点时字形不跳
 template <class T> static void drop(T *&p) {
   if (p) p->Release();
@@ -49,7 +52,8 @@ template <class T> static T hi(T a, T b) { return a > b ? a : b; }
 uint32_t g_frames, g_rejects, g_draws;
 bool st_spy; // 自检时打开：事件不发给业务，只记下来；业务交来的帧也不要了
 uint32_t st_ev[4];
-static HWND g_win, g_edit;
+static HWND g_win, g_edit, g_edit_single, g_edit_multi, g_edit_secure;
+static HFONT g_edit_font;
 static float g_scale = 1, g_scroll;
 static FrameInfo g_fi;
 static HRESULT g_hr;
@@ -57,8 +61,8 @@ static ID2D1Factory *g_d2d;
 static IDWriteFactory *g_dw;
 static ID2D1HwndRenderTarget *g_rt;
 static ID2D1SolidColorBrush *g_brush;
-static uint32_t g_hot, g_down; // 鼠标悬停的、按下的
-static bool g_comp;            // 正在拼音预编辑
+static ID2D1StrokeStyle *g_svg_stroke;
+static bool g_comp; // 正在拼音预编辑
 
 // ---------- 文字 ----------
 struct Wide {
@@ -102,39 +106,101 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
   *w = ceilf(m.widthIncludingTrailingWhitespace);
   *h = ceilf(m.height);
 }
-// 排好的文字挂在节点上，内容没变就不重排；节点文字、样式一变，core 都会调 plat_damage，在那里作废
+// 排好的文字挂在节点上，内容没变就不重排；节点文字、占位符、样式一变，core 都会调 plat_damage，在那里作废
 struct Cache {
   IDWriteTextLayout *l;
+  ID2D1PathGeometry *g;
   float w, h;
+  bool hint;
 };
-static IDWriteTextLayout *cached(Node *n, float w, float h) {
+static IDWriteTextLayout *cached(Node *n, float w, float h, bool *is_hint) {
+  bool show_hint = n->kind == K_INPUT && n->len == 0 && n->hlen > 0;
+  if (is_hint) *is_hint = show_hint;
+  if (!show_hint && (!n->text || !n->len)) return nullptr;
   if (!n->view) n->view = calloc(1, sizeof(Cache));
   Cache *c = (Cache *)n->view;
-  if (c->l && c->w == w && c->h == h) return c->l;
+  if (c->l && c->w == w && c->h == h && c->hint == show_hint) return c->l;
   drop(c->l);
   const KStyle *s = style_of(n);
-  bool wrap = !core_single(n) && n->tw > w + .5f;
-  c->l = make_layout(n->text ? n->text : "", n->len, font_of(s), s->flags & S_BOLD, w, h, wrap);
+  const char *raw = show_hint ? n->hint : n->text;
+  uint32_t len = show_hint ? n->hlen : n->len;
+  char *masked = nullptr;
+  if (!show_hint && is_pass_input(n)) {
+    masked = core_mask_alloc(raw, len, "\xE2\x97\x8F", &len);
+    raw = masked;
+  }
+  bool wrap = !core_single(n) && (n->kind == K_INPUT || n->tw > w + .5f || memchr(raw, '\n', len));
+  c->l = make_layout(raw ? raw : "", len, font_of(s), (s->flags & S_BOLD) != 0, w, h, wrap);
+  free(masked);
   c->w = w;
   c->h = h;
+  c->hint = show_hint;
   if (!c->l) return nullptr;
   if (n->kind == K_BUTTON) c->l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-  if (n->kind != K_TEXT) c->l->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-  if (s->flags & S_ELLIPSIS) {
+  if (n->kind != K_TEXT && !is_multi_input(n)) c->l->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+  if ((s->flags & S_ELLIPSIS) || (n->kind == K_INPUT && !is_multi_input(n))) {
     DWRITE_TRIMMING t = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
     IDWriteInlineObject *dots = nullptr;
-    g_dw->CreateEllipsisTrimmingSign(format(font_of(s), s->flags & S_BOLD), &dots);
+    if (s->flags & S_ELLIPSIS) g_dw->CreateEllipsisTrimmingSign(format(font_of(s), (s->flags & S_BOLD) != 0), &dots);
     c->l->SetTrimming(&t, dots);
     drop(dots);
   }
   return c->l;
 }
+static ID2D1PathGeometry *svg_geom(Node *n) {
+  Svg *sv = n->svg;
+  if (!sv || !sv->ncmd) return nullptr;
+  if (!n->view) n->view = calloc(1, sizeof(Cache));
+  Cache *c = (Cache *)n->view;
+  if (c->g) return c->g;
+  ID2D1GeometrySink *sk = nullptr;
+  if (FAILED(g_d2d->CreatePathGeometry(&c->g)) || FAILED(c->g->Open(&sk))) {
+    drop(c->g);
+    return nullptr;
+  }
+  sk->SetFillMode((sv->mode & SVG_EVENODD) ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
+  bool in_fig = false;
+  for (uint32_t i = 0; i < sv->ncmd; i++) {
+    const SvgCmd *m = &sv->cmds[i];
+    switch (m->op) {
+    case SVG_M:
+      if (in_fig) sk->EndFigure(D2D1_FIGURE_END_OPEN);
+      sk->BeginFigure(D2D1::Point2F(m->p[4], m->p[5]), D2D1_FIGURE_BEGIN_FILLED);
+      in_fig = true;
+      break;
+    case SVG_L:
+      if (!in_fig) {
+        sk->BeginFigure(D2D1::Point2F(0, 0), D2D1_FIGURE_BEGIN_FILLED);
+        in_fig = true;
+      }
+      sk->AddLine(D2D1::Point2F(m->p[4], m->p[5]));
+      break;
+    case SVG_C:
+      if (!in_fig) {
+        sk->BeginFigure(D2D1::Point2F(0, 0), D2D1_FIGURE_BEGIN_FILLED);
+        in_fig = true;
+      }
+      sk->AddBezier(D2D1::BezierSegment(D2D1::Point2F(m->p[0], m->p[1]), D2D1::Point2F(m->p[2], m->p[3]), D2D1::Point2F(m->p[4], m->p[5])));
+      break;
+    case SVG_Z:
+      if (in_fig) {
+        sk->EndFigure(D2D1_FIGURE_END_CLOSED);
+        in_fig = false;
+      }
+      break;
+    }
+  }
+  if (in_fig) sk->EndFigure(D2D1_FIGURE_END_OPEN);
+  HRESULT hr = sk->Close();
+  drop(sk);
+  if (FAILED(hr)) drop(c->g);
+  return c->g;
+}
 void plat_destroy(uint32_t id) {
-  if (id == g_hot) g_hot = 0;
-  if (id == g_down) g_down = 0;
   Cache *c = (Cache *)g_nodes[id].view;
   if (!c) return;
   drop(c->l);
+  drop(c->g);
   free(c);
   g_nodes[id].view = nullptr;
 }
@@ -144,7 +210,7 @@ void plat_damage(uint32_t id) {
   if (g_win) InvalidateRect(g_win, nullptr, FALSE);
 }
 
-// ---------- 唯一的原生输入框。什么时候进、出、上报、丢弃旧值由 core/field.c 决定，这里只管控件本身 ----------
+// ---------- 共享原生输入框（单行 / 多行 / 密码）。进出与版本号由 core/field.c 统一决定 ----------
 static wchar_t *edit_text(int *n) {
   *n = GetWindowTextLengthW(g_edit);
   wchar_t *w = (wchar_t *)malloc((*n + 1) * 2);
@@ -154,11 +220,21 @@ static wchar_t *edit_text(int *n) {
 char *plat_edit_get(uint32_t *n) {
   int k;
   wchar_t *w = edit_text(&k);
-  char *s = utf8(w, k, n);
+  uint32_t raw_n = 0;
+  char *s = utf8(w, k, &raw_n);
   free(w);
+  // RichEdit 换行是 \r\n 或 \r，统一规范化为 \n，保证双端业务拿到的字符串完全一致
+  uint32_t o = 0;
+  for (uint32_t i = 0; i < raw_n; i++) {
+    if (s[i] == '\r') {
+      if (i + 1 < raw_n && s[i + 1] == '\n') continue;
+      s[o++] = '\n';
+    } else s[o++] = s[i];
+  }
+  s[o] = 0;
+  if (n) *n = o;
   return s;
 }
-// 开始/结束消息可能因输入法不同而缺一个，所以再问一遍系统"现在有没有半截拼音"
 bool plat_edit_composing(void) {
   if (g_comp) return true;
   HIMC c = ImmGetContext(g_edit);
@@ -176,7 +252,21 @@ void plat_edit_end_composition(bool commit) {
   g_comp = false;
 }
 void plat_edit_set(const char *s, uint32_t n) { // 光标尽量留在原位
+  // 多行框写入时把单 \n 展成 \r\n，RichEdit 分段才准确
+  char *norm = nullptr;
+  if (g_edit == g_edit_multi && memchr(s, '\n', n)) {
+    norm = (char *)malloc(n * 2 + 1);
+    uint32_t o = 0;
+    for (uint32_t i = 0; i < n; i++) {
+      if (s[i] == '\n' && (!i || s[i - 1] != '\r')) norm[o++] = '\r';
+      norm[o++] = s[i];
+    }
+    norm[o] = 0;
+    s = norm;
+    n = o;
+  }
   Wide t(s, n);
+  free(norm);
   CHARRANGE r;
   SendMessageW(g_edit, EM_EXGETSEL, 0, (LPARAM)&r);
   SetWindowTextW(g_edit, t.s);
@@ -184,6 +274,7 @@ void plat_edit_set(const char *s, uint32_t n) { // 光标尽量留在原位
   r.cpMax = lo(r.cpMax, (LONG)t.n);
   SendMessageW(g_edit, EM_EXSETSEL, 0, (LPARAM)&r);
   SendMessageW(g_edit, EM_EMPTYUNDOBUFFER, 0, 0); // 别让撤销串到上一个输入框
+  InvalidateRect(g_edit, nullptr, FALSE);
 }
 static COLORREF rgb(uint32_t c) { return RGB(c >> 24, c >> 16 & 255, c >> 8 & 255); }
 // RichEdit 自己不能透明：往上找第一个不透明的底色给它
@@ -194,11 +285,10 @@ static uint32_t backdrop(uint32_t id) {
 }
 static int g_edit_h; // RichEdit 一行多高（物理像素）
 static void dress_edit(uint32_t id) { // 字号用像素给，避开 RichEdit 自己按哪个 DPI 换算的问题
-  static HFONT font;
   const KStyle *s = style_of(&g_nodes[id]);
-  HFONT old = font;
-  font = CreateFontW(-(int)lroundf(font_of(s) * g_scale), 0, 0, 0, s->flags & S_BOLD ? FW_BOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, FACE);
-  SendMessageW(g_edit, WM_SETFONT, (WPARAM)font, FALSE);
+  HFONT old = g_edit_font;
+  g_edit_font = CreateFontW(-(int)lroundf(font_of(s) * g_scale), 0, 0, 0, s->flags & S_BOLD ? FW_BOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, FACE);
+  SendMessageW(g_edit, WM_SETFONT, (WPARAM)g_edit_font, FALSE);
   CHARFORMAT2W f;
   memset(&f, 0, sizeof f);
   f.cbSize = sizeof f;
@@ -209,12 +299,13 @@ static void dress_edit(uint32_t id) { // 字号用像素给，避开 RichEdit �
   SendMessageW(g_edit, EM_SETBKGNDCOLOR, 0, rgb(backdrop(id)));
   if (old) DeleteObject(old);
   HDC dc = GetDC(g_edit);
-  HGDIOBJ was = SelectObject(dc, font);
+  HGDIOBJ was = SelectObject(dc, g_edit_font);
   TEXTMETRICW m;
   GetTextMetricsW(dc, &m);
   g_edit_h = m.tmHeight;
   SelectObject(dc, was);
   ReleaseDC(g_edit, dc);
+  InvalidateRect(g_edit, nullptr, FALSE);
 }
 static void client(float *w, float *h) {
   RECT r;
@@ -224,29 +315,36 @@ static void client(float *w, float *h) {
 }
 bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle) {
   static float scale;
+  Node *n = &g_nodes[id];
+  HWND want = is_pass_input(n) ? g_edit_secure : is_multi_input(n) ? g_edit_multi : g_edit_single;
+  if (want != g_edit) {
+    bool had_focus = GetFocus() == g_edit;
+    if (g_edit && IsWindowVisible(g_edit)) ShowWindow(g_edit, SW_HIDE);
+    g_edit = want;
+    restyle = true;
+    if (had_focus) SetFocus(g_edit);
+  }
   if (restyle || scale != g_scale) dress_edit(id);
   scale = g_scale;
-  Node *n = &g_nodes[id];
   float x, y, w, h, cw, ch, dy = box[1] - n->y - g_scroll;
   core_inner(n, &x, &y, &w, &h);
   client(&cw, &ch);
-  int hpx = (int)lroundf(h * g_scale), top = (int)lroundf((y + dy) * g_scale) + (hpx - g_edit_h) / 2;
-  RECT b = {(LONG)lroundf(x * g_scale), top, (LONG)lroundf((x + w) * g_scale), top + g_edit_h}, v;
+  int hpx = (int)lroundf(h * g_scale);
+  int top = is_multi_input(n) ? (int)lroundf((y + dy) * g_scale) : (int)lroundf((y + dy) * g_scale) + (hpx - g_edit_h) / 2;
+  int bot = is_multi_input(n) ? top + hpx : top + g_edit_h;
+  RECT b = {(LONG)lroundf(x * g_scale), top, (LONG)lroundf((x + w) * g_scale), bot}, v;
   RECT c = {(LONG)(hi(clip[0], 0.f) * g_scale), (LONG)(hi(clip[1] - g_scroll, 0.f) * g_scale), (LONG)(lo(clip[0] + clip[2], cw) * g_scale), (LONG)(lo(clip[1] + clip[3] - g_scroll, ch) * g_scale)};
   if (!IntersectRect(&v, &b, &c)) return false;
   SetWindowPos(g_edit, nullptr, b.left, b.top, b.right - b.left, b.bottom - b.top, SWP_NOZORDER | SWP_NOACTIVATE);
-  static bool cut;
   bool part = !EqualRect(&b, &v);
-  if (part) SetWindowRgn(g_edit, CreateRectRgn(v.left - b.left, v.top - b.top, v.right - b.left, v.bottom - b.top), TRUE); // 只露一半时裁成矩形；圆角裁不了
-  else if (cut) SetWindowRgn(g_edit, nullptr, TRUE);
-  cut = part;
+  SetWindowRgn(g_edit, part ? CreateRectRgn(v.left - b.left, v.top - b.top, v.right - b.left, v.bottom - b.top) : nullptr, TRUE);
   if (!IsWindowVisible(g_edit)) ShowWindow(g_edit, SW_SHOWNA);
   return true;
 }
 void plat_edit_hide(void) {
   g_comp = false;
   if (GetFocus() == g_edit) SetFocus(g_win);
-  ShowWindow(g_edit, SW_HIDE);
+  if (g_edit) ShowWindow(g_edit, SW_HIDE);
 }
 static void enter(uint32_t id, const POINT *at) { // at：点击位置，光标落在那里；没有就落在末尾
   field_enter(id);
@@ -264,11 +362,15 @@ static void enter(uint32_t id, const POINT *at) { // at：点击位置，光标�
 static WNDPROC g_edit_proc;
 static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
-  case WM_IME_STARTCOMPOSITION: g_comp = true; break;
+  case WM_IME_STARTCOMPOSITION:
+    g_comp = true;
+    if (g_field && g_nodes[g_field].hlen) InvalidateRect(h, nullptr, FALSE);
+    break;
   case WM_IME_ENDCOMPOSITION: { // 有的输入法先插字再结束，有的反过来；两边都会走到 field_changed
     LRESULT r = CallWindowProcW(g_edit_proc, h, m, w, l);
     g_comp = false;
     field_changed();
+    if (g_field && g_nodes[g_field].hlen) InvalidateRect(h, nullptr, FALSE);
     return r;
   }
   case WM_KEYDOWN:
@@ -277,15 +379,39 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (n) enter(n, nullptr);
       return 0;
     }
-    if (w == VK_RETURN) return 0;
+    if (w == VK_RETURN && h != g_edit_multi) return 0;
     if (w == VK_ESCAPE) {
       field_leave(true);
       return 0;
     }
     break;
   case WM_CHAR:
-    if (w == '\t' || w == '\r' || w == '\n' || w == 27) return 0; // 单行框收到回车会响一声
+    if (w == '\t' || w == 27) return 0;
+    if ((w == '\r' || w == '\n') && h != g_edit_multi) return 0; // 单行框收到回车会响一声；多行框放行换行
     break;
+  case WM_PAINT: {
+    LRESULT r = CallWindowProcW(g_edit_proc, h, m, w, l);
+    if (g_field && h == g_edit && g_nodes[g_field].hlen && !GetWindowTextLengthW(h) && !plat_edit_composing()) {
+      Node *fn = &g_nodes[g_field];
+      const KStyle *s = style_of(fn);
+      uint32_t bg = backdrop(g_field), fg = s->fg, a = ((fg & 255u) * 115u) / 255u;
+      uint32_t mr = ((fg >> 24) * a + (bg >> 24) * (255u - a)) / 255u;
+      uint32_t mg = (((fg >> 16) & 255u) * a + ((bg >> 16) & 255u) * (255u - a)) / 255u;
+      uint32_t mb = (((fg >> 8) & 255u) * a + ((bg >> 8) & 255u) * (255u - a)) / 255u;
+      HDC dc = GetDC(h);
+      RECT rc;
+      GetClientRect(h, &rc);
+      HGDIOBJ oldf = SelectObject(dc, g_edit_font);
+      SetBkMode(dc, TRANSPARENT);
+      SetTextColor(dc, RGB(mr, mg, mb));
+      Wide ph(fn->hint, fn->hlen);
+      UINT fmt = is_multi_input(fn) ? (DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX) : (DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+      DrawTextW(dc, ph.s, ph.n, &rc, fmt);
+      SelectObject(dc, oldf);
+      ReleaseDC(h, dc);
+    }
+    return r;
+  }
   case WM_MOUSEWHEEL: return SendMessageW(g_win, m, w, l);
   }
   return CallWindowProcW(g_edit_proc, h, m, w, l);
@@ -317,33 +443,57 @@ static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, f
   if (n->flags & NF_HIDE || n->y >= bot || n->y + n->h <= top) return; // 看不见的整棵跳过
   const KStyle *s = style_of(n);
   D2D1_RECT_F f = D2D1::RectF(n->x, n->y, n->x + n->w, n->y + n->h);
-  float rad = radius_of(s);
-  fill(rt, b, f, rad, s->bg, border_of(s), n->kind == K_INPUT && id == editing ? 0x0067c0ff : s->border);
-  if (n->kind == K_BUTTON && id == g_hot) fill(rt, b, f, rad, id == g_down ? 0x00000024 : 0x00000010, 0, 0); // 悬停、按下：在自己的颜色上压暗一点
-  if (n->text && n->len && id != editing) { // 正在编辑的由 RichEdit 显示
+  float rad = radius_of(s), bw = border_of(s);
+  fill(rt, b, f, rad, s->bg, bw, n->kind == K_INPUT && id == editing ? 0x0067c0ff : s->border);
+  if (n->kind == K_BUTTON && n->hot) {
+    if (id == g_down_node) fill(rt, b, f, rad, 0x00000024, 0, 0);
+    else if (!n->hsid) fill(rt, b, f, rad, 0x00000010, 0, 0);
+  }
+  if (id != editing && ((n->text && n->len) || (n->kind == K_INPUT && n->hlen))) { // 正在编辑的由 RichEdit 显示
+    float x, y, w, h;
+    bool is_hint = false;
+    core_inner(n, &x, &y, &w, &h);
+    IDWriteTextLayout *l = w > 0 && h > 0 ? cached(n, w, h, &is_hint) : nullptr;
+    if (l) rt->DrawTextLayout(D2D1::Point2F(x, y), l, ink(b, is_hint ? hint_color_of(s) : s->fg), (D2D1_DRAW_TEXT_OPTIONS)(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT));
+  }
+  if (n->kind == K_SVG && n->svg && (s->fg & 255)) {
+    Svg *sv = n->svg;
     float x, y, w, h;
     core_inner(n, &x, &y, &w, &h);
-    IDWriteTextLayout *l = w > 0 && h > 0 ? cached(n, w, h) : nullptr;
-    if (l) rt->DrawTextLayout(D2D1::Point2F(x, y), l, ink(b, s->fg), (D2D1_DRAW_TEXT_OPTIONS)(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT));
+    ID2D1PathGeometry *g = w > 0 && h > 0 && sv->vw > 0 && sv->vh > 0 ? svg_geom(n) : nullptr;
+    if (g) {
+      float sc = lo(w / sv->vw, h / sv->vh);
+      float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc, oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
+      D2D1_MATRIX_3X2_F was;
+      rt->GetTransform(&was);
+      D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(ox, oy) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
+      rt->SetTransform(&m);
+      if (sv->mode & SVG_FILL) rt->FillGeometry(g, ink(b, s->fg));
+      if (sv->mode & SVG_STROKE) rt->DrawGeometry(g, ink(b, s->fg), hi(0.75f / hi(sc, 0.01f), sv->sw), g_svg_stroke);
+      rt->SetTransform(&was);
+    }
   }
-  if (!n->vl) {
+  if (!n->vl && !n->sc) {
     for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, top, bot, editing);
     return;
   }
-  float sc = roundf(n->vl->scroll * g_scale) / g_scale;
+  float raw_sc = n->vl ? n->vl->scroll : n->sc->scroll;
+  float sc = roundf(raw_sc * g_scale) / g_scale;
+  float inset = n->sc ? bw : 0;
+  D2D1_RECT_F cf = D2D1::RectF(f.left + inset, f.top + inset, f.right - inset, f.bottom - inset);
   D2D1_MATRIX_3X2_F was;
   rt->GetTransform(&was);
   D2D1_MATRIX_3X2_F now = D2D1::Matrix3x2F::Translation(0, -sc) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
-  rt->PushAxisAlignedClip(&f, D2D1_ANTIALIAS_MODE_ALIASED);
+  rt->PushAxisAlignedClip(&cf, D2D1_ANTIALIAS_MODE_ALIASED);
   rt->SetTransform(&now);
-  for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, hi(top, n->y) + sc, lo(bot, n->y + n->h) + sc, editing);
+  for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, hi(top, cf.top) + sc, lo(bot, cf.bottom) + sc, editing);
   rt->SetTransform(&was);
-  float all = n->vl->total * n->vl->rowh;
-  if (all > n->h) { // 位置提示条，还不能拖
-    float th = hi(24.f, n->h * n->h / all), ty = n->y + (n->h - th) * sc / (all - n->h);
-    fill(rt, b, D2D1::RectF(f.right - 7, ty, f.right - 3, ty + th), 2, 0x80808080, 0, 0);
-  }
   rt->PopAxisAlignedClip();
+  float th[4];
+  bool act = false;
+  if (core_bar_geom(id, nullptr, nullptr, nullptr, th, &act)) {
+    fill(rt, b, D2D1::RectF(th[0], th[1], th[0] + th[2], th[1] + th[3]), th[2] / 2, act ? 0x808080c8 : 0x80808080, 0, 0);
+  }
 }
 static uint32_t page_color(void) { // 标题栏、窗口底色跟着页面走
   uint32_t c = 0;
@@ -365,9 +515,6 @@ static void paint_all(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t e
   float th = hi(24.f, h * h / all), ty = (h - th) * sc / (all - h);
   fill(rt, b, D2D1::RectF(w - 7, ty, w - 3, ty + th), 2, 0x80808080, 0, 0);
 }
-// 画到任意 HDC：响应 WM_PRINTCLIENT，以及自检截图。
-// 别指望它能管住所有截图软件：Win11 上带 PW_RENDERFULLCONTENT 的 PrintWindow 不走这里，拍到的自绘部分是白的（26200 真机）。
-// 从屏幕上抓的截图不受影响
 static bool paint_dc(HDC dc, uint32_t editing) {
   RECT r;
   GetClientRect(g_win, &r);
@@ -449,7 +596,7 @@ static void match_theme() { // 深色页面配深色标题栏。dwmapi 按需加
   static auto set = (HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD))(void *)GetProcAddress(LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), "DwmSetWindowAttribute");
   if (!set) return;
   set(g_win, 20, &dark, sizeof dark); // DWMWA_USE_IMMERSIVE_DARK_MODE：标题文字和按钮变浅色
-  set(g_win, 35, &bar, sizeof bar);   // DWMWA_CAPTION_COLOR，Win11 起有。只设上面那个不够：系统打开"标题栏显示强调色"时，标题栏还是强调色
+  set(g_win, 35, &bar, sizeof bar);   // DWMWA_CAPTION_COLOR，Win11 起有
 }
 static void relayout() {
   float w, h;
@@ -628,7 +775,7 @@ static bool run_capture(const wchar_t *cmd, wchar_t *out, size_t cap) { // 跑�
   DWORD n = 0, got = 0;
   for (uint64_t end = kuaw_now() + 10000000000ull; n < sizeof buf && kuaw_now() < end;) {
     DWORD ready = 0;
-    if (!PeekNamedPipe(r, nullptr, 0, nullptr, &ready, nullptr)) break; // 对方关了管道，说完了
+    if (!PeekNamedPipe(r, nullptr, 0, nullptr, &ready, nullptr)) break;
     if (!ready) Sleep(5);
     else if (ReadFile(r, buf + n, sizeof buf - n, &got, nullptr)) n += got;
   }
@@ -649,7 +796,6 @@ static bool spawn_child(int ac, wchar_t **av) {
     free(u);
     return false;
   }
-  // 命令行按 CommandLineToArgvW 的规则重新加引号：反斜杠只有在引号前面才要翻倍
   size_t cap = wcslen(exe) + 4;
   for (int i = 1; i < ac; i++) cap += wcslen(av[i]) * 2 + 4;
   wchar_t *cmd = (wchar_t *)malloc(cap * 2), *p = cmd;
@@ -678,8 +824,6 @@ static bool spawn_child(int ac, wchar_t **av) {
   HANDLE err = GetStdHandle(STD_ERROR_HANDLE), nul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
   if (!err || err == INVALID_HANDLE_VALUE) err = nul;
   else SetHandleInformation(err, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-  // Windows 没有"把某个句柄变成 fd 3"的接口；C 运行库约定用 lpReserved2 传一张 fd 表，Node 自己开子进程也是这么做的。
-  // 表的格式：int 个数，每个 fd 一字节标记（1=打开，8=管道，0x40=设备），然后是各个句柄
   HANDLE hs[4] = {er, err, err, fw};
   uint8_t tab[4 + 4 + sizeof hs];
   int cnt = 4;
@@ -713,7 +857,7 @@ static bool spawn_child(int ac, wchar_t **av) {
   memset(&li, 0, sizeof li);
   li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
   SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li);
-  AssignProcessToJobObject(job, pi.hProcess); // 界面进程没了，子进程跟着退
+  AssignProcessToJobObject(job, pi.hProcess);
   ResumeThread(pi.hThread);
   CloseHandle(pi.hThread);
   g_proc = pi.hProcess;
@@ -724,13 +868,185 @@ static bool spawn_child(int ac, wchar_t **av) {
 }
 
 // ---------- 窗口 ----------
-static uint32_t hit_at(LPARAM l, uint32_t *list) { return core_hit(GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale + g_scroll, list); }
-static bool is_button(uint32_t id) { return id && g_nodes[id].used && g_nodes[id].kind == K_BUTTON; }
+static void sync_cursor(float x, float y) {
+  LPCWSTR id = IDC_ARROW;
+  switch (core_cursor(x, y)) {
+  case CUR_IBEAM: id = IDC_IBEAM; break;
+  case CUR_COL_RESIZE: id = IDC_SIZEWE; break;
+  case CUR_ROW_RESIZE: id = IDC_SIZENS; break;
+  }
+  SetCursor(LoadCursorW(nullptr, id));
+}
+struct CmdMsg {
+  uint32_t req, cmd, a, b, len;
+  char s[1];
+};
+static void exec_async_cmd(CmdMsg *cm) {
+  if (cm->cmd == CMD_MENU) {
+    HMENU m = CreatePopupMenu();
+    int cap = 32, cnt = 0;
+    char **ids = (char **)malloc(cap * sizeof(char *));
+    const char *p = cm->s, *end = cm->s + cm->len;
+    while (p < end) {
+      const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+      const char *le = nl ? nl : end;
+      const char *t1 = (const char *)memchr(p, '\t', (size_t)(le - p));
+      const char *t2 = t1 ? (const char *)memchr(t1 + 1, '\t', (size_t)(le - (t1 + 1))) : nullptr;
+      if (t1 && t2) {
+        int fl = atoi(t1 + 1);
+        if (fl & MENU_SEP) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        else {
+          const char *t3 = (const char *)memchr(t2 + 1, '\t', (size_t)(le - (t2 + 1)));
+          uint32_t ll = (uint32_t)((t3 ? t3 : le) - (t2 + 1));
+          uint32_t sl = t3 ? (uint32_t)(le - (t3 + 1)) : 0;
+          char *disp = (char *)malloc(ll + sl + 2);
+          memcpy(disp, t2 + 1, ll);
+          if (sl) {
+            disp[ll] = '\t';
+            memcpy(disp + ll + 1, t3 + 1, sl);
+            disp[ll + 1 + sl] = 0;
+          } else disp[ll] = 0;
+          Wide wl(disp, (uint32_t)strlen(disp));
+          free(disp);
+          if (cnt == cap) ids = (char **)realloc(ids, (cap *= 2) * sizeof(char *));
+          uint32_t il = (uint32_t)(t1 - p);
+          ids[cnt] = (char *)malloc(il + 1);
+          memcpy(ids[cnt], p, il);
+          ids[cnt][il] = 0;
+          UINT mf = MF_STRING | ((fl & MENU_DISABLED) ? MF_GRAYED : 0) | ((fl & MENU_CHECKED) ? MF_CHECKED : 0);
+          AppendMenuW(m, mf, (UINT_PTR)(cnt + 1), wl.s);
+          cnt++;
+        }
+      }
+      p = nl ? nl + 1 : end;
+    }
+    POINT pt;
+    float fx = -1.f, fy = -1.f;
+    if (cm->a != 0xffffffffu) memcpy(&fx, &cm->a, 4);
+    if (cm->b != 0xffffffffu) memcpy(&fy, &cm->b, 4);
+    if (fx >= 0 && fy >= 0) {
+      pt.x = (LONG)lroundf(fx * g_scale);
+      pt.y = (LONG)lroundf((fy - g_scroll) * g_scale);
+      ClientToScreen(g_win, &pt);
+    } else GetCursorPos(&pt);
+    int pick = (int)TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, g_win, nullptr);
+    DestroyMenu(m);
+    const char *res = (pick >= 1 && pick <= cnt) ? ids[pick - 1] : "";
+    host_emit(EV_REPLY, cm->req, pick >= 1 && pick <= cnt, res, (uint32_t)strlen(res));
+    for (int i = 0; i < cnt; i++) free(ids[i]);
+    free(ids);
+  } else if (cm->cmd == CMD_OPEN_FILE || cm->cmd == CMD_SAVE_FILE) {
+    static const GUID kClsidOpen = {0xdc1c5a9c, 0xe88a, 0x4dde, {0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7}};
+    static const GUID kClsidSave = {0xc0b4e2f3, 0xba21, 0x4773, {0x8d, 0xba, 0x33, 0x5e, 0xc9, 0x46, 0xeb, 0x8b}};
+    const char *l0 = cm->s, *end = cm->s + cm->len;
+    const char *n0 = (const char *)memchr(l0, '\n', (size_t)(end - l0));
+    const char *l1 = n0 ? n0 + 1 : end;
+    const char *n1 = l1 < end ? (const char *)memchr(l1, '\n', (size_t)(end - l1)) : nullptr;
+    const char *l2 = n1 ? n1 + 1 : end;
+    IFileDialog *dlg = nullptr;
+    HRESULT hr = cm->cmd == CMD_OPEN_FILE
+      ? CoCreateInstance(kClsidOpen, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IFileOpenDialog), (void **)&dlg)
+      : CoCreateInstance(kClsidSave, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IFileSaveDialog), (void **)&dlg);
+    if (FAILED(hr) || !dlg) {
+      host_emit(EV_REPLY, cm->req, 0, "", 0);
+      return;
+    }
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    opts |= FOS_FORCEFILESYSTEM;
+    if (cm->cmd == CMD_OPEN_FILE) {
+      if (cm->a & 1) opts |= FOS_ALLOWMULTISELECT;
+      if (cm->a & 2) opts |= FOS_PICKFOLDERS;
+    } else opts |= FOS_OVERWRITEPROMPT;
+    dlg->SetOptions(opts);
+    uint32_t tl = (uint32_t)((n0 ? n0 : end) - l0), dl = (uint32_t)((n1 ? n1 : end) - l1), el = (uint32_t)(end - l2);
+    if (tl) { Wide wt(l0, tl); dlg->SetTitle(wt.s); }
+    if (dl) { Wide wd(l1, dl); dlg->SetFileName(wd.s); }
+    if (el) {
+      char spec[256];
+      uint32_t o = 0;
+      spec[o++] = '*'; spec[o++] = '.';
+      for (uint32_t i = 0; i < el && o + 4 < sizeof spec; i++) {
+        if (l2[i] == ',') { spec[o++] = ';'; spec[o++] = '*'; spec[o++] = '.'; }
+        else spec[o++] = l2[i];
+      }
+      spec[o] = 0;
+      Wide ws(spec, o);
+      COMDLG_FILTERSPEC fs[2] = {{ws.s, ws.s}, {L"*.*", L"*.*"}};
+      dlg->SetFileTypes(2, fs);
+    }
+    hr = dlg->Show(g_win);
+    IShellItem *item = nullptr;
+    LPWSTR wpath = nullptr;
+    if (SUCCEEDED(hr) && SUCCEEDED(dlg->GetResult(&item)) && item && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath) {
+      uint32_t ul = 0;
+      char *u = utf8(wpath, (int)wcslen(wpath), &ul);
+      CoTaskMemFree(wpath);
+      host_emit(EV_REPLY, cm->req, 1, u, ul);
+      free(u);
+    } else host_emit(EV_REPLY, cm->req, 0, "", 0);
+    drop(item);
+    drop(dlg);
+  }
+}
+static char *g_win_clip;
+void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  if (cmd == CMD_CLIP_SET) {
+    free(g_win_clip);
+    g_win_clip = (char *)malloc(len + 1);
+    if (len) memcpy(g_win_clip, s, len);
+    g_win_clip[len] = 0;
+    if (!st_spy && OpenClipboard(g_win)) {
+      EmptyClipboard();
+      Wide w(s, len);
+      HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (w.n + 1) * sizeof(wchar_t));
+      if (hg) {
+        void *dst = GlobalLock(hg);
+        if (dst) {
+          memcpy(dst, w.s, (w.n + 1) * sizeof(wchar_t));
+          GlobalUnlock(hg);
+          SetClipboardData(CF_UNICODETEXT, hg);
+        } else GlobalFree(hg);
+      }
+      CloseClipboard();
+    }
+    host_emit(EV_REPLY, req_id, 1, "", 0);
+    return;
+  }
+  if (cmd == CMD_CLIP_GET) {
+    if (!st_spy && OpenClipboard(g_win)) {
+      HANDLE hd = GetClipboardData(CF_UNICODETEXT);
+      const wchar_t *ws = hd ? (const wchar_t *)GlobalLock(hd) : nullptr;
+      if (ws) {
+        uint32_t ul = 0;
+        char *u = utf8(ws, (int)wcslen(ws), &ul);
+        GlobalUnlock(hd);
+        CloseClipboard();
+        host_emit(EV_REPLY, req_id, ul > 0, u, ul);
+        free(u);
+        return;
+      }
+      CloseClipboard();
+    }
+    const char *c = g_win_clip ? g_win_clip : "";
+    host_emit(EV_REPLY, req_id, g_win_clip != nullptr, c, (uint32_t)strlen(c));
+    return;
+  }
+  if (st_spy) {
+    host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  CmdMsg *cm = (CmdMsg *)malloc(sizeof(CmdMsg) + len);
+  cm->req = req_id, cm->cmd = cmd, cm->a = a, cm->b = b, cm->len = len;
+  if (len) memcpy(cm->s, s, len);
+  cm->s[len] = 0;
+  PostMessageW(g_win, WM_RUN_CMD, 0, (LPARAM)cm);
+}
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  uint32_t list;
   switch (m) {
   case WM_FRAMES: drain(); return 0;
-  case WM_CHILD_GONE: { // 业务进程没了，窗口留着也是死的
+  case WM_RUN_CMD: { CmdMsg *cm = (CmdMsg *)l; exec_async_cmd(cm); free(cm); return 0; }
+  case WM_CHILD_GONE: {
     DWORD code = 1;
     WaitForSingleObject(g_proc, 2000);
     GetExitCodeProcess(g_proc, &code);
@@ -746,7 +1062,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   case WM_PRINTCLIENT: paint_dc((HDC)w, g_field); return 0;
   case WM_ERASEBKGND: return 1;
-  case WM_SIZE: // 拖边框时系统在自己的消息循环里转，每一步都会发 WM_SIZE，当场排、当场画
+  case WM_SIZE:
     if (g_cap && w != SIZE_MINIMIZED) {
       relayout();
       UpdateWindow(h);
@@ -764,65 +1080,85 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   case WM_COMMAND:
     if ((HWND)l == g_edit && HIWORD(w) == EN_CHANGE) {
       field_changed();
+      if (g_field && g_nodes[g_field].hlen) InvalidateRect(g_edit, nullptr, FALSE);
       return 0;
     }
     break;
-  case WM_SETFOCUS: // 切走再切回来，光标还在原来的输入框
+  case WM_SETFOCUS:
     if (g_field) SetFocus(g_edit);
     return 0;
   case WM_LBUTTONDOWN: {
-    uint32_t id = hit_at(l, &list);
-    if (id && g_nodes[id].kind == K_INPUT) {
+    float x = GET_X_LPARAM(l) / g_scale, y = GET_Y_LPARAM(l) / g_scale + g_scroll;
+    uint32_t id = 0;
+    bool nl = false;
+    int act = core_pointer_down(x, y, &id, &nl);
+    if (act == DOWN_INPUT) {
       POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
       enter(id, &p);
       return 0;
     }
-    field_leave(true);
     SetFocus(h);
-    g_down = g_hot = id;
-    if (id) {
-      SetCapture(h);
-      InvalidateRect(h, nullptr, FALSE);
-    }
+    if (act == DOWN_DRAG || act == DOWN_PRESS) SetCapture(h);
+    if (nl) relayout();
+    else InvalidateRect(h, nullptr, FALSE);
+    UpdateWindow(h);
+    sync_cursor(x, y);
     return 0;
   }
   case WM_LBUTTONUP: {
-    uint32_t id = hit_at(l, &list), was = g_down;
-    g_down = 0;
+    float x = GET_X_LPARAM(l) / g_scale, y = GET_Y_LPARAM(l) / g_scale + g_scroll;
+    core_pointer_up(x, y);
     if (GetCapture() == h) ReleaseCapture();
-    if (!was) return 0;
     InvalidateRect(h, nullptr, FALSE);
-    if (id == was) core_press(id);
+    sync_cursor(x, y);
+    return 0;
+  }
+  case WM_RBUTTONUP: {
+    float x = GET_X_LPARAM(l) / g_scale, y = GET_Y_LPARAM(l) / g_scale + g_scroll;
+    core_context(x, y);
     return 0;
   }
   case WM_CAPTURECHANGED:
-    if ((HWND)l != h) g_down = 0;
+    if ((HWND)l != h && (g_down_node || core_dragging())) {
+      core_pointer_up(-1e9f, -1e9f);
+      InvalidateRect(h, nullptr, FALSE);
+    }
     return 0;
   case WM_MOUSEMOVE: {
-    uint32_t id = hit_at(l, &list);
-    if (id == g_hot) return 0;
-    if (is_button(g_hot) || is_button(id)) InvalidateRect(h, nullptr, FALSE); // 只有按钮有悬停效果
-    g_hot = id;
+    float x = GET_X_LPARAM(l) / g_scale, y = GET_Y_LPARAM(l) / g_scale + g_scroll;
+    bool nl = false;
+    bool dirty = core_pointer_move(x, y, &nl);
+    if (nl) {
+      relayout();
+      UpdateWindow(h);
+    } else if (dirty) {
+      InvalidateRect(h, nullptr, FALSE);
+      UpdateWindow(h);
+    }
     TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
     TrackMouseEvent(&t);
+    sync_cursor(x, y);
     return 0;
   }
   case WM_MOUSELEAVE:
-    if (g_hot) InvalidateRect(h, nullptr, FALSE);
-    g_hot = 0;
+    core_pointer_leave();
+    InvalidateRect(h, nullptr, FALSE);
     return 0;
-  case WM_SETCURSOR:
+  case WM_SETCURSOR: {
     if (LOWORD(l) != HTCLIENT) break;
-    SetCursor(LoadCursorW(nullptr, g_hot && g_nodes[g_hot].kind == K_INPUT ? IDC_IBEAM : IDC_ARROW));
+    POINT p;
+    GetCursorPos(&p);
+    ScreenToClient(h, &p);
+    sync_cursor(p.x / g_scale, p.y / g_scale + g_scroll);
     return TRUE;
-  case WM_MOUSEWHEEL: { // 坐标是屏幕的，要换算。先滚鼠标下的列表，滚到头了再滚整页
+  }
+  case WM_MOUSEWHEEL: { // 坐标是屏幕的，要换算。先滚最内层可滚容器，滚到头了自动向父容器冒泡，最后滚整页
     POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     ScreenToClient(h, &p);
     UINT lines = 3;
     SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
     float d = -GET_WHEEL_DELTA_WPARAM(w) / 120.f * lo(lines, (UINT)20) * 20;
-    hit_at(MAKELPARAM(p.x, p.y), &list);
-    if (!(list && core_scroll(list, g_nodes[list].vl->scroll + d))) g_scroll += d;
+    if (!core_wheel(p.x / g_scale, p.y / g_scale + g_scroll, d)) g_scroll += d;
     relayout();
     return 0;
   }
@@ -837,11 +1173,27 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   return DefWindowProcW(h, m, w, l);
 }
+static HWND make_richedit(HINSTANCE inst, DWORD extra) {
+  HWND ed = CreateWindowExW(0, MSFTEDIT_CLASS, L"", WS_CHILD | extra, 0, 0, 10, 10, g_win, nullptr, inst, nullptr);
+  if (!ed) return nullptr;
+  SendMessageW(ed, EM_SETTEXTMODE, TM_PLAINTEXT | TM_MULTILEVELUNDO, 0);
+  SendMessageW(ed, EM_SETEDITSTYLE, 0, SES_USECTF);
+  SendMessageW(ed, EM_SETLANGOPTIONS, 0, SendMessageW(ed, EM_GETLANGOPTIONS, 0, 0) | IMF_UIFONTS);
+  SendMessageW(ed, EM_EXLIMITTEXT, 0, 1 << 20);
+  SendMessageW(ed, EM_SETEVENTMASK, 0, ENM_CHANGE);
+  SendMessageW(ed, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+  if (extra & ES_PASSWORD) SendMessageW(ed, EM_SETPASSWORDCHAR, (WPARAM)L'\x25CF', 0);
+  WNDPROC prev = (WNDPROC)SetWindowLongPtrW(ed, GWLP_WNDPROC, (LONG_PTR)edit_proc);
+  if (!g_edit_proc) g_edit_proc = prev;
+  return ed;
+}
 static bool open_window(const wchar_t *title, int width, int height) {
   if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr, (void **)&g_d2d)) || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown **)&g_dw))) {
     fprintf(stderr, "Direct2D / DirectWrite 不可用\n");
     return false;
   }
+  D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND, 10.f, D2D1_DASH_STYLE_SOLID, 0.f);
+  g_d2d->CreateStrokeStyle(&sp, nullptr, 0, &g_svg_stroke);
   WNDCLASSEXW c;
   memset(&c, 0, sizeof c);
   c.cbSize = sizeof c;
@@ -850,7 +1202,6 @@ static bool open_window(const wchar_t *title, int width, int height) {
   c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   c.lpszClassName = L"kuaw";
   RegisterClassExW(&c);
-  // 先建空窗口再问它在哪块屏幕、缩放多少，然后按缩放定大小
   g_win = CreateWindowExW(0, L"kuaw", title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr, c.hInstance, nullptr);
   if (!g_win) return false;
   core_reset();
@@ -860,21 +1211,16 @@ static bool open_window(const wchar_t *title, int width, int height) {
   RECT r = {0, 0, (LONG)(width * g_scale), (LONG)(height * g_scale)};
   AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
   SetWindowPos(g_win, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-  if (!LoadLibraryExW(L"Msftedit.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) { // 只从系统目录找，防止被同目录的假 DLL 顶替
+  if (!LoadLibraryExW(L"Msftedit.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
     fprintf(stderr, "缺 Msftedit.dll\n");
     return false;
   }
-  OleInitialize(nullptr); // RichEdit 的复制粘贴和拖放走 OLE
-  g_edit = CreateWindowExW(0, MSFTEDIT_CLASS, L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, g_win, nullptr, c.hInstance, nullptr);
-  if (!g_edit) return false;
-  SendMessageW(g_edit, EM_SETTEXTMODE, TM_PLAINTEXT | TM_MULTILEVELUNDO, 0); // 纯文本：粘贴不带格式，也不会把 "{\rtf" 开头的内容当成富文本解析
-  SendMessageW(g_edit, EM_SETEDITSTYLE, 0, SES_USECTF);
-  SendMessageW(g_edit, EM_SETLANGOPTIONS, 0, SendMessageW(g_edit, EM_GETLANGOPTIONS, 0, 0) | IMF_UIFONTS);
-  SendMessageW(g_edit, EM_EXLIMITTEXT, 0, 1 << 20);
-  SendMessageW(g_edit, EM_SETEVENTMASK, 0, ENM_CHANGE);
-  SendMessageW(g_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
-  g_edit_proc = (WNDPROC)SetWindowLongPtrW(g_edit, GWLP_WNDPROC, (LONG_PTR)edit_proc);
-  return true;
+  OleInitialize(nullptr);
+  g_edit_single = make_richedit(c.hInstance, ES_AUTOHSCROLL);
+  g_edit_multi = make_richedit(c.hInstance, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN);
+  g_edit_secure = make_richedit(c.hInstance, ES_AUTOHSCROLL | ES_PASSWORD);
+  g_edit = g_edit_single;
+  return g_edit_single && g_edit_multi && g_edit_secure;
 }
 #include "selftest.h"
 

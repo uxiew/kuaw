@@ -27,7 +27,6 @@ static uint32_t fresh(uint32_t span) {
   }
   return 300 + rnd(50);
 }
-// 样式编号：大多落在 0～7（重定义在用的样式），一部分散到整个 16 位范围（逼着样式表扩容）
 static uint32_t far_sid[16];
 static uint32_t sid(void) { return rnd(4) ? rnd(8) : far_sid[rnd(16)]; }
 static uint32_t new_sid(void) { return rnd(4) ? rnd(8) : (far_sid[rnd(16)] = rnd(rnd(8) ? 3000 : 65536)); }
@@ -44,12 +43,13 @@ int main(int ac, char **av) {
     if (evil()) op = rnd(40);
     w[p++] = op;
 #define STR_() (P = rnd(pool), w[p++] = v(P), w[p++] = v(rnd(pool - P + 1)))
-#define SF() v(sid() | rnd(4) << 16)
+#define SF() v(sid() | rnd(64) << 16)
     switch (op) {
-    case OP_CREATE: w[p++] = v(fresh(1)), w[p++] = v(rnd(5)), w[p++] = SF(); break;
+    case OP_CREATE: w[p++] = v(fresh(1)), w[p++] = v(rnd(8)), w[p++] = SF(); break;
     case OP_STYLE: w[p++] = v(live(-1)), w[p++] = SF(); break;
     case OP_INSERT: {
-      uint32_t a = live(rnd(6) ? K_BOX : K_VLIST), b = live(-1);
+      int pk = rnd(4);
+      uint32_t a = live(pk == 0 ? K_VLIST : pk == 1 ? K_SCROLL : pk == 2 ? K_SPLIT : K_BOX), b = live(-1);
       w[p++] = v(a), w[p++] = v(b), w[p++] = v(rnd(2) ? g_nodes[a].first : 0);
       break;
     }
@@ -57,7 +57,7 @@ int main(int ac, char **av) {
     case OP_REMOVE: w[p++] = v(rnd(3) ? live(K_TEXT) : live(-1)); break;
     case OP_DEFSTYLE:
       w[p++] = v(new_sid()), w[p++] = v(rnd(1 << 11) | rnd(4) << S_BORDER | rnd(12) << S_RADIUS);
-      for (int k = 0; k < 5; k++) w[p++] = v(rnd(3) ? 0 : F(rnd(300))); // 宽 高 最小宽 最小高 最大宽
+      for (int k = 0; k < 5; k++) w[p++] = v(rnd(3) ? 0 : F(rnd(300)));
       w[p++] = v(rnd(2) ? 0 : rnd(1 << 30)), w[p++] = v(rnd(2) ? 0 : rnd(1 << 30)), w[p++] = v(rnd(20) | rnd(40) << 16);
       for (int k = 0; k < 3; k++) w[p++] = v(rnd(1 << 30));
       break;
@@ -74,7 +74,7 @@ int main(int ac, char **av) {
     }
     case OP_INST: {
       uint32_t id = rnd(8);
-      w[p++] = v(id), w[p++] = v(fresh(bp_n[id])), w[p++] = v(live(K_BOX)), w[p++] = 0;
+      w[p++] = v(id), w[p++] = v(fresh(bp_n[id])), w[p++] = v(live(rnd(2) ? K_BOX : K_SCROLL)), w[p++] = 0;
       for (int k = 0; k < 15; k++) w[p++] = v(rnd(8));
       break;
     }
@@ -90,7 +90,12 @@ int main(int ac, char **av) {
       }
       break;
     }
-    case OP_SCROLL: w[p++] = v(live(K_VLIST)), w[p++] = v(F(rnd(90000))); break;
+    case OP_SCROLL: w[p++] = v(live(rnd(2) ? K_VLIST : K_SCROLL)), w[p++] = v(F(rnd(90000))); break;
+    case OP_HINT: w[p++] = v(live(K_INPUT)), STR_(); break;
+    case OP_HOVER: w[p++] = v(live(-1)), w[p++] = v(rnd(4) ? sid() : 0); break;
+    case OP_SPLIT: w[p++] = v(live(K_SPLIT)), w[p++] = v(F(rnd(400))), w[p++] = v(F(rnd(120))), w[p++] = v(F(rnd(120))); break;
+    case OP_SVG: w[p++] = v(live(K_SVG)), w[p++] = v(rnd(8)), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(6))), STR_(); break;
+    case OP_CMD: w[p++] = v(1 + rnd(1000)), w[p++] = v(1 + rnd(5)), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), STR_(); break;
     default:
       for (int k = 0; k < 4; k++) w[p++] = v(rnd(9));
     }
@@ -98,7 +103,10 @@ int main(int ac, char **av) {
     w[0] = v(KUAW_MAGIC), w[1] = v(KUAW_VERSION << 24 | (i & 0xffffff)), w[2] = v(1), w[3] = v(p * 4);
     uint8_t *b = malloc(n); // 刚好这么大：多读一个字节都会被抓到
     memcpy(b, w, p * 4);
-    memset(b + p * 4, 'x', pool);
+    static const char *const samples[] = {"M2 2L20 18A6 6 0 1 0 8 4Q12 2 18 9Z", "<svg viewBox='0 0 24 24'><circle cx='9' cy='9' r='5'/><rect x='1' y='2' width='9' height='8' rx='2'/></svg>", "id\t2\t复制\t⌘C\n-\t4\t-", "M10-5.5.25-1.2e1s3-2 4 5t2-1z"};
+    const char *sp = samples[i & 3];
+    size_t sl = strlen(sp);
+    for (uint32_t k = 0; k < pool; k++) b[p * 4 + k] = evil() ? (uint8_t)rnd(256) : (uint8_t)sp[k % sl];
     if (core_apply(b, n, &fi)) no++;
     else {
       yes++;
@@ -107,19 +115,34 @@ int main(int ac, char **av) {
     free(b);
     if (g_nstyle > top) top = g_nstyle;
     if (!rnd(3)) core_layout(300 + rnd(400), 200 + rnd(300)), field_sync();
-    uint32_t l, row, h = core_hit(rnd(600), rnd(600), &l);
-    if (h && !rnd(4)) core_row(h, &row), core_press(h);
+    float mx = (float)rnd(600), my = (float)rnd(600);
+    bool nl = false;
+    uint32_t out_id = 0, l, row;
+    if (!rnd(4)) core_pointer_move(mx, my, &nl);
+    if (!rnd(8)) {
+      int act = core_pointer_down(mx, my, &out_id, &nl);
+      if (act == DOWN_INPUT && out_id) field_enter(out_id);
+    }
+    if (!rnd(8)) core_pointer_up(mx, my);
+    if (!rnd(25)) core_pointer_leave();
+    if (!rnd(10)) core_wheel(mx, my, (float)(int)(rnd(400) - 200));
+    if (!rnd(12)) core_context(mx, my);
+    if (!rnd(12)) (void)core_cursor(mx, my);
+    uint32_t h = core_hit(mx, my, &l);
+    if (h && !rnd(5)) core_row(h, &row), core_press(h);
     if (h && !rnd(8)) field_enter(h);
-    if (g_field && !rnd(6)) { // 用户打字、拼音开始和结束
+    if (g_field && !rnd(6)) {
       ed_composing = !rnd(3);
       free(ed_text);
-      ed_text = strdup(rnd(2) ? "ni" : "你好");
+      ed_text = strdup(rnd(2) ? "ni" : "你好\n换行");
       field_changed();
     }
     if (g_field && !rnd(40)) field_leave(rnd(2));
     if (!rnd(20)) core_next_field(g_field, rnd(2));
-    for (uint32_t k = 2; k < g_cap && k < 300; k++)
+    for (uint32_t k = 2; k < g_cap && k < 300; k++) {
       if (g_nodes[k].vl && !rnd(8)) core_scroll(k, rnd(5000)), core_blank(k);
+      if (g_nodes[k].sc && !rnd(8)) core_scroll(k, rnd(5000));
+    }
     if (!rnd(500)) core_scale(rnd(2) ? 1.5f : 2);
     if (g_live > 250 || !rnd(3000)) {
       core_reset();
@@ -132,7 +155,8 @@ int main(int ac, char **av) {
   }
   core_reset();
   free(ed_text);
-  ed_text = NULL;
+  free(clip_text);
+  ed_text = clip_text = NULL;
   printf("灌了 %d 帧（种子 %s）：接受 %d，拒收 %d，重置 %d 次，样式编号最高到 %u，没有崩。各指令成功次数:", N, ac > 2 ? av[2] : "1", yes, no, resets, top - 1);
   for (int k = 1; k < OP_MAX; k++) printf(" %ld", hit[k]);
   printf("\n");

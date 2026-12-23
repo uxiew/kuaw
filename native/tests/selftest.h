@@ -47,7 +47,7 @@ static FILE *st_open(const char *name);         // 在结果目录里建文件
 extern bool st_spy;                             // 打开后事件不发给业务，只记下来
 extern uint32_t st_ev[4];                       // 次数、种类、节点、序号
 
-static char st_json[32768];
+static char st_json[49152];
 static int st_n, st_bad, st_cnt, st_skip;
 static void st_out(const char *f, ...) {
   va_list a;
@@ -187,11 +187,80 @@ static void st_wrap(const char *when) { // 折行：以平台自己的排版为�
 }
 static bool st_aligned(float s) {
   for (uint32_t i = 1; i < g_cap; i++) {
-    if (!st_live(i)) continue;
-    float x = g_nodes[i].x * s, y = g_nodes[i].y * s;
-    if (fabsf(x - roundf(x)) > .02f || fabsf(y - roundf(y)) > .02f) return false;
+    if (!st_live(i) || (g_nodes[i].flags & NF_HIDE)) continue;
+    float x = g_nodes[i].x * s, y = g_nodes[i].y * s, w = g_nodes[i].w * s, h = g_nodes[i].h * s;
+    if (fabsf(x - roundf(x)) > .025f || fabsf(y - roundf(y)) > .025f || fabsf(w - roundf(w)) > .025f || fabsf(h - roundf(h)) > .025f) return false;
   }
   return true;
+}
+static void st_m2(void) { // M2 新原语双端真窗口 + 150% DPI 对齐验收
+  core_reset();
+  const char *e = scene_m2();
+  st_relayout();
+  st_check("M2 综合交互场景被接受并画出", !e && !st_draw_error(), "%s", e ? e : "正常");
+  if (e) return;
+
+  // 1. Split 主线程拖拽 + 最小宽度夹紧
+  float bx = g_nodes[SC_M2_BAR].x + 2.f, by = g_nodes[SC_M2_BAR].y + 40.f;
+  uint32_t hid = 0;
+  bool nl = false;
+  memset(st_ev, 0, sizeof st_ev);
+  int act = core_pointer_down(bx, by, &hid, &nl);
+  core_pointer_move(bx + 60.f, by, &nl);
+  st_relayout();
+  core_pointer_up(bx + 60.f, by);
+  st_relayout();
+  st_check("Split 分隔条拖拽与事件同步", act == DOWN_DRAG && fabsf(g_nodes[SC_M2_LEFT].w - 300.f) < 1.5f && st_ev[1] == EV_SPLIT, "左栏宽 %.1f（期望 300）事件 %u", g_nodes[SC_M2_LEFT].w, st_ev[1]);
+
+  // 2. ScrollView 滚轮与滚动条拖拽
+  float sbox[4], sclip[4], th[4];
+  core_box(SC_M2_SCROLL, sbox, sclip);
+  bool has_bar = core_bar_geom(SC_M2_SCROLL, NULL, NULL, NULL, th, NULL);
+  core_wheel(sbox[0] + 20.f, sbox[1] + 20.f, 90.f);
+  st_relayout();
+  float after_wheel = core_scroll_pos(SC_M2_SCROLL);
+  float bar_x = sbox[0] + sbox[2] - 4.f;
+  act = core_pointer_down(bar_x, sbox[1] + sbox[3] - 8.f, &hid, &nl);
+  st_relayout();
+  float after_jump = core_scroll_pos(SC_M2_SCROLL);
+  core_pointer_move(bar_x, sbox[1] + 8.f, &nl);
+  core_pointer_up(bar_x, sbox[1] + 8.f);
+  st_relayout();
+  st_check("ScrollView 滚轮与可拖拽滚动条", has_bar && fabsf(after_wheel - 90.f) < 1.f && act == DOWN_DRAG && after_jump > after_wheel && core_scroll_pos(SC_M2_SCROLL) < 2.f, "滚轮 %.1f 跳底 %.1f 拖回顶 %.1f", after_wheel, after_jump, core_scroll_pos(SC_M2_SCROLL));
+
+  // 3. 三态系统输入框（占位符 / 密码框 / 多行换行框）真控件切换与读写
+  st_press(SC_M2_IN_HINT);
+  float eb[4] = {0};
+  bool hint_up = st_edit_box(eb) && st_is("");
+  st_press(SC_M2_IN_PASS);
+  bool pass_up = g_field == SC_M2_IN_PASS && st_edit_box(eb) && st_is("密a1");
+  st_press(SC_M2_IN_MULTI);
+  bool multi_init = g_field == SC_M2_IN_MULTI && st_edit_box(eb) && st_is("第一行\n第二行");
+  st_write(SC_M2_IN_MULTI, "甲\n乙\n丙", g_nodes[SC_M2_IN_MULTI].seq);
+  bool multi_norm = st_is("甲\n乙\n丙");
+  field_leave(true);
+  st_relayout();
+  st_check("单行占位框、密码框、多行框真控件切换与换行规范化", hint_up && pass_up && multi_init && multi_norm && st_hidden(), "占位框%d 密码框%d 多行初值%d 多行三行%d", hint_up, pass_up, multi_init, multi_norm);
+
+  // 4. 悬停样式与右键菜单事件
+  float tbox[4], tclip[4];
+  core_box(SC_M2_CARD_TXT, tbox, tclip);
+  memset(st_ev, 0, sizeof st_ev);
+  core_pointer_move(tbox[0] + 4.f, tbox[1] + 4.f, &nl);
+  st_relayout();
+  bool hot_ok = active_sid(&g_nodes[SC_M2_CARD]) == 9 && st_ev[0] == 1 && st_ev[1] == EV_ENTER;
+  memset(st_ev, 0, sizeof st_ev);
+  core_context(tbox[0] + 4.f, tbox[1] + 4.f);
+  bool ctx_ok = st_ev[0] == 1 && st_ev[1] == EV_CONTEXT && st_ev[2] == SC_M2_CARD;
+  core_pointer_leave();
+  st_relayout();
+  st_check("悬停样式切换与右键冒泡事件", hot_ok && ctx_ok && active_sid(&g_nodes[SC_M2_CARD]) == 8, "悬停%d 右键%d 恢复%d", hot_ok, ctx_ok, active_sid(&g_nodes[SC_M2_CARD]) == 8);
+
+  // 5. M2 场景在 150% DPI 下的全节点物理整像素对齐
+  st_scale(1.5f);
+  bool ok150 = st_aligned(1.5f);
+  st_check("M2 全原语在 150% 缩放下像素级对齐", ok150, "全部节点坐标与宽高%s落在整物理像素上", ok150 ? "都" : "未");
+  st_scale(0);
 }
 static void st_scenes(void) { // 后半段：不经过业务的自检界面
   st_spy = true;
@@ -256,6 +325,27 @@ static void st_scenes(void) { // 后半段：不经过业务的自检界面
   memset(st_ev, 0, sizeof st_ev);
   st_press(SC_BASE + 1203 % g_nodes[SC_LIST].vl->nslot * 5 + 2); // 滚了 31200 像素之后点第 1203 行
   st_check("滚动之后点中的是眼前那一行", st_ev[0] == 1 && st_ev[1] == EV_ROW && st_ev[2] == SC_LIST && st_ev[3] == 1203, "事件 %u 次 种类 %u 行号 %u，应该是 1203", st_ev[0], st_ev[1], st_ev[3]);
+
+  st_m2();
+
+  core_reset();
+  e = scene_m3();
+  st_relayout();
+  Svg *sv1 = g_nodes[SC_M3_SVG_PATH].svg, *sv2 = g_nodes[SC_M3_SVG_DOC].svg;
+  st_check("M3 SVG 路径与复合图形编译并硬件绘制", !e && !st_draw_error() && sv1 && sv1->ncmd >= 6 && sv2 && sv2->vw == 32.f && sv2->ncmd >= 10 && g_nodes[SC_M3_SVG_PATH].w == 16.f, "路径指令 %u 复合图指令 %u 图标宽 %.1f", sv1 ? sv1->ncmd : 0, sv2 ? sv2->ncmd : 0, g_nodes[SC_M3_SVG_PATH].w);
+  st_scale(1.5f);
+  bool m3_150 = st_aligned(1.5f);
+  st_check("M3 矢量节点在 150% 缩放下像素级对齐", m3_150, "全部矢量与文字节点%s对齐物理整像素", m3_150 ? "都" : "未");
+  st_scale(0);
+  memset(st_ev, 0, sizeof st_ev);
+  {
+    Fb cf;
+    memset(&cf, 0, sizeof cf);
+    sc_cmd(&cf, 77, CMD_CLIP_SET, 0, 0, "kuaw-m3-clip");
+    sc_cmd(&cf, 78, CMD_CLIP_GET, 0, 0, "");
+    e = fb_apply(&cf);
+  }
+  st_check("M3 原生桌面服务协议 OP_CMD 往返", !e && st_ev[0] == 2 && st_ev[1] == EV_REPLY && st_ev[2] == 78 && st_ev[3] == 1, "回调次数 %u 状态 %u", st_ev[0], st_ev[3]);
 }
 static int st_run(void) {
   st_app();

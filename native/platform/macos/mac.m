@@ -1,16 +1,23 @@
-// macOS 平台层。文字、按钮、边框都用 CoreText / CoreGraphics 自己画；
-// 输入框只有一个系统 NSTextField，谁被点中就挪到谁那里，输入法、光标、撤销都归它管。
+// macOS 平台层。文字、按钮、边框、滚动条都用 CoreText / CoreGraphics 自己画；
+// 输入框用共享系统 NSTextField（单行/多行共用窗口 FieldEditor）与按需惰性创建的 NSSecureTextField，输入法、光标、撤销都归它管。
 #import "mac.h"
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
+#include <string.h>
 
 NSWindow *g_win;
 NSView *g_doc;
 NSTextField *g_edit;
 FrameInfo g_fi;
 uint32_t g_frames, g_rejects, g_draws;
+static NSSecureTextField *g_secure;
 static NSView *g_clip; // 只露一半时把输入框裁掉
-static uint32_t g_hot, g_down;
+static bool g_active_secure, g_switching;
+
+static NSTextField *active_tf(void) { return g_active_secure && g_secure ? g_secure : g_edit; }
+NSTextView *mac_editor(void) { return (NSTextView *)active_tf().currentEditor; }
+NSView *mac_edit_box_view(void) { return active_tf(); }
+bool mac_edit_visible(void) { return g_clip && !g_clip.hidden; }
 
 // ---------- 文字 ----------
 static CTFontRef font(float size, bool bold) {
@@ -42,7 +49,7 @@ static CFAttributedStringRef attr(const char *s, uint32_t n, float size, bool bo
 }
 void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
   CFAttributedStringRef a = attr(s, n, size, bold, 255);
-  if (maxw <= 0) {
+  if (maxw <= 0 && !memchr(s, '\n', n)) {
     CTLineRef l = CTLineCreateWithAttributedString(a);
     CGFloat u, d, g;
     *w = ceil(CTLineGetTypographicBounds(l, &u, &d, &g));
@@ -50,7 +57,7 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
     CFRelease(l);
   } else {
     CTFramesetterRef f = CTFramesetterCreateWithAttributedString(a);
-    CGSize z = CTFramesetterSuggestFrameSizeWithConstraints(f, CFRangeMake(0, 0), NULL, CGSizeMake(maxw, CGFLOAT_MAX), NULL);
+    CGSize z = CTFramesetterSuggestFrameSizeWithConstraints(f, CFRangeMake(0, 0), NULL, CGSizeMake(maxw > 0 ? maxw : 1e6, CGFLOAT_MAX), NULL);
     *w = ceil(z.width);
     *h = ceil(z.height);
     CFRelease(f);
@@ -77,23 +84,23 @@ static void fill(CGContextRef c, NSRect f, float rad, uint32_t bg, float bw, uin
   }
   CGPathRelease(p);
 }
-static void draw_text(CGContextRef c, Node *n, bool center) {
+static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, bool center) {
   const KStyle *s = style_of(n);
   float x, y, w, h;
   core_inner(n, &x, &y, &w, &h);
-  if (!n->text || !n->len || w <= 0 || h <= 0) return;
-  CFAttributedStringRef a = attr(n->text, n->len, font_of(s), s->flags & S_BOLD, s->fg);
+  if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
+  CFAttributedStringRef a = attr(s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, fg);
   CGContextSaveGState(c);
   CGContextClipToRect(c, NSMakeRect(x, y, w, h));
   CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
   CTLineRef l = CTLineCreateWithAttributedString(a);
   CGFloat up, down, gap, tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
-  if (!core_single(n) && ceil(tw) > w) { // 多行：CoreText 的坐标朝上，翻过来画
+  if (!core_single(n) && (ceil(tw) > w || memchr(s_ptr, '\n', s_len))) { // 多行或显式换行：CoreText 坐标朝上，翻过来画
     CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(a);
-    CGPathRef p = CGPathCreateWithRect(CGRectMake(0, 0, w, h + 2), NULL);
+    CGPathRef p = CGPathCreateWithRect(CGRectMake(0, 0, w, h + 4), NULL);
     CTFrameRef fr = CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), p, NULL);
     CGContextSetTextMatrix(c, CGAffineTransformIdentity);
-    CGContextTranslateCTM(c, x, y + h + 2);
+    CGContextTranslateCTM(c, x, y + h + 4);
     CGContextScaleCTM(c, 1, -1);
     CTFrameDraw(fr, c);
     CFRelease(fr);
@@ -101,7 +108,7 @@ static void draw_text(CGContextRef c, Node *n, bool center) {
     CFRelease(fs);
   } else {
     if (s->flags & S_ELLIPSIS && ceil(tw) > w) {
-      CFAttributedStringRef dots = attr("…", 3, font_of(s), s->flags & S_BOLD, s->fg);
+      CFAttributedStringRef dots = attr("…", 3, font_of(s), (s->flags & S_BOLD) != 0, fg);
       CTLineRef d = CTLineCreateWithAttributedString(dots), cut = CTLineCreateTruncatedLine(l, w, kCTLineTruncationEnd, d);
       if (cut) {
         CFRelease(l);
@@ -110,13 +117,74 @@ static void draw_text(CGContextRef c, Node *n, bool center) {
       CFRelease(d);
       CFRelease(dots);
     }
-    float line = ceil(up + down + gap), top = n->kind == K_TEXT ? 0 : roundf((h - line) / 2);
+    float line = ceil(up + down + gap);
+    float top = (n->kind == K_TEXT || is_multi_input(n)) ? 0 : roundf((h - line) / 2);
     CGContextSetTextPosition(c, center ? x + MAX(0, roundf((w - tw) / 2)) : x, y + top + up);
     CTLineDraw(l, c);
   }
   CFRelease(l);
   CFRelease(a);
   CGContextRestoreGState(c);
+}
+static void draw_node_text(CGContextRef c, uint32_t id, Node *n) {
+  const KStyle *s = style_of(n);
+  if (n->kind == K_TEXT || n->kind == K_BUTTON) {
+    draw_str(c, n, n->text, n->len, s->fg, n->kind == K_BUTTON);
+    return;
+  }
+  if (n->kind != K_INPUT || id == g_field) return;
+  if (n->len > 0) {
+    if (is_pass_input(n)) {
+      uint32_t ml = 0;
+      char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
+      draw_str(c, n, m, ml, s->fg, false);
+      free(m);
+    } else draw_str(c, n, n->text, n->len, s->fg, false);
+  } else if (n->hlen > 0) {
+    draw_str(c, n, n->hint, n->hlen, hint_color_of(s), false);
+  }
+}
+static void draw_svg(CGContextRef c, Node *n) {
+  Svg *sv = n->svg;
+  const KStyle *s = style_of(n);
+  if (!sv || !sv->ncmd || sv->vw <= 0 || sv->vh <= 0 || !(s->fg & 255)) return;
+  float x, y, w, h;
+  core_inner(n, &x, &y, &w, &h);
+  if (w <= 0 || h <= 0) return;
+  float sc = fminf(w / sv->vw, h / sv->vh);
+  float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc;
+  float oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
+  CGMutablePathRef path = CGPathCreateMutable();
+  for (uint32_t i = 0; i < sv->ncmd; i++) {
+    const SvgCmd *m = &sv->cmds[i];
+    switch (m->op) {
+    case SVG_M: CGPathMoveToPoint(path, NULL, ox + m->p[4] * sc, oy + m->p[5] * sc); break;
+    case SVG_L: CGPathAddLineToPoint(path, NULL, ox + m->p[4] * sc, oy + m->p[5] * sc); break;
+    case SVG_C:
+      CGPathAddCurveToPoint(path, NULL, ox + m->p[0] * sc, oy + m->p[1] * sc,
+                            ox + m->p[2] * sc, oy + m->p[3] * sc, ox + m->p[4] * sc, oy + m->p[5] * sc);
+      break;
+    case SVG_Z: CGPathCloseSubpath(path); break;
+    }
+  }
+  CGContextSaveGState(c);
+  CGColorRef col = color(s->fg);
+  if (sv->mode & SVG_FILL) {
+    CGContextSetFillColorWithColor(c, col);
+    CGContextAddPath(c, path);
+    if (sv->mode & SVG_EVENODD) CGContextEOFillPath(c);
+    else CGContextFillPath(c);
+  }
+  if (sv->mode & SVG_STROKE) {
+    CGContextSetStrokeColorWithColor(c, col);
+    CGContextSetLineWidth(c, fmaxf(0.75f, sv->sw * sc));
+    CGContextSetLineCap(c, kCGLineCapRound);
+    CGContextSetLineJoin(c, kCGLineJoinRound);
+    CGContextAddPath(c, path);
+    CGContextStrokePath(c);
+  }
+  CGContextRestoreGState(c);
+  CGPathRelease(path);
 }
 static void paint(CGContextRef c, uint32_t id, NSRect r) {
   Node *n = &g_nodes[id];
@@ -125,21 +193,30 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
   const KStyle *s = style_of(n);
   float bw = border_of(s), rad = radius_of(s);
   fill(c, f, rad, s->bg, bw, n->kind == K_INPUT && id == g_field ? 0x0067c0ff : s->border);
-  if (n->kind == K_BUTTON && id == g_hot) fill(c, f, rad, id == g_down ? 0x00000024 : 0x00000010, 0, 0); // 悬停、按下：在自己的颜色上压暗一点
-  if (n->kind == K_TEXT || n->kind == K_BUTTON || (n->kind == K_INPUT && id != g_field)) draw_text(c, n, n->kind == K_BUTTON); // 正在编辑的由系统控件显示
-  if (n->vl) {
+  if (n->kind == K_BUTTON && n->hot) {
+    if (id == g_down_node) fill(c, f, rad, 0x00000024, 0, 0);
+    else if (!n->hsid) fill(c, f, rad, 0x00000010, 0, 0);
+  }
+  draw_node_text(c, id, n);
+  if (n->kind == K_SVG) draw_svg(c, n);
+  bool scrollable = n->vl || n->sc;
+  if (scrollable) {
+    float sc = n->vl ? n->vl->scroll : n->sc->scroll;
+    float inset = n->sc ? bw : 0;
+    NSRect cf = NSInsetRect(f, inset, inset);
     CGContextSaveGState(c);
-    CGContextClipToRect(c, f);
-    CGContextTranslateCTM(c, 0, -n->vl->scroll);
-    r = NSOffsetRect(NSIntersectionRect(r, f), 0, n->vl->scroll);
+    CGContextClipToRect(c, cf);
+    CGContextTranslateCTM(c, 0, -sc);
+    r = NSOffsetRect(NSIntersectionRect(r, cf), 0, sc);
   }
   for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(c, k, r);
-  if (!n->vl) return;
+  if (!scrollable) return;
   CGContextRestoreGState(c);
-  float all = n->vl->total * n->vl->rowh;
-  if (all <= n->h) return;
-  float th = MAX(24, n->h * n->h / all), ty = n->y + (n->h - th) * n->vl->scroll / (all - n->h);
-  fill(c, NSMakeRect(NSMaxX(f) - 7, ty, 4, th), 2, 0x80808080, 0, 0); // 位置提示条，还不能拖
+  float th[4];
+  bool act = false;
+  if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
+    fill(c, NSMakeRect(th[0], th[1], th[2], th[3]), th[2] / 2, act ? 0x808080c8 : 0x80808080, 0, 0);
+  }
 }
 
 // ---------- 无障碍 ----------
@@ -179,16 +256,24 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
   for (uint32_t i = 1; i < g_cap; i++) {
     Node *n = &g_nodes[i];
     float box[4], clip[4];
-    if (!n->used || n->kind == K_BOX || n->kind == K_VLIST || !core_box(i, box, clip)) continue;
+    if (!n->used || (n->kind != K_TEXT && n->kind != K_BUTTON && n->kind != K_INPUT) || !core_box(i, box, clip)) continue;
     NSRect r = NSMakeRect(box[0], box[1], box[2], box[3]);
     if (!NSIntersectsRect(r, NSMakeRect(clip[0], clip[1], clip[2], clip[3]))) continue;
     if (i == g_field) {
-      [a addObject:NSAccessibilityUnignoredDescendant(g_edit)];
+      [a addObject:NSAccessibilityUnignoredDescendant(active_tf())];
       continue;
     }
     KAxNode *e = [KAxNode accessibilityElementWithRole:*roles[n->kind] frame:NSZeroRect label:nil parent:self];
     e.node = i;
-    NSString *t = str(n->text ?: "", n->len);
+    NSString *t;
+    if (is_pass_input(n)) {
+      uint32_t ml = 0;
+      char *m = core_mask_alloc(n->text ?: "", n->len, "\xE2\x80\xA2", &ml);
+      t = str(m, ml);
+      free(m);
+      e.accessibilitySubrole = NSAccessibilitySecureTextFieldSubrole;
+    } else t = str(n->text ?: "", n->len);
+    if (n->kind == K_INPUT && n->hlen) e.accessibilityPlaceholderValue = str(n->hint, n->hlen);
     if (n->kind == K_BUTTON) e.accessibilityTitle = t;
     else e.accessibilityValue = t;
     r.origin.y = self.bounds.size.height - NSMaxY(r);
@@ -198,16 +283,13 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
   return _ax = a;
 }
 // ---------- 鼠标键盘 ----------
-- (uint32_t)hit:(NSEvent *)e list:(uint32_t *)l {
-  NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-  return core_hit(p.x, p.y, l);
-}
-- (void)hover:(uint32_t)id {
-  if (id == g_hot) return;
-  uint32_t was = g_hot;
-  g_hot = id;
-  if (g_nodes[was].used && g_nodes[was].kind == K_BUTTON) plat_damage(was);
-  if (id && g_nodes[id].kind == K_BUTTON) plat_damage(id);
+- (void)syncCursor:(NSPoint)p {
+  switch (core_cursor(p.x, p.y)) {
+  case CUR_IBEAM: [NSCursor.IBeamCursor set]; break;
+  case CUR_COL_RESIZE: [NSCursor.resizeLeftRightCursor set]; break;
+  case CUR_ROW_RESIZE: [NSCursor.resizeUpDownCursor set]; break;
+  default: [NSCursor.arrowCursor set]; break;
+  }
 }
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
@@ -216,54 +298,79 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
   [self addTrackingArea:_track];
 }
 - (void)mouseMoved:(NSEvent *)e {
-  uint32_t l, id = [self hit:e list:&l];
-  [self hover:id];
-  [id && g_nodes[id].kind == K_INPUT ? NSCursor.IBeamCursor : NSCursor.arrowCursor set];
+  NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+  bool nl = false;
+  if (core_pointer_move(p.x, p.y, &nl) || nl) mac_render();
+  [self syncCursor:p];
 }
-- (void)mouseExited:(NSEvent *)e { [self hover:0]; }
+- (void)mouseDragged:(NSEvent *)e {
+  NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+  bool nl = false;
+  if (core_pointer_move(p.x, p.y, &nl) || nl) mac_render();
+  [self syncCursor:p];
+}
+- (void)mouseExited:(NSEvent *)e {
+  core_pointer_leave();
+  mac_render();
+  [NSCursor.arrowCursor set];
+}
+- (void)rightMouseDown:(NSEvent *)e {
+  NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+  core_context(p.x, p.y);
+}
 - (void)mouseDown:(NSEvent *)e {
-  uint32_t l, id = [self hit:e list:&l];
-  if (id && g_nodes[id].kind == K_INPUT) {
-    field_enter(id);
-    [g_win displayIfNeeded];
-    if (g_field == id) [g_edit.currentEditor mouseDown:e]; // 光标落在点的位置，按住拖动能选中
+  if (e.modifierFlags & NSEventModifierFlagControl) {
+    [self rightMouseDown:e];
     return;
   }
-  field_leave(true);
-  g_down = id;
-  [self hover:id];
-  if (id) plat_damage(id);
+  NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+  uint32_t id = 0;
+  bool nl = false;
+  int act = core_pointer_down(p.x, p.y, &id, &nl);
+  if (act == DOWN_INPUT) {
+    field_enter(id);
+    [g_win displayIfNeeded];
+    if (g_field == id) [mac_editor() mouseDown:e];
+    return;
+  }
+  mac_render();
+  [self syncCursor:p];
 }
 - (void)mouseUp:(NSEvent *)e {
-  uint32_t l, id = [self hit:e list:&l], was = g_down;
-  g_down = 0;
-  if (!was || !g_nodes[was].used) return;
-  plat_damage(was);
-  if (id == was) core_press(id);
+  NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+  core_pointer_up(p.x, p.y);
+  mac_render();
+  [self syncCursor:p];
 }
 - (void)scrollWheel:(NSEvent *)e {
-  uint32_t l;
-  [self hit:e list:&l];
-  float d = e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 20); // 普通鼠标滚轮给的是"几格"
-  if (l && core_scroll(l, g_nodes[l].vl->scroll - d)) mac_render();
+  NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+  float d = e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 20);
+  if (core_wheel(p.x, p.y, -d)) mac_render();
   else [super scrollWheel:e];
 }
 - (void)keyDown:(NSEvent *)e {
   if (e.keyCode != 48) return; // 只管 Tab；其余按键不传下去，否则系统会响一声
-  uint32_t n = core_next_field(0, e.modifierFlags & NSEventModifierFlagShift);
+  uint32_t n = core_next_field(0, (e.modifierFlags & NSEventModifierFlagShift) != 0);
   if (n) field_enter(n);
 }
-// ---------- 输入框 ----------
+// ---------- 输入框代理 ----------
 - (void)controlTextDidChange:(NSNotification *)x { field_changed(); }
-- (void)controlTextDidEndEditing:(NSNotification *)x { field_leave(true); }
+- (void)controlTextDidEndEditing:(NSNotification *)x { if (!g_switching) field_leave(true); }
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)t doCommandBySelector:(SEL)s {
   if (s == @selector(insertTab:) || s == @selector(insertBacktab:)) {
     uint32_t n = core_next_field(g_field, s == @selector(insertBacktab:));
     if (n) field_enter(n);
     return YES;
   }
-  if (s == @selector(cancelOperation:)) field_leave(true);
-  return s == @selector(cancelOperation:) || s == @selector(insertNewline:);
+  if (s == @selector(cancelOperation:)) {
+    field_leave(true);
+    return YES;
+  }
+  if (s == @selector(insertNewline:)) {
+    if (g_field && is_multi_input(&g_nodes[g_field])) [t insertNewlineIgnoringFieldEditor:nil];
+    return YES;
+  }
+  return NO;
 }
 - (void)windowDidResize:(NSNotification *)n { mac_render(); }
 - (void)windowDidChangeBackingProperties:(NSNotification *)n {
@@ -273,67 +380,246 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
 - (void)windowWillClose:(NSNotification *)n { [NSApp terminate:nil]; }
 @end
 
-static NSTextView *editor(void) { return (NSTextView *)g_edit.currentEditor; }
-bool plat_edit_composing(void) { return editor().hasMarkedText; }
+static void setup_tf(NSTextField *tf, id<NSTextFieldDelegate> del) {
+  tf.bordered = NO;
+  tf.drawsBackground = NO;
+  tf.focusRingType = NSFocusRingTypeNone;
+  tf.usesSingleLineMode = YES;
+  tf.cell.scrollable = YES;
+  tf.delegate = del;
+}
+static NSSecureTextField *ensure_secure(void) {
+  if (!g_secure) {
+    g_secure = [NSSecureTextField textFieldWithString:@""];
+    setup_tf(g_secure, (KView *)g_doc);
+    g_secure.hidden = YES;
+    [g_clip addSubview:g_secure];
+  }
+  return g_secure;
+}
+bool plat_edit_composing(void) { return mac_editor().hasMarkedText; }
 void plat_edit_end_composition(bool commit) {
-  NSTextView *e = editor();
+  NSTextView *e = mac_editor();
+  if (!e) return;
   if (!commit) [e setMarkedText:@"" selectedRange:NSMakeRange(0, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
   [e unmarkText];
   [e.inputContext discardMarkedText];
 }
 char *plat_edit_get(uint32_t *n) {
-  NSTextView *e = editor();
-  const char *s = (e ? e.string : g_edit.stringValue).UTF8String;
+  NSTextField *tf = active_tf();
+  NSTextView *e = (NSTextView *)tf.currentEditor;
+  const char *s = (e ? e.string : tf.stringValue).UTF8String;
   *n = (uint32_t)strlen(s);
   return strdup(s);
 }
 void plat_edit_set(const char *s, uint32_t n) { // 光标尽量留在原位
   NSString *t = str(s, n);
-  NSRange r = editor().selectedRange;
-  g_edit.stringValue = t;
-  if (!editor()) return;
+  NSTextField *tf = active_tf();
+  NSTextView *e = (NSTextView *)tf.currentEditor;
+  NSRange r = e ? e.selectedRange : NSMakeRange(0, 0);
+  tf.stringValue = t;
+  e = (NSTextView *)tf.currentEditor;
+  if (!e) return;
   r.location = MIN(r.location, t.length);
   r.length = MIN(r.length, t.length - r.location);
-  editor().selectedRange = r;
-  [editor().undoManager removeAllActions]; // 别让撤销串到上一个输入框
+  e.selectedRange = r;
+  [e.undoManager removeAllActions]; // 别让撤销串到上一个输入框
 }
 bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle) {
   Node *n = &g_nodes[id];
   const KStyle *s = style_of(n);
   NSRect c = NSIntersectionRect(NSMakeRect(box[0], box[1], box[2], box[3]), NSMakeRect(clip[0], clip[1], clip[2], clip[3]));
   if (NSIsEmptyRect(NSIntersectionRect(c, g_doc.visibleRect))) return false;
+  bool multi = is_multi_input(n), pass = is_pass_input(n);
+  static bool was_multi;
+  if (pass) ensure_secure();
+  if (pass != g_active_secure || multi != was_multi) {
+    g_switching = true;
+    if (mac_editor()) [g_win makeFirstResponder:g_doc];
+    g_switching = false;
+    g_active_secure = pass;
+    was_multi = multi;
+    g_edit.hidden = pass;
+    if (g_secure) g_secure.hidden = !pass;
+    if (!pass) {
+      g_edit.usesSingleLineMode = !multi;
+      g_edit.cell.scrollable = !multi;
+      g_edit.cell.wraps = multi;
+    }
+    restyle = true;
+  } else {
+    g_edit.hidden = pass;
+    if (g_secure) g_secure.hidden = !pass;
+  }
+  NSTextField *tf = active_tf();
   if (restyle) {
-    g_edit.font = (__bridge NSFont *)font(font_of(s), s->flags & S_BOLD);
-    g_edit.textColor = [NSColor colorWithCGColor:color(s->fg)];
+    tf.font = (__bridge NSFont *)font(font_of(s), (s->flags & S_BOLD) != 0);
+    tf.textColor = [NSColor colorWithCGColor:color(s->fg)];
+    if (n->hlen) {
+      CFAttributedStringRef ph = attr(n->hint, n->hlen, font_of(s), (s->flags & S_BOLD) != 0, hint_color_of(s));
+      tf.placeholderAttributedString = (__bridge NSAttributedString *)ph;
+      CFRelease(ph);
+    } else tf.placeholderString = @"";
   }
-  float x, y, w, h, line = ceilf(g_edit.font.ascender - g_edit.font.descender + g_edit.font.leading);
+  float x, y, w, h, line = ceilf(tf.font.ascender - tf.font.descender + tf.font.leading);
   core_inner(n, &x, &y, &w, &h);
-  // 系统文本框左右各自留 2，往外扩 2，和自己画的文字才重合
-  NSRect f = NSMakeRect(x - 2, box[1] + (y - n->y) + roundf((h - line) / 2), w + 4, line);
   if (!NSEqualRects(g_clip.frame, c)) g_clip.frame = c;
+  // 系统文本框左右各自留 2，往外扩 2，和自己画的文字才重合
+  NSRect f = multi ? NSMakeRect(x - 2, box[1] + (y - n->y), w + 4, h) : NSMakeRect(x - 2, box[1] + (y - n->y) + roundf((h - line) / 2), w + 4, line);
   f = NSOffsetRect(f, -c.origin.x, -c.origin.y);
-  if (!NSEqualRects(g_edit.frame, f)) g_edit.frame = f;
+  if (!NSEqualRects(tf.frame, f)) tf.frame = f;
   g_clip.hidden = NO;
-  if (!editor()) {
-    [g_win makeFirstResponder:g_edit];
-    editor().selectedRange = NSMakeRange(g_edit.stringValue.length, 0);
+  if (!tf.currentEditor) {
+    tf.stringValue = str(n->text ?: "", n->len);
+    [g_win makeFirstResponder:tf];
+    ((NSTextView *)tf.currentEditor).selectedRange = NSMakeRange(tf.stringValue.length, 0);
   }
-  editor().insertionPointColor = g_edit.textColor;
+  ((NSTextView *)tf.currentEditor).insertionPointColor = tf.textColor;
   return true;
 }
 void plat_edit_hide(void) {
-  if (editor()) [g_win makeFirstResponder:g_doc];
+  if (mac_editor()) [g_win makeFirstResponder:g_doc];
   g_clip.hidden = YES;
 }
-void plat_destroy(uint32_t id) {
-  if (id == g_hot) g_hot = 0;
-  if (id == g_down) g_down = 0;
-}
+void plat_destroy(uint32_t id) { (void)id; }
 void plat_damage(uint32_t id) {
   float b[4], c[4];
   if (!g_doc || !core_box(id, b, c)) return;
   NSRect r = NSIntersectionRect(NSMakeRect(b[0], b[1], b[2], b[3]), NSMakeRect(c[0], c[1], c[2], c[3]));
   if (!NSIsEmptyRect(r)) [g_doc setNeedsDisplayInRect:r];
+}
+
+// ---------- 原生桌面能力（剪贴板 / 弹出菜单 / 文件选择框）----------
+extern bool st_spy;
+static NSString *g_mock_menu, *g_mock_dialog, *g_last_menu, *g_mem_clip;
+void mac_mock_menu(const char *pick) { g_mock_menu = pick ? @(pick) : nil; }
+void mac_mock_dialog(const char *path) { g_mock_dialog = path ? @(path) : nil; }
+const char *mac_last_menu(void) { return (g_last_menu ?: @"").UTF8String; }
+const char *mac_clip_peek(void) {
+  if (g_mem_clip) return g_mem_clip.UTF8String;
+  NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+  return (s ?: @"").UTF8String;
+}
+@interface KMenuTarget : NSObject
+@property(copy) NSString *picked;
+- (void)pick:(NSMenuItem *)sender;
+@end
+@implementation KMenuTarget
+- (void)pick:(NSMenuItem *)sender { _picked = sender.representedObject; }
+@end
+static bool headless_mode(void) { return st_spy || getenv("KUAW_REPL") != NULL || getenv("KUAW_HIDDEN") != NULL; }
+void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  NSString *payload = str(s ?: "", len);
+  if (cmd == CMD_CLIP_SET) {
+    g_mem_clip = payload;
+    if (!headless_mode()) {
+      [NSPasteboard.generalPasteboard clearContents];
+      [NSPasteboard.generalPasteboard setString:payload forType:NSPasteboardTypeString];
+    }
+    host_emit(EV_REPLY, req_id, 1, "", 0);
+    return;
+  }
+  if (cmd == CMD_CLIP_GET) {
+    NSString *val = headless_mode() ? (g_mem_clip ?: @"") : ([NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString] ?: g_mem_clip ?: @"");
+    const char *u = val.UTF8String ?: "";
+    host_emit(EV_REPLY, req_id, val.length > 0, u, (uint32_t)strlen(u));
+    return;
+  }
+  if (cmd == CMD_MENU) {
+    g_last_menu = payload;
+    if (g_mock_menu) {
+      NSString *m = g_mock_menu;
+      g_mock_menu = nil;
+      const char *u = m.UTF8String ?: "";
+      host_emit(EV_REPLY, req_id, m.length > 0, u, (uint32_t)strlen(u));
+      return;
+    }
+    if (headless_mode()) {
+      host_emit(EV_REPLY, req_id, 0, "", 0);
+      return;
+    }
+    float fx = -1.f, fy = -1.f;
+    if (a != 0xffffffffu) memcpy(&fx, &a, 4);
+    if (b != 0xffffffffu) memcpy(&fy, &b, 4);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      KMenuTarget *tgt = [KMenuTarget new];
+      NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
+      m.autoenablesItems = NO;
+      for (NSString *line in [payload componentsSeparatedByString:@"\n"]) {
+        if (!line.length) continue;
+        NSArray<NSString *> *parts = [line componentsSeparatedByString:@"\t"];
+        if (parts.count < 3) continue;
+        int fl = parts[1].intValue;
+        if (fl & MENU_SEP) {
+          [m addItem:[NSMenuItem separatorItem]];
+          continue;
+        }
+        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:parts[2] action:@selector(pick:) keyEquivalent:@""];
+        it.representedObject = parts[0];
+        it.enabled = !(fl & MENU_DISABLED);
+        if (it.enabled) it.target = tgt;
+        if (fl & MENU_CHECKED) it.state = NSControlStateValueOn;
+        [m addItem:it];
+      }
+      NSPoint pt = (fx >= 0 && fy >= 0) ? NSMakePoint(fx, fy) : [g_doc convertPoint:g_win.mouseLocationOutsideOfEventStream fromView:nil];
+      [m popUpMenuPositioningItem:nil atLocation:pt inView:g_doc];
+      const char *u = (tgt.picked ?: @"").UTF8String;
+      host_emit(EV_REPLY, req_id, tgt.picked != nil, u, (uint32_t)strlen(u));
+    });
+    return;
+  }
+  if (cmd == CMD_OPEN_FILE || cmd == CMD_SAVE_FILE) {
+    if (g_mock_dialog) {
+      NSString *p = g_mock_dialog;
+      g_mock_dialog = nil;
+      const char *u = p.UTF8String ?: "";
+      host_emit(EV_REPLY, req_id, p.length > 0, u, (uint32_t)strlen(u));
+      return;
+    }
+    if (headless_mode()) {
+      host_emit(EV_REPLY, req_id, 0, "", 0);
+      return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSArray<NSString *> *lines = [payload componentsSeparatedByString:@"\n"];
+      NSSavePanel *panel = cmd == CMD_OPEN_FILE ? [NSOpenPanel openPanel] : [NSSavePanel savePanel];
+      panel.canCreateDirectories = YES;
+      if (lines.count > 0 && lines[0].length) panel.title = lines[0];
+      if (lines.count > 1 && lines[1].length) panel.nameFieldStringValue = lines[1];
+      if (lines.count > 2 && lines[2].length) {
+        Class utCls = NSClassFromString(@"UTType");
+        SEL sel = NSSelectorFromString(@"typeWithFilenameExtension:");
+        if (utCls && [utCls respondsToSelector:sel]) {
+          id (*fn)(id, SEL, NSString *) = (id (*)(id, SEL, NSString *))[utCls methodForSelector:sel];
+          NSMutableArray *uts = [NSMutableArray array];
+          for (NSString *ext in [lines[2] componentsSeparatedByString:@","]) {
+            id ut = ext.length ? fn(utCls, sel, ext) : nil;
+            if (ut) [uts addObject:ut];
+          }
+          if (uts.count) [panel setValue:uts forKey:@"allowedContentTypes"];
+        }
+      }
+      if (cmd == CMD_OPEN_FILE) {
+        NSOpenPanel *op = (NSOpenPanel *)panel;
+        op.allowsMultipleSelection = (a & 1) != 0;
+        op.canChooseDirectories = (a & 2) != 0;
+        op.canChooseFiles = (a & 2) == 0;
+      }
+      NSModalResponse res = [panel runModal];
+      if (res != NSModalResponseOK) {
+        host_emit(EV_REPLY, req_id, 0, "", 0);
+        return;
+      }
+      NSString *out = @"";
+      if (cmd == CMD_OPEN_FILE && (a & 1)) {
+        NSMutableArray<NSString *> *ps = [NSMutableArray array];
+        for (NSURL *u in ((NSOpenPanel *)panel).URLs) if (u.path) [ps addObject:u.path];
+        out = [ps componentsJoinedByString:@"\n"];
+      } else out = panel.URL.path ?: @"";
+      const char *u = out.UTF8String ?: "";
+      host_emit(EV_REPLY, req_id, out.length > 0, u, (uint32_t)strlen(u));
+    });
+  }
 }
 
 // ---------- 窗口 ----------
@@ -343,7 +629,7 @@ void plat_damage(uint32_t id) {
 - (BOOL)isFlipped { return YES; }
 - (BOOL)clipsToBounds { return YES; }
 @end
-static NSMenu *menu(void) { // 没有"编辑"菜单，⌘C ⌘V ⌘Z 就不起作用
+static NSMenu *menu(void) {
   NSMenu *bar = [NSMenu new];
   NSDictionary *items = @{
     @"0" : @[ @[ @"隐藏", @"hide:", @"h" ], @[ @"退出", @"terminate:", @"q" ] ],
@@ -357,41 +643,41 @@ static NSMenu *menu(void) { // 没有"编辑"菜单，⌘C ⌘V ⌘Z 就不起�
   }
   return bar;
 }
+@interface KWindow : NSWindow
+@end
+@implementation KWindow
+- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s { return s ? [super constrainFrameRect:r toScreen:s] : r; }
+@end
 void mac_open(const char *title, int w, int h, bool visible) {
   [NSApplication sharedApplication];
   NSApp.activationPolicy = visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
   NSApp.mainMenu = menu();
   NSRect at = NSMakeRect(200, 200, w, h);
-  g_win = [[NSWindow alloc] initWithContentRect:at styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
+  g_win = [[KWindow alloc] initWithContentRect:at styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
   g_win.title = @(title);
   g_win.releasedWhenClosed = NO;
   g_win.contentMinSize = NSMakeSize(320, 200);
-  // 不设这两项，广色域屏上系统每像素给 8 字节，960×640 的窗口一块画布 19 MB、滚动时要三块；我们只用 sRGB，4 字节够了
   g_win.colorSpace = NSColorSpace.sRGBColorSpace;
   g_win.depthLimit = NSWindowDepthTwentyfourBitRGB;
   if (visible) [g_win center];
-  else { // 自动化测试用：窗口真的在，但看不见、不抢鼠标
+  else {
     g_win.alphaValue = 0;
     g_win.ignoresMouseEvents = YES;
   }
-  NSScrollView *s = [NSScrollView new];
+  NSScrollView *s = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
   s.hasVerticalScroller = YES;
-  s.autohidesScrollers = YES; // 页面不比窗口高就不留滚动条的位置
+  s.autohidesScrollers = YES;
   s.drawsBackground = NO;
-  KView *doc = [[KView alloc] initWithFrame:g_win.contentView.bounds];
+  KView *doc = [[KView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
   g_doc = doc;
   s.documentView = doc;
   g_win.contentView = s;
+  [g_win setContentSize:NSMakeSize(w, h)];
   g_win.delegate = doc;
   g_clip = [KClip new];
   g_clip.hidden = YES;
   g_edit = [NSTextField textFieldWithString:@""];
-  g_edit.bordered = NO;
-  g_edit.drawsBackground = NO;
-  g_edit.focusRingType = NSFocusRingTypeNone;
-  g_edit.usesSingleLineMode = YES;
-  g_edit.cell.scrollable = YES;
-  g_edit.delegate = doc;
+  setup_tf(g_edit, doc);
   [g_clip addSubview:g_edit];
   [doc addSubview:g_clip];
   core_reset();
@@ -402,7 +688,7 @@ void mac_open(const char *title, int w, int h, bool visible) {
     [NSApp activateIgnoringOtherApps:YES];
   } else [g_win orderFrontRegardless];
 }
-static void match_theme(void) { // 标题栏、滚动条跟着页面底色走：深色页面配深色标题栏
+static void match_theme(void) {
   static int was = -1;
   uint32_t c = 0;
   for (uint32_t k = g_nodes[1].first; k && !(c & 255); k = g_nodes[k].next) c = style_of(&g_nodes[k])->bg;
@@ -420,7 +706,7 @@ void mac_render(void) {
   g_measured = 0;
   g_fi.laid = core_layout(v.width, v.height);
   g_fi.measured = g_measured;
-  if (g_fi.laid) { // 没重排就只重画脏的那几块
+  if (g_fi.laid) {
     [g_doc setFrameSize:NSMakeSize(v.width, MAX(v.height, g_nodes[1].h))];
     g_doc.needsDisplay = YES;
   }

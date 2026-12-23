@@ -103,7 +103,7 @@ export async function buildNative(o) {
     defs.push(`-DKUAW_BUNDLE="${join(GEN, `${id}-app.h`).replaceAll('\\', '/')}"`, `-DKUAW_CONFIG="${join(GEN, `${id}-config.h`).replaceAll('\\', '/')}"`);
   }
   // [名字, 源文件, 参数, 是不是自己的代码]
-  const jobs = [['core', 'core/core.c', ['-std=c11', ...warn], 1], ['field', 'core/field.c', ['-std=c11', ...warn], 1]];
+  const jobs = [['core', 'core/core.c', ['-std=c11', ...warn], 1], ['field', 'core/field.c', ['-std=c11', ...warn], 1], ['svg', 'core/svg.c', ['-std=c11', ...warn], 1]];
   for (const f of walk(join(S('yoga'), 'yoga')).filter(f => f.endsWith('.cpp'))) jobs.push([`y_${basename(f, '.cpp')}`, f, [...CXX, '-w']]);
   if (kind === 'app') {
     for (const f of ['quickjs', 'libregexp', 'libunicode', 'dtoa']) jobs.push([`q_${f}`, join(S('quickjs'), `${f}.c`), ['-std=c11', '-D_GNU_SOURCE', '-w', ...(sanitize ? ['-fno-sanitize=undefined'] : [])]]); // 引擎自身的未定义行为不归我们管，只查越界
