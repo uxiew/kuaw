@@ -1,0 +1,26 @@
+{
+  "name": "kuaw-workspace",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.8.1",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node packages/cli/bin/kuaw.mjs dev examples/inspector",
+    "build:macos": "node packages/cli/bin/kuaw.mjs build examples/inspector --target macos",
+    "build:windows": "node packages/cli/bin/kuaw.mjs build examples/inspector --target windows",
+    "test": "node packages/cli/bin/kuaw.mjs test"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@vue/compiler-sfc": "3.5.48",
+    "@vue/runtime-core": "3.5.48",
+    "@vueuse/core": "15.1.0",
+    "esbuild": "0.28.2",
+    "pinia": "4.1.1",
+    "typescript": "5.9.3",
+    "vue": "3.5.48",
+    "vue-tsc": "3.4.4"
+  }
+}

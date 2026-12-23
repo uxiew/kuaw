@@ -1,0 +1,35 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowJs": true,
+    "checkJs": false,
+    "jsx": "react-jsx",
+    "jsxImportSource": "@kuaw/vue",
+    "paths": {
+      "@kuaw/vue": ["./packages/vue/src/index.ts"],
+      "@kuaw/vue/jsx-runtime": ["./packages/vue/src/jsx-runtime.ts"],
+      "@kuaw/vue/hmr": ["./packages/vue/src/hmr.ts"],
+      "@kuaw/runtime": ["./packages/runtime/src/index.ts"],
+      "@kuaw/runtime/node-host": ["./packages/runtime/src/node-host.ts"],
+      "@kuaw/runtime/qjs-prelude": ["./packages/runtime/src/qjs-prelude.ts"]
+    }
+  },
+  "include": ["packages/*/src", "examples/*/src"],
+  "vueCompilerOptions": {
+    "target": 3.5,
+    "strictTemplates": true
+  }
+}

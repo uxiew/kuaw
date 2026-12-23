@@ -1,0 +1,21 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      // 先在终端里跑 kuaw dev，再按 F5。端口被占用时终端会打印实际端口，改下面这个数字
+      "name": "附加到 kuaw",
+      "type": "node",
+      "request": "attach",
+      "address": "127.0.0.1",
+      "port": 9229,
+      "restart": true,
+      "sourceMaps": true,
+      // 编译结果在仓库外面，要明确告诉 VS Code 去那里找 sourcemap。改过 KUAW_BUILD_DIR 的话这里也要改。
+      // /tmp 那条给 macOS 用，TEMP 那条给 Windows 用，多出来的一条找不到文件，不影响
+      "outFiles": ["/tmp/kuaw-build/dev/**/*.mjs", "${env:TEMP}/kuaw-build/dev/**/*.mjs"],
+      "resolveSourceMapLocations": ["/tmp/kuaw-build/dev/**", "${env:TEMP}/kuaw-build/dev/**", "${workspaceFolder}/**"],
+      // 只跳过 lib（框架代码）。写成 dev/** 会把你自己的组件也跳过，单步进不去
+      "skipFiles": ["<node_internals>/**", "/tmp/kuaw-build/dev/*/lib/**", "${env:TEMP}/kuaw-build/dev/*/lib/**"]
+    }
+  ]
+}

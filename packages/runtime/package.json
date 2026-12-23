@@ -1,0 +1,11 @@
+{
+  "name": "@kuaw/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node-host": "./src/node-host.ts",
+    "./qjs-prelude": "./src/qjs-prelude.ts"
+  }
+}

@@ -1,0 +1,282 @@
+// macOS 宿主入口。
+//   kuaw [--title 标题] [--size 宽x高]             业务内嵌在程序里（QuickJS-NG）
+//   kuaw … --child <程序> [参数…]                 业务在独立子进程：fd 0 收事件，fd 3 交帧，可配 node --inspect
+//   kuaw --self-test                              自动验收，结果写进当前目录的 selftest.json 和 selftest*.bmp
+// 环境变量 KUAW_HIDDEN=1：窗口照常建、照常画，但看不见、不抢焦点（自动化测试用）
+#import "mac.h"
+#import <QuartzCore/QuartzCore.h>
+#include <crt_externs.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#ifdef KUAW_CONFIG
+#include KUAW_CONFIG
+#else
+#define KUAW_TITLE "kuaw"
+#define KUAW_W 960
+#define KUAW_H 640
+#endif
+#define MAX_FRAME (64u << 20)
+
+typedef struct Q {
+  struct Q *next;
+  size_t n;
+  uint8_t b[];
+} Q;
+static Q *qh, **qt = &qh;
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static CFRunLoopSourceRef src;
+static uint64_t t_done;
+static pid_t child;
+static int evfd = -1, frfd = -1, child_gone;
+static dispatch_queue_t evq;
+static _Atomic int ev_waiting, ev_dropped;
+
+static void drain(void *x) {
+  if (!g_doc) return; // 窗口还没开好，开好后会主动来取
+  bool any = false;
+  for (;;) {
+    pthread_mutex_lock(&mu);
+    Q *q = qh;
+    if (q && !(qh = q->next)) qt = &qh;
+    pthread_mutex_unlock(&mu);
+    if (!q) break;
+    mac_apply(q->b, q->n);
+    free(q);
+    any = true;
+  }
+  if (any) { // 攒着的几帧一起收完再画一次。被拒收的帧可能已经执行了一半，也要画，否则界面和内核对不上
+    mac_render();
+    t_done = kuaw_now();
+  }
+  if (child_gone) { // 业务进程没了，窗口留着也是死的
+    int st = 0;
+    waitpid(child, &st, 0);
+    exit(WIFEXITED(st) ? WEXITSTATUS(st) : 1);
+  }
+}
+static void poke(void) {
+  CFRunLoopSourceSignal(src);
+  CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+void host_submit(const uint8_t *b, size_t n) {
+  Q *q = malloc(sizeof *q + n);
+  q->next = NULL;
+  q->n = n;
+  memcpy(q->b, b, n);
+  pthread_mutex_lock(&mu);
+  *qt = q;
+  qt = &q->next;
+  pthread_mutex_unlock(&mu);
+  poke();
+}
+static bool write_all(int fd, const void *p, size_t n) {
+  for (ssize_t w; n; p = (const char *)p + w, n -= w)
+    if ((w = write(fd, p, n)) <= 0) return false;
+  return true;
+}
+static bool read_all(int fd, void *p, size_t n) {
+  for (ssize_t r; n; p = (char *)p + r, n -= r)
+    if ((r = read(fd, p, n)) <= 0) return false;
+  return true;
+}
+bool st_spy; // 自检时打开：事件不发给业务，只记下来
+uint32_t st_ev[4];
+void host_emit(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+  if (st_spy) {
+    st_ev[0]++;
+    st_ev[1] = kind;
+    st_ev[2] = node;
+    st_ev[3] = seq;
+    return;
+  }
+#ifdef KUAW_BUNDLE
+  if (evfd < 0) {
+    js_event(kind, node, seq, s, n);
+    return;
+  }
+#endif
+  // 写管道放在单独的队列里：对方停在断点上、管道写满时，主线程不能在这里等
+  if (evfd < 0) return;
+  if (ev_waiting >= 65536) {
+    ev_dropped++;
+    return;
+  }
+  uint32_t h[4] = {kind, node, seq, n};
+  NSMutableData *d = [NSMutableData dataWithBytes:h length:16];
+  [d appendBytes:s length:n];
+  ev_waiting++;
+  dispatch_async(evq, ^{
+    write_all(evfd, d.bytes, d.length);
+    ev_waiting--;
+  });
+}
+static void *frames(void *x) {
+  uint32_t n;
+  while (read_all(frfd, &n, 4)) {
+    if (n > MAX_FRAME) {
+      fprintf(stderr, "拒收: 一帧 %u 字节，超过上限\n", n);
+      break;
+    }
+    uint8_t *b = malloc(n + 1);
+    bool ok = read_all(frfd, b, n);
+    if (ok) host_submit(b, n);
+    free(b);
+    if (!ok) break;
+  }
+  child_gone = 1;
+  poke();
+  return NULL;
+}
+static bool spawn_child(char **argv) {
+  int e[2], w[2];
+  if (pipe(e) || pipe(w)) return false;
+  int hi[2] = {fcntl(e[0], F_DUPFD, 50), fcntl(w[1], F_DUPFD, 50)}; // dup2 的目标号可能和源号撞车，先挪到高位
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, hi[0], 0);
+  posix_spawn_file_actions_adddup2(&fa, 2, 1);
+  posix_spawn_file_actions_addinherit_np(&fa, 2);
+  posix_spawn_file_actions_adddup2(&fa, hi[1], 3);
+  posix_spawnattr_t at;
+  posix_spawnattr_init(&at);
+  posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT);
+  int r = posix_spawnp(&child, argv[0], &fa, &at, argv, *_NSGetEnviron());
+  if (r) {
+    fprintf(stderr, "启动子进程失败: %s: %s\n", argv[0], strerror(r));
+    return false;
+  }
+  close(e[0]), close(w[1]), close(hi[0]), close(hi[1]);
+  evfd = e[1];
+  frfd = w[0];
+  fcntl(evfd, F_SETNOSIGPIPE, 1);
+  evq = dispatch_queue_create("kuaw.events", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+  pthread_t t;
+  pthread_create(&t, NULL, frames, NULL);
+  pthread_detach(t);
+  return true;
+}
+
+// ---------- 自检的手和眼 ----------
+#include "../../tests/selftest.h"
+static void st_pump(int ms) {
+  double end = CFAbsoluteTimeGetCurrent() + ms / 1e3, left;
+  while ((left = end - CFAbsoluteTimeGetCurrent()) > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, left, true);
+}
+static void st_click(float x, float y) {
+  NSPoint p = [g_doc convertPoint:NSMakePoint(x, y) toView:nil];
+  NSEvent *(^at)(NSEventType) = ^(NSEventType t) { return [NSEvent mouseEventWithType:t location:p modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:g_win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1]; };
+  NSEvent *up = at(NSEventTypeLeftMouseUp);
+  uint32_t l, id = core_hit(x, y, &l);
+  if (id && g_nodes[id].kind == K_INPUT) [NSApp postEvent:up atStart:NO]; // 系统文本框按下后会一直等"松开"，先把它排进队列
+  [g_doc mouseDown:at(NSEventTypeLeftMouseDown)];
+  if (!(id && g_nodes[id].kind == K_INPUT)) [g_doc mouseUp:up];
+}
+static NSTextView *st_editor(void) { return (NSTextView *)g_edit.currentEditor; }
+static void st_type(const char *s) { [st_editor() insertText:@(s) replacementRange:NSMakeRange(NSNotFound, 0)]; }
+static void st_clear(void) {
+  [st_editor() selectAll:nil];
+  [st_editor() insertText:@"" replacementRange:st_editor().selectedRange];
+}
+static void st_compose(const char *s) {
+  if (s) [st_editor() setMarkedText:@(s) selectedRange:NSMakeRange(strlen(s), 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+  else st_type("你");
+}
+static bool st_edit_box(float b[4]) {
+  if (g_edit.superview.hidden) return false;
+  NSRect r = [g_edit convertRect:g_edit.bounds toView:g_doc];
+  b[0] = r.origin.x, b[1] = r.origin.y, b[2] = r.size.width, b[3] = r.size.height;
+  return true;
+}
+static void st_relayout(void) { mac_render(); }
+static void st_scale(float s) {
+  core_scale(s ? s : g_win.backingScaleFactor);
+  mac_render();
+}
+static float st_ratio(void) { return g_win.backingScaleFactor; }
+static const char *st_draw_error(void) { return NULL; }
+static FILE *st_open(const char *name) { return fopen(name, "wb"); }
+static NSBitmapImageRep *snapshot(void) {
+  NSView *v = g_win.contentView;
+  NSBitmapImageRep *b = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+  [v cacheDisplayInRect:v.bounds toBitmapImageRep:b];
+  return b;
+}
+static bool st_shot(const char *name, bool own, StLook *look) {
+  uint32_t f = g_field;
+  g_edit.superview.hidden = own || !f;
+  if (own) g_field = 0; // 当作没在编辑：自绘文字会画出来，正好和整窗截图里的系统控件对比
+  NSBitmapImageRep *b = snapshot();
+  g_field = f;
+  g_edit.superview.hidden = !f;
+  NSData *d = [b representationUsingType:NSBitmapImageFileTypeBMP properties:@{}];
+  FILE *o = st_open(name);
+  if (!o) return false;
+  fwrite(d.bytes, 1, d.length, o);
+  fclose(o);
+  st_look(b.bitmapData, (int)b.bytesPerRow, (int)b.bitsPerPixel / 8, (int)b.pixelsWide, (int)b.pixelsHigh, look);
+  return true;
+}
+static void *st_watchdog(void *x) {
+  sleep(90);
+  printf("自检 90 秒没跑完，卡在第 %d 项之后\n", st_cnt);
+  st_finish("timeout");
+  _exit(8);
+}
+static void self_test(void) {
+  NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
+  st_out("  \"os\": \"macOS %ld.%ld.%ld\", \"scale\": %.2f,\n  \"checks\": [", (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion, g_win.backingScaleFactor);
+  pthread_t t;
+  pthread_create(&t, NULL, st_watchdog, NULL);
+  exit(st_run());
+}
+#ifdef KUAW_TEST
+#include "../../tests/repl-macos.h"
+#endif
+
+static void later(void (*f)(void)) { // 进了事件循环再跑，窗口行为才和平时一样
+  NSTimer *t = [NSTimer timerWithTimeInterval:0 repeats:NO block:^(NSTimer *x) { f(); }];
+  [NSRunLoop.mainRunLoop addTimer:t forMode:NSDefaultRunLoopMode];
+}
+int main(int ac, char **av) {
+  @autoreleasepool {
+    const char *title = KUAW_TITLE, *file = NULL;
+    int w = KUAW_W, h = KUAW_H, i = 1;
+    bool test = false;
+    char **kid = NULL;
+    for (; i < ac && !kid; i++) {
+      if (!strcmp(av[i], "--self-test")) test = true;
+      else if (!strcmp(av[i], "--title") && i + 1 < ac) title = av[++i];
+      else if (!strcmp(av[i], "--size") && i + 1 < ac) sscanf(av[++i], "%dx%d", &w, &h);
+      else if (!strcmp(av[i], "--child") && i + 1 < ac) kid = av + i + 1;
+#ifdef KUAW_TEST
+      else if (av[i][0] != '-') file = av[i]; // 只有测试版能直接加载外部脚本
+#endif
+    }
+    signal(SIGPIPE, SIG_IGN);
+    CFRunLoopSourceContext c = {.perform = drain};
+    src = CFRunLoopSourceCreate(NULL, 0, &c);
+    CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+    if (kid && !spawn_child(kid)) return 1;
+    if (!kid) {
+#ifdef KUAW_BUNDLE
+      js_start(file);
+#else
+      (void)file;
+      fprintf(stderr, "这个版本不带 JS 引擎，用法: kuaw-host --child <程序> [参数…]\n");
+      return 2;
+#endif
+    }
+    // 业务先跑起来再开窗口，两边同时进行；窗口一好就把已经到的帧画出来，不等系统走完应用启动流程（那要再等几十毫秒）
+    mac_open(title, w, h, !getenv("KUAW_HIDDEN"));
+    drain(NULL);
+    if (test) later(self_test);
+#ifdef KUAW_TEST
+    else if (getenv("KUAW_REPL")) later(repl);
+#endif
+    [NSApp run];
+  }
+  return 0;
+}

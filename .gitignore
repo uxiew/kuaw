@@ -1,0 +1,33 @@
+# Dependencies & build outputs (default build dir: /tmp/kuaw-build)
+node_modules/
+dist/
+build/
+target/
+
+# Native & debug intermediates
+*.o
+*.obj
+*.exe
+*.dll
+*.dylib
+*.so
+*.a
+*.lib
+*.pdb
+*.ilk
+*.exp
+*.dSYM/
+*.wasm
+*.node
+
+# Self-test & runtime scratch outputs
+selftest*.json
+selftest*.bmp
+win-selftest*
+
+# OS & editor metadata (examples/*/.vscode/launch.json stays tracked)
+.DS_Store
+Thumbs.db
+.gld/
+.idea/
+/.vscode/

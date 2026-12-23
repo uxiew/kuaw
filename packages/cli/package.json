@@ -1,0 +1,13 @@
+{
+  "name": "@kuaw/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "kuaw": "./bin/kuaw.mjs" },
+  "dependencies": {
+    "@kuaw/runtime": "workspace:*",
+    "@kuaw/vue": "workspace:*",
+    "@vue/compiler-sfc": "3.5.48",
+    "esbuild": "0.28.2"
+  }
+}

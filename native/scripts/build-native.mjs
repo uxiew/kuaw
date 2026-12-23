@@ -1,0 +1,196 @@
+// 统一的原生构建：macOS 用系统 clang，Windows 用本机 zig 交叉编译。源码、中间文件、zig 缓存、产物全在 BUILD_DIR。
+//
+// 命令行（平时由 kuaw CLI 调用，也可以单独跑）：
+//   node native/scripts/build-native.mjs src                        只下载锁定版本的 Yoga、QuickJS-NG 源码
+//   node native/scripts/build-native.mjs macos|windows --host       不带 JS 引擎的宿主，给 kuaw dev 用
+//   node native/scripts/build-native.mjs macos|windows --bundle app.mjs [--out 文件] [--title 标题] [--size 宽x高]
+//   node native/scripts/build-native.mjs unit|fuzz [--sanitize]     单元测试 / 模糊测试程序
+//   node native/scripts/build-native.mjs audit <可执行文件>           依赖审计
+// 另有 --test（编进测试命令通道）、--sanitize（ASan + UBSan，仅 macOS）。
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { availableParallelism, tmpdir } from 'node:os';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
+const SRC = join(BUILD_DIR, 'src'), GEN = join(BUILD_DIR, 'gen');
+const LOCK = {
+  quickjs: { repo: 'quickjs-ng/quickjs', commit: 'd7215b0ad3fc2c562e8317fd9bca058fd4863804' }, // v0.18.0
+  yoga: { repo: 'facebook/yoga', commit: '314274dac769a0be8ceea2251c80009823fecbd9' },
+};
+// zig 默认把缓存写进家目录，一次几百 MB。这里是唯一启动 zig 的地方，全都强制指到 BUILD_DIR
+const ENV = { ...process.env, ZIG_GLOBAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache'), ZIG_LOCAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache') };
+const sha = s => createHash('sha256').update(s).digest('hex').slice(0, 16);
+
+function exec(cmd, args) {
+  return new Promise((ok, no) => {
+    const p = spawn(cmd, args, { env: ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    p.stdout.on('data', d => (out += d));
+    p.stderr.on('data', d => (out += d));
+    p.on('error', e => no(Error(e.code === 'ENOENT' ? `找不到 ${cmd}${cmd === 'zig' ? '。编 Windows 版需要 zig 0.17' : ''}` : e.message)));
+    p.on('exit', c => (c === 0 ? ok(out) : no(Error(`${cmd} 退出码 ${c}\n${out}`))));
+  });
+}
+
+export async function fetchSources(log = () => {}) {
+  await Promise.all(Object.entries(LOCK).map(async ([name, { repo, commit }]) => {
+    const dir = join(SRC, name), stamp = join(dir, '.commit');
+    if (existsSync(stamp) && readFileSync(stamp, 'utf8') === commit) return;
+    const part = join(SRC, `${name}-${process.pid}`), tgz = `${part}.tar.gz`;
+    mkdirSync(part, { recursive: true });
+    log(`下载 ${repo}@${commit.slice(0, 7)}`);
+    for (let i = 1; ; i++) {
+      try {
+        const r = await fetch(`https://codeload.github.com/${repo}/tar.gz/${commit}`);
+        if (!r.ok) throw Error(`HTTP ${r.status}`);
+        writeFileSync(tgz, Buffer.from(await r.arrayBuffer()));
+        break;
+      } catch (e) {
+        if (i === 3) throw Error(`下载 ${repo} 失败：${e.message}`);
+      }
+    }
+    await exec('tar', ['xzf', tgz, '-C', part, '--strip-components', '1']);
+    writeFileSync(join(part, '.commit'), commit);
+    rmSync(tgz);
+    rmSync(dir, { recursive: true, force: true });
+    renameSync(part, dir);
+  }));
+}
+
+// Xcode 自带的 clang 17 在 macOS 26 上开 ASan 一启动就卡死，命令行工具里的 clang 21 没问题。所以先跑个小程序试出来
+let asanClang;
+function sanitizerClang() {
+  if (asanClang) return asanClang;
+  const dir = join(BUILD_DIR, 'probe'), c = join(dir, `asan-${process.pid}.c`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(c, 'int main(void){return 0;}');
+  for (const cc of [process.env.KUAW_ASAN_CLANG, '/Library/Developer/CommandLineTools/usr/bin/clang', 'clang'].filter(Boolean)) {
+    const sdk = sdkOf(cc), out = join(dir, `asan-${process.pid}`);
+    if (spawnSync(cc, [...sdk, '-fsanitize=address,undefined', c, '-o', out]).status === 0 && spawnSync(out, { timeout: 8000 }).status === 0) return (asanClang = cc);
+  }
+  throw Error('没有能用的 ASan：装一下 Xcode 命令行工具（xcode-select --install），或用 KUAW_ASAN_CLANG 指定 clang');
+}
+const sdkOf = cc => (cc.startsWith('/Library/Developer/CommandLineTools') ? ['-isysroot', '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk'] : []);
+
+const walk = d => readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
+const headers = () => sha(walk(NATIVE).filter(f => f.endsWith('.h')).sort().map(f => readFileSync(f, 'utf8')).join('\0'));
+
+/**
+ * @param {{ target?: 'macos'|'windows', kind: 'host'|'app'|'unit'|'fuzz', bundle?: string, out: string, test?: boolean,
+ *           sanitize?: boolean, window?: { title: string, width: number, height: number }, opt?: string, log?: (s: string) => void }} o
+ */
+export async function buildNative(o) {
+  const { target = 'macos', kind, test = false, sanitize = false, opt = sanitize ? '-O1' : '-Os', log = () => {} } = o, win = target === 'windows', lib = kind === 'unit' || kind === 'fuzz';
+  if (!win && process.platform !== 'darwin') throw Error('macOS 版只能在 macOS 上编');
+  if (win && sanitize) throw Error('--sanitize 只支持 macOS');
+  await fetchSources(log);
+  const cc = win ? 'zig' : sanitize ? sanitizerClang() : 'clang', S = n => join(SRC, n), t0 = performance.now();
+  const base = win ? ['-target', 'x86_64-windows-gnu', opt, '-g0', '-DWIN32', '-ffunction-sections', '-fdata-sections', '-fno-sanitize=undefined']
+    : [...sdkOf(cc), opt, '-arch', process.arch === 'x64' ? 'x86_64' : 'arm64', '-mmacosx-version-min=13.0', ...(sanitize ? ['-g', '-fno-omit-frame-pointer', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined'] : [])];
+  if (!lib) base.push('-DNDEBUG');
+  const inc = [`-I${join(NATIVE, 'include')}`, `-I${S('yoga')}`, `-I${S('quickjs')}`], CXX = ['-std=c++20', '-fno-exceptions', '-fno-rtti'];
+  const warn = ['-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-misleading-indentation', '-Wno-unused-function', '-Werror'], defs = test ? ['-DKUAW_TEST'] : [];
+  if (kind === 'app') {
+    const js = readFileSync(o.bundle), w = o.window ?? { title: 'kuaw', width: 960, height: 640 }, id = sha(Buffer.concat([js, Buffer.from(JSON.stringify(w))]));
+    mkdirSync(GEN, { recursive: true });
+    // 各平台的汇编 .incbin 写法不同，C 数组到处都能编。末尾补 0：QuickJS 要求源码以 0 结尾，长度里不算它
+    writeFileSync(join(GEN, `${id}-app.h`), `static const size_t app_js_len = ${js.length};\nstatic const unsigned char app_js[] = {\n${[...js, 0].join(',').replace(/((?:\d+,){40})/g, '$1\n')}\n};\n`);
+    writeFileSync(join(GEN, `${id}-config.h`), `#define KUAW_TITLE ${JSON.stringify(w.title)}\n#define KUAW_W ${+w.width}\n#define KUAW_H ${+w.height}\n`);
+    defs.push(`-DKUAW_BUNDLE="${join(GEN, `${id}-app.h`).replaceAll('\\', '/')}"`, `-DKUAW_CONFIG="${join(GEN, `${id}-config.h`).replaceAll('\\', '/')}"`);
+  }
+  // [名字, 源文件, 参数, 是不是自己的代码]
+  const jobs = [['core', 'core/core.c', ['-std=c11', ...warn], 1], ['field', 'core/field.c', ['-std=c11', ...warn], 1]];
+  for (const f of walk(join(S('yoga'), 'yoga')).filter(f => f.endsWith('.cpp'))) jobs.push([`y_${basename(f, '.cpp')}`, f, [...CXX, '-w']]);
+  if (kind === 'app') {
+    for (const f of ['quickjs', 'libregexp', 'libunicode', 'dtoa']) jobs.push([`q_${f}`, join(S('quickjs'), `${f}.c`), ['-std=c11', '-D_GNU_SOURCE', '-w', ...(sanitize ? ['-fno-sanitize=undefined'] : [])]]); // 引擎自身的未定义行为不归我们管，只查越界
+    jobs.push(['js', 'js/js.c', ['-std=gnu11', ...warn, ...defs], 1]);
+  }
+  if (lib) jobs.push([kind, `tests/${kind}.c`, ['-std=gnu11', ...warn, '-Wno-unused-value', '-Wno-comma'], 1]);
+  else if (win) jobs.push(['win', 'platform/windows/win.cpp', [...CXX, ...warn, '-Wno-dangling-else', ...defs], 1]);
+  else jobs.push(['mac', 'platform/macos/mac.m', ['-fobjc-arc', ...warn, ...defs], 1], ['app', 'platform/macos/app.m', ['-fobjc-arc', ...warn, ...defs], 1]);
+
+  const dir = join(BUILD_DIR, 'obj', win ? 'windows-x64' : sanitize ? 'macos-asan' : 'macos'), H = headers();
+  mkdirSync(dir, { recursive: true });
+  let compiled = 0;
+  const objs = jobs.map(([n, f, flags, own]) => {
+    const src = own ? join(NATIVE, f) : f, args = [...base, ...inc, ...flags];
+    return { n, src, args, obj: join(dir, `${n}.${sha([cc, ...args, own ? readFileSync(src, 'utf8') + H : LOCK.yoga.commit + LOCK.quickjs.commit].join('\0'))}.o`) };
+  });
+  const todo = objs.filter(j => !existsSync(j.obj));
+  const worker = async () => {
+    for (let j; (j = todo.shift()); compiled++) {
+      const tmp = `${j.obj}.${process.pid}.tmp.o`;
+      await exec(cc, [...(win ? [j.src.endsWith('.cpp') ? 'c++' : 'cc'] : []), ...j.args, '-c', j.src, '-o', tmp]);
+      renameSync(tmp, j.obj);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(2, Math.min(8, availableParallelism() - 2)) }, worker));
+  const t1 = performance.now(), files = objs.map(j => j.obj), out = resolve(o.out);
+  mkdirSync(dirname(out), { recursive: true });
+  if (win) await exec('zig', ['c++', '-target', 'x86_64-windows-gnu', opt, '-s', `-Wl,--subsystem,windows`, '-Wl,--gc-sections', ...files, ...['d2d1', 'dwrite', 'imm32', 'gdi32', 'user32', 'shell32', 'ole32'].map(l => `-l${l}`), '-o', out]);
+  else {
+    await exec(cc, [...base.filter(a => a !== '-g'), ...(lib ? [] : ['-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'QuartzCore']), '-lc++', '-Wl,-dead_strip', ...files, '-o', out]);
+    if (!sanitize && !lib) {
+      await exec('strip', [out]);
+      await exec('codesign', ['-s', '-', '-f', out]);
+    }
+  }
+  if (win) for (const f of readdirSync(dirname(out))) if (f === basename(out).replace(/\.exe$/, '.pdb')) rmSync(join(dirname(out), f)); // zig 有时会顺手写一个调试文件
+  return { out, bytes: statSync(out).size, compiled, reused: files.length - compiled, objBytes: files.reduce((s, f) => s + statSync(f).size, 0), compileMs: Math.round(t1 - t0), linkMs: Math.round(performance.now() - t1) };
+}
+
+// ---------- 依赖审计：只许依赖系统自带的库 ----------
+export function auditPe(file) { // 解析 PE 导入表（含延迟导入）
+  const b = readFileSync(file), pe = b.readUInt32LE(0x3c);
+  if (b.toString('latin1', pe, pe + 4) !== 'PE\0\0') throw Error('不是 PE 文件');
+  const nsec = b.readUInt16LE(pe + 6), optsz = b.readUInt16LE(pe + 20), o = pe + 24, secs = [];
+  for (let i = 0; i < nsec; i++) {
+    const s = o + optsz + i * 40;
+    secs.push({ vsize: b.readUInt32LE(s + 8), va: b.readUInt32LE(s + 12), size: b.readUInt32LE(s + 16), off: b.readUInt32LE(s + 20) });
+  }
+  const at = rva => {
+    const s = secs.find(x => rva >= x.va && rva < x.va + Math.max(x.vsize, x.size));
+    if (!s) throw Error(`地址 ${rva.toString(16)} 不在任何段里`);
+    return rva - s.va + s.off;
+  };
+  const str = p => b.toString('latin1', p, b.indexOf(0, p)), dirAt = i => b.readUInt32LE(o + 112 + i * 8), libs = [];
+  if (dirAt(1)) for (let p = at(dirAt(1)); b.readUInt32LE(p + 12); p += 20) libs.push(str(at(b.readUInt32LE(p + 12))));
+  if (dirAt(13)) for (let p = at(dirAt(13)); b.readUInt32LE(p + 4); p += 32) libs.push(str(at(b.readUInt32LE(p + 4))));
+  // Windows 10 / 11 自带。api-ms-win-crt-* 是系统通用 C 运行库（UCRT）的入口名，由系统映射到 ucrtbase.dll
+  const OK = /^(kernel32|user32|gdi32|shell32|ole32|advapi32|imm32|d2d1|dwrite|ntdll|ucrtbase|msvcrt|api-ms-win-(crt|core)-[\w-]+)\.dll$/i;
+  return { kind: 'PE', bytes: b.length, x64: b.readUInt16LE(pe + 4) === 0x8664, gui: b.readUInt16LE(o + 68) === 2, libs, bad: libs.filter(l => !OK.test(l)) };
+}
+export function auditMacho(file) {
+  const libs = execFileSync('otool', ['-L', file], { encoding: 'utf8' }).split('\n').slice(1).map(l => l.trim().split(' (')[0]).filter(Boolean);
+  return { kind: 'Mach-O', bytes: statSync(file).size, libs, bad: libs.filter(l => !/^(\/usr\/lib\/|\/System\/Library\/)/.test(l)) };
+}
+/** @param {string} file @returns {{ kind: string, bytes: number, libs: string[], bad: string[], leak: boolean }} */
+export function audit(file) {
+  const r = readFileSync(file).toString('latin1', 0, 2) === 'MZ' ? auditPe(file) : auditMacho(file);
+  // 本机路径不该混进发布产物
+  const leak = readFileSync(file).includes(Buffer.from(process.env.HOME || process.env.USERPROFILE || '\0\0none'));
+  return { ...r, leak };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [cmd, ...rest] = process.argv.slice(2), has = f => rest.includes(f), val = f => (has(f) ? rest[rest.indexOf(f) + 1] : undefined);
+  try {
+    if (cmd === 'src') await fetchSources(console.log);
+    else if (cmd === 'audit') {
+      const r = audit(rest[0]);
+      console.log(`${basename(rest[0])}：${r.bytes} 字节，${r.libs.length} 个依赖\n${r.libs.map(l => `  ${l}`).join('\n')}\n${r.bad.length ? `失败：有非系统库 ${r.bad.join('、')}` : '通过：全部是系统自带'}${r.leak ? '\n失败：里面混进了本机家目录路径' : ''}`);
+      process.exitCode = r.bad.length || r.leak ? 1 : 0;
+    } else if (['macos', 'windows', 'unit', 'fuzz'].includes(cmd)) {
+      const lib = cmd === 'unit' || cmd === 'fuzz', kind = lib ? cmd : has('--bundle') ? 'app' : 'host', size = val('--size')?.split('x').map(Number), sanitize = has('--sanitize');
+      const r = await buildNative({ target: lib ? 'macos' : cmd, kind, bundle: val('--bundle'), test: has('--test'), sanitize, opt: val('--opt'), log: console.log, out: val('--out') ?? join(BUILD_DIR, 'bin', `${lib ? cmd : `kuaw-${kind}`}${sanitize ? '-asan' : ''}${cmd === 'windows' ? '.exe' : ''}`), ...(kind === 'app' && { window: { title: val('--title') ?? 'kuaw', width: size?.[0] ?? 960, height: size?.[1] ?? 640 } }) });
+      console.log(`${relative(process.cwd(), r.out).startsWith('..') ? r.out : relative(process.cwd(), r.out)}：${r.bytes} 字节，编译 ${r.compiled} 个文件（复用 ${r.reused}）${r.compileMs} ms，链接 ${r.linkMs} ms，.o 合计 ${r.objBytes} 字节`);
+    } else throw Error('用法见文件开头');
+  } catch (e) {
+    console.error(e.message);
+    process.exitCode = 1;
+  }
+}

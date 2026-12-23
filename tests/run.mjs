@@ -1,0 +1,30 @@
+// kuaw test：一键跑全部门禁。用法：kuaw test [名字…]；失败的步骤会把输出整段打出来。
+// 互不相干的并行；量耗时的（热更新、断点、滚动）单独排在最后，免得被别的步骤拖慢。
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { BUILD_DIR, ROOT } from './lib.mjs';
+const N = process.execPath, nat = join(ROOT, 'native/scripts/build-native.mjs'), cli = join(ROOT, 'packages/cli/bin/kuaw.mjs'), bin = f => join(BUILD_DIR, 'bin', f), dist = f => join(BUILD_DIR, 'dist', f), t = f => join(ROOT, 'tests', f);
+const walk = d => readdirSync(d, { withFileTypes: true }).reduce((s, e) => s + (e.isDirectory() ? walk(join(d, e.name)) : e.isSymbolicLink() ? 0 : statSync(join(d, e.name)).size), 0), zig = join(homedir(), '.cache/zig'), base = String(existsSync(zig) ? walk(zig) : 0);
+const st = join(BUILD_DIR, 'test/selftest'); mkdirSync(st, { recursive: true }); const san = { KUAW_SAN: '1' };
+// [名字, 说明, 命令序列, 环境变量]；同一组里的并行
+const groups = [
+  [['build-native', '编译单元测试、模糊测试（ASan + UBSan）', [[N, nat, 'unit', '--sanitize'], [N, nat, 'fuzz', '--sanitize'], [N, nat, 'fuzz']]], ['build-macos', '打 macOS 单文件 + 审计', [[N, cli, 'build', 'examples/inspector', '--target', 'macos']]], ['types', '类型检查', [[N, t('types.mjs')]]]],
+  [['build-windows', '交叉编译 Windows 单文件 + PE 审计', [[N, cli, 'build', 'examples/inspector', '--target', 'windows']]], ['unit', '微内核单元测试', [[bin('unit-asan')]]], ['fuzz-1', '乱帧 20 万（种子 11）', [[bin('fuzz-asan'), '200000', '11']]], ['fuzz-2', '乱帧 20 万（种子 22）', [[bin('fuzz-asan'), '200000', '22']]], ['fuzz-leaks', '乱帧 4 万 + leaks', [['leaks', '--atExit', '--', bin('fuzz'), '40000', '33']]]],
+  [['features', 'Vue 特性矩阵', [[N, t('features.mjs')]]], ['func', '示例应用 + 混写', [[N, t('func.mjs'), 'inspector', 'mix']]], ['leaks', '整个应用的泄漏检查', [[N, t('func.mjs'), 'leaks']]]],
+  [['asan-func', '功能回归（ASan + UBSan）', [[N, t('func.mjs'), 'inspector', 'mix', 'table']], san], ['asan-features', 'Vue 特性矩阵（ASan + UBSan）', [[N, t('features.mjs')]], san]],
+  [['input', '受控输入防吞字', [[N, t('func.mjs'), 'input']]], ['asan-input', '受控输入防吞字（ASan + UBSan）', [[N, t('func.mjs'), 'input']], san]],
+  [['selftest', '发布版自检', [[dist(`kuaw-inspector-macos-${process.arch}`), '--self-test']], { KUAW_HIDDEN: '1' }, st]],
+  [['table', '2 万行滚动、内存', [[N, t('func.mjs'), 'table']]]], [['hmr', '热更新', [[N, t('hmr.mjs')]]]], [['debug', '源码断点', [[N, t('debug.mjs')]]]], [['hygiene', '仓库洁癖', [[N, t('hygiene.mjs')]], { KUAW_ZIG_BASE: base }]],
+];
+const only = process.argv.slice(2), sum = [];
+const run = ([cmd, ...args], env, cwd) => new Promise(ok => { let out = ''; const p = spawn(cmd, args, { cwd: cwd ?? ROOT, env: { ...process.env, ...env } }), kill = setTimeout(() => { out += '\n超过 3 分钟，强制结束'; p.kill('SIGKILL'); }, 180000); for (const s of [p.stdout, p.stderr]) s.on('data', d => (out += d)); p.on('error', e => { clearTimeout(kill); ok([1, String(e)]); }); p.on('exit', c => { clearTimeout(kill); ok([c ?? 1, out]); }); });
+async function step([name, what, cmds, env, cwd]) {
+  const t0 = performance.now(); let code = 0, out = ''; for (const c of cmds) { const [r, o] = await run(c, env, cwd); out += o; code ||= r; if (r) break; }
+  const s = (performance.now() - t0) / 1000, passed = (out.match(/^通过 /gm) ?? []).length; sum.push({ name, what, ok: !code, seconds: +s.toFixed(1), passed, out }); console.log(`${code ? '✗' : '✓'} ${what}（${name}）${passed ? ` ${passed} 项` : ''} ${s.toFixed(1)} 秒`);
+  if (code) console.log(out.split('\n').filter(l => !l.startsWith('通过 ')).join('\n').slice(-6000)); else for (const l of out.split('\n')) if (/^ {3}\S|灌了|leaks for|字节（/.test(l)) console.log(`    ${l.trim().slice(0, 260)}`);
+}
+const t0 = performance.now(); for (const g of groups) await Promise.all(g.filter(s => !only.length || only.includes(s[0])).map(step));
+writeFileSync(join(BUILD_DIR, 'test/summary.json'), JSON.stringify(sum, null, 1)); const bad = sum.filter(s => !s.ok);
+console.log(`\n${bad.length ? `失败：${bad.map(s => s.name).join('、')}` : '全部通过'}。${sum.length} 步，逐项检查 ${sum.reduce((n, s) => n + s.passed, 0)} 项，${((performance.now() - t0) / 1000).toFixed(0)} 秒`); process.exitCode = bad.length || !sum.length ? 1 : 0;

@@ -1,0 +1,47 @@
+// 测试公用：起宿主、发命令、报结果。宿主是测试版（--test 编的），从标准输入收命令，每条回一行 JSON。
+import { spawn } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BUILD_DIR, ensureDeps } from '../packages/cli/src/workspace.ts';
+import { buildNative } from '../native/scripts/build-native.mjs';
+
+export { BUILD_DIR };
+export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..'), APP = join(ROOT, 'examples/inspector'), TMP = join(BUILD_DIR, 'test');
+mkdirSync(TMP, { recursive: true });
+process.on('exit', () => { for (const d of [TMP, join(BUILD_DIR, 'bin')]) if (existsSync(d)) for (const f of readdirSync(d)) if (new RegExp(`-${process.pid}(\\D|$)`).test(f)) rmSync(join(d, f), { recursive: true, force: true }); }); // 每个测试进程的临时文件名都带进程号，用完即删
+ensureDeps();
+export const SAN = process.env.KUAW_SAN === '1'; // 用 ASan + UBSan 版宿主跑同一套测试
+export const host = async kind => (await buildNative({ kind, test: true, sanitize: SAN, bundle: kind === 'app' ? join(ROOT, 'tests/fixtures/empty.mjs') : undefined, out: join(BUILD_DIR, 'bin', `test-${kind}${SAN ? '-asan' : ''}-${process.pid}`) })).out;
+
+export function drive(p) {
+  const wait = [];
+  let err = '';
+  const h = {
+    p, get err() { return err; },
+    cmd: s => new Promise(r => { if (h.exited !== undefined) return r({ ok: false, why: `宿主已退出 ${h.exited}\n${err}` }); wait.push(r); p.stdin.write(`${s}\n`); }),
+    quit: () => new Promise(r => { if (h.exited !== undefined) return r(h.exited); p.on('exit', r); p.stdin.end(); }),
+    until: async (re, ms = 20000) => { const end = Date.now() + ms; for (;;) { const m = re.exec(err); if (m) return m; if (Date.now() > end || h.exited !== undefined) throw Error(`没等到 ${re}：\n${err}`); await new Promise(r => setTimeout(r, 5)); } },
+    text: async () => { const d = await h.cmd('dump'); if (!d.ok) throw Error(d.why); return d.text; },
+  };
+  p.stderr.on('data', d => { err += d; if (process.env.VERBOSE) process.stderr.write(d); });
+  createInterface({ input: p.stdout }).on('line', l => { if (l[0] === '{') wait.shift()?.(JSON.parse(l)); });
+  p.on('exit', c => { h.exited = c ?? -1; while (wait.length) wait.shift()({ ok: false, why: `宿主退出 ${c}\n${err}` }); });
+  return h;
+}
+const ENV = extra => ({ ...process.env, KUAW_REPL: '1', KUAW_HIDDEN: '1', ...extra });
+export const launch = (bin, args = [], env = {}) => drive(spawn(bin, args, { env: ENV(env), stdio: 'pipe' }));
+export const devApp = async (dir, bin, args = []) => drive(spawn(process.execPath, [join(ROOT, 'packages/cli/bin/kuaw.mjs'), 'dev', dir, '--host', bin, '--port', '0', ...args], { env: ENV(), stdio: 'pipe' }));
+/** 复制一份应用来改，别动仓库里的 */
+export function copyApp(name) {
+  const dir = join(TMP, `${name}-${process.pid}`);
+  rmSync(dir, { recursive: true, force: true });
+  cpSync(APP, dir, { recursive: true });
+  return { dir, read: f => readFileSync(join(dir, f), 'utf8'), write: (f, s) => writeFileSync(join(dir, f), s), edit(f, a, b) { const s = this.read(f); if (!s.includes(a)) throw Error(`${f} 里找不到 ${a}`); this.write(f, s.replace(a, b)); } };
+}
+export const med = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+let bad = 0, n = 0;
+export function check(name, ok, extra = '') { n++; console.log(`${ok ? '通过' : '失败'} ${name}${ok || extra === '' ? '' : `：${typeof extra === 'string' ? extra : JSON.stringify(extra)}`}`); if (!ok) bad++; return ok; }
+export const note = s => console.log(`   ${s}`);
+export function finish() { console.log(`合计 ${n} 项，失败 ${bad}`); process.exit(bad ? 1 : 0); }

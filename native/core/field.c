@@ -1,0 +1,95 @@
+#include "kuaw.h"
+#include <stdlib.h>
+#include <string.h>
+
+uint32_t g_field;
+static bool muted; // 程序在改控件，不算用户输入
+static uint16_t dressed;
+static KStyle dress; // 控件现在穿的样式，换主题后要跟着换
+
+static void keep(Node *n, const char *s, uint32_t len) {
+  char *t = malloc(len + 1);
+  if (len) memcpy(t, s, len);
+  t[len] = 0;
+  free(n->text);
+  n->text = t;
+  n->len = len;
+}
+static void set_control(const char *s, uint32_t n) {
+  muted = true;
+  plat_edit_set(s, n);
+  muted = false;
+}
+void field_changed(void) {
+  if (!g_field || muted || plat_edit_composing()) return; // 半截拼音不外传
+  uint32_t n;
+  char *s = plat_edit_get(&n);
+  Node *f = &g_nodes[g_field];
+  if (f->len != n || memcmp(f->text ? f->text : "", s, n)) {
+    keep(f, s, n);
+    host_emit(EV_INPUT, g_field, ++f->seq, s, n);
+  }
+  free(s);
+}
+void field_text(uint32_t id, const char *s, uint32_t n, uint32_t ack) {
+  static int off = -1;
+  if (off < 0) off = getenv("KUAW_NOACK") != NULL; // 对照组：关掉检查，看会不会吞字
+  Node *k = &g_nodes[id];
+  bool mine = id == g_field;
+  // 正在拼音就不动；没在拼音，也要看对方写这个值时有没有见过最新一次编辑，没见过就是旧值，丢掉
+  if (!off && ack != ACK_FORCE && ((mine && plat_edit_composing()) || ack != k->seq)) return;
+  if (!k->text || k->len != n || memcmp(k->text, s, n)) keep(k, s, n);
+  if (mine) {
+    uint32_t m;
+    char *now = plat_edit_get(&m);
+    bool half = plat_edit_composing();
+    if (half) {
+      muted = true;
+      plat_edit_end_composition(false);
+      muted = false;
+    }
+    if (half || m != n || memcmp(now, s, n)) set_control(k->text, n);
+    free(now);
+  }
+  plat_damage(id);
+}
+void field_leave(bool commit) {
+  if (!g_field) return;
+  if (plat_edit_composing()) {
+    muted = !commit;
+    plat_edit_end_composition(commit);
+    muted = false;
+  }
+  if (commit) field_changed();
+  uint32_t id = g_field;
+  g_field = 0;
+  plat_edit_hide();
+  if (commit) plat_damage(id);
+}
+void field_sync(void) {
+  if (!g_field) return;
+  float box[4], clip[4];
+  if (!core_box(g_field, box, clip)) {
+    field_leave(true);
+    return;
+  }
+  const KStyle *s = style_of(&g_nodes[g_field]);
+  bool re = dressed != g_nodes[g_field].sid || memcmp(&dress, s, sizeof dress);
+  dressed = g_nodes[g_field].sid;
+  dress = *s;
+  muted = true; // 换字体、换颜色有的控件也会报"内容变了"
+  bool seen = plat_edit_show(g_field, box, clip, re);
+  muted = false;
+  if (!seen) field_leave(true);
+}
+void field_enter(uint32_t id) {
+  if (g_field == id) return;
+  field_leave(true);
+  if (g_nodes[id].kind != K_INPUT) return;
+  g_field = id;
+  memset(&dress, 0xff, sizeof dress); // 强制重新穿一遍
+  field_sync();
+  if (!g_field) return;
+  set_control(g_nodes[id].text ? g_nodes[id].text : "", g_nodes[id].len);
+  plat_damage(id);
+}

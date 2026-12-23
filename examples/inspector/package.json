@@ -1,0 +1,7 @@
+{
+  "name": "@kuaw/example-inspector",
+  "private": true,
+  "type": "module",
+  "kuaw": { "title": "kuaw Inspector", "width": 960, "height": 640 },
+  "dependencies": { "@kuaw/vue": "workspace:*", "vue": "3.5.48" }
+}

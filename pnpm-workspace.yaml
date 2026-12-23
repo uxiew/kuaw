@@ -1,0 +1,8 @@
+packages:
+  - packages/*
+  - examples/*
+# 平铺安装：构建脚本要能从一个目录里找到全部依赖
+nodeLinker: hoisted
+# esbuild 的安装脚本只是个优化，不跑也能用
+allowBuilds:
+  esbuild: false
