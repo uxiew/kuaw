@@ -2,8 +2,8 @@
 import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import {
   Button, clipboard, defineTheme, fs, Icon, Input, openFilesDialog,
-  saveFileDialog, setTheme, setWindowTitle, showMenu, Split, Text, useHotkey, useViewport, View, VirtualTable,
-  type Column, type InputHandle, type VirtualTableHandle,
+  saveFileDialog, Select, setTheme, setWindowTitle, showMenu, Split, Text, useHotkey, useViewport, View, VirtualTable,
+  type Column, type InputHandle, type SelectOption, type VirtualTableHandle,
 } from '@kuaw/vue'
 import { append, clear, formatCurl, formatPayload, packets, parseCaptureJson, replacePackets, type Packet } from './packets'
 import { pausedKey } from './keys'
@@ -13,11 +13,20 @@ import { SummaryBar } from './SummaryBar'
 defineTheme('light', { ok: '#15803d', bad: '#dc2626', warn: '#d97706', select: '#dbeafe' })
 defineTheme('dark', { ok: '#4ade80', bad: '#f87171', warn: '#fbbf24', select: '#1e3a5f' })
 
+type MethodFilter = 'ALL' | Packet['method']
+const METHOD_OPTIONS: readonly SelectOption<MethodFilter>[] = [
+  { label: '全部方法', value: 'ALL' },
+  { label: 'GET', value: 'GET' },
+  { label: 'POST', value: 'POST' },
+  { label: 'PUT', value: 'PUT' },
+  { label: 'DELETE', value: 'DELETE' },
+]
+
 const vp = useViewport()
 const searchInput = ref<InputHandle | null>(null)
 const tableRef = ref<VirtualTableHandle<Packet> | null>(null)
-const keyword = ref(''), paused = ref(false), dark = ref(false), picked = ref(-1)
-const splitWidth = ref(600), splitHeight = ref(340), ctxNote = ref(''), onlyErr = ref(false), live = ref(false)
+const keyword = ref(''), methodFilter = ref<MethodFilter>('ALL'), paused = ref(false), dark = ref(false), picked = ref(-1)
+const splitWidth = ref(600), splitHeight = ref(340), ctxNote = ref(''), onlyErr = ref(false), live = ref(false), sortRev = ref(0)
 const splitSize = computed({
   get: () => (vp.compact ? splitHeight.value : splitWidth.value),
   set: v => {
@@ -48,11 +57,18 @@ onBeforeUnmount(stopStream)
 const shown = computed(() => {
   const k = keyword.value.trim()
   let list = packets.value
+  if (methodFilter.value !== 'ALL') list = list.filter(p => p.method === methodFilter.value)
   if (onlyErr.value) list = list.filter(p => p.status >= 400)
   if (k) list = list.filter(p => p.url.includes(k))
   return list
 })
 const errors = computed(() => shown.value.filter(p => p.status >= 400).length)
+const latencyTrend = computed(() => shown.value.slice(0, 96).map(p => p.ms))
+const currentPacket = computed(() => {
+  void sortRev.value
+  if (picked.value < 0) return undefined
+  return tableRef.value?.rowAt(picked.value) ?? shown.value[picked.value]
+})
 
 watch([() => shown.value.length, () => packets.value.length, paused, live], ([m, tot, isPaused, isLive]) => {
   const tag = isPaused ? ' · 已暂停' : isLive ? ' · 实时流' : ''
@@ -60,10 +76,10 @@ watch([() => shown.value.length, () => packets.value.length, paused, live], ([m,
 })
 
 const columns: Column<Packet>[] = [
-  { key: 'method', width: 56, class: 'text-accent bold' },
-  { key: 'url' },
-  { text: p => String(p.status), width: 48, class: 'text-ok text-right', cellClass: p => (p.status >= 400 ? 'text-bad bold' : undefined) },
-  { text: p => `${p.ms} ms`, width: 72, class: 'text-muted text-right' },
+  { title: '方法', key: 'method', width: 56, minWidth: 44, maxWidth: 140, resizable: true, sortable: true, class: 'text-accent bold' },
+  { title: '请求地址', key: 'url', sortable: true },
+  { title: '状态', text: p => String(p.status), width: 52, minWidth: 44, maxWidth: 120, resizable: true, sortable: (a, b) => a.status - b.status, class: 'text-ok text-right', cellClass: p => (p.status >= 400 ? 'text-bad bold' : undefined) },
+  { title: '耗时', text: p => `${p.ms} ms`, width: 76, minWidth: 56, maxWidth: 180, resizable: true, sortable: (a, b) => a.ms - b.ms, class: 'text-muted text-right' },
 ]
 
 function toggle() {
@@ -103,6 +119,7 @@ async function importCapture() {
 }
 async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number }) {
   picked.value = index
+  sortRev.value++
   ctxNote.value = `右键菜单 #${index} ${row.method} (${Math.round(pos.x)},${Math.round(pos.y)})`
   const act = await showMenu([
     { id: 'copy-curl', label: '复制 cURL 命令', shortcut: '⌘C' },
@@ -126,6 +143,7 @@ function selectRow(next: number) {
   if (!len) { picked.value = -1; return }
   const idx = Math.max(0, Math.min(len - 1, next))
   picked.value = idx
+  sortRev.value++
   tableRef.value?.scrollTo(Math.max(0, idx - 3))
 }
 function onFilterEnter() {
@@ -144,7 +162,7 @@ useHotkey('PageUp', () => selectRow(picked.value < 0 ? 0 : picked.value - 12))
 useHotkey('Home', () => selectRow(0))
 useHotkey('End', () => selectRow(shown.value.length - 1))
 useHotkey('Mod+C', () => {
-  const row = picked.value >= 0 ? shown.value[picked.value] : undefined
+  const row = currentPacket.value
   if (row) void copyCurl(row)
 })
 useHotkey('Escape', () => {
@@ -159,12 +177,13 @@ useHotkey('Escape', () => {
       <View :class="vp.compact ? 'col gap-6' : 'row items-center justify-between gap-8'">
         <View :class="vp.compact ? 'row wrap items-center gap-6' : 'row items-center gap-8'">
           <Icon name="search" :size="15" class="text-muted" aria-label="搜索图标" />
+          <Select v-model="methodFilter" :options="METHOD_OPTIONS" aria-label="请求方法筛选" class="w-88" />
           <Input
             ref="searchInput"
             v-model="keyword"
             placeholder="过滤请求 URL…"
             aria-label="过滤请求 URL"
-            :class="vp.compact ? 'w-180 grow h-28 rounded-6 bg-field border-line' : 'w-260 h-28 rounded-6 bg-field border-line'"
+            :class="vp.compact ? 'w-160 grow h-28 rounded-6 bg-field border-line' : 'w-220 h-28 rounded-6 bg-field border-line'"
             @enter="onFilterEnter"
           />
           <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="toggle">{{ paused ? '继续' : '暂停' }}</Button>
@@ -199,7 +218,7 @@ useHotkey('Escape', () => {
           </View>
         </View>
       </View>
-      <SummaryBar :matched="shown.length" :total="packets.length" :errors="errors" />
+      <SummaryBar :matched="shown.length" :total="packets.length" :errors="errors" :latencies="latencyTrend" />
     </View>
     <Split
       v-model:size="splitSize"
@@ -210,23 +229,18 @@ useHotkey('Escape', () => {
       class="grow gap-6"
     >
       <View class="col grow rounded-6 border-1 border-line bg-panel">
-        <View class="row items-center h-28 px-8 gap-8 bg-control">
-          <Text class="w-56 text-12 text-muted bold">方法</Text>
-          <Text class="grow text-12 text-muted bold">请求地址</Text>
-          <Text class="w-48 text-12 text-muted bold text-right">状态</Text>
-          <Text class="w-72 text-12 text-muted bold text-right">耗时</Text>
-        </View>
         <VirtualTable
           ref="tableRef"
           class="grow bg-panel"
           :columns="columns" :rows="shown" :row-height="26"
           :selected="picked" selected-class="bg-select"
-          @row-click="picked = $event"
+          @row-click="picked = $event; sortRev++"
           @row-context="onRowCtx"
+          @sort-change="sortRev++"
         />
       </View>
       <PacketDetail
-        :packet="picked >= 0 ? shown[picked] : undefined"
+        :packet="currentPacket"
         :index="picked"
         :note="ctxNote"
         @dismiss="ctxNote = ''"

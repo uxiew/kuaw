@@ -12,7 +12,7 @@
 node packages/cli/bin/kuaw.mjs doctor
 
 # 2. 一键初始化零样板纯 ESM 跨端项目（含 App.vue、.tsx 组件、useViewport 与 VS Code 9229 断点配置）
-node packages/cli/bin/kuaw.mjs init ./my-app --title "数据问数工作台"
+node packages/cli/bin/kuaw.mjs init ./my-app --title "跨端工作台"
 
 # 3. 开发态：拉起原生窗口 + 单模块 <60ms 状态保持 HMR + 暴露 127.0.0.1:9229 源码断点
 node packages/cli/bin/kuaw.mjs dev ./my-app --port 9229
@@ -40,7 +40,7 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
   "private": true,
   "type": "module",
   "kuaw": {
-    "title": "数据问数工作台",
+    "title": "跨端工作台",
     "width": 960,
     "height": 640,
     "entry": "src/main.ts"
@@ -66,32 +66,39 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
 
 ## 3. 内置原生组件参考（`@kuaw/vue`）
 
-所有组件均从 `@kuaw/vue` 导出（在 `.vue` `<template>` 中无需显式 `import` 也可直接使用），共享基础属性 `BaseProps`（`key`、`ref`、`class`、`style`、`hoverClass`、`hoverStyle`、`ariaLabel` / `aria-label`、`ariaHidden` / `aria-hidden`、`role`、`onClick`、`onContextmenu`、`onMouseenter`、`onMouseleave`、`onKeydown`）。
+所有组件均从 `@kuaw/vue` 导出（在 `.vue` `<template>` 中无需显式 `import` 也可直接使用），共享基础属性 `BaseProps`（`key`、`ref`、`class`、`style`、`hoverClass`、`hoverStyle`、`ariaLabel` / `aria-label`、`ariaHidden` / `aria-hidden`、`role`、`onClick`、`onContextmenu`、`onMouseenter`、`onMouseleave`、`onKeydown`、`onDrag`），且所有原生节点 `ref`（`NodeHandle`）均支持 `await el.measure()` 查询滚动修正后的视口包围盒。
 
 | 组件 | 底层节点类型 | 核心属性与行为说明 |
 | --- | --- | --- |
-| `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。绑定 `@click` 且内部无子交互控件时，无障碍树自动将其子文本合成为单颗 `AX_BUTTON`。 |
+| `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。支持 `floating?: boolean`（`NF_FLOAT` 顶层绝对定位层，透明空白区点击自动穿透）与 `@drag`（`NF_DRAG` 跨平台鼠标/触屏拖拽手柄）。 |
 | `<Text>` | `K_TEXT` | 原生硬件排版文本（CoreText / DirectWrite / Pango / StaticLayout）。支持多段插值自动合并、`wrap` 中英文折行、`ellipsis` 单行省略号及 `text-left` / `text-center` / `text-right` 水平对齐。 |
 | `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中（可用 `text-left` / `text-right` 显式覆盖）。 |
-| `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`@enter="(v: string) => void"`（单行框非拼音组词期回车提交）、`placeholder`、`multiline`、`password` / `type="password"`；模板 `ref`（`InputHandle`）提供编程式 `await inputRef.value?.focus()` 与 `blur()`。 |
+| `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`@enter="(v: string) => void"`、`placeholder`、`multiline`、`password`；模板 `ref`（`InputHandle`）提供 `focus()`、`blur()` 与 `measure()`。 |
 | `<ScrollView>` | `K_SCROLL` | 双 Yoga 根通用滚动容器（内部纵向子项绝不被压缩，内置自绘可拖拽滚动条，支持桌面滚轮与移动端触屏嵌套触底冒泡）。属性：`scrollTop?: number`、`@scroll="(top: number) => void"`。 |
-| `<Split>` | `K_SPLIT` | C 主线程 120Hz 可拖拽双栏容器。属性：`direction?: 'horizontal' \| 'vertical'`（动态热切时自动归位交叉轴）、`v-model:size`、`defaultSize`、`min`（首栏下限，默认 `80`）、`minSecond`（次栏下限，默认 `80`）、`barSize`（默认 `4`，桌面带 `±4 DIP` 热区与缩放光标，触屏带 `±12 DIP` 宽热区）。 |
-| `<Svg>` | `K_SVG` | 硬件加速三次贝塞尔矢量图（默认 `16×16` 且 `flexShrink=0` 防挤压，颜色自动跟随 `text-*` 与主题热切）。属性：`d`（W3C SVG Path，含 `A/Q/T` 曲线）、`content`（完整 `<svg viewBox>` 片段）、`viewBox`、`strokeWidth`、`fill`、`stroke`、`evenOdd`。 |
-| `<Icon>` | `K_SVG` | 零外部包体积的内置 24×24 工作台图标组件。属性：`name?: IconName`、`path?: string`、`size?: number`（默认 `14`）、`strokeWidth?: number`。内置 16 个强类型图标名：`search`、`play`、`pause`、`plus`、`trash`、`sun`、`moon`、`upload`、`download`、`copy`、`filter`、`activity`、`check`、`code`、`file`、`refresh`。 |
-| `<VirtualList>` | `K_VLIST` | 插槽型虚拟列表（行内可放任意自定义组件）。属性：`items: readonly T[]`、`rowHeight: number`、`overscan?: number`（默认 `8`），默认插槽 `{ item, index }`。 |
-| `<VirtualTable>` | `K_VLIST` + `OP_VDATA` | **C 主线程托管零白屏万行级数据表**（单元格为纯文本，滚动时由 C 主线程微秒级换绑槽位，即使 JS 断点停住也 0 白屏）。属性：`columns: Column<T>[]`、`rows?: readonly T[]`、`rowHeight?: number`（默认 `26`）、`selected?: number`、`selectedClass?: string`、`@row-click="(index, row) => void"`、`@row-context="(index, row, pos) => void"`。 |
+| `<Split>` | `K_SPLIT` | C 主线程 120Hz 可拖拽双栏容器。属性：`direction?: 'horizontal' \| 'vertical'`、`v-model:size`、`defaultSize`、`min`、`minSecond`、`barSize`。 |
+| `<Overlay>` | `Teleport` + `NF_FLOAT` | 顶层浮动承载层（自动挂载至窗口根顶层，逃逸一切滚动/分栏裁剪并阻断下层 `<Split>` 误抢）。属性：`v-model:open`、`x`、`y`、`backdrop`（设为 `false` 时空白区点击穿透）、`backdropClass`、`closeOnBackdrop`、`closeOnEscape`。 |
+| `<Popover>` | `<Overlay>` + `CMD_RECT` | 锚定气泡浮层（自动测量触发器坐标并在靠近屏幕或移动端安全区边缘时自动翻转/夹紧）。属性：`v-model:open`、`placement`（`'bottom-start' \| 'bottom-end' \| 'top-start' \| 'top-end'`）、`offset`、`width`、`matchTriggerWidth`，含 `#trigger` 与默认插槽。 |
+| `<Select>` | `<Overlay>` + `CMD_RECT` | 强类型泛型下拉选择器（支持超长列表自动切换 `<ScrollView>` 与 LIFO 全键盘 `↑`/`↓`/`Enter`/`Escape` 导航）。属性：`v-model`、`options: readonly SelectOption<T>[]`、`placeholder`、`disabled`、`dropdownWidth`、`maxHeight`。 |
+| `<Svg>` | `K_SVG` | 硬件加速三次贝塞尔矢量图（默认 `16×16` 且 `flexShrink=0` 防挤压，颜色自动跟随 `text-*` 与主题热切）。属性：`d`、`content`、`viewBox`、`strokeWidth`、`fill`、`stroke`、`evenOdd`。 |
+| `<Icon>` | `K_SVG` | 零外部包体积的内置 24×24 工作台图标组件。内置 19 个强类型图标名：`search`、`play`、`pause`、`plus`、`trash`、`sun`、`moon`、`upload`、`download`、`copy`、`filter`、`activity`、`check`、`code`、`file`、`refresh`、`chevronDown`、`chevronUp`、`sliders`。 |
+| `<VirtualList>` | `K_VLIST` | 插槽型虚拟列表（行内可放任意自定义组件）。属性：`items: readonly T[]`、`rowHeight: number`、`overscan?: number`（默认 `8`）。 |
+| `<VirtualTable>` | `K_VLIST` + `OP_VDATA` | **C 主线程托管零白屏万行级数据表**。新增内置同步表头（`Column.title`）、三态列排序（`sortable` / `@sort-change`）与 120Hz 零行重传拖拽调列宽（`resizable` / `@column-resize`）。 |
 
-### 3.1 `<VirtualTable>` 列定义与流式句柄（`VirtualTableHandle<T>`）
-
-除了通过 `:rows="list"` 响应式传参外，高频实时数据流也可通过模板 `ref` 调用流式方法实现增量灌入：
+### 3.1 `<VirtualTable>` 专业列定义与句柄（`VirtualTableHandle<T>`）
 
 ```ts
 export interface Column<T> {
+  title?: string;          // 提供 title 时自动渲染与数据列宽实时对齐的表头栏
+  headerClass?: string;    // 表头附加样式（默认自动继承列上的 text-right / text-center）
   key?: keyof T & string;
   text?: (row: T, index: number) => string;
-  width?: number; // 固定列宽（DIP）；省略则自动占满剩余宽度（grow）
-  class?: string; // 列基础样式类
-  cellClass?: (row: T, index: number) => string | undefined; // 按行动态叠加样式（如异常标红）
+  width?: number;          // 固定列宽（DIP）；省略则自动占满剩余宽度（grow）
+  minWidth?: number;       // 拖拽最小列宽（默认 40）
+  maxWidth?: number;       // 拖拽最大列宽（默认 640）
+  resizable?: boolean;     // 开启 120Hz 零 OP_ROWS 重传列宽拖拽（原地更新可变 sid）
+  sortable?: boolean | ((a: T, b: T) => number); // 开启点击表头 asc ↑ → desc ↓ → null 三态排序
+  class?: string;
+  cellClass?: (row: T, index: number) => string | undefined;
 }
 
 export interface VirtualTableHandle<T> {
@@ -99,8 +106,24 @@ export interface VirtualTableHandle<T> {
   appendRows(rows: readonly T[]): void;
   updateRows(start: number, rows: readonly T[]): void;
   scrollTo(index: number): void;
+  rowAt(index: number): T | undefined; // 读取当前视觉行号（含排序态）对应的数据项
+  sortBy(column: number, order: 'asc' | 'desc' | null): void;
+  setColumnWidth(column: number, width: number): void;
+  columnWidth(column: number): number;
   readonly length: number;
 }
+```
+
+### 3.2 零 C 膨胀硬件矢量微图表（`@kuaw/charts`）
+
+`@kuaw/charts` 将万级时序数据经 **LTTB（Largest-Triangle-Three-Buckets）** 保峰降采样后直接编译为 `<Svg>`（`K_SVG`）单调三次贝塞尔曲线或几何柱状路径，C 微内核 `0` 字节新增，颜色通过 `class="text-accent"` 等语义 Token 自动跟随主题零延迟热切：
+
+```tsx
+import { BarChart, lttbDownsample, Sparkline } from '@kuaw/charts';
+
+// 传入 10,000+ 原始采样点亦会自动经 LTTB 保峰降采样至 maxPoints（默认 48 点）
+<Sparkline data={latencies} width={108} height={20} smooth area={false} class="text-accent" ariaLabel="耗时趋势" />
+<BarChart data={buckets} width={120} height={24} gap={2} class="text-ok" ariaLabel="吞吐分布" />
 ```
 
 ## 4. 原子样式类、`StyleProps` 与零重建主题系统
@@ -188,7 +211,7 @@ import {
 } from '@kuaw/vue';
 
 // 0. 动态更新原生窗口标题（macOS NSWindow / Win32 SetWindowTextW / Linux GtkWindow / Android Activity / 无头宿主）
-await setWindowTitle('问数工作台 · 128/20,000 条');
+await setWindowTitle('报文工作台 · 128/20,000 条');
 
 // 1. UTF-8 系统剪贴板
 await clipboard.writeText('curl -X POST /v1/query');

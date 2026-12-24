@@ -43,7 +43,7 @@ int main(int ac, char **av) {
     if (evil()) op = rnd(40);
     w[p++] = op;
 #define STR_() (P = rnd(pool), w[p++] = v(P), w[p++] = v(rnd(pool - P + 1)))
-#define SF() v(sid() | rnd(64) << 16)
+#define SF() v(sid() | rnd(256) << 16)
     switch (op) {
     case OP_CREATE: w[p++] = v(fresh(1)), w[p++] = v(rnd(8)), w[p++] = SF(); break;
     case OP_STYLE: w[p++] = v(live(-1)), w[p++] = SF(); break;
@@ -97,7 +97,7 @@ int main(int ac, char **av) {
     case OP_SVG: w[p++] = v(live(K_SVG)), w[p++] = v(rnd(8)), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(6))), STR_(); break;
     case OP_CMD: {
       uint32_t ck = 1 + rnd(CMD_MAX - 1);
-      uint32_t ca = ck == CMD_FOCUS ? (rnd(3) ? live(K_INPUT) : 0) : (rnd(2) ? 0xffffffffu : F(rnd(400)));
+      uint32_t ca = ck == CMD_FOCUS ? (rnd(3) ? live(K_INPUT) : 0) : ck == CMD_RECT ? (rnd(4) ? live(-1) : 0) : (rnd(2) ? 0xffffffffu : F(rnd(400)));
       w[p++] = v(1 + rnd(1000)), w[p++] = v(ck), w[p++] = v(ca), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), STR_();
       break;
     }

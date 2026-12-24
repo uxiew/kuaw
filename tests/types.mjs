@@ -24,7 +24,7 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['.tsx 里泛型推断出的参数类型用错', 'SummaryBar.tsx', "tone={v => (v === 0 ? 'idle' : 'ok')}", "tone={v => (v.length ? 'idle' : 'ok')}"],
     ['.tsx 里漏传必填属性', 'SummaryBar.tsx', ' value={percent}', ''],
     ['样式对象写了不存在的值', 'StatusBadge.tsx', '<View class="row', "<View style={{ flexDirection: 'diagonal' }} class=\"row"],
-    ['表格列的字段名写错', 'App.vue', "{ key: 'url' }", "{ key: 'uri' }"],
+    ['表格列的字段名写错', 'App.vue', "{ title: '请求地址', key: 'url', sortable: true }", "{ title: '请求地址', key: 'uri', sortable: true }"],
     ['Split 方向枚举值写错', 'App.vue', ":direction=\"vp.compact ? 'vertical' : 'horizontal'\"", 'direction="diagonal"'],
     ['ScrollView 的 scrollTop 类型写错', 'PacketDetail.tsx', '<ScrollView', '<ScrollView scrollTop={"bad" as never ? 0 : ("bad" as any as string)}'.replace(' as any as string', '')],
     ['Input 的 multiline 布尔类型写错', 'App.vue', 'placeholder="过滤请求 URL…"', 'placeholder="过滤请求 URL…" :multiline="123"'],
@@ -35,6 +35,9 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['useViewport 只读视口字段禁止直接篡改', 'App.vue', 'const vp = useViewport()', 'const vp = useViewport(); vp.width = 500'],
     ['useHotkey 的 allowInInput 选项类型写错', 'App.vue', '{ allowInInput: true }', "{ allowInInput: 'yes' }"],
     ['样式对象 textAlign 枚举值写错', 'StatusBadge.tsx', '<View class="row', "<View style={{ textAlign: 'justify' }} class=\"row"],
+    ['Select 泛型选项与 v-model 类型不匹配', 'App.vue', 'v-model="methodFilter" :options="METHOD_OPTIONS"', 'v-model="picked" :options="METHOD_OPTIONS"'],
+    ['Sparkline 的 data 数值数组类型写错', 'SummaryBar.tsx', 'data={props.latencies}', 'data={["bad"]}'],
+    ['View 的 floating 布尔属性类型写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<View :floating="123" class="col grow rounded-6 border-1 border-line bg-panel">'],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });

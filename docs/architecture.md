@@ -98,16 +98,18 @@ kuaw/
 ├── .github/workflows/
 │   └── ci.yml                   # GitHub Actions 全门禁回归与五平台预编译 kuaw-stub-* 构建发布流水线
 ├── packages/
-│   ├── runtime/                 # @kuaw/runtime：协议帧编码器、ID 回收池、样式哈希驻留、系统服务与分层 Web 标准前奏
+│   ├── runtime/                 # @kuaw/runtime：协议帧编码器、ID 回收池、16 位驻留与可变样式表、系统服务/几何测量与分层 Web 标准前奏
 │   │   └── src/
 │   │       ├── {index,protocol,style,desktop,node-host,qjs-prelude}.ts
 │   │       └── prelude/         # timers.ts(时钟/队列)、encoding.ts(UTF-8/Base64/深拷贝)、url.ts(RFC 3986 URL)、fetch.ts(异步网络)
-│   ├── vue/                     # @kuaw/vue：Vue 3 createRenderer + 分层组件体系 + 响应式视口/快捷键 + HMR + TSX 运行时
-│   │   └── src/                 # renderer.ts, primitives.ts, icons.ts, split.ts, virtual.ts, components.ts, viewport.ts, hotkeys.ts, hmr.ts, jsx-runtime.ts, vue.ts, env.d.ts
+│   ├── vue/                     # @kuaw/vue：Vue 3 createRenderer + 分层组件体系 + 顶层浮层 + 响应式视口/快捷键 + HMR + 严格 TSX 运行时
+│   │   └── src/                 # renderer.ts, primitives.ts, icons.ts, split.ts, overlay.ts, virtual.ts, components.ts, viewport.ts, hotkeys.ts, hmr.ts, jsx-runtime.ts, vue.ts, env.d.ts
+│   ├── charts/                  # @kuaw/charts：零 C 微内核膨胀的 LTTB 保峰降采样硬件矢量微图表包（Sparkline / BarChart）
+│   │   └── src/index.ts
 │   └── cli/                     # @kuaw/cli：脚手架（init）、开发服务（dev-server）、封包（packer）与纯 JS 二进制审计（binary-audit）
 │       └── src/                 # cli.ts, init.ts, compiler.ts, packer.ts, binary-audit.ts, dev-server.ts, dev-client.ts, workspace.ts
 ├── examples/
-│   └── inspector/               # 标杆问数与抓包工作台（.vue SFC + .tsx 同树混写 + 50/s 实时流 + 全键盘导航 + 2 万+ 行虚拟表）
+│   └── inspector/               # 标杆跨端报文检视工作台（.vue SFC + .tsx 同树混写 + 顶层 Select + 可排序/调列宽 VirtualTable + Sparkline + 50/s 实时流）
 └── tests/                       # 端到端自动化门禁套件（全 ASCII 规范路径，含 25 项 fixtures/features 特性矩阵与 9 项仓库洁癖门禁）
 ```
 
@@ -238,10 +240,10 @@ M5 在**不新增任何下行帧协议指令**的前提下，将微内核与原�
    - `kuaw init <目录> [--title 标题]` 一键生成纯 ESM `.vue` + `.tsx` + `useViewport()` + `useHotkey()` + 数值列 `text-right` + VS Code `9229` 源码断点起始项目（带非空目录保护）；`kuaw dev` / `kuaw pack` / `kuaw build` 自动识别 macOS / Windows / Linux 宿主平台。
    - GitHub Actions 流水线自动构建与审计五平台预编译基底（`kuaw-stub-macos-arm64`、`kuaw-stub-macos-x64`、`kuaw-stub-windows-x64.exe`、`kuaw-stub-linux-x64`、`kuaw-stub-linux-arm64`），`ensureStub` 支持 `KUAW_STUB_URL` 镜像自动拉取与 Mach-O/PE64/ELF64 文件头 + `KUAW_STUB_SHA256` 完整性校验。
 
-## 8. M1–M5 量化验收门禁
+## 8. M1–M6 量化验收门禁
 
-所有门禁由 `pnpm test`（`kuaw test`，共 14 步 218 项断言）自动化套件统一把关：
+所有门禁由 `pnpm test`（`kuaw test`，共 14 步 226 项断言）自动化套件统一把关：
 
-1. **微内核、文本对齐、无障碍树、响应式视口、键盘与焦点状态机、异步网络解析、触屏物理与多缩放像素对齐全覆盖**：`unit` 微内核单测 **116/116 全过**（覆盖 `100% / 125% / 150% / 200% / 275% / 300%` 物理整像素对齐、`S_TEXT_ALIGN` 左/中/右编码与零重排切换、`CMD_TITLE` 动态窗口标题、W3C SVG 升阶、统一无障碍树合成与密码脱敏、灵动岛安全区、`EV_VIEWPORT` 单点去重上报、`<Split>` 横纵动态切向交叉轴归位、`core_key` 拼音组词期禁抢键与 `CMD_FOCUS` 编程式获焦、HTTP/1.1 响应头与 RFC 9112 `chunked` 跨块 UTF-8 解码、触屏 `8 DIP` 防误触分流、嵌套触屏冒泡、60Hz vs 120Hz 惯性积分一致性与急停防误触）；Linux GTK4、iOS UIKit/CoreText/CoreGraphics 与 Android 单缓冲 JNI 三大新宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
-2. **开发体验（DX）、脚手架、无头异步 `fetch` + Web 标准/文件系统 + 全键盘工作台联调与三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **18/18** 全过（含 `useViewport()` 只读防护、`openFilesDialog` 参数约束、`useHotkey` 选项与 `textAlign` 枚举强类型）；`init` 脚手架门禁 **8/8** 全过（含省略 `--target` 默认宿主封包、`Mod+K` 键盘流与 `text-right` 对齐校验）；`kuaw-headless` **20/20**（`ASan` **18/18**）首帧冷启动中位 **`~10 ms`**、`stderr` 0 警告，跑通嵌入式 `QuickJS-NG` `fetch` + `URL`/`btoa`/`structuredClone`/`fs` 持久化 + `setWindowTitle` + 问数工作台 2 万行全键盘导航；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过（含全仓受管路径 100% ASCII 命名、100% Pure ESM、零时区文档与零构建残留）。
-3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：模块化重构后的单文件体积 macOS arm64 **`1.00 MB`** (`1,053,488 B`)、Linux arm64 **`1.09 MB`** (`1,143,272 B`)、Linux x64 **`1.14 MB`**（均 `< 1.2 MB`），Windows x64 **`1.26 MB`** (`1,319,936 B`，`< 1.5 MB`)，100% 仅依赖系统自带基础库；`examples/inspector` 在移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT `QuickJS-NG` 冷启动中位 **`27.8 ms`**（`< 200 ms`）、工具栏自动折行零横向溢出并切换竖向分栏、2 万行 120Hz 触屏惯性飞滚平均 **`0.004 ms`/帧**（峰值 `0.044 ms`/帧，`< 8.33 ms`）且 **0 白屏行**；40 万帧 20 指令 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+1. **微内核、顶层浮动层（`NF_FLOAT`）、通用拖拽手柄（`NF_DRAG`）、节点视口包围盒（`CMD_RECT`）、无障碍树、异步网络与触屏物理全覆盖**：`unit` 微内核单测 **119/119 全过**（新增 `CMD_RECT` 滚动修正视口包围盒查询、`NF_FLOAT` 顶层零流挤压 + 空白区穿透 + 下层 `<Split>` 防误抢、`NF_DRAG` 光标切换与 `EV_DRAG` 三阶段位移派发，连同 `100%..300%` 物理整像素对齐、`S_TEXT_ALIGN`、`CMD_TITLE`、W3C SVG 升阶、无障碍密码脱敏、灵动岛安全区、`core_key` 与 60Hz/120Hz 惯性积分一致性）；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
+2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6 高阶组件族联调与三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **21/21** 全过（新增 `.tsx` JSX 组件属性 `ElementClass` 严格校验、泛型 `<Select>` 选项与 `v-model` 类型匹配、`<Sparkline>` 数值序列与 `<View floating>` 布尔约束）；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **21/21**（`ASan` **19/19**）首帧冷启动中位 **`~11 ms`**、`stderr` 0 警告，跑通 `<Select>` 顶层浮层键盘/点击筛选、`<VirtualTable>` 三态列排序与零行重传拖拽调列宽、`@kuaw/charts` `<Sparkline>`、异步 `fetch` 与 2 万行全键盘导航；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过。
+3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：集成 M6 组件族后的单文件体积 macOS arm64 **`1.02 MB`** (`1,069,904 B`)、Linux arm64 **`1.11 MB`** (`1,164,024 B`)、Linux x64 **`1.16 MB`**（均 `< 1.2 MB`），Windows x64 **`1.28 MB`** (`1,340,928 B`，`< 1.5 MB`)，100% 仅依赖系统自带基础库；移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT 冷启动 `< 35 ms`（`< 200 ms`）、2 万行 120Hz 触屏惯性飞滚平均 **`0.004 ms`/帧** 且 **0 白屏行**；40 万帧 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。

@@ -18,7 +18,8 @@ export const jsxs = jsx, jsxDEV = jsx;
 type WithChildren<P> = P & { key?: string | number; ref?: any; children?: any };
 export namespace JSX {
   export type Element = VNode;
-  export type ElementType = any;
+  export interface ElementClass { $props: {} }
+  export interface ElementAttributesProperty { $props: {} }
   export interface ElementChildrenAttribute { children: {} }
   /** children 放得宽：可以是文字、节点、数组，也可以是具名插槽对象 */
   export interface IntrinsicAttributes { key?: string | number; ref?: any; class?: any; style?: BaseProps['style']; children?: any }

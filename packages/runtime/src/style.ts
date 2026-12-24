@@ -126,18 +126,31 @@ function encode(s: Spec): number[] {
   return [(s.flags | s.bw << 16 | s.rad << 24) >>> 0, f(s.w), f(s.h), f(s.minW), f(s.minH), f(s.maxW), four(s.pad), four(s.mar), (s.gap | (s.font || 13) << 16) >>> 0, resolve(s.bg), resolve(s.fg), resolve(s.line)];
 }
 
-interface Entry { key: string; sid: number; spec: Spec; themed: boolean; refs: number }
+interface Entry { key: string; sid: number; spec: Spec; themed: boolean; refs: number; mutable?: boolean }
 const byKey = new Map<string, Entry>(), bySid: (Entry | undefined)[] = [], cache = new Map<string, Entry>();
 /** 没人用的，按空下来的先后排 */
 const free = new Set<Entry>();
 /** 编号发到这么多之后，优先回收没人用的，免得逐帧变化的样式（拖动、动画）把 65535 个编号用光 */
 const SOFT = 1024;
+function ensureZeroSid() {
+  if (!bySid.length) { byKey.clear(); intern(blank()); hold(0); } // 0 号是默认样式：没写样式的节点用它
+}
+function parseSpec(base: string, cls?: string | null, style?: StyleProps | null): Spec {
+  const s = blank(), name = `${base} ${cls ?? ''}`;
+  for (const c of name.split(/\s+/)) if (c) atom(s, c);
+  if (style) for (const k in style) {
+    const v = style[k as keyof StyleProps], set = PROPS[k as keyof StyleProps] as ((s: Spec, v: unknown) => void) | undefined;
+    if (v == null) continue;
+    if (set) set(s, v); else warn(`不支持的样式属性 ${k}`);
+  }
+  return s;
+}
 function reclaim(): number {
   const e = bySid.length >= SOFT ? free.values().next().value : undefined;
   if (e) {
     const sid = e.sid;
     free.delete(e);
-    byKey.delete(e.key);
+    if (!e.mutable && e.key) byKey.delete(e.key);
     e.sid = -1;
     return sid;
   }
@@ -158,19 +171,36 @@ function intern(spec: Spec): Entry {
 }
 /** 样式 → 编号。base 是标签自带的默认样式，会被 cls、style 覆盖 */
 export function sidOf(base: string, cls?: string | null, style?: StyleProps | null): number {
-  if (!bySid.length) { byKey.clear(); intern(blank()); hold(0); } // 0 号是默认样式：没写样式的节点用它
+  ensureZeroSid();
   const name = `${base} ${cls ?? ''}`, hit = style ? undefined : cache.get(name);
   if (hit && hit.sid >= 0) return hit.sid;
-  const s = blank();
-  for (const c of name.split(/\s+/)) if (c) atom(s, c);
-  if (style) for (const k in style) {
-    const v = style[k as keyof StyleProps], set = PROPS[k as keyof StyleProps] as ((s: Spec, v: unknown) => void) | undefined;
-    if (v == null) continue;
-    if (set) set(s, v); else warn(`不支持的样式属性 ${k}`);
-  }
+  const s = parseSpec(base, cls, style);
   const e = intern(s);
   if (!style) { if (cache.size > 8192) cache.clear(); cache.set(name, e); }
   return e.sid;
+}
+/** 分配独占可变样式槽位（如 VirtualTable 120Hz 实时列宽拖拽）：原地 OP.DEFSTYLE 更新，0 新蓝图、0 样式泄漏、0 行数据重传 */
+export function allocMutableSid(base: string, cls?: string | null, style?: StyleProps | null): number {
+  ensureZeroSid();
+  const spec = parseSpec(base, cls, style), w = encode(spec);
+  const themed = [spec.bg, spec.fg, spec.line].some(c => typeof c === 'string');
+  const sid = reclaim(), e: Entry = { key: '', sid, spec, themed, refs: 1, mutable: true };
+  bySid[sid] = e;
+  batch.words(OP.DEFSTYLE, [sid, ...w]);
+  return sid;
+}
+/** 原地覆写已分配的可变样式槽位，C 端 flush_redo 自动重排并重绘所有引用该 sid 的节点 */
+export function updateMutableSid(sid: number, base: string, cls?: string | null, style?: StyleProps | null) {
+  const e = bySid[sid];
+  if (!e?.mutable) return;
+  const spec = parseSpec(base, cls, style), w = encode(spec);
+  e.spec = spec;
+  e.themed = [spec.bg, spec.fg, spec.line].some(c => typeof c === 'string');
+  batch.words(OP.DEFSTYLE, [sid, ...w]);
+}
+export function freeMutableSid(sid: number) {
+  const e = bySid[sid];
+  if (e?.mutable && e.refs > 0 && !--e.refs) free.add(e);
 }
 /** 记着谁在用这个编号，没人用的才能回收。拿到编号要马上 hold，否则下一个新样式可能把它回收掉。
  *  蓝图和数据表引用的样式只 hold 不 drop，因为 C 端一直留着编号 */
@@ -190,9 +220,11 @@ function retheme() {
   for (const e of bySid) {
     if (!e?.themed) continue;
     const w = encode(e.spec);
-    byKey.delete(e.key);
-    e.key = `${w.join()}|${[e.spec.bg, e.spec.fg, e.spec.line].map(c => (typeof c === 'string' ? c : '')).join('|')}`;
-    byKey.set(e.key, e);
+    if (!e.mutable) {
+      byKey.delete(e.key);
+      e.key = `${w.join()}|${[e.spec.bg, e.spec.fg, e.spec.line].map(c => (typeof c === 'string' ? c : '')).join('|')}`;
+      byKey.set(e.key, e);
+    }
     batch.words(OP.DEFSTYLE, [e.sid, ...w]);
   }
 }

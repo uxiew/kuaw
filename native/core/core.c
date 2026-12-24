@@ -180,6 +180,15 @@ static void restyle(uint32_t id) {
     YGNodeStyleSetPosition(y, YGEdgeRight, 0);
     YGNodeStyleSetPosition(y, YGEdgeTop, n->idx * g_nodes[n->parent].vl->rowh);
   }
+  if (n->flags & NF_FLOAT) {
+    YGNodeStyleSetPositionType(y, YGPositionTypeAbsolute);
+    YGNodeStyleSetPosition(y, YGEdgeLeft, (float)core_edge(s->margin, 0));
+    YGNodeStyleSetPosition(y, YGEdgeTop, (float)core_edge(s->margin, 2));
+    if (core_edge(s->margin, 0)) YGNodeStyleSetMargin(y, YGEdgeLeft, 0);
+    if (core_edge(s->margin, 2)) YGNodeStyleSetMargin(y, YGEdgeTop, 0);
+    if (!s->w) YGNodeStyleSetPosition(y, YGEdgeRight, 0);
+    if (!s->h) YGNodeStyleSetPosition(y, YGEdgeBottom, 0);
+  }
 }
 static bool same_font(const KStyle *a, const KStyle *b) { return font_of(a) == font_of(b) && !((a->flags ^ b->flags) & S_BOLD); }
 static bool same_layout(const KStyle *a, const KStyle *b) {
@@ -202,7 +211,7 @@ static void set_style(uint32_t id, uint32_t sf) {
   uint16_t now_asid = active_sid(n);
   if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) n->tw = -1;
   bool layout = prev_asid != now_asid && !same_layout(&g_styles[prev_asid], &g_styles[now_asid]);
-  bool mode_diff = (was ^ n->flags) & (NF_HIDE | NF_MULTI | NF_PASS);
+  bool mode_diff = (was ^ n->flags) & (NF_HIDE | NF_MULTI | NF_PASS | NF_FLOAT);
   if (layout || mode_diff) restyle(id);
   if ((was ^ n->flags) & (NF_MULTI | NF_PASS)) field_hint(id);
   if (old_sid != n->sid || prev_asid != now_asid || was != n->flags) plat_damage(id);
@@ -927,6 +936,15 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
           ok = g_field == p[2];
         }
         host_emit(EV_REPLY, p[0], ok ? 1u : 0u, "", 0);
+        p += 6;
+        break;
+      }
+      if (p[1] == CMD_RECT) {
+        float b[4] = {0}, cl[4] = {0};
+        char rect[80];
+        bool ok = core_alive(p[2]) && core_box(p[2], b, cl);
+        int rl = ok ? snprintf(rect, sizeof rect, "%.1f,%.1f,%.1f,%.1f", b[0], b[1], b[2], b[3]) : 0;
+        host_emit(EV_REPLY, p[0], ok && rl > 0 ? 1u : 0u, ok && rl > 0 ? rect : "", ok && rl > 0 ? (uint32_t)rl : 0u);
         p += 6;
         break;
       }

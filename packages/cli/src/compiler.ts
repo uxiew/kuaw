@@ -17,6 +17,7 @@ const pkg = (p: string) => join(ROOT, 'packages', p);
 export const ALIAS = (): Record<string, string> => ({
   vue: pkg('vue/src/vue.ts'),
   '@kuaw/vue': pkg('vue/src/index.ts'), '@kuaw/vue/jsx-runtime': pkg('vue/src/jsx-runtime.ts'), '@kuaw/vue/jsx-dev-runtime': pkg('vue/src/jsx-runtime.ts'), '@kuaw/vue/hmr': pkg('vue/src/hmr.ts'),
+  '@kuaw/charts': pkg('charts/src/index.ts'),
   '@kuaw/runtime': pkg('runtime/src/index.ts'), '@kuaw/runtime/node-host': pkg('runtime/src/node-host.ts'), '@kuaw/runtime/qjs-prelude': pkg('runtime/src/qjs-prelude.ts'),
   '@vue/runtime-core': join(modulesDir(), '@vue/runtime-core/dist/runtime-core.esm-bundler.js'),
 });

@@ -613,12 +613,12 @@ static void m5_mobile_touch_and_insets(void) {
 
   // 6. HTTP/1.1 原始响应流解析 + RFC 9112 chunked 分块传输解码与 CMD_HTTP 协议参数校验
   const char *wire = "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nX-Trace: k1\r\n\r\n"
-                     "a;ext=1\r\n问数平\xE5\r\n7\r\n\x8F\xB0 🚀\r\n0\r\n\r\n";
+                     "a;ext=1\r\n跨端平\xE5\r\n7\r\n\x8F\xB0 🚀\r\n0\r\n\r\n";
   uint32_t w_status = 0;
   char *w_env = NULL;
   size_t w_len = 0;
   bool wire_ok = kuaw_http_parse_wire(wire, strlen(wire), &w_status, &w_env, &w_len) &&
-                 w_status == 201 && w_env && strstr(w_env, "X-Trace: k1\n\n问数平台 🚀") != NULL;
+                 w_status == 201 && w_env && strstr(w_env, "X-Trace: k1\n\n跨端平台 🚀") != NULL;
   free(w_env);
   char *bad_dec = NULL;
   size_t bad_n = 0;
@@ -686,10 +686,85 @@ static void m5_mobile_touch_and_insets(void) {
   ev_n = 0;
   title_text[0] = 0;
   Fb ttl = {0};
-  sc_cmd(&ttl, 95, CMD_TITLE, 0, 0, "kuaw 问数平台 · 20,000 条报文");
-  bool ttl_ok = !fb_apply(&ttl) && !strcmp(title_text, "kuaw 问数平台 · 20,000 条报文") &&
+  sc_cmd(&ttl, 95, CMD_TITLE, 0, 0, "kuaw 跨端工作台 · 20,000 条报文");
+  bool ttl_ok = !fb_apply(&ttl) && !strcmp(title_text, "kuaw 跨端工作台 · 20,000 条报文") &&
                 ev_n == 1 && ev_last[0] == EV_REPLY && ev_last[1] == 95 && ev_last[2] == 1;
   ok("CMD_TITLE 动态更新 UTF-8 窗口标题并通过 EV_REPLY 回执", ttl_ok);
+  core_reset();
+}
+
+static void m6_float_drag_and_rect(void) {
+  core_reset();
+  scene_m2();
+  core_layout(640, 320);
+  float split_y0 = g_nodes[SC_M2_SPLIT].y, split_h0 = g_nodes[SC_M2_SPLIT].h;
+  float bar_x = g_nodes[SC_M2_BAR].x + 2.f, bar_y = g_nodes[SC_M2_BAR].y + 40.f;
+
+  // 1. CMD_RECT：返回经过父级 ScrollView 滚动修正后的真实屏幕包围盒；隐藏或不存在节点返回 seq=0
+  core_scroll(SC_M2_SCROLL, 56.f);
+  core_layout(640, 320);
+  float expect_b[4] = {0}, expect_c[4] = {0};
+  core_box(SC_M2_ITEM0 + 3, expect_b, expect_c);
+  ev_n = 0;
+  Fb rf = {0};
+  sc_cmd(&rf, 101, CMD_RECT, SC_M2_ITEM0 + 3, 0, "");
+  bool rect_ok = !fb_apply(&rf) && ev_n == 1 && ev_last[0] == EV_REPLY && ev_last[1] == 101 && ev_last[2] == 1;
+  float rx = 0, ry = 0, rw = 0, rh = 0;
+  rect_ok = rect_ok && sscanf(ev_text, "%f,%f,%f,%f", &rx, &ry, &rw, &rh) == 4 &&
+            fabsf(rx - expect_b[0]) < 0.2f && fabsf(ry - expect_b[1]) < 0.2f && fabsf(rw - expect_b[2]) < 0.2f && fabsf(rh - expect_b[3]) < 0.2f;
+  ev_n = 0;
+  Fb rbad = {0};
+  sc_cmd(&rbad, 102, CMD_RECT, 99999, 0, "");
+  bool rect_bad_ok = !fb_apply(&rbad) && ev_n == 1 && ev_last[0] == EV_REPLY && ev_last[1] == 102 && ev_last[2] == 0;
+  ok("CMD_RECT 准确回传滚动偏移修正后的节点视口包围盒，且非法/隐藏节点安全回执 seq=0", rect_ok && rect_bad_ok);
+
+  // 2. NF_FLOAT 顶层浮动层：零常规流挤压、透明空白区点击穿透、卡片区精准命中且遮挡下方 Split 分隔条防误拖
+  Fb fl = {0};
+  sc_style(&fl, 80, 0, 0, 0, 0, 0, 0, SC_INK); // 透明全屏浮动承载层
+  sc_style(&fl, 81, 0, 0, 20, 0, 0, 0, SC_INK); // top spacer
+  sc_style(&fl, 82, S_ROW, 0, 0, 0, 0, 0, SC_INK);
+  sc_style(&fl, 83, 0, bar_x - 30.f, 1, 0, 0, 0, SC_INK); // left spacer 让弹出卡恰好盖在 Split 分隔条正上方
+  sc_style(&fl, 84, 1u << S_BORDER, 120, 90, 6, 0, SC_WHITE, SC_INK);
+  FB_OP(&fl, OP_CREATE, 600, K_BOX, 80 | (NF_FLOAT << 16));
+  FB_OP(&fl, OP_INSERT, 1, 600, 0);
+  sc_node(&fl, 601, K_BOX, 81, 600, NULL);
+  sc_node(&fl, 602, K_BOX, 82, 600, NULL);
+  sc_node(&fl, 603, K_BOX, 83, 602, NULL);
+  FB_OP(&fl, OP_CREATE, 604, K_BUTTON, 84 | (NF_CLICK << 16));
+  FB_OP(&fl, OP_INSERT, 602, 604, 0);
+  sc_text(&fl, 604, "浮动菜单项");
+  const char *fe = fb_apply(&fl);
+  core_layout(640, 320);
+  bool zero_flow_shift = !fe && fabsf(g_nodes[SC_M2_SPLIT].y - split_y0) < 0.01f && fabsf(g_nodes[SC_M2_SPLIT].h - split_h0) < 0.01f &&
+                         fabsf(g_nodes[600].w - 640.f) < 0.5f && fabsf(g_nodes[600].h - 320.f) < 0.5f;
+  uint32_t hl = 0;
+  bool hit_popup_over_split = core_hit(bar_x, bar_y, &hl) == 604 && core_cursor(bar_x, bar_y) == CUR_ARROW;
+  uint32_t down_id = 0;
+  bool nl = false;
+  int d_act = core_pointer_down(bar_x, bar_y, &down_id, &nl);
+  core_pointer_up(bar_x, bar_y);
+  bool pass_through_outside = core_hit(g_nodes[SC_M2_IN_HINT].x + 10.f, g_nodes[SC_M2_IN_HINT].y + 8.f, &hl) == SC_M2_IN_HINT &&
+                              core_cursor(bar_x, 260.f) == CUR_COL_RESIZE;
+  ok("NF_FLOAT 顶层浮动层零常规流位移、卡片覆盖区阻断下方 Split 误拖且透明空白区无缝点击穿透", zero_flow_shift && hit_popup_over_split && d_act == DOWN_PRESS && down_id == 604 && pass_through_outside);
+
+  // 3. NF_DRAG 可拖拽手柄：显示左右拖拽光标并连续上报 EV_DRAG (phase 0 -> 1 -> 2)
+  Fb df = {0};
+  sc_style(&df, 85, 0, 10, 28, 0, 0, 0x94a3b8ffu, SC_INK);
+  FB_OP(&df, OP_CREATE, 610, K_BOX, 85 | (NF_DRAG << 16));
+  FB_OP(&df, OP_INSERT, 602, 610, 0);
+  fb_apply(&df);
+  core_layout(640, 320);
+  float gx = g_nodes[610].x + 4.f, gy = g_nodes[610].y + 10.f;
+  bool drag_cur = core_cursor(gx, gy) == CUR_COL_RESIZE;
+  ev_n = 0;
+  int g_act = core_pointer_down(gx, gy, &down_id, &nl);
+  bool p0_ok = g_act == DOWN_DRAG && down_id == 610 && ev_n == 1 && ev_last[0] == EV_DRAG && ev_last[1] == 610 && ev_last[2] == 0;
+  core_pointer_move(gx + 42.f, gy, &nl);
+  float dx = 0, dy = 0;
+  bool p1_ok = ev_last[0] == EV_DRAG && ev_last[1] == 610 && ev_last[2] == 1 && sscanf(ev_text, "%f,%f", &dx, &dy) == 2 && fabsf(dx - 42.f) < 0.2f;
+  core_pointer_up(gx + 42.f, gy);
+  bool p2_ok = ev_last[0] == EV_DRAG && ev_last[1] == 610 && ev_last[2] == 2 && !core_dragging();
+  ok("NF_DRAG 可拖拽手柄光标切换与 EV_DRAG 按下/移动/松开三阶段位移派发准确", drag_cur && p0_ok && p1_ok && p2_ok);
   core_reset();
 }
 
@@ -705,6 +780,7 @@ int main(void) {
   m3_svg_and_cmd();
   m4_accessibility();
   m5_mobile_touch_and_insets();
+  m6_float_drag_and_rect();
   shims();
   free(ed_text);
   free(clip_text);

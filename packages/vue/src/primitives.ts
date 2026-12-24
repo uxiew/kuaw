@@ -1,11 +1,28 @@
 // 零运行时组件包装开销的原生宿主标签原语（View / Text / Button / Input / ScrollView / Svg）与公共属性类型契约。
 import type { FunctionalComponent, VNodeChild, VNodeRef } from '@vue/runtime-core';
-import type { StyleProps } from '@kuaw/runtime';
+import type { NodeRect, StyleProps } from '@kuaw/runtime';
 import type { KeyEvent } from './hotkeys.ts';
 
 export type AriaRole = 'none' | 'text' | 'button' | 'input' | 'image' | 'splitter';
 export interface ClickEvent { type: 'click'; stopPropagation(): void }
 export interface ContextEvent { type: 'contextmenu'; x: number; y: number; stopPropagation(): void }
+export interface DragEvent {
+  type: 'drag';
+  /** 0 = 按下开始拖拽，1 = 拖拽移动中，2 = 松开结束拖拽 */
+  phase: 0 | 1 | 2;
+  /** 相对本次按下起点的累计位移（DIP） */
+  dx: number;
+  dy: number;
+  /** 当前指针在窗口中的布局坐标（DIP） */
+  x: number;
+  y: number;
+}
+
+export interface NodeHandle {
+  readonly id: number;
+  /** 查询节点在当前视口中的滚动后实际包围盒（DIP）；隐藏或离树返回 null */
+  measure(): Promise<NodeRect | null>;
+}
 
 export interface BaseProps {
   key?: string | number | symbol;
@@ -31,9 +48,13 @@ export interface BaseProps {
   onMouseLeave?: () => void;
   onKeydown?: (e: KeyEvent) => void;
   onKeyDown?: (e: KeyEvent) => void;
+  onDrag?: (e: DragEvent) => void;
 }
 
-export interface ViewProps extends BaseProps {}
+export interface ViewProps extends BaseProps {
+  /** 顶层浮动定位层（脱离常规流，按绝对定位锚定父容器左上角，配合 <Teleport> 构建遮罩、下拉与弹层） */
+  floating?: boolean;
+}
 export interface TextProps extends BaseProps {}
 export interface ButtonProps extends BaseProps {}
 
@@ -44,8 +65,7 @@ export interface ScrollViewProps extends BaseProps {
   onScroll?: (scrollTop: number) => void;
 }
 
-export interface InputHandle {
-  readonly id: number;
+export interface InputHandle extends NodeHandle {
   /** 编程式将系统原生输入框焦点切入当前 <Input> */
   focus(): Promise<boolean>;
   /** 编程式收起当前获焦的系统原生输入框 */
@@ -103,5 +123,6 @@ export const Input = 'input' as unknown as FunctionalComponent<
     contextmenu: (e: ContextEvent) => void;
     mouseenter: () => void;
     mouseleave: () => void;
+    drag: (e: DragEvent) => void;
   }
 >;

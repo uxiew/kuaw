@@ -257,8 +257,8 @@ const App = defineComponent({
     async function runPost() {
       try {
         const enc = new TextEncoder(), dec = new TextDecoder();
-        const rt = dec.decode(enc.encode('问数🚀'));
-        if (rt !== '问数🚀') throw Error('utf8 mismatch: ' + rt);
+        const rt = dec.decode(enc.encode('跨端🚀'));
+        if (rt !== '跨端🚀') throw Error('utf8 mismatch: ' + rt);
 
         const ac = new AbortController();
         ac.abort();
@@ -341,7 +341,7 @@ createApp(App).mount();
     { liveNet, txt, lastPost, rejects: d.rejects, err: h.err });
 }
 
-// 6. 问数工作台（examples/inspector）跨平台键盘快捷键（Mod+K / / 编程式获焦、拼音组词期回车防误触、@enter 跳首行、
+// 6. 报文工作台（examples/inspector）跨平台键盘快捷键（Mod+K / / 编程式获焦、拼音组词期回车防误触、@enter 跳首行、
 //    ↑/↓/PageDown/End/Home 2 万行游标滚动、Mod+C 复制 cURL 与 Escape 清除通知）端到端回归
 {
   const h = launch(macBuild.out, ['--size', '960x600', inspBundle]), c = h.cmd;
@@ -426,7 +426,7 @@ const App = defineComponent({
       const b64 = btoa('kuaw-01:\\xff');
       if (atob(b64) !== 'kuaw-01:\\xff') throw Error('base64 roundtrip failed');
       let b64Caught = false;
-      try { btoa('问数'); } catch (e: any) { b64Caught = e?.name === 'InvalidCharacterError'; }
+      try { btoa('跨端'); } catch (e: any) { b64Caught = e?.name === 'InvalidCharacterError'; }
       if (!b64Caught) throw Error('btoa non-latin1 not rejected');
 
       const u = new URL('../v2/metrics?dim=city#top', ${JSON.stringify(sampleBase)});
@@ -435,7 +435,7 @@ const App = defineComponent({
       if (u.pathname !== '/v1/v2/metrics' || u.port !== '8443') throw Error('path/port: ' + u.pathname + ':' + u.port);
       if (!u.href.includes('dim=city&limit=50#top')) throw Error('href sync: ' + u.href);
 
-      const cyc: any = { name: '问数', bytes: new Uint8Array([7, 8, 9]), map: new Map([['k', 42]]), set: new Set(['a']) };
+      const cyc: any = { name: '跨端', bytes: new Uint8Array([7, 8, 9]), map: new Map([['k', 42]]), set: new Set(['a']) };
       cyc.self = cyc;
       const cloned = structuredClone(cyc);
       cyc.bytes[0] = 0;
@@ -484,6 +484,93 @@ createApp(App).mount();
   check('嵌入式 QuickJS-NG 标准 API（URL/btoa/atob/structuredClone/performance.now）、fs 目录持久化与 text-center 对齐全通过',
     txt.includes('PARITY_ALL_OK') && centerNode.align === 1 && d.title === '标准对齐 · OK' && d.rejects === 0 && h.err === '',
     { txt, centerNode, title: d.title, rejects: d.rejects, err: h.err });
+}
+
+// 8. M6 顶层浮动层 <Select>（逃逸裁剪 + 键盘/点击选择 + Escape 关闭）、<VirtualTable> 内置三态排序/零泄漏拖拽列宽与 @kuaw/charts 矢量微图表端到端验证
+{
+  const h = launch(macBuild.out, ['--size', '960x600', inspBundle]), c = h.cmd;
+  const has = async s => (await h.text()).some(x => x.includes(s));
+  await c('start');
+  await c(`wait ${80 * slow}`);
+
+  const m6File = join(TMP, `hl-m6-${process.pid}.json`);
+  writeFileSync(m6File, JSON.stringify([
+    { id: 101, method: 'GET', url: 'api.internal/v1/fast', status: 200, ms: 5 },
+    { id: 102, method: 'POST', url: 'api.internal/v1/slow', status: 500, ms: 190 },
+    { id: 103, method: 'POST', url: 'api.internal/v1/mid', status: 201, ms: 42 },
+  ]));
+  await c(`mockdialog ${m6File}`);
+  await c('axpress 导入');
+  await c(`wait ${80 * slow}`);
+
+  const ax0 = await c('axtree');
+  const sparkAx = ax0.items.find(x => x.role === 'image' && x.label === '耗时趋势折线');
+
+  // 打开 <Select> 顶层浮动下拉框：验证 Escape 收起、键盘 ArrowDown+Enter 选 POST，以及鼠标点击浮动项切 GET / 全部方法
+  await c('click 全部方法');
+  await c(`wait ${60 * slow}`);
+  const menuOpenOk = await has('DELETE');
+  await c('key Escape');
+  await c(`wait ${50 * slow}`);
+  const menuEscClosed = !(await has('DELETE')) && await has('已匹配 3 / 共 3 条');
+
+  await c('click 全部方法');
+  await c(`wait ${60 * slow}`);
+  await c('key ArrowDown');
+  await c('key ArrowDown');
+  await c('key Enter');
+  await c(`wait ${60 * slow}`);
+  const postFiltered = await has('已匹配 2 / 共 3 条') && !(await has('api.internal/v1/fast'));
+
+  await c('axpress 请求方法筛选');
+  await c(`wait ${60 * slow}`);
+  await c('click GET');
+  await c(`wait ${60 * slow}`);
+  const getClickedOk = await has('已匹配 1 / 共 3 条') && await has('api.internal/v1/fast');
+
+  await c('axpress 请求方法筛选');
+  await c(`wait ${60 * slow}`);
+  await c('click 全部方法');
+  await c(`wait ${60 * slow}`);
+
+  // 点击 <VirtualTable> 内置表头「耗时」三态排序：第一次 asc（5 ms 在前），第二次 desc（190 ms 在前），点击首行对应 slow 报文
+  await c('click 耗时');
+  await c(`wait ${50 * slow}`);
+  const n5Asc = await c('node 5 ms'), n190Asc = await c('node 190 ms');
+  const ascOk = (await has('↑')) && n5Asc.by < n190Asc.by;
+  await c('click 耗时');
+  await c(`wait ${50 * slow}`);
+  const n5Desc = await c('node 5 ms'), n190Desc = await c('node 190 ms');
+  const descOk = (await has('↓')) && n190Desc.by < n5Desc.by;
+  await c('click api.internal/v1/slow');
+  await c(`wait ${40 * slow}`);
+  const sortedPickOk = await has('概览 #0') && await has('选中 api.internal/v1/slow');
+
+  // 拖拽「状态」列头右侧手柄 +34 px → -20 px → +20 px：数据行 0 OP_ROWS 重传，高亮异常单元格（500）宽度同步扩宽到 86 且往返 0 新样式增长
+  const hdrStatus0 = await c('node 状态');
+  const cell500Before = await c('node 500');
+  const gx = hdrStatus0.bx + hdrStatus0.w - 3;
+  const gy = hdrStatus0.by + hdrStatus0.h * 0.5;
+  await c(`drag ${gx} ${gy} ${gx + 34} ${gy} 6`);
+  await c(`wait ${60 * slow}`);
+  const stylesMid = (await c('dump')).styles;
+  await c(`drag ${gx + 34} ${gy} ${gx + 14} ${gy} 4`);
+  await c(`wait ${50 * slow}`);
+  await c(`drag ${gx + 14} ${gy} ${gx + 34} ${gy} 4`);
+  await c(`wait ${60 * slow}`);
+  const cell500After = await c('node 500');
+  const stylesAfter = (await c('dump')).styles;
+  const resizeOk = Math.abs(cell500Before.w - 52) <= 1 && Math.abs(cell500After.w - 86) <= 2 && stylesAfter - stylesMid <= 4;
+
+  const d = await c('dump');
+  await h.quit();
+  rmSync(m6File, { force: true });
+  check('M6 <Select> 顶层浮动筛选、<VirtualTable> 三态排序/零泄漏拖拽列宽与 @kuaw/charts <Sparkline> 矢量趋势图全通过',
+    !!sparkAx && sparkAx.w === 92 && sparkAx.h === 18 &&
+    menuOpenOk && menuEscClosed && postFiltered && getClickedOk &&
+    ascOk && descOk && sortedPickOk && resizeOk &&
+    d.rejects === 0 && h.err === '',
+    { sparkAx, menuOpenOk, menuEscClosed, postFiltered, getClickedOk, ascOk, descOk, sortedPickOk, cellW0: cell500Before.w, cellW1: cell500After.w, stylesMid, stylesAfter, rejects: d.rejects, err: h.err });
 }
 
 rmSync(inspBundle, { force: true });

@@ -40,10 +40,10 @@ class Graph {
     const A = ALIAS();
     await this.es.build({
       ...baseOptions(true), platform: 'node', splitting: true, outdir: join(this.out, 'lib'), outExtension: { '.js': '.mjs' }, chunkNames: 'chunk-[hash]', absWorkingDir: ROOT, plugins: [aliasPlugin()],
-      entryPoints: { vue: A.vue!, 'kuaw-vue': A['@kuaw/vue']!, jsx: A['@kuaw/vue/jsx-runtime']!, hmr: A['@kuaw/vue/hmr']!, runtime: A['@kuaw/runtime']!, core: A['@vue/runtime-core']!, client: join(ROOT, 'packages/cli/src/dev-client.ts'), 'node-host': A['@kuaw/runtime/node-host']! },
+      entryPoints: { vue: A.vue!, 'kuaw-vue': A['@kuaw/vue']!, charts: A['@kuaw/charts']!, jsx: A['@kuaw/vue/jsx-runtime']!, hmr: A['@kuaw/vue/hmr']!, runtime: A['@kuaw/runtime']!, core: A['@vue/runtime-core']!, client: join(ROOT, 'packages/cli/src/dev-client.ts'), 'node-host': A['@kuaw/runtime/node-host']! },
     });
   }
-  private vendorName(id: string): string | undefined { return ({ vue: 'vue', '@vue/runtime-core': 'core', '@kuaw/vue': 'kuaw-vue', '@kuaw/vue/jsx-runtime': 'jsx', '@kuaw/vue/jsx-dev-runtime': 'jsx', '@kuaw/runtime': 'runtime' } as Record<string, string>)[id]; }
+  private vendorName(id: string): string | undefined { return ({ vue: 'vue', '@vue/runtime-core': 'core', '@kuaw/vue': 'kuaw-vue', '@kuaw/charts': 'charts', '@kuaw/vue/jsx-runtime': 'jsx', '@kuaw/vue/jsx-dev-runtime': 'jsx', '@kuaw/runtime': 'runtime' } as Record<string, string>)[id]; }
   /** 第三方包（pinia 之类）：每个包打一份，互相之间也走外部引用，保证单例 */
   private async dep(id: string, from: string): Promise<string> {
     const v = this.vendorName(id);

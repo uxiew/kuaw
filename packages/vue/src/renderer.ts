@@ -5,7 +5,7 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, drop, EV, f, FLAG, focusNode, hold, KIND, KMOD, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, drop, EV, f, FLAG, focusNode, hold, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type NodeRect, type StyleProps } from '@kuaw/runtime';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import { updateViewportFromNative } from './viewport.ts';
 
@@ -53,6 +53,7 @@ export interface HostNode {
   aria?: AriaState;
   focus(): Promise<boolean>;
   blur(): Promise<boolean>;
+  measure(): Promise<NodeRect | null>;
 }
 const STR = -1;
 const TAGS: Record<string, number> = {
@@ -68,6 +69,7 @@ const byId: (HostNode | undefined)[] = [];
 const hostProto = {
   focus(this: HostNode): Promise<boolean> { return this.id ? focusNode(this.id) : Promise.resolve(false); },
   blur(): Promise<boolean> { return blurField(); },
+  measure(this: HostNode): Promise<NodeRect | null> { return this.id ? measureNode(this.id) : Promise.resolve(null); },
 };
 const make = (id: number, kind: number, tag = '', str = ''): HostNode => Object.assign(Object.create(hostProto) as HostNode, {
   id, kind, tag, str, parent: null, prev: null, next: null, first: null, last: null,
@@ -193,6 +195,7 @@ function syncEventFlags(n: HostNode) {
   if (n.kind !== KIND.BUTTON) reflag(n, FLAG.CLICK, !!o?.onClick);
   reflag(n, FLAG.HOVER, !!(o?.onMouseenter || o?.onMouseEnter || o?.onMouseleave || o?.onMouseLeave));
   reflag(n, FLAG.CTX, !!(o?.onContextmenu || o?.onContextMenu || o?.onRowContext));
+  reflag(n, FLAG.DRAG, !!o?.onDrag);
 }
 /** 回写输入框时带上"我见过的最新编辑版本"，C 端对不上就丢掉，不会吞字 */
 function setValue(n: HostNode, v: unknown) {
@@ -226,7 +229,7 @@ const options = {
   createElement(tag: string, _ns?: unknown, _is?: unknown, props?: Record<string, any> | null): HostNode {
     if (tag === 'div') return shelf();
     const kind = TAGS[tag];
-    if (kind === undefined) throw Error(`不认识的标签 <${tag}>，能用的有 View Text Button Input ScrollView Split Svg Icon VirtualList VirtualTable`);
+    if (kind === undefined) throw Error(`不认识的标签 <${tag}>，能用的有 View Text Button Input ScrollView Split Svg Icon Overlay Popover Select VirtualList VirtualTable`);
     const n = make(0, kind, tag);
     if (props) { // 样式和标记位在建节点时一起带上，省一条指令
       if (typeof props.class === 'string') n.cls = props.class;
@@ -234,6 +237,8 @@ const options = {
       if (props.onClick) n.flags |= FLAG.CLICK;
       if (props.onMouseenter || props.onMouseEnter || props.onMouseleave || props.onMouseLeave) n.flags |= FLAG.HOVER;
       if (props.onContextmenu || props.onContextMenu || props.onRowContext) n.flags |= FLAG.CTX;
+      if (props.onDrag) n.flags |= FLAG.DRAG;
+      if (boolAttr(props.floating)) n.flags |= FLAG.FLOAT;
       if (kind === KIND.INPUT) {
         if (boolAttr(props.password) || props.type === 'password') n.flags |= FLAG.PASS;
         if (boolAttr(props.multiline)) n.flags |= FLAG.MULTI;
@@ -286,6 +291,7 @@ const options = {
     if (key === 'style') { n.style = next && typeof next === 'object' ? next : null; return restyle(n); }
     if (key === 'hoverClass' || key === 'hover-class') { n.hcls = next || null; return rehover(n); }
     if (key === 'hoverStyle' || key === 'hover-style') { n.hstyle = next && typeof next === 'object' ? next : null; return rehover(n); }
+    if (key === 'floating') return reflag(n, FLAG.FLOAT, boolAttr(next));
     if (key === 'ariaLabel' || key === 'aria-label') { ensureAria(n).label = next == null ? '' : String(next); return touchAria(n); }
     if (key === 'ariaHidden' || key === 'aria-hidden') { ensureAria(n).hidden = boolAttr(next); return touchAria(n); }
     if (key === 'role') { ensureAria(n).role = next == null || next === '' ? AX_ROLE.AUTO : (ROLES[String(next)] ?? AX_ROLE.AUTO); return touchAria(n); }
@@ -393,6 +399,12 @@ kuaw.onevent = (kind, id, seq, text) => {
       case EV.ROW_CTX: return call(n?.on?.onRowContext, seq, parseXY(text));
       case EV.SPLIT: return call(n?.on?.onSplit, +text);
       case EV.SCROLL: return call(n?.on?.onScroll, +text);
+      case EV.DRAG: {
+        const [dx, dy, x, y] = text.split(',').map(Number);
+        const phase = (seq === 0 || seq === 2 ? seq : 1) as 0 | 1 | 2;
+        call(n?.on?.onDrag, { type: 'drag' as const, phase, dx: dx || 0, dy: dy || 0, x: x || 0, y: y || 0 });
+        return;
+      }
       case EV.REPLY: return resolveCmdReply(id, seq, text);
       case EV.VIEWPORT: return updateViewportFromNative(text);
       case EV.KEY: {

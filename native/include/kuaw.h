@@ -45,7 +45,9 @@ enum {
   NF_CTX = 8,    // 监听右键上下文菜单（@contextmenu / @row-context）
   NF_PASS = 16,  // 输入框密码态（password）
   NF_MULTI = 32, // 输入框多行态（multiline）
-  NF_ALL = 63
+  NF_FLOAT = 64, // 顶层浮动层（脱离常规流，按绝对定位锚定父容器左上角，穿透裁剪区）
+  NF_DRAG = 128, // 可拖拽手柄（@drag：鼠标/触屏按下捕获拖拽并派发 EV_DRAG，自动显示拖拽光标）
+  NF_ALL = 255
 };
 enum { BP_TEXT = 1, BP_STYLE = 2, BP_STATIC = 4 }; // 蓝图节点的槽
 enum {
@@ -62,6 +64,7 @@ enum {
   EV_REPLY,   // OP_CMD 原生桌面能力异步结果：node 为 req_id，seq 为状态（1=成功/选中，0=取消/空），payload 为 UTF-8 结果
   EV_VIEWPORT,// 视口尺寸 / DPI 缩放 / 安全区变化：payload 为 "w,h,scale,top,right,bottom,left"
   EV_KEY,     // 键盘快捷键与工作台导航：node 为当前输入框 ID（无则 0），seq 为 KMOD_* 掩码，payload 为标准键名
+  EV_DRAG,    // 拖拽手柄（NF_DRAG）：node 为手柄 ID，seq 为阶段（0=按下，1=移动，2=松开），payload 为 "dx,dy,x,y"
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
@@ -86,6 +89,7 @@ enum {
   CMD_HTTP = 6,      // 跨平台系统原生异步 HTTP/HTTPS 请求（驱动嵌入式 QuickJS globalThis.fetch）
   CMD_FOCUS = 7,     // 编程式输入框焦点控制：arg_a 为目标 K_INPUT 节点 ID（0 = 收起焦点 blur）
   CMD_TITLE = 8,     // 动态更新原生窗口标题：payload 为 UTF-8 标题字符串
+  CMD_RECT = 9,      // 查询节点在当前视口中的滚动后实际包围盒：arg_a 为节点 ID，EV_REPLY 回传 "x,y,w,h"
   CMD_MAX
 };
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };

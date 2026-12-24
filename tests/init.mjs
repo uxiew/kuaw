@@ -17,14 +17,14 @@ const appDir = join(TMP, `scaffold-demo-${process.pid}`);
 rmSync(appDir, { recursive: true, force: true });
 
 // 1. 生成新项目并校验纯 ESM 与非空目录防覆盖保护
-const rInit = spawnSync(process.execPath, [cli, 'init', appDir, '--title', '指标问数工作台'], {
+const rInit = spawnSync(process.execPath, [cli, 'init', appDir, '--title', '跨端监控工作台'], {
   cwd: ROOT,
   encoding: 'utf8',
 });
 const pkgFile = join(appDir, 'package.json');
 const pkgJson = existsSync(pkgFile) ? JSON.parse(readFileSync(pkgFile, 'utf8')) : null;
 check('kuaw init 一键生成纯 ESM 起始项目（含 App.vue、MetricCard.tsx 与 VS Code 9229 断点配置）',
-  rInit.status === 0 && !!pkgJson && pkgJson.type === 'module' && pkgJson.kuaw?.title === '指标问数工作台' &&
+  rInit.status === 0 && !!pkgJson && pkgJson.type === 'module' && pkgJson.kuaw?.title === '跨端监控工作台' &&
   existsSync(join(appDir, 'src/App.vue')) && existsSync(join(appDir, 'src/MetricCard.tsx')) &&
   existsSync(join(appDir, '.vscode/launch.json')),
   { status: rInit.status, out: `${rInit.stdout}${rInit.stderr}` });

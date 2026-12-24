@@ -2,7 +2,7 @@ import { shallowRef } from 'vue';
 
 export interface Packet {
   id: number;
-  method: 'GET' | 'POST';
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   url: string;
   status: number;
   ms: number;
@@ -28,7 +28,7 @@ export function parseCaptureJson(raw: string): Packet[] | null {
       .filter(x => x && typeof x.url === 'string')
       .map((x, i) => ({
         id: typeof x.id === 'number' ? x.id : i,
-        method: x.method === 'POST' ? 'POST' : 'GET',
+        method: x.method === 'POST' || x.method === 'PUT' || x.method === 'DELETE' ? x.method : 'GET',
         url: String(x.url),
         status: typeof x.status === 'number' ? x.status : 200,
         ms: typeof x.ms === 'number' ? x.ms : 0,

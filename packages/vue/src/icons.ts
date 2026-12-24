@@ -1,4 +1,4 @@
-// 内置高频问数与桌面工作台 24×24 硬件矢量图标库（零外部图标包体积膨胀）。
+// 内置跨端桌面与移动工作台 24×24 硬件矢量图标库（零外部图标包体积膨胀）。
 import { h, type FunctionalComponent } from '@vue/runtime-core';
 import type { StyleProps } from '@kuaw/runtime';
 import type { AriaRole, BaseProps } from './primitives.ts';
@@ -20,6 +20,9 @@ export const ICONS = {
   code: 'M16 18l6-6-6-6M8 6l-6 6 6 6',
   file: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6',
   refresh: 'M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15',
+  chevronDown: 'M6 9l6 6 6-6',
+  chevronUp: 'M18 15l-6-6-6 6',
+  sliders: 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6',
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -48,10 +51,11 @@ export const Icon: FunctionalComponent<IconProps> = (p, { attrs }) => {
     role: p.role ?? (attrs.role as AriaRole | undefined),
     onClick: p.onClick,
     onContextmenu: p.onContextmenu,
+    onDrag: p.onDrag,
     d: p.path ?? (p.name ? ICONS[p.name] : ''),
     viewBox: [24, 24],
     strokeWidth: p.strokeWidth ?? 1.9,
     fill: p.fill,
   });
 };
-Icon.props = ['name', 'path', 'size', 'strokeWidth', 'fill', 'class', 'style', 'hoverClass', 'hoverStyle', 'ariaLabel', 'ariaHidden', 'role', 'onClick', 'onContextmenu'] as any;
+Icon.props = ['name', 'path', 'size', 'strokeWidth', 'fill', 'class', 'style', 'hoverClass', 'hoverStyle', 'ariaLabel', 'ariaHidden', 'role', 'onClick', 'onContextmenu', 'onDrag'] as any;

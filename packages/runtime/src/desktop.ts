@@ -118,6 +118,24 @@ export async function setWindowTitle(title: string): Promise<boolean> {
   return r.ok;
 }
 
+export interface NodeRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** 查询已挂载节点在当前窗口视口中的滚动后实际包围盒（DIP）；隐藏或离树节点返回 null */
+export async function measureNode(nodeId: number): Promise<NodeRect | null> {
+  const id = Math.max(0, nodeId | 0) >>> 0;
+  if (!id) return null;
+  const r = await sendCmd(CMD.RECT, id, 0, '');
+  if (!r.ok || !r.text) return null;
+  const [x, y, width, height] = r.text.split(',').map(Number);
+  if (![x, y, width, height].every(Number.isFinite)) return null;
+  return { x: x!, y: y!, width: width!, height: height! };
+}
+
 export interface HttpRequestOptions {
   url: string;
   method?: string;

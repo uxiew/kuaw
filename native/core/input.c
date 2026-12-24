@@ -2,7 +2,7 @@
 #include "internal.h"
 #include <stdio.h>
 
-enum { DRAG_NONE = 0, DRAG_BAR = 1, DRAG_SPLIT = 2 };
+enum { DRAG_NONE = 0, DRAG_BAR = 1, DRAG_SPLIT = 2, DRAG_NODE = 3 };
 enum { TOUCH_IDLE = 0, TOUCH_PENDING = 1, TOUCH_PAN = 2, TOUCH_SPLIT = 3 };
 
 uint32_t g_hot_leaf, g_down_node;
@@ -46,6 +46,42 @@ void core_reset_interaction(void) {
   hot_depth = 0;
 }
 
+static bool node_captures_point(const Node *n) {
+  const KStyle *s = style_of(n);
+  return n->kind != K_BOX || (n->flags & (NF_CLICK | NF_HOVER | NF_CTX | NF_DRAG)) != 0 ||
+         s->bg != 0 || border_of(s) > 0.f;
+}
+
+static bool float_subtree_hits(uint32_t id, float x, float y, int depth) {
+  if (depth > MAX_DEPTH) return false;
+  const Node *n = &g_nodes[id];
+  if ((n->flags & NF_HIDE) || x < n->x || x >= n->x + n->w || y < n->y || y >= n->y + n->h) return false;
+  if (node_captures_point(n)) return true;
+  float s = 0.f;
+  if (core_has_scroll(n, &s)) y += s;
+  for (uint32_t c = n->last; c; c = g_nodes[c].prev)
+    if (float_subtree_hits(c, x, y, depth + 1)) return true;
+  return false;
+}
+
+static uint32_t nearest_float(uint32_t id) {
+  for (; id; id = g_nodes[id].parent)
+    if (g_nodes[id].flags & NF_FLOAT) return id;
+  return 0;
+}
+
+static uint32_t find_drag_node(uint32_t deep) {
+  for (uint32_t id = deep; id; id = g_nodes[id].parent)
+    if (g_nodes[id].flags & NF_DRAG) return id;
+  return 0;
+}
+
+static void emit_drag(uint32_t id, uint32_t phase, float dx, float dy, float x, float y) {
+  char buf[64];
+  int n = snprintf(buf, sizeof buf, "%.1f,%.1f,%.1f,%.1f", dx, dy, x, y);
+  if (n > 0) host_emit(EV_DRAG, id, phase, buf, (uint32_t)n);
+}
+
 // 单次下钻：同时找出最深可见节点 deep、最内层可点节点 click_out、最内层滚动容器 scroll_out
 static uint32_t walk_at(float x, float y, uint32_t *click_out, uint32_t *scroll_out) {
   uint32_t click = 0, scr = 0, deep = 0, id = 1;
@@ -66,7 +102,9 @@ static uint32_t walk_at(float x, float y, uint32_t *click_out, uint32_t *scroll_
     uint32_t k = n->last;
     for (; k; k = g_nodes[k].prev) {
       Node *c = &g_nodes[k];
-      if (!(c->flags & NF_HIDE) && x >= c->x && x < c->x + c->w && y >= c->y && y < c->y + c->h) break;
+      if ((c->flags & NF_HIDE) || x < c->x || x >= c->x + c->w || y < c->y || y >= c->y + c->h) continue;
+      if ((c->flags & NF_FLOAT) && !node_captures_point(c) && !float_subtree_hits(k, x, y, 0)) continue;
+      break;
     }
     id = k;
   }
@@ -180,12 +218,14 @@ static bool update_hover_chain(uint32_t leaf, uint32_t extra_hot) {
 bool core_dragging(void) { return drag_kind != DRAG_NONE; }
 
 int core_cursor(float x, float y) {
+  if (drag_kind == DRAG_NODE && core_alive(drag_id)) return CUR_COL_RESIZE;
   if (drag_kind == DRAG_SPLIT && core_alive(drag_id)) return (style_of(&g_nodes[drag_id])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
   if (drag_kind == DRAG_BAR) return CUR_ARROW;
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   if (find_bar_at(x, y, deep, NULL, NULL, NULL, NULL, NULL)) return CUR_ARROW;
+  if (find_drag_node(deep)) return CUR_COL_RESIZE;
   uint32_t sp = find_split_at(1, x, y, NULL);
-  if (sp) return (style_of(&g_nodes[sp])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
+  if (sp && nearest_float(sp) == nearest_float(deep)) return (style_of(&g_nodes[sp])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
   if (click && g_nodes[click].kind == K_INPUT) return CUR_IBEAM;
   return CUR_ARROW;
 }
@@ -206,6 +246,14 @@ bool core_pointer_move(float x, float y, bool *need_layout) {
     core_emit_scroll(drag_id);
     return true;
   }
+  if (drag_kind == DRAG_NODE) {
+    if (!core_alive(drag_id)) {
+      drag_kind = DRAG_NONE;
+      return false;
+    }
+    emit_drag(drag_id, 1, x - drag_p0, y - drag_v0, x, y);
+    return true;
+  }
   if (drag_kind == DRAG_SPLIT) {
     if (!core_alive(drag_id) || !g_nodes[drag_id].sp) {
       drag_kind = DRAG_NONE;
@@ -224,7 +272,9 @@ bool core_pointer_move(float x, float y, bool *need_layout) {
   }
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   uint32_t nb = find_bar_at(x, y, deep, NULL, NULL, NULL, NULL, NULL);
-  uint32_t bar_node = 0, ns = nb ? 0 : find_split_at(1, x, y, &bar_node);
+  uint32_t dn = nb ? 0 : find_drag_node(deep);
+  uint32_t bar_node = 0, ns = (nb || dn) ? 0 : find_split_at(1, x, y, &bar_node);
+  if (ns && nearest_float(ns) != nearest_float(deep)) ns = bar_node = 0;
   bool dirty = false;
   if (nb != hot_bar) {
     if (core_alive(hot_bar)) plat_damage(hot_bar);
@@ -263,8 +313,20 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
     if (out_id) *out_id = bar_owner;
     return DOWN_DRAG;
   }
+  uint32_t dn = find_drag_node(deep);
+  if (dn) {
+    field_leave(true);
+    drag_kind = DRAG_NODE;
+    drag_id = dn;
+    drag_p0 = x;
+    drag_v0 = y;
+    update_hover_chain(deep, dn);
+    emit_drag(dn, 0, 0.f, 0.f, x, y);
+    if (out_id) *out_id = dn;
+    return DOWN_DRAG;
+  }
   uint32_t sp_bar = 0, sp = find_split_at(1, x, y, &sp_bar);
-  if (sp) {
+  if (sp && nearest_float(sp) == nearest_float(deep)) {
     Node *n = &g_nodes[sp];
     bool row = (style_of(n)->flags & S_ROW) != 0;
     drag_kind = DRAG_SPLIT;
@@ -292,9 +354,11 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
 
 void core_pointer_up(float x, float y) {
   if (drag_kind != DRAG_NONE) {
+    int was_kind = drag_kind;
     uint32_t id = drag_id;
     drag_kind = DRAG_NONE;
     drag_id = 0;
+    if (was_kind == DRAG_NODE && core_alive(id)) emit_drag(id, 2, x - drag_p0, y - drag_v0, x, y);
     if (core_alive(id)) plat_damage(id);
     bool nl = false;
     core_pointer_move(x, y, &nl);
@@ -398,8 +462,21 @@ int core_touch_down(float x, float y, uint64_t t_ns, uint32_t *out_id) {
   touch_x0 = x;
   touch_y0 = touch_last_y = y;
 
+  uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
+  uint32_t dn = find_drag_node(deep);
+  if (dn) {
+    field_leave(true);
+    touch_mode = TOUCH_SPLIT;
+    drag_kind = DRAG_NODE;
+    drag_id = dn;
+    drag_p0 = x;
+    drag_v0 = y;
+    emit_drag(dn, 0, 0.f, 0.f, x, y);
+    if (out_id) *out_id = dn;
+    return DOWN_DRAG;
+  }
   uint32_t sp_bar = 0, sp = find_split_pad(1, x, y, 12.f, &sp_bar);
-  if (sp) {
+  if (sp && nearest_float(sp) == nearest_float(deep)) {
     Node *n = &g_nodes[sp];
     bool row = (style_of(n)->flags & S_ROW) != 0;
     touch_mode = TOUCH_SPLIT;
@@ -411,7 +488,6 @@ int core_touch_down(float x, float y, uint64_t t_ns, uint32_t *out_id) {
     return DOWN_DRAG;
   }
 
-  uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   touch_deep = deep;
   touch_click = click;
   touch_pan_id = nearest_scrollable(deep);
