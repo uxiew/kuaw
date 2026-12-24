@@ -13,6 +13,7 @@ export interface StyleProps {
   alignItems?: keyof typeof ALIGN;
   fontWeight?: 'bold' | 'normal';
   textOverflow?: 'ellipsis' | 'clip';
+  textAlign?: 'left' | 'center' | 'right';
   width?: number; height?: number; minWidth?: number; minHeight?: number; maxWidth?: number;
   padding?: number; paddingX?: number; paddingY?: number; paddingLeft?: number; paddingRight?: number; paddingTop?: number; paddingBottom?: number;
   margin?: number; marginX?: number; marginY?: number; marginLeft?: number; marginRight?: number; marginTop?: number; marginBottom?: number;
@@ -24,6 +25,7 @@ export interface StyleProps {
 }
 const JUSTIFY = { 'flex-start': 0, start: 0, center: 1, 'flex-end': 2, end: 2, 'space-between': 3, between: 3, 'space-around': 4, around: 4, 'space-evenly': 5, evenly: 5 };
 const ALIGN = { stretch: 0, 'flex-start': 1, start: 1, center: 2, 'flex-end': 3, end: 3 };
+const TEXT_ALIGN = { center: 1, right: 2, left: 3 } as const;
 
 /** 主题。内置 token 有默认值，可以覆盖，也可以加自己的 */
 export type Theme = Record<string, `#${string}`>;
@@ -65,7 +67,9 @@ const edges = (a: number[], side: string, v: number) => { for (const i of SIDES[
 
 const WORDS: Record<string, (s: Spec) => void> = {
   row: s => bits(s, 0, 1, 1), col: s => bits(s, 0, 1, 0), column: s => bits(s, 0, 1, 0), wrap: s => bits(s, 1, 1, 1), grow: s => bits(s, 2, 1, 1),
-  bold: s => bits(s, 9, 1, 1), ellipsis: s => bits(s, 10, 1, 1), truncate: s => bits(s, 10, 1, 1), border: s => { s.bw = 1; },
+  bold: s => bits(s, 9, 1, 1), ellipsis: s => bits(s, 10, 1, 1), truncate: s => bits(s, 10, 1, 1),
+  'text-left': s => bits(s, 11, 2, 3), 'text-center': s => bits(s, 11, 2, 1), 'text-right': s => bits(s, 11, 2, 2),
+  border: s => { s.bw = 1; },
 };
 for (const k of ['start', 'center', 'end', 'between', 'around', 'evenly'] as const) WORDS[`justify-${k}`] = s => bits(s, 3, 3, JUSTIFY[k]);
 for (const k of ['start', 'center', 'end', 'stretch'] as const) WORDS[`items-${k}`] = s => bits(s, 6, 3, ALIGN[k]);
@@ -104,6 +108,7 @@ const PROPS: { [K in keyof Required<StyleProps>]: (s: Spec, v: never) => void } 
   alignItems: (s, v: keyof typeof ALIGN) => bits(s, 6, 3, ALIGN[v] ?? 0),
   fontWeight: (s, v: string) => bits(s, 9, 1, v === 'bold' ? 1 : 0),
   textOverflow: (s, v: string) => bits(s, 10, 1, v === 'ellipsis' ? 1 : 0),
+  textAlign: (s, v: keyof typeof TEXT_ALIGN) => bits(s, 11, 2, TEXT_ALIGN[v] ?? 0),
   width: (s, v) => { s.w = size(px(v), 'width'); }, height: (s, v) => { s.h = size(px(v), 'height'); },
   minWidth: (s, v) => { s.minW = size(px(v), 'minWidth'); }, minHeight: (s, v) => { s.minH = size(px(v), 'minHeight'); }, maxWidth: (s, v) => { s.maxW = size(px(v), 'maxWidth'); },
   padding: (s, v) => edges(s.pad, '', fit(px(v), 255, 'padding')), paddingX: (s, v) => edges(s.pad, 'x', fit(px(v), 255, 'paddingX')), paddingY: (s, v) => edges(s.pad, 'y', fit(px(v), 255, 'paddingY')),

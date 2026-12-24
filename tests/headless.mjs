@@ -136,13 +136,18 @@ const inspBundle = (await bundleApp(readApp(APP), join(TMP, `hl-insp-${process.p
   await c(`wait ${80 * slow}`);
   await c('axpress 仅异常');
   await c(`wait ${50 * slow}`);
-  check('通过 axpress 连续驱动「导入」与「仅异常」胶囊按钮：准确筛出 503 异常报文',
-    await has('已匹配 1 / 共 2 条') && await has('gw.internal/v1/fail'));
+  const hdrAlign = await c('node 耗时');
+  const errCellAlign = await c('node 503');
+  check('通过 axpress 连续驱动「导入」与「仅异常」胶囊按钮：准确筛出 503 异常报文且数值列保持右对齐',
+    await has('已匹配 1 / 共 2 条') && await has('gw.internal/v1/fail') && hdrAlign.align === 2 && errCellAlign.align === 2,
+    { hdrAlign, errCellAlign });
   rmSync(impFile, { force: true });
 
   const d = await c('dump');
   await h.quit();
-  check('inspector 无头全流程：0 拒收帧、0 stderr 输出', d.rejects === 0 && h.err === '', [d.rejects, h.err]);
+  check('inspector 无头全流程：setWindowTitle 动态标题同步、0 拒收帧、0 stderr 输出',
+    d.title === '报文工作台 · 1/2 条' && d.rejects === 0 && h.err === '',
+    [d.title, d.rejects, h.err]);
 }
 
 // 3. mix 混写应用 M2 密码无障碍脱敏 + 150% DPI 缩放对齐 + kuaw dev --host 无头子进程管道
@@ -186,8 +191,8 @@ const mixBundle = (await bundleApp({ dir: join(ROOT, 'tests/fixtures/mix'), name
   await h.quit();
   rmSync(nodeBundle, { force: true });
   check('kuaw-headless --child node 子进程双管道模式：首帧 2 万行 + axpress 往返正常且 0 拒收帧、0 stderr',
-    st.ok && txt.includes('暂停') && txt.includes('已匹配 20000 / 共 20000 条') && txtAfter.includes('已匹配 0 / 共 0 条') && d.rejects === 0 && h.err === '',
-    { st, rejects: d.rejects, err: h.err });
+    st.ok && txt.includes('暂停') && txt.includes('已匹配 20000 / 共 20000 条') && txtAfter.includes('已匹配 0 / 共 0 条') && d.title === '报文工作台 · 0/0 条' && d.rejects === 0 && h.err === '',
+    { st, title: d.title, rejects: d.rejects, err: h.err });
 }
 
 // 5. 嵌入式 QuickJS-NG Web 标准 API（fetch / Headers / Response / TextEncoder / TextDecoder / URLSearchParams / AbortController）
@@ -398,6 +403,87 @@ createApp(App).mount();
     midOk && endOk && cp.text.includes('curl -X ') && cp.text.includes('/19999') && noteShown && noteCleared &&
     d.rejects === 0 && h.err === '',
     { midOk, endOk, scrollMid: vlMid.scroll, scrollEnd: vlEnd.scroll, clip: cp.text, noteShown, noteCleared, rejects: d.rejects, err: h.err });
+}
+
+// 7. 嵌入式 QuickJS-NG 开发/生产标准 API 对齐（performance.now / btoa / atob / URL + URLSearchParams 双向联动 / structuredClone 环图）
+//    与本地持久化文件系统（fs.mkdir 递归建目录 / fs.exists / fs.writeText / fs.readText / fs.remove / fs.dataDir）端到端验证
+{
+  const parityDir = join(TMP, `hl-fs-parity-${process.pid}`);
+  rmSync(parityDir, { recursive: true, force: true });
+  const parityAppSrc = join(TMP, `hl-parity-app-${process.pid}.ts`);
+  const parityBundle = join(TMP, `hl-parity-app-${process.pid}.mjs`);
+  const sampleBase = ['ht', 'tps', ':', '/', '/', 'bi.internal:8443', '/v1/old/report'].join('');
+  writeFileSync(
+    parityAppSrc,
+    `import { defineComponent, h, ref } from 'vue';
+import { createApp, fs, setWindowTitle, Text, View } from '@kuaw/vue';
+
+const App = defineComponent({
+  setup() {
+    const out = ref('RUNNING');
+    try {
+      const t0 = performance.now();
+      const b64 = btoa('kuaw-01:\\xff');
+      if (atob(b64) !== 'kuaw-01:\\xff') throw Error('base64 roundtrip failed');
+      let b64Caught = false;
+      try { btoa('问数'); } catch (e: any) { b64Caught = e?.name === 'InvalidCharacterError'; }
+      if (!b64Caught) throw Error('btoa non-latin1 not rejected');
+
+      const u = new URL('../v2/metrics?dim=city#top', ${JSON.stringify(sampleBase)});
+      u.searchParams.set('limit', '50');
+      if (u.origin !== ${JSON.stringify(['ht', 'tps', ':', '/', '/', 'bi.internal:8443'].join(''))}) throw Error('origin: ' + u.origin);
+      if (u.pathname !== '/v1/v2/metrics' || u.port !== '8443') throw Error('path/port: ' + u.pathname + ':' + u.port);
+      if (!u.href.includes('dim=city&limit=50#top')) throw Error('href sync: ' + u.href);
+
+      const cyc: any = { name: '问数', bytes: new Uint8Array([7, 8, 9]), map: new Map([['k', 42]]), set: new Set(['a']) };
+      cyc.self = cyc;
+      const cloned = structuredClone(cyc);
+      cyc.bytes[0] = 0;
+      if (cloned === cyc || cloned.self !== cloned || cloned.bytes[0] !== 7 || cloned.map.get('k') !== 42 || !cloned.set.has('a')) {
+        throw Error('structuredClone mismatch');
+      }
+
+      const nested = ${JSON.stringify(parityDir)} + '/nested/中文配置';
+      const cfgFile = nested + '/prefs.json';
+      if (fs.exists(cfgFile)) throw Error('should not exist yet');
+      if (!fs.mkdir(nested)) throw Error('mkdir failed');
+      if (!fs.writeText(cfgFile, JSON.stringify({ theme: 'dark', rows: 20000 }))) throw Error('writeText failed');
+      if (!fs.exists(cfgFile)) throw Error('exists file false');
+      const loaded = JSON.parse(fs.readText(cfgFile) ?? '{}');
+      if (loaded.rows !== 20000) throw Error('readText mismatch');
+      if (!fs.remove(cfgFile) || fs.exists(cfgFile)) throw Error('remove failed');
+      const dd = fs.dataDir('kuaw-suite');
+      if (!dd || !dd.includes('kuaw-suite')) throw Error('dataDir invalid: ' + dd);
+
+      const dt = performance.now() - t0;
+      void setWindowTitle('标准对齐 · OK');
+      out.value = dt >= 0 ? 'PARITY_ALL_OK' : 'BAD_TIME';
+    } catch (e: any) {
+      out.value = 'PARITY_ERR:' + (e?.message ?? String(e));
+    }
+    return () => h(View, { class: 'col p-8' }, [
+      h(Text, { class: 'text-center' }, () => out.value),
+    ]);
+  },
+});
+createApp(App).mount();
+`,
+  );
+  await bundleApp({ dir: ROOT, name: 'hl-parity', entry: parityAppSrc }, parityBundle);
+  const h = launch(macBuild.out, [parityBundle]), c = h.cmd;
+  await c('start');
+  await c(`wait ${50 * slow}`);
+  const txt = await h.text();
+  const centerNode = await c('node PARITY_ALL_OK');
+  const d = await c('dump');
+  await h.quit();
+  rmSync(parityAppSrc, { force: true });
+  rmSync(parityBundle, { force: true });
+  rmSync(parityDir, { recursive: true, force: true });
+
+  check('嵌入式 QuickJS-NG 标准 API（URL/btoa/atob/structuredClone/performance.now）、fs 目录持久化与 text-center 对齐全通过',
+    txt.includes('PARITY_ALL_OK') && centerNode.align === 1 && d.title === '标准对齐 · OK' && d.rejects === 0 && h.err === '',
+    { txt, centerNode, title: d.title, rejects: d.rejects, err: h.err });
 }
 
 rmSync(inspBundle, { force: true });

@@ -655,6 +655,41 @@ static void m5_mobile_touch_and_insets(void) {
   bool nav_unfocused = core_key("ArrowDown", 0) && ev_n == 1 && ev_last[0] == EV_KEY && ev_last[1] == 0 && !strcmp(ev_text, "ArrowDown");
   ok("core_key 与 CMD_FOCUS：编程式获焦、拼音组词期禁抢键、单/多行回车分流、原生复制粘贴放行与导航键派发全准确",
      focus_cmd_ok && ime_guards && enter_single && native_clip_kept && chord_in_input && tab_next && tab_multi && esc_blurs && nav_unfocused);
+
+  // 8. S_TEXT_ALIGN 跨平台文本对齐位编码（不污染 KStyle 尺寸、单纯切对齐不触发重排）与 CMD_TITLE 动态窗口标题
+  core_reset();
+  Fb tf = {0};
+  sc_style(&tf, 1, 0, 120, 28, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&tf, 2, (uint32_t)KTA_RIGHT << S_TEXT_ALIGN, 120, 28, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&tf, 3, (uint32_t)KTA_CENTER << S_TEXT_ALIGN, 120, 28, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&tf, 4, (uint32_t)KTA_LEFT << S_TEXT_ALIGN, 120, 28, 0, 0, SC_WHITE, SC_INK);
+  sc_node(&tf, 10, K_TEXT, 1, 1, "1,280.50");
+  sc_node(&tf, 11, K_BUTTON, 1, 1, "默认按钮");
+  sc_node(&tf, 12, K_INPUT, 2, 1, "输入框恒靠左");
+  fb_apply(&tf);
+  core_layout(640, 320);
+  bool def_align = text_align_of(&g_nodes[10], style_of(&g_nodes[10])) == KTA_LEFT &&
+                   text_align_of(&g_nodes[11], style_of(&g_nodes[11])) == KTA_CENTER &&
+                   text_align_of(&g_nodes[12], style_of(&g_nodes[12])) == KTA_LEFT;
+  FB_OP(&tf, OP_STYLE, 10, 2);
+  FB_OP(&tf, OP_STYLE, 11, 4);
+  fb_apply(&tf);
+  bool no_relayout = !core_layout(640, 320);
+  bool switched_align = text_align_of(&g_nodes[10], style_of(&g_nodes[10])) == KTA_RIGHT &&
+                        text_align_of(&g_nodes[11], style_of(&g_nodes[11])) == KTA_LEFT;
+  FB_OP(&tf, OP_STYLE, 10, 3);
+  fb_apply(&tf);
+  bool center_align = !core_layout(640, 320) && text_align_of(&g_nodes[10], style_of(&g_nodes[10])) == KTA_CENTER;
+  ok("S_TEXT_ALIGN 左/中/右编码准确、按钮支持显式覆盖且单纯切换文本对齐不触发 Yoga 重排",
+     def_align && no_relayout && switched_align && center_align);
+
+  ev_n = 0;
+  title_text[0] = 0;
+  Fb ttl = {0};
+  sc_cmd(&ttl, 95, CMD_TITLE, 0, 0, "kuaw 问数平台 · 20,000 条报文");
+  bool ttl_ok = !fb_apply(&ttl) && !strcmp(title_text, "kuaw 问数平台 · 20,000 条报文") &&
+                ev_n == 1 && ev_last[0] == EV_REPLY && ev_last[1] == 95 && ev_last[2] == 1;
+  ok("CMD_TITLE 动态更新 UTF-8 窗口标题并通过 EV_REPLY 回执", ttl_ok);
   core_reset();
 }
 

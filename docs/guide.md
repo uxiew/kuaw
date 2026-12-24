@@ -17,13 +17,13 @@ node packages/cli/bin/kuaw.mjs init ./my-app --title "数据问数工作台"
 # 3. 开发态：拉起原生窗口 + 单模块 <60ms 状态保持 HMR + 暴露 127.0.0.1:9229 源码断点
 node packages/cli/bin/kuaw.mjs dev ./my-app --port 9229
 
-# 4. 零 C 编译器秒级单文件封包（< 0.35 秒产出独立单文件可执行程序）
-node packages/cli/bin/kuaw.mjs pack ./my-app --target macos
+# 4. 零 C 编译器秒级单文件封包（省略 --target 时默认当前宿主系统，< 0.45 秒产出独立单文件可执行程序）
+node packages/cli/bin/kuaw.mjs pack ./my-app
 node packages/cli/bin/kuaw.mjs pack ./my-app --target windows --out ./my-app.exe
 node packages/cli/bin/kuaw.mjs pack ./my-app --target linux --arch arm64
 
-# 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库
-node packages/cli/bin/kuaw.mjs build ./my-app --target macos|windows|linux|ios|android [--arch x64|arm64]
+# 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库（省略 --target 时默认当前宿主桌面系统）
+node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|android] [--arch x64|arm64]
 
 # 6. 运行全套或单项自动化验收门禁
 node packages/cli/bin/kuaw.mjs test
@@ -71,8 +71,8 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
 | 组件 | 底层节点类型 | 核心属性与行为说明 |
 | --- | --- | --- |
 | `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。绑定 `@click` 且内部无子交互控件时，无障碍树自动将其子文本合成为单颗 `AX_BUTTON`。 |
-| `<Text>` | `K_TEXT` | 原生硬件排版文本（CoreText / DirectWrite / Pango / StaticLayout）。支持多段插值自动合并、`wrap` 中英文折行与 `ellipsis` 单行省略号。 |
-| `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中。 |
+| `<Text>` | `K_TEXT` | 原生硬件排版文本（CoreText / DirectWrite / Pango / StaticLayout）。支持多段插值自动合并、`wrap` 中英文折行、`ellipsis` 单行省略号及 `text-left` / `text-center` / `text-right` 水平对齐。 |
+| `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中（可用 `text-left` / `text-right` 显式覆盖）。 |
 | `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`@enter="(v: string) => void"`（单行框非拼音组词期回车提交）、`placeholder`、`multiline`、`password` / `type="password"`；模板 `ref`（`InputHandle`）提供编程式 `await inputRef.value?.focus()` 与 `blur()`。 |
 | `<ScrollView>` | `K_SCROLL` | 双 Yoga 根通用滚动容器（内部纵向子项绝不被压缩，内置自绘可拖拽滚动条，支持桌面滚轮与移动端触屏嵌套触底冒泡）。属性：`scrollTop?: number`、`@scroll="(top: number) => void"`。 |
 | `<Split>` | `K_SPLIT` | C 主线程 120Hz 可拖拽双栏容器。属性：`direction?: 'horizontal' \| 'vertical'`（动态热切时自动归位交叉轴）、`v-model:size`、`defaultSize`、`min`（首栏下限，默认 `80`）、`minSecond`（次栏下限，默认 `80`）、`barSize`（默认 `4`，桌面带 `±4 DIP` 热区与缩放光标，触屏带 `±12 DIP` 宽热区）。 |
@@ -114,7 +114,7 @@ export interface VirtualTableHandle<T> {
 | **交叉轴对齐** | `items-stretch`、`items-start`、`items-center`、`items-end` | `alignItems` |
 | **尺寸约束** | `w-<n>`、`h-<n>`、`min-w-<n>`、`min-h-<n>`、`max-w-<n>`、`gap-<n>` | `width`、`height`、`minWidth`、`minHeight`、`maxWidth`、`gap` |
 | **内外边距** | `p-<n>`、`px-<n>`、`py-<n>`、`pl/pr/pt/pb-<n>`；`m-<n>`、`mx-<n>`、`my-<n>`、`ml/mr/mt/mb-<n>`（`0..255`） | `padding*`、`margin*` |
-| **文字排版** | `text-<1..126>`（字号，默认 `13`）、`bold`、`ellipsis` / `truncate` | `fontSize`、`fontWeight`、`textOverflow` |
+| **文字排版** | `text-<1..126>`（字号，默认 `13`）、`bold`、`ellipsis` / `truncate`、`text-left`、`text-center`、`text-right` | `fontSize`、`fontWeight`、`textOverflow`、`textAlign` |
 | **颜色与边框** | `bg-<color>`、`text-<color>`、`border`、`border-<0..255>`、`border-<color>`、`rounded-<0..255>` | `backgroundColor`、`color`、`borderWidth`、`borderColor`、`borderRadius` |
 | **零延迟悬停** | `hover-class="..."` / `hover-style="{...}"` | 由 C 主线程在鼠标进出时直接切换预驻留 `hsid`，零跨线程延迟 |
 
@@ -176,16 +176,19 @@ useHotkey('Escape', () => { clearSelection(); }, { allowInInput: true });
 在 `kuaw dev`（Node 24）与 `kuaw pack` / `kuaw build`（嵌入式 `QuickJS-NG`）下，以下 Web 标准 API 均可直接使用，**无需引入任何 polyfill 或第三方库**：
 
 - **`fetch(url, init)` / `Headers` / `Response`**：底层走 `OP_CMD`（`CMD_HTTP`）系统原生异步传输（macOS / iOS `NSURLSession`、Windows `winhttp.dll`、Linux 系统 `libcurl.so.4` + 纯 C11 POSIX HTTP/1.1 + RFC 9112 `chunked` 解码、Android `HttpURLConnection`），**全程不阻塞 UI 主线程与 QuickJS 工作线程**。支持 `method`、`headers`、`body`（`string` / `URLSearchParams` / `Uint8Array` / `ArrayBuffer`）、`signal`（`AbortController`）与 `timeoutMs`（默认 `30000`），响应对象完整支持 `res.ok`、`res.status`、`res.headers.get(...)`、`await res.text()`、`await res.json()` 与 `await res.arrayBuffer()`。
-- **`TextEncoder` / `TextDecoder`**：完整 UTF-8（含 4 字节 Emoji 代理对）编解码。
-- **`URLSearchParams`** 与 **`AbortController` / `AbortSignal`**。
+- **`URL` 与 `URLSearchParams`**：支持 RFC 3986 相对路径解析、`origin` / `pathname` / `port` / `hash` 提取，以及 `url.searchParams` 与 `url.href` / `url.search` 实时双向联动。
+- **`TextEncoder` / `TextDecoder`**（完整 UTF-8 编解码）、**`btoa` / `atob`**（RFC 4648 Latin1 Base64 编解码，越界码点抛 `InvalidCharacterError`）、**`structuredClone`**（支持循环引用、`Map`、`Set`、`Date`、`RegExp`、`ArrayBuffer` 与 TypedArray 深拷贝）、**`performance.now()`**（高精度单调时钟）与 **`AbortController` / `AbortSignal`**。
 - 若需直接调用底层结构化请求接口，也可从 `@kuaw/vue` 导入 `httpRequest({ url, method, headers, body, timeoutMs })`。
 
-### 6.2 剪贴板、原生菜单、单/多文件对话框与本地文件读写
+### 6.2 动态窗口标题、剪贴板、原生菜单、单/多文件对话框与本地数据目录持久化
 
 ```ts
 import {
-  clipboard, fs, openFileDialog, openFilesDialog, saveFileDialog, showMenu,
+  clipboard, fs, openFileDialog, openFilesDialog, saveFileDialog, setWindowTitle, showMenu,
 } from '@kuaw/vue';
+
+// 0. 动态更新原生窗口标题（macOS NSWindow / Win32 SetWindowTextW / Linux GtkWindow / Android Activity / 无头宿主）
+await setWindowTitle('问数工作台 · 128/20,000 条');
 
 // 1. UTF-8 系统剪贴板
 await clipboard.writeText('curl -X POST /v1/query');
@@ -204,11 +207,22 @@ const oneFile = await openFileDialog({ title: '打开配置', extensions: ['json
 const dirPath = await openFileDialog({ title: '选择输出目录', directory: true });
 const batchFiles = await openFilesDialog({ title: '批量导入抓包快照', extensions: ['json'] });
 
-// 4. 系统原生保存文件框与跨平台 UTF-8 读写
+// 4. 跨平台应用数据目录与 UTF-8 文件持久化（macOS ~/Library/Application Support/<app>、Win %APPDATA%\<app>、Linux ~/.config/<app>）
+const appData = fs.dataDir('my-workbench');
+if (appData && fs.mkdir(appData)) {
+  const prefsPath = `${appData}/prefs.json`;
+  fs.writeText(prefsPath, JSON.stringify({ theme: 'dark', lastPick: oneFile ?? dirPath }, null, 2));
+  if (fs.exists(prefsPath)) {
+    const raw = fs.readText(prefsPath);
+    void raw;
+  }
+}
+
+// 5. 系统原生保存文件框与文件删除
 const saveTo = await saveFileDialog({ title: '导出结果', defaultName: 'report.json', extensions: ['json'] });
 if (saveTo) {
   fs.writeText(saveTo, JSON.stringify({ clip, picked, count: batchFiles.length }, null, 2));
-  const content = fs.readText(saveTo);
+  // 需要清理临时快照时可调用 fs.remove(path)
 }
 ```
 
@@ -229,7 +243,7 @@ C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility
 | 指令 | 说明 |
 | --- | --- |
 | `start` / `wait <ms>` / `frame <sec>` | 等待首帧完成并输出耗时、等待指定毫秒排空帧队列、等待下一帧提交 |
-| `dump` / `node <文本>` / `kindbox <kind> <idx>` | 导出可见文本数组（密码框自动圆点脱敏）与活跃节点统计、查询节点包围盒与颜色 |
+| `dump` / `node <文本>` / `kindbox <kind> <idx>` | 导出可见文本数组（密码框自动圆点脱敏）、当前窗口 `title` 与活跃节点统计；查询节点包围盒、颜色与水平对齐 `align` |
 | `click <文本>` / `clickasync <文本>` / `rclick <文本>` | 鼠标左键点击（同步等帧 / 异步不等帧）、右键触发上下文菜单 |
 | `hover <文本>` / `move <x> <y>` / `leave` / `drag <x0> <y0> <x1> <y1>` | 悬停样式与光标检测、鼠标按住拖拽 `<Split>` 分栏条或滚动条 |
 | `focus [idx]` / `blur` / `type <文本>` / `mark <拼音>` / `clear` / `field` | 聚焦/收起输入框、输入文本、模拟输入法未上屏拼音预编辑、清空与读取当前编辑器状态 |

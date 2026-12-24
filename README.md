@@ -8,10 +8,10 @@
 
 | 指标 | macOS arm64 | Windows 11 x64 | Linux x64 / arm64 | iOS / Android 移动端（无 JIT） |
 | --- | --- | --- | --- | --- |
-| **单文件发布体积** | **`0.99 MB`** (`1,036,528 B`) | **`1.25 MB`** (`1,310,720 B`) | **`1.13 MB`** (x64) / **`1.08 MB`** (`1,133,832 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
+| **单文件发布体积** | **`1.00 MB`** (`1,053,344 B`) | **`1.26 MB`** (`1,319,936 B`) | **`1.14 MB`** (x64) / **`1.09 MB`** (`1,142,936 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
 | **系统库依赖** | 仅系统 AppKit / CoreText | 仅 Win10+ 系统自带 DLL | 仅 `glibc 2.28`（GTK4 运行时 `dlopen`） | 仅系统 UIKit / Android NDK `liblog` |
-| **零 C 编译器秒级封包（`kuaw pack`）** | **`0.25～0.32 秒`**（纯 JS SHA-256 重签） | **`0.21～0.26 秒`**（PE Overlay） | **`0.21～0.25 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
-| **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`9.1 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`23.8 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |
+| **零 C 编译器秒级封包（`kuaw pack`）** | **`0.26～0.32 秒`**（纯 JS SHA-256 重签） | **`0.26～0.42 秒`**（PE Overlay） | **`0.29～0.40 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
+| **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`9.4 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`26.0 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |
 | **2 万+ 行滚动 / 120Hz 触屏惯性** | 平均 **`0.56 ms`/步**，**0 白屏** | C 主线程槽位直绑，**0 白屏** | C 主线程槽位直绑，**0 白屏** | 120Hz 惯性平均 **`0.004 ms`/帧**，**0 白屏** |
 | **状态保持热更新（HMR）与断点** | `.vue` **`51 ms`** / `.tsx` **`44 ms`** | `--child` 双管道同构 | `--child` 双管道同构 | JS 断点期间 C 主线程滚动/分栏照常 120Hz 跟手 |
 | **读屏无障碍、响应式视口与原生网络** | `NSAccessibility` / `NSURLSession` | `WM_GETOBJECT`→UIA / `WinHTTP` | Wayland `preedit` / Portal / `libcurl`+POSIX | VoiceOver / TalkBack / 灵动岛避让与竖屏分栏自适应 |
@@ -20,13 +20,13 @@
 
 - **`.vue` SFC 与 `.tsx` 同树一等公民 + 一键脚手架（`kuaw init`）**：同一个 `createApp()` 实例内无缝混写 `<script setup lang="ts">` 单文件组件与强类型 `.tsx` 函数组件，完整支持 `v-model`、`KeepAlive`、`Suspense`、插槽、`Pinia`、`VueUse` 与 `vue-tsc` 严格类型校验；`kuaw init <目录>` 一键生成开箱即用的纯 ESM 跨端项目与 VS Code `9229` 源码断点配置。
 - **M1–M5 全平台原生组件、响应式视口、触屏物理、读屏无障碍与系统/网络服务矩阵**：
-  - **布局、高分屏像素对齐、响应式视口（`useViewport()`）与工作台键盘引擎（`useHotkey()`）**：`<View>`、`<Text>`（中日韩与超长 URL 精确折行 / 单行省略）、`<Button>`、`<Input>`（`placeholder`、`multiline`、`password` UTF-8 码点脱敏、拼音安全 `@enter` 与 `InputHandle.focus()/blur()` 编程式焦点控制），在 `100% / 125% / 150% / 200% / 275% (Android QHD) / 300% (iOS 3x Retina)` 缩放下全树严格对齐物理整像素；`core_safe_insets` 自动将 iPhone 灵动岛/刘海与底部手势导航条注入根容器内边距，通过 `EV_VIEWPORT` 驱动 `useViewport()` 自适应横/纵 `<Split>` 与折行工具栏；`core_key` 跨端派发 `Mod+K`（`⌘K` / `Ctrl+K`）、`↑/↓/PgUp/PgDn/Home/End` 2 万行键盘游标滚动与 `Escape`。
+  - **布局、文本对齐（`text-left` / `text-center` / `text-right`）、响应式视口（`useViewport()`）与工作台键盘引擎（`useHotkey()`）**：`<View>`、`<Text>`（中日韩与超长 URL 精确折行、单行省略与左/中/右水平对齐，纯切换对齐不触发 Yoga 重排）、`<Button>`、`<Input>`（`placeholder`、`multiline`、`password` UTF-8 码点脱敏、拼音安全 `@enter` 与 `InputHandle.focus()/blur()` 编程式焦点控制），在 `100% / 125% / 150% / 200% / 275% (Android QHD) / 300% (iOS 3x Retina)` 缩放下全树严格对齐物理整像素；`core_safe_insets` 自动将 iPhone 灵动岛/刘海与底部手势导航条注入根容器内边距，通过 `EV_VIEWPORT` 驱动 `useViewport()` 自适应横/纵 `<Split>` 与折行工具栏；`core_key` 跨端派发 `Mod+K`（`⌘K` / `Ctrl+K`）、`↑/↓/PgUp/PgDn/Home/End` 2 万行键盘游标滚动与 `Escape`。
   - **硬件加速矢量图形（`<Svg>` / `<Icon>`）**：C11 零依赖 W3C SVG Path（含椭圆弧 `A/a`、二次曲线 `Q/T` 升阶）与 `<svg viewBox>` 编译器直驱 `CoreGraphics CGPath`（macOS / iOS）、`Direct2D ID2D1PathGeometry`（Windows）、`Cairo`（Linux）与硬件加速 `android.graphics.Path`（Android），颜色天然跟随主题热切与 `hoverClass`，内置 16 枚常用工作台矢量图标且编译体积开销仅 `~16 KB`。
-  - **分栏、滚动容器与 120Hz 帧率无关触屏惯性物理**：`<Split>`（双向 `min` / `minSecond` 夹紧、横纵方向动态热切自动归位交叉轴、桌面 `±4 DIP` / 触屏手指 `±12 DIP` 自适应抓取热区、`v-model:size`）、`<ScrollView>`（双 Yoga 根纵轴不压扁子项、桌面滚轮与移动端触屏嵌套触底冒泡）、`<VirtualList>` 与 C 托管零白屏 `<VirtualTable>`。微内核内置 `8 DIP` 轻点/滑动防误触分流、帧率无关指数衰减惯性积分（$\tau = 0.325\text{ s}$，60Hz / 90Hz / 120Hz ProMotion 终点严格一致）与滑行中途轻触急停（Catch-to-Stop 零误触行点击）。
+  - **分栏、滚动容器与 120Hz 帧率无关触屏惯性物理**：`<Split>`（双向 `min` / `minSecond` 夹紧、横纵方向动态热切自动归位交叉轴、桌面 `±4 DIP` / 触屏手指 `±12 DIP` 自适应抓取热区、`v-model:size`）、`<ScrollView>`（双 Yoga 根纵轴不压扁子项、桌面滚轮与移动端触屏嵌套触底冒泡）、`<VirtualList>` 与 C 托管零白屏 `<VirtualTable>`（支持数值指标列 `text-right` 右对齐）。微内核内置 `8 DIP` 轻点/滑动防误触分流、帧率无关指数衰减惯性积分（$\tau = 0.325\text{ s}$，60Hz / 90Hz / 120Hz ProMotion 终点严格一致）与滑行中途轻触急停（Catch-to-Stop 零误触行点击）。
   - **跨平台统一无障碍树（`OP_ARIA` / `core_ax_collect`）**：C 微内核统一为 macOS `NSAccessibility`、Windows `WM_GETOBJECT` COM `IAccessible`→UIA、iOS `UIAccessibility`（VoiceOver）、Android `AccessibilityNodeProvider`（TalkBack）与 `kuaw-headless` 投影同一棵语义树，自动合成 `<View @click>` 胶囊按钮并严格掩码密码框。
-  - **系统原生服务与嵌入式 Web 标准网络栈（`OP_CMD` / `EV_REPLY` 统一通道）**：单文件发布态内置与 Node 24 开发态同构的异步 `fetch` / `Headers` / `Response`、`TextEncoder` / `TextDecoder`、`URLSearchParams` 与 `AbortController`（底层直连系统原生 `NSURLSession`、`winhttp.dll`、`libcurl.so.4` + 纯 C11 POSIX HTTP/1.1 `chunked` 解码及 `HttpURLConnection`，零第三方 SSL/HTTP 打包体积膨胀），同时提供 `clipboard.readText/writeText`、`showMenu`、`openFileDialog`、`openFilesDialog`（三端多文件批量选择）、`saveFileDialog`、`focusNode`/`blurField` 及 UTF-8 `fs.readText/writeText`。
-  - **零 sysroot Linux 双架构交叉编译、Android 单缓冲 JNI 与零编译器秒级封包**：Linux 宿主通过类型化 `dlopen` 绑定系统 GTK4 / PangoCairo，在 macOS 或 Windows 上仅用 `zig 0.17` 即可直接交叉编译出 `< 1.15 MB` 的 `linux-x64` 与 `linux-arm64` 单文件 ELF64 程序；Android 宿主将整帧绘制指令一次性编码进单块 `DirectByteBuffer`（**每帧仅 1 次 JNI 调用** + C 侧 512 槽位文字测量缓存 + Android 15–17 `16 KB` 页对齐）；`kuaw pack` 支持在无任何 C 编译器的机器上 `< 0.35 秒` 生成 macOS / Windows / Linux 单文件应用（支持 `KUAW_STUB_URL` 镜像自动拉取与 `KUAW_STUB_SHA256` 校验）。
-- **双线程二进制帧协议（`KUAW` v1，20 条指令）**：40 万帧 `ASan + UBSan` 畸形帧（覆盖全部 20 条指令与 7 类系统服务/焦点命令、触屏手势、惯性步进、安全区与无障碍树遍历）模糊测试 **0 崩溃、0 越界、0 泄漏**。
+  - **系统原生服务、嵌入式 Web 标准与本地数据目录持久化（`OP_CMD` / `EV_REPLY` 统一通道）**：单文件发布态内置与 Node 24 开发态同构的异步 `fetch` / `Headers` / `Response`、`URL` / `URLSearchParams`、`TextEncoder` / `TextDecoder`、`btoa` / `atob`、`structuredClone`、`performance.now()` 与 `AbortController`（底层直连系统原生 `NSURLSession`、`winhttp.dll`、`libcurl.so.4` + 纯 C11 POSIX HTTP/1.1 `chunked` 解码及 `HttpURLConnection`，零第三方 SSL/HTTP 打包体积膨胀），同时提供 `setWindowTitle`（动态窗口标题）、`clipboard.readText/writeText`、`showMenu`、`openFileDialog`、`openFilesDialog`（三端多文件批量选择）、`saveFileDialog`、`focusNode`/`blurField` 以及跨平台 UTF-8 `fs.{readText, writeText, exists, mkdir, remove, dataDir}`。
+  - **零 sysroot Linux 双架构交叉编译、Android 单缓冲 JNI 与零编译器秒级封包**：Linux 宿主通过类型化 `dlopen` 绑定系统 GTK4 / PangoCairo，在 macOS 或 Windows 上仅用 `zig 0.17` 即可直接交叉编译出 `< 1.15 MB` 的 `linux-x64` 与 `linux-arm64` 单文件 ELF64 程序；Android 宿主将整帧绘制指令一次性编码进单块 `DirectByteBuffer`（**每帧仅 1 次 JNI 调用** + C 侧 512 槽位文字测量缓存 + Android 15–17 `16 KB` 页对齐）；`kuaw pack`（省略 `--target` 时默认当前宿主系统）支持在无任何 C 编译器的机器上 `< 0.45 秒` 生成 macOS / Windows / Linux 单文件应用（支持 `KUAW_STUB_URL` 镜像自动拉取与 `KUAW_STUB_SHA256` 校验）。
+- **双线程二进制帧协议（`KUAW` v1，20 条指令）**：40 万帧 `ASan + UBSan` 畸形帧（覆盖全部 20 条指令与 8 类系统服务/焦点/窗口标题命令、触屏手势、惯性步进、安全区与无障碍树遍历）模糊测试 **0 崩溃、0 越界、0 泄漏**。
 - **构建缓存与产物 100% 仓外隔离**：第三方源码（`Yoga`、`QuickJS-NG`）、`.o` 目标文件、Zig 交叉编译缓存与打包产物统一放置在 `${KUAW_BUILD_DIR:-/tmp/kuaw-build}`；仓库保持 **零 Rust/Cargo、零 CommonJS、零二进制构建残留**。
 
 ## 快速上手
@@ -62,8 +62,8 @@ pnpm build:macos
 pnpm build:windows
 pnpm build:linux
 
-# 4. 运行全套自动化验收门禁（114 项单测、40 万帧 ASan+UBSan Fuzz、17 项类型反查、三大桌面单文件构建审计、
-#    无头宿主与异步 fetch + 工作台快捷键联调、零编译器封包、kuaw init 脚手架闭环、Linux/iOS/Android 三端宿主 ASan 检验、移动端 120Hz 惯性压测、HMR、断点、洁癖检查）
+# 4. 运行全套自动化验收门禁（116 项单测、40 万帧 ASan+UBSan Fuzz、18 项类型反查、三大桌面单文件构建审计、
+#    无头宿主 20 项回归（含异步 fetch、Web 标准/fs 持久化、setWindowTitle 与全键盘导航）、零编译器封包、kuaw init 脚手架闭环、Linux/iOS/Android 三端宿主 ASan 检验、移动端 120Hz 惯性压测、HMR、断点、洁癖检查）
 pnpm test
 ```
 
@@ -117,7 +117,7 @@ kuaw/
 │   └── cli/                 # kuaw CLI：项目脚手架（init.ts）、三端增量开发服务器、SFC/TSX 编译器、零编译器三端秒级封包器（packer.ts）与全平台构建器
 ├── examples/
 │   └── inspector/           # 跨桌面与移动端自适应抓包与问数工作台（50/s 实时流、横/纵自适应 Split、全键盘导航、SVG 图标、原生菜单、单/多文件 JSON 导入导出、2 万+ 行虚拟表）
-├── tests/                   # 端到端自动化门禁套件（114 项单测、40 万帧 Fuzz、17 项类型反查、无头宿主与 fetch/快捷键门禁、三端秒级封包、脚手架门禁、M5 多平台与 120Hz 移动端门禁、HMR、CDP 断点、洁癖检查）
+├── tests/                   # 端到端自动化门禁套件（116 项单测、40 万帧 Fuzz、18 项类型反查、20 项无头宿主与标准对齐门禁、三端秒级封包、8 项脚手架门禁、M5 多平台与 120Hz 移动端门禁、HMR、CDP 断点、洁癖检查）
 └── docs/
     ├── guide.md             # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport/useHotkey、fetch/系统服务、无障碍与无头 REPL）
     ├── architecture.md      # 微内核 v1 工程化与 M2–M5 全平台原语/系统服务/无障碍/封包/触屏/响应式视口架构规范

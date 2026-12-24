@@ -38,17 +38,27 @@ static CGColorRef color(uint32_t c) {
   return val[i];
 }
 static NSString *str(const char *s, uint32_t n) { return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @"\uFFFD"; }
-static CFAttributedStringRef attr(const char *s, uint32_t n, float size, bool bold, uint32_t c) {
+static CFAttributedStringRef attr(const char *s, uint32_t n, float size, bool bold, uint32_t c, int align) {
   CFStringRef t = (__bridge_retained CFStringRef)str(s, n);
-  const void *k[] = {kCTFontAttributeName, kCTForegroundColorAttributeName}, *v[] = {font(size, bold), color(c)};
-  CFDictionaryRef d = CFDictionaryCreate(NULL, k, v, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CTParagraphStyleRef ps = NULL;
+  const void *k[3] = {kCTFontAttributeName, kCTForegroundColorAttributeName, kCTParagraphStyleAttributeName};
+  const void *v[3] = {font(size, bold), color(c), NULL};
+  CFIndex cnt = 2;
+  if (align == KTA_CENTER || align == KTA_RIGHT) {
+    CTTextAlignment cta = align == KTA_CENTER ? kCTTextAlignmentCenter : kCTTextAlignmentRight;
+    CTParagraphStyleSetting set = {kCTParagraphStyleSpecifierAlignment, sizeof(cta), &cta};
+    ps = CTParagraphStyleCreate(&set, 1);
+    v[cnt++] = ps;
+  }
+  CFDictionaryRef d = CFDictionaryCreate(NULL, k, v, cnt, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
   CFAttributedStringRef a = CFAttributedStringCreate(NULL, t, d);
+  if (ps) CFRelease(ps);
   CFRelease(d);
   CFRelease(t);
   return a;
 }
 void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
-  CFAttributedStringRef a = attr(s, n, size, bold, 255);
+  CFAttributedStringRef a = attr(s, n, size, bold, 255, KTA_LEFT);
   if (maxw <= 0 && !memchr(s, '\n', n)) {
     CTLineRef l = CTLineCreateWithAttributedString(a);
     CGFloat u, d, g;
@@ -84,12 +94,12 @@ static void fill(CGContextRef c, NSRect f, float rad, uint32_t bg, float bw, uin
   }
   CGPathRelease(p);
 }
-static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, bool center) {
+static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align) {
   const KStyle *s = style_of(n);
   float x, y, w, h;
   core_inner(n, &x, &y, &w, &h);
   if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
-  CFAttributedStringRef a = attr(s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, fg);
+  CFAttributedStringRef a = attr(s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, fg, align);
   CGContextSaveGState(c);
   CGContextClipToRect(c, NSMakeRect(x, y, w, h));
   CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
@@ -108,18 +118,22 @@ static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len,
     CFRelease(fs);
   } else {
     if (s->flags & S_ELLIPSIS && ceil(tw) > w) {
-      CFAttributedStringRef dots = attr("…", 3, font_of(s), (s->flags & S_BOLD) != 0, fg);
+      CFAttributedStringRef dots = attr("…", 3, font_of(s), (s->flags & S_BOLD) != 0, fg, KTA_LEFT);
       CTLineRef d = CTLineCreateWithAttributedString(dots), cut = CTLineCreateTruncatedLine(l, w, kCTLineTruncationEnd, d);
       if (cut) {
         CFRelease(l);
         l = cut;
+        tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
       }
       CFRelease(d);
       CFRelease(dots);
     }
     float line = ceil(up + down + gap);
     float top = (n->kind == K_TEXT || is_multi_input(n)) ? 0 : roundf((h - line) / 2);
-    CGContextSetTextPosition(c, center ? x + MAX(0, roundf((w - tw) / 2)) : x, y + top + up);
+    float dx = align == KTA_CENTER ? MAX(0.f, roundf((w - (float)tw) / 2.f))
+             : align == KTA_RIGHT  ? MAX(0.f, roundf(w - (float)tw))
+             : 0.f;
+    CGContextSetTextPosition(c, x + dx, y + top + up);
     CTLineDraw(l, c);
   }
   CFRelease(l);
@@ -129,7 +143,7 @@ static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len,
 static void draw_node_text(CGContextRef c, uint32_t id, Node *n) {
   const KStyle *s = style_of(n);
   if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    draw_str(c, n, n->text, n->len, s->fg, n->kind == K_BUTTON);
+    draw_str(c, n, n->text, n->len, s->fg, text_align_of(n, s));
     return;
   }
   if (n->kind != K_INPUT || id == g_field) return;
@@ -137,11 +151,11 @@ static void draw_node_text(CGContextRef c, uint32_t id, Node *n) {
     if (is_pass_input(n)) {
       uint32_t ml = 0;
       char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-      draw_str(c, n, m, ml, s->fg, false);
+      draw_str(c, n, m, ml, s->fg, KTA_LEFT);
       free(m);
-    } else draw_str(c, n, n->text, n->len, s->fg, false);
+    } else draw_str(c, n, n->text, n->len, s->fg, KTA_LEFT);
   } else if (n->hlen > 0) {
-    draw_str(c, n, n->hint, n->hlen, hint_color_of(s), false);
+    draw_str(c, n, n->hint, n->hlen, hint_color_of(s), KTA_LEFT);
   }
 }
 static void draw_svg(CGContextRef c, Node *n) {
@@ -532,7 +546,7 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
     tf.font = (__bridge NSFont *)font(font_of(s), (s->flags & S_BOLD) != 0);
     tf.textColor = [NSColor colorWithCGColor:color(s->fg)];
     if (n->hlen) {
-      CFAttributedStringRef ph = attr(n->hint, n->hlen, font_of(s), (s->flags & S_BOLD) != 0, hint_color_of(s));
+      CFAttributedStringRef ph = attr(n->hint, n->hlen, font_of(s), (s->flags & S_BOLD) != 0, hint_color_of(s), KTA_LEFT);
       tf.placeholderAttributedString = (__bridge NSAttributedString *)ph;
       CFRelease(ph);
     } else tf.placeholderString = @"";
@@ -586,6 +600,14 @@ const char *mac_clip_peek(void) {
 static bool headless_mode(void) { return st_spy || getenv("KUAW_REPL") != NULL || getenv("KUAW_HIDDEN") != NULL; }
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
   NSString *payload = str(s ?: "", len);
+  if (cmd == CMD_TITLE) {
+    if (!st_spy) {
+      if (NSThread.isMainThread) g_win.title = payload;
+      else dispatch_async(dispatch_get_main_queue(), ^{ g_win.title = payload; });
+    }
+    host_emit(EV_REPLY, req_id, 1, "", 0);
+    return;
+  }
   if (cmd == CMD_CLIP_SET) {
     g_mem_clip = payload;
     if (!headless_mode()) {

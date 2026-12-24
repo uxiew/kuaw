@@ -32,8 +32,56 @@ static FILE *open_utf8(const char *p, const char *mode) {
   wchar_t w[1024], m[16];
   return MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1024) && MultiByteToWideChar(CP_UTF8, 0, mode, -1, m, 16) ? _wfopen(w, m) : NULL;
 }
+static bool exists_utf8(const char *p) {
+  wchar_t w[1024];
+  if (!p || !p[0] || !MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1024)) return false;
+  return GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
+}
+static bool mkdirp_utf8(const char *p) {
+  wchar_t w[1024];
+  if (!p || !p[0] || !MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1024)) return false;
+  size_t n = wcslen(w);
+  for (size_t i = 0; i < n; i++) if (w[i] == L'/') w[i] = L'\\';
+  while (n > 1 && w[n - 1] == L'\\' && !(n == 3 && w[1] == L':')) w[--n] = 0;
+  DWORD a0 = GetFileAttributesW(w);
+  if (a0 != INVALID_FILE_ATTRIBUTES) return (a0 & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  size_t i = (n >= 2 && w[1] == L':') ? 3 : (n >= 2 && w[0] == L'\\' && w[1] == L'\\') ? 2 : 1;
+  for (; i < n; i++) {
+    if (w[i] != L'\\') continue;
+    w[i] = 0;
+    DWORD a = GetFileAttributesW(w);
+    if (a == INVALID_FILE_ATTRIBUTES) {
+      if (!CreateDirectoryW(w, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    } else if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    w[i] = L'\\';
+  }
+  return CreateDirectoryW(w, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
+}
+static bool remove_utf8(const char *p) {
+  wchar_t w[1024];
+  if (!p || !p[0] || !MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1024)) return false;
+  DWORD a = GetFileAttributesW(w);
+  if (a == INVALID_FILE_ATTRIBUTES) return false;
+  return (a & FILE_ATTRIBUTE_DIRECTORY) ? RemoveDirectoryW(w) != 0 : DeleteFileW(w) != 0;
+}
+static void datadir_utf8(const char *app, char *out, size_t cap) {
+  wchar_t w[768];
+  DWORD n = GetEnvironmentVariableW(L"APPDATA", w, 768);
+  char base[768] = ".";
+  if (n > 0 && n < 768) {
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, base, (int)sizeof base, NULL, NULL);
+  } else if ((n = GetEnvironmentVariableW(L"USERPROFILE", w, 768)) > 0 && n < 768) {
+    char up[640] = ".";
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, up, (int)sizeof up, NULL, NULL);
+    snprintf(base, sizeof base, "%s\\AppData\\Roaming", up);
+  }
+  if (app && app[0]) snprintf(out, cap, "%s\\%s", base, app);
+  else snprintf(out, cap, "%s", base);
+}
 #else
+#include <errno.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -83,6 +131,59 @@ static void spawn_thread(void *p) {
   pthread_attr_destroy(&a);
 }
 static FILE *open_utf8(const char *p, const char *mode) { return fopen(p, mode); }
+static bool exists_utf8(const char *p) {
+  struct stat st;
+  return p && p[0] && stat(p, &st) == 0;
+}
+static bool mkdirp_utf8(const char *p) {
+  if (!p || !p[0]) return false;
+  char tmp[1024];
+  size_t n = strlen(p);
+  if (n >= sizeof tmp) return false;
+  memcpy(tmp, p, n + 1);
+  while (n > 1 && tmp[n - 1] == '/') tmp[--n] = 0;
+  struct stat st;
+  if (stat(tmp, &st) == 0) return S_ISDIR(st.st_mode);
+  for (size_t i = 1; i < n; i++) {
+    if (tmp[i] != '/') continue;
+    tmp[i] = 0;
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+      if (stat(tmp, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    }
+    tmp[i] = '/';
+  }
+  if (mkdir(tmp, 0755) == 0) return true;
+  return stat(tmp, &st) == 0 && S_ISDIR(st.st_mode);
+}
+static bool remove_utf8(const char *p) {
+  struct stat st;
+  if (!p || !p[0] || stat(p, &st) != 0) return false;
+  return S_ISDIR(st.st_mode) ? rmdir(p) == 0 : unlink(p) == 0;
+}
+static void datadir_utf8(const char *app, char *out, size_t cap) {
+#ifdef __APPLE__
+  const char *home = getenv("HOME");
+  if (home && home[0]) {
+    if (app && app[0]) snprintf(out, cap, "%s/Library/Application Support/%s", home, app);
+    else snprintf(out, cap, "%s/Library/Application Support", home);
+    return;
+  }
+#else
+  const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+  if (xdg && xdg[0]) {
+    if (app && app[0]) snprintf(out, cap, "%s/%s", xdg, app);
+    else snprintf(out, cap, "%s", xdg);
+    return;
+  }
+  if (home && home[0]) {
+    if (app && app[0]) snprintf(out, cap, "%s/.config/%s", home, app);
+    else snprintf(out, cap, "%s/.config", home);
+    return;
+  }
+#endif
+  if (app && app[0]) snprintf(out, cap, "./%s", app);
+  else snprintf(out, cap, ".");
+}
 #endif
 
 typedef struct Ev {
@@ -183,6 +284,34 @@ FN(f_write_file) {
   JS_FreeCString(c, p);
   return JS_NewBool(c, ok);
 }
+FN(f_exists_file) {
+  const char *p = JS_ToCString(c, av[0]);
+  if (!p) return JS_EXCEPTION;
+  bool ok = exists_utf8(p);
+  JS_FreeCString(c, p);
+  return JS_NewBool(c, ok);
+}
+FN(f_mkdirp) {
+  const char *p = JS_ToCString(c, av[0]);
+  if (!p) return JS_EXCEPTION;
+  bool ok = mkdirp_utf8(p);
+  JS_FreeCString(c, p);
+  return JS_NewBool(c, ok);
+}
+FN(f_remove_file) {
+  const char *p = JS_ToCString(c, av[0]);
+  if (!p) return JS_EXCEPTION;
+  bool ok = remove_utf8(p);
+  JS_FreeCString(c, p);
+  return JS_NewBool(c, ok);
+}
+FN(f_data_dir) {
+  const char *app = (ac > 0 && !JS_IsUndefined(av[0]) && !JS_IsNull(av[0])) ? JS_ToCString(c, av[0]) : NULL;
+  char out[1024];
+  datadir_utf8(app ? app : "kuaw", out, sizeof out);
+  if (app) JS_FreeCString(c, app);
+  return JS_NewString(c, out);
+}
 
 static void report(const char *what, JSValueConst x) {
   const char *s = JS_ToCString(ctx, x);
@@ -217,7 +346,11 @@ static bool boot(const char *path) {
     const char *n;
     JSCFunction *f;
     int c;
-  } fs[] = {{"now", f_now, 0}, {"cpu", f_cpu, 0}, {"submit", f_submit, 2}, {"strs", f_strs, 4}, {"log", f_log, 1}, {"mem", f_mem, 0}, {"readFile", f_read_file, 1}, {"writeFile", f_write_file, 2}};
+  } fs[] = {
+    {"now", f_now, 0}, {"cpu", f_cpu, 0}, {"submit", f_submit, 2}, {"strs", f_strs, 4},
+    {"log", f_log, 1}, {"mem", f_mem, 0}, {"readFile", f_read_file, 1}, {"writeFile", f_write_file, 2},
+    {"existsFile", f_exists_file, 1}, {"mkdirp", f_mkdirp, 1}, {"removeFile", f_remove_file, 1}, {"dataDir", f_data_dir, 1}
+  };
   rt = JS_NewRuntime();
   JS_SetMaxStackSize(rt, 4 << 20);
   JS_SetHostPromiseRejectionTracker(rt, rejected, NULL);

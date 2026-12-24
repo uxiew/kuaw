@@ -224,7 +224,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     g_and_clip[len] = 0;
   }
   if (!g_view_ref) {
-    if (cmd == CMD_CLIP_SET) host_emit(EV_REPLY, req_id, 1, "", 0);
+    if (cmd == CMD_CLIP_SET || cmd == CMD_TITLE) host_emit(EV_REPLY, req_id, 1, "", 0);
     else if (cmd == CMD_CLIP_GET) {
       const char *u = g_and_clip ? g_and_clip : "";
       uint32_t ul = (uint32_t)strlen(u);
@@ -303,7 +303,7 @@ static void dl_emit_rrect(DlBuf *d, float x, float y, float w, float h, float ra
   dl_f32(d, x); dl_f32(d, y); dl_f32(d, w); dl_f32(d, h); dl_f32(d, rad); dl_f32(d, bw);
   dl_u32(d, bg); dl_u32(d, border);
 }
-static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, bool center) {
+static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align) {
   if (!s_ptr || !s_len || !(fg & 255u)) return;
   const KStyle *s = style_of(n);
   float x, y, w, h;
@@ -312,8 +312,9 @@ static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, ui
   uint32_t flags = ((s->flags & S_BOLD) ? 1u : 0u)
                  | (core_single(n) ? 2u : 0u)
                  | ((s->flags & S_ELLIPSIS) ? 4u : 0u)
-                 | (center ? 8u : 0u)
-                 | ((n->kind != K_TEXT && !is_multi_input(n)) ? 16u : 0u);
+                 | ((align == KTA_CENTER) ? 8u : 0u)
+                 | ((n->kind != K_TEXT && !is_multi_input(n)) ? 16u : 0u)
+                 | ((align == KTA_RIGHT) ? 32u : 0u);
   dl_u32(d, KDL_TEXT);
   dl_f32(d, x); dl_f32(d, y); dl_f32(d, w); dl_f32(d, h); dl_f32(d, font_of(s));
   dl_u32(d, fg); dl_u32(d, flags);
@@ -348,17 +349,17 @@ static void dl_walk(DlBuf *d, uint32_t id, float top, float bot) {
     dl_emit_rrect(d, n->x, n->y, n->w, n->h, rad, 0.f, 0x00000022u, 0u);
   }
   if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    dl_emit_str(d, n, n->text, n->len, s->fg, n->kind == K_BUTTON);
+    dl_emit_str(d, n, n->text, n->len, s->fg, text_align_of(n, s));
   } else if (n->kind == K_INPUT && id != g_field) {
     if (n->len > 0) {
       if (is_pass_input(n)) {
         uint32_t ml = 0;
         char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-        dl_emit_str(d, n, m, ml, s->fg, false);
+        dl_emit_str(d, n, m, ml, s->fg, KTA_LEFT);
         free(m);
-      } else dl_emit_str(d, n, n->text, n->len, s->fg, false);
+      } else dl_emit_str(d, n, n->text, n->len, s->fg, KTA_LEFT);
     } else if (n->hlen > 0) {
-      dl_emit_str(d, n, n->hint, n->hlen, hint_color_of(s), false);
+      dl_emit_str(d, n, n->hint, n->hlen, hint_color_of(s), KTA_LEFT);
     }
   }
   if (n->kind == K_SVG) dl_emit_svg(d, n);

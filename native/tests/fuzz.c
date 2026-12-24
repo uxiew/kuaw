@@ -56,7 +56,7 @@ int main(int ac, char **av) {
     case OP_TEXT: w[p++] = v(live(rnd(3) ? -1 : K_INPUT)), STR_(), w[p++] = v(rnd(3)); break;
     case OP_REMOVE: w[p++] = v(rnd(3) ? live(K_TEXT) : live(-1)); break;
     case OP_DEFSTYLE:
-      w[p++] = v(new_sid()), w[p++] = v(rnd(1 << 11) | rnd(4) << S_BORDER | rnd(12) << S_RADIUS);
+      w[p++] = v(new_sid()), w[p++] = v(rnd(1 << 13) | rnd(4) << S_BORDER | rnd(12) << S_RADIUS);
       for (int k = 0; k < 5; k++) w[p++] = v(rnd(3) ? 0 : F(rnd(300)));
       w[p++] = v(rnd(2) ? 0 : rnd(1 << 30)), w[p++] = v(rnd(2) ? 0 : rnd(1 << 30)), w[p++] = v(rnd(20) | rnd(40) << 16);
       for (int k = 0; k < 3; k++) w[p++] = v(rnd(1 << 30));
@@ -95,7 +95,12 @@ int main(int ac, char **av) {
     case OP_HOVER: w[p++] = v(live(-1)), w[p++] = v(rnd(4) ? sid() : 0); break;
     case OP_SPLIT: w[p++] = v(live(K_SPLIT)), w[p++] = v(F(rnd(400))), w[p++] = v(F(rnd(120))), w[p++] = v(F(rnd(120))); break;
     case OP_SVG: w[p++] = v(live(K_SVG)), w[p++] = v(rnd(8)), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(6))), STR_(); break;
-    case OP_CMD: w[p++] = v(1 + rnd(1000)), w[p++] = v(1 + rnd(CMD_MAX - 1)), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), STR_(); break;
+    case OP_CMD: {
+      uint32_t ck = 1 + rnd(CMD_MAX - 1);
+      uint32_t ca = ck == CMD_FOCUS ? (rnd(3) ? live(K_INPUT) : 0) : (rnd(2) ? 0xffffffffu : F(rnd(400)));
+      w[p++] = v(1 + rnd(1000)), w[p++] = v(ck), w[p++] = v(ca), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), STR_();
+      break;
+    }
     case OP_ARIA: w[p++] = v(live(-1)), w[p++] = v(rnd(AX_MAX)), STR_(); break;
     default:
       for (int k = 0; k < 4; k++) w[p++] = v(rnd(9));
@@ -137,6 +142,11 @@ int main(int ac, char **av) {
       else if (tk == 2) (void)core_touch_up(mx, my, t_ns);
       else if (tk == 3) (void)core_fling_tick(t_ns);
       else core_touch_cancel();
+    }
+    if (!rnd(16)) {
+      static const char *const keys[] = {"Tab", "Enter", "Escape", "ArrowDown", "ArrowUp", "k", "c", "/", "F5", ""};
+      ed_composing = !rnd(4);
+      (void)core_key(keys[rnd(10)], rnd(32));
     }
     if (!rnd(80)) core_safe_insets((float)rnd(64), (float)rnd(16), (float)rnd(40), (float)rnd(16));
     uint32_t h = core_hit(mx, my, &l);

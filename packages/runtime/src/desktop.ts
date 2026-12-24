@@ -92,10 +92,14 @@ export async function saveFileDialog(options?: SaveFileOptions): Promise<string 
   return r.ok && r.text ? r.text : null;
 }
 
-/** 跨平台 UTF-8 文本文件读写（QuickJS 与 Node 双端直通） */
+/** 跨平台本地文件系统（QuickJS 单文件与 Node 开发态 100% 同构） */
 export const fs = {
   readText: (path: string): string | null => kuaw.readFile(path),
   writeText: (path: string, content: string): boolean => kuaw.writeFile(path, content),
+  exists: (path: string): boolean => kuaw.existsFile(path),
+  mkdir: (path: string): boolean => kuaw.mkdirp(path),
+  remove: (path: string): boolean => kuaw.removeFile(path),
+  dataDir: (appName = 'kuaw'): string => kuaw.dataDir(appName),
 };
 
 /** 编程式将系统原生输入焦点切入指定 <Input> 节点（nodeId = 0 时收起当前输入框焦点） */
@@ -106,6 +110,13 @@ export async function focusNode(nodeId: number): Promise<boolean> {
 
 /** 编程式收起当前获焦的系统原生输入框（软键盘/光标失焦并提交未决输入） */
 export const blurField = (): Promise<boolean> => focusNode(0);
+
+/** 动态更新系统原生窗口标题（macOS NSWindow / Windows HWND / Linux GtkWindow / iOS UIViewController / Android Activity） */
+export async function setWindowTitle(title: string): Promise<boolean> {
+  const clean = String(title ?? '').replace(/[\r\n]+/g, ' ').trim();
+  const r = await sendCmd(CMD.TITLE, 0, 0, clean);
+  return r.ok;
+}
 
 export interface HttpRequestOptions {
   url: string;

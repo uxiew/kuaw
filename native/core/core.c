@@ -234,12 +234,15 @@ static void restyle(uint32_t id) {
   }
 }
 static bool same_font(const KStyle *a, const KStyle *b) { return font_of(a) == font_of(b) && !((a->flags ^ b->flags) & S_BOLD); }
+static bool same_layout(const KStyle *a, const KStyle *b) {
+  return !((a->flags ^ b->flags) & ~(3u << S_TEXT_ALIGN)) && !memcmp(&a->w, &b->w, KSTYLE_LAYOUT_BYTES - 4);
+}
 static void apply_visual_style(uint32_t id, uint16_t prev_asid) {
   Node *n = &g_nodes[id];
   uint16_t now_asid = active_sid(n);
   if (prev_asid == now_asid) return;
   if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) n->tw = -1;
-  if (memcmp(&g_styles[prev_asid], &g_styles[now_asid], KSTYLE_LAYOUT_BYTES)) restyle(id);
+  if (!same_layout(&g_styles[prev_asid], &g_styles[now_asid])) restyle(id);
   plat_damage(id);
 }
 static void set_style(uint32_t id, uint32_t sf) {
@@ -250,7 +253,7 @@ static void set_style(uint32_t id, uint32_t sf) {
   n->flags = (sf >> 16) & NF_ALL;
   uint16_t now_asid = active_sid(n);
   if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) n->tw = -1;
-  bool layout = prev_asid != now_asid && memcmp(&g_styles[prev_asid], &g_styles[now_asid], KSTYLE_LAYOUT_BYTES);
+  bool layout = prev_asid != now_asid && !same_layout(&g_styles[prev_asid], &g_styles[now_asid]);
   bool mode_diff = (was ^ n->flags) & (NF_HIDE | NF_MULTI | NF_PASS);
   if (layout || mode_diff) restyle(id);
   if ((was ^ n->flags) & (NF_MULTI | NF_PASS)) field_hint(id);

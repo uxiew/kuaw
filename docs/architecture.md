@@ -63,7 +63,7 @@ kuaw/
 │   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用与 M0–M5 路线图
 ├── native/                      # 原生微内核与跨平台宿主（零 Rust，C11 + C++20）
 │   ├── include/
-│   │   └── kuaw.h               # 跨平台微内核 ABI、二进制帧协议 v1（20 条指令）、7 类系统/网络/焦点命令、键盘修饰掩码与封包契约
+│   │   └── kuaw.h               # 跨平台微内核 ABI、二进制帧协议 v1（20 条指令）、8 类系统/网络/焦点/窗口标题命令、S_TEXT_ALIGN 与封包契约
 │   ├── core/
 │   │   ├── core.c               # 节点树、16 位动态样式表、Yoga 增量布局、C 托管虚拟表、统一无障碍树、EV_VIEWPORT、core_key 键盘引擎
 │   │   ├── field.c              # 跨平台共享输入框状态机（seq/ack 版本号、IME 组词保护、收起规则）
@@ -81,7 +81,7 @@ kuaw/
 │   │   ├── ios/                 # ios.h + ios.m（免 JIT QuickJS-NG + UIKit + CoreText/CoreGraphics + 120Hz CADisplayLink + VoiceOver）
 │   │   └── android/             # jni_abi.h + android_jni.c + KuawView.kt + CMakeLists.txt（单 DirectByteBuffer JNI + StaticLayout + 16KB 页对齐 + TalkBack）
 │   ├── tests/
-│   │   ├── unit.c               # 微内核、SVG、无障碍树、EV_VIEWPORT、core_key/CMD_FOCUS、HTTP chunked 与 120Hz 触屏惯性单测（114 项）
+│   │   ├── unit.c               # 微内核、SVG、无障碍树、EV_VIEWPORT、core_key/CMD_FOCUS、S_TEXT_ALIGN/CMD_TITLE、HTTP chunked 与 120Hz 惯性单测（116 项）
 │   │   ├── fuzz.c               # 协议畸形帧模糊测试器（覆盖全部 20 条指令、触屏手势、安全区与随机无障碍树遍历）
 │   │   ├── m5_linux_smoke.c     # Linux GTK4 + PangoCairo + Wayland IME + Portal ASan+UBSan 全路径自检
 │   │   ├── m5_ios_smoke.m       # iOS UIKit + 真 CoreGraphics/CoreText 光栅化 + 120Hz 惯性 + VoiceOver ASan+UBSan 自检
@@ -130,7 +130,7 @@ kuaw/
 
 - **C 端 16 位动态扩容样式表**：`sid` 为 `uint16_t`（`0..65535`，`0` 号为默认空样式）。C 端维护按需翻倍扩容的 `g_styles` 与 Yoga 原型数组，初始容量 256，上限 65,535。
 - **固定 48 字节 `KStyle`（12 个 32 位字，缓存行友好）**：
-  - 覆盖桌面 UI 高频布局与视觉属性：`flags`（`row/column`、`wrap`、`grow`、主轴 `justifyContent`、交叉轴 `alignItems`、文字粗细 `bold`、单行省略 `ellipsis`）、`w / h / minW / minH / maxW`、四边 `padding`、四边 `margin`、`gap`、`fontSize`、`bg`、`fg`、`borderColor`、`borderWidth`、`radius`。
+  - 覆盖桌面 UI 高频布局与视觉属性：`flags`（`row/column`、`wrap`、`grow`、主轴 `justifyContent`、交叉轴 `alignItems`、文字粗细 `bold`、单行省略 `ellipsis`、以及复用 `11..12` 号空闲位的水平文本对齐 `S_TEXT_ALIGN`：`KTA_AUTO / KTA_CENTER / KTA_RIGHT / KTA_LEFT`，纯对齐变化经 `same_layout` 掩码跳过 Yoga 重排仅触发重绘）、`w / h / minW / minH / maxW`、四边 `padding`、四边 `margin`、`gap`、`fontSize`、`bg`、`fg`、`borderColor`、`borderWidth`、`radius`。
 - **JS 端内容寻址去重（Style Interning）+ 零成本主题热切**：
   - 同时支持轻量原子类字符串（如 `class="row items-center gap-8 px-12 py-8 rounded-6"`）和类型安全的 `style={{ flexDirection: 'row', gap: 8, paddingX: 12 }}` 对象；
   - `@kuaw/runtime` 将样式规范化为 12 个 `uint32` 字并计算哈希，相同样式全局只分配 1 个 `sid`、首帧只发 1 次 `OP_DEFSTYLE`；
@@ -228,18 +228,18 @@ M5 在**不新增任何下行帧协议指令**的前提下，将微内核与原�
 4. **Android 单 `DirectByteBuffer` 帧协议与 `16 KB` 页对齐宿主（`native/platform/android/`）**：
    - **每帧 1 次 JNI 跨界**：`nativeStep` 在单次 JNI 调用内完成业务帧消费、120Hz 惯性步进、Yoga 布局与整帧可见绘制指令流（`KDL_CLEAR / KDL_RRECT / KDL_TEXT / KDL_SVG / KDL_CLIP_PUSH / KDL_CLIP_POP / KDL_EDIT_SYNC`）编码，`KuawView.kt` 从 `DirectByteBuffer` 顺序解码直驱硬件加速 `Canvas`；C 侧内置 512 槽位 FNV-1a 文字度量缓存，未命中时才回调 Kotlin `StaticLayout.Builder`。
    - **拼音组词、TalkBack 与 Android 15–17 16KB 页合规**：通过 `BaseInputConnection.getComposingSpanStart` 守护中文拼音组词，通过 `AccessibilityNodeProvider` 暴露虚拟无障碍树给 TalkBack，并在 `CMakeLists.txt` 与 `build-native.mjs` 默认强制 `-Wl,-z,max-page-size=16384`。
-5. **嵌入式 Web 标准异步网络栈（`CMD_HTTP = 6`）、多文件批量对话框（`openFilesDialog`）与跨端工作台键盘引擎（`EV_KEY = 13` / `CMD_FOCUS = 7`）**：
-   - 消除 `kuaw dev`（Node 24）与 `kuaw pack / build`（嵌入式 `QuickJS-NG`）之间的最大运行时断层：`qjs-prelude.ts` 为单文件发布态补齐 `TextEncoder` / `TextDecoder`、`URLSearchParams`、`AbortController`、`Headers`、`Response` 与异步 `globalThis.fetch`；C 端在后台工作线程直连各平台系统原生网络栈（macOS / iOS `NSURLSession`、Windows `winhttp.dll` 按需加载、Linux 系统 `libcurl.so.4` `dlopen` + 纯 C11 POSIX HTTP/1.1 `chunked` 解码、Android `HttpURLConnection`），**零第三方 SSL/HTTP 依赖、不阻塞 UI 主线程与 QuickJS 工作线程**。
-   - 补齐 Windows `IFileOpenDialog::GetResults` 多文件数组提取并与 macOS `NSOpenPanel.URLs`、Linux `gtk_file_dialog_open_multiple` 对齐，对外暴露强类型 `openFilesDialog()`。
+5. **嵌入式 Web 标准原语、本地数据目录持久化、动态窗口标题（`CMD_TITLE = 8`）与跨端工作台键盘引擎（`EV_KEY = 13` / `CMD_FOCUS = 7`）**：
+   - 消除 `kuaw dev`（Node 24）与 `kuaw pack / build`（嵌入式 `QuickJS-NG`）之间的运行时差异：`qjs-prelude.ts` 为单文件发布态补齐 `TextEncoder` / `TextDecoder`、`URL` / `URLSearchParams`（双向实时联动）、`btoa` / `atob`、`structuredClone`（支持循环引用与 TypedArray/Map/Set）、`performance.now()`、`AbortController`、`Headers`、`Response` 与异步 `globalThis.fetch`；C 端在后台工作线程直连各平台系统原生网络栈（macOS / iOS `NSURLSession`、Windows `winhttp.dll` 按需加载、Linux 系统 `libcurl.so.4` `dlopen` + 纯 C11 POSIX HTTP/1.1 `chunked` 解码、Android `HttpURLConnection`），**零第三方 SSL/HTTP 依赖、不阻塞 UI 主线程与 QuickJS 工作线程**。
+   - 补齐 Windows `IFileOpenDialog::GetResults` 多文件数组提取（`openFilesDialog()`）、`CMD_TITLE = 8` 全平台动态窗口标题（`setWindowTitle()`）以及 UTF-8/Win32 宽路径安全的 `fs.{exists, mkdir, remove, dataDir}` 本地应用配置目录持久化。
    - `core_key` 与 `CMD_FOCUS` 在微内核统一守护输入法拼音预编辑期按键与原生输入框复制/粘贴/撤销快捷键，驱动 `@kuaw/vue` 的 `useHotkey()`、`<Input @enter>` 与 `InputHandle.focus()/blur()` 编程式焦点控制。
-6. **零样板项目脚手架（`kuaw init`）、Linux 原生 `kuaw dev` 与预编译基底镜像校验（`KUAW_STUB_URL` / `KUAW_STUB_SHA256`）**：
-   - `kuaw init <目录> [--title 标题]` 一键生成纯 ESM `.vue` + `.tsx` + `useViewport()` + VS Code `9229` 源码断点起始项目（带非空目录保护），macOS / Windows / Linux 本机 `kuaw dev` 自动编译对应原生宿主。
+6. **零样板项目脚手架（`kuaw init`）、默认宿主 `--target` 推导与预编译基底镜像校验（`KUAW_STUB_URL` / `KUAW_STUB_SHA256`）**：
+   - `kuaw init <目录> [--title 标题]` 一键生成纯 ESM `.vue` + `.tsx` + `useViewport()` + `useHotkey()` + 数值列 `text-right` + VS Code `9229` 源码断点起始项目（带非空目录保护）；`kuaw dev` / `kuaw pack` / `kuaw build` 自动识别 macOS / Windows / Linux 宿主平台。
    - GitHub Actions 流水线自动构建与审计五平台预编译基底（`kuaw-stub-macos-arm64`、`kuaw-stub-macos-x64`、`kuaw-stub-windows-x64.exe`、`kuaw-stub-linux-x64`、`kuaw-stub-linux-arm64`），`ensureStub` 支持 `KUAW_STUB_URL` 镜像自动拉取与 Mach-O/PE64/ELF64 文件头 + `KUAW_STUB_SHA256` 完整性校验。
 
 ## 8. M1–M5 量化验收门禁
 
-所有门禁由 `pnpm test`（`kuaw test`）自动化套件统一把关：
+所有门禁由 `pnpm test`（`kuaw test`，共 14 步 217 项断言）自动化套件统一把关：
 
-1. **微内核、无障碍树、响应式视口、键盘与焦点状态机、异步网络解析、触屏物理与多缩放像素对齐全覆盖**：`unit` 微内核单测 **114/114 全过**（覆盖 `100% / 125% / 150% / 200% / 275% / 300%` 物理整像素对齐、W3C SVG 升阶、统一无障碍树合成与密码脱敏、灵动岛安全区、`EV_VIEWPORT` 单点去重上报、`<Split>` 横纵动态切向交叉轴归位、`core_key` 拼音组词期禁抢键与 `CMD_FOCUS` 编程式获焦、HTTP/1.1 响应头与 RFC 9112 `chunked` 跨块 UTF-8 解码、触屏 `8 DIP` 防误触分流、嵌套触屏冒泡、60Hz vs 120Hz 惯性积分一致性与急停防误触）；Linux GTK4、iOS UIKit/CoreText/CoreGraphics 与 Android 单缓冲 JNI 三大新宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
-2. **开发体验（DX）、脚手架、无头异步 `fetch` + 全键盘工作台联调与三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **17/17** 全过（含 `useViewport()` 只读防护、`openFilesDialog` 参数约束与 `useHotkey` 选项强类型）；`init` 脚手架门禁 **7/7** 全过；`kuaw-headless` **19/19**（`ASan` **17/17**）首帧冷启动中位 **`~9.3 ms`**、`stderr` 0 警告，跑通嵌入式 `QuickJS-NG` `fetch` + `openFilesDialog` 多选 + 问数工作台 `Mod+K` 获焦 / 2 万行键盘游标滚动 / `Mod+C` 复制 cURL；无编译器沙箱 `pack` **14/14** 全过（含 `KUAW_STUB_URL` + `KUAW_STUB_SHA256` 篡改拒收与镜像封包）。
-3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：含异步 `fetch`、Web 标准原语与键盘焦点引擎后的单文件体积 macOS arm64 **`0.99 MB`** (`1,036,528 B`)、Linux arm64 **`1.08 MB`** (`1,133,832 B`)、Linux x64 **`1.13 MB`**（均 `< 1.2 MB`），Windows x64 **`1.25 MB`** (`1,310,720 B`，`< 1.5 MB`)，100% 仅依赖系统自带基础库；`examples/inspector` 在移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT `QuickJS-NG` 冷启动中位 **`23.8 ms`**（`< 200 ms`）、工具栏自动折行零横向溢出并切换竖向分栏、2 万行 120Hz 触屏惯性飞滚平均 **`0.004 ms`/帧**（`< 8.33 ms`）且 **0 白屏行**；40 万帧 20 指令 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+1. **微内核、文本对齐、无障碍树、响应式视口、键盘与焦点状态机、异步网络解析、触屏物理与多缩放像素对齐全覆盖**：`unit` 微内核单测 **116/116 全过**（覆盖 `100% / 125% / 150% / 200% / 275% / 300%` 物理整像素对齐、`S_TEXT_ALIGN` 左/中/右编码与零重排切换、`CMD_TITLE` 动态窗口标题、W3C SVG 升阶、统一无障碍树合成与密码脱敏、灵动岛安全区、`EV_VIEWPORT` 单点去重上报、`<Split>` 横纵动态切向交叉轴归位、`core_key` 拼音组词期禁抢键与 `CMD_FOCUS` 编程式获焦、HTTP/1.1 响应头与 RFC 9112 `chunked` 跨块 UTF-8 解码、触屏 `8 DIP` 防误触分流、嵌套触屏冒泡、60Hz vs 120Hz 惯性积分一致性与急停防误触）；Linux GTK4、iOS UIKit/CoreText/CoreGraphics 与 Android 单缓冲 JNI 三大新宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
+2. **开发体验（DX）、脚手架、无头异步 `fetch` + Web 标准/文件系统 + 全键盘工作台联调与三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **18/18** 全过（含 `useViewport()` 只读防护、`openFilesDialog` 参数约束、`useHotkey` 选项与 `textAlign` 枚举强类型）；`init` 脚手架门禁 **8/8** 全过（含省略 `--target` 默认宿主封包、`Mod+K` 键盘流与 `text-right` 对齐校验）；`kuaw-headless` **20/20**（`ASan` **18/18**）首帧冷启动中位 **`9.42 ms`**、`stderr` 0 警告，跑通嵌入式 `QuickJS-NG` `fetch` + `URL`/`btoa`/`structuredClone`/`fs` 持久化 + `setWindowTitle` + 问数工作台 2 万行全键盘导航；无编译器沙箱 `pack` **14/14** 全过。
+3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：含异步 `fetch`、完整 Web 标准前奏、本地目录持久化、文本对齐与键盘焦点引擎后的单文件体积 macOS arm64 **`1.00 MB`** (`1,053,344 B`)、Linux arm64 **`1.09 MB`** (`1,142,936 B`)、Linux x64 **`1.14 MB`**（均 `< 1.2 MB`），Windows x64 **`1.26 MB`** (`1,319,936 B`，`< 1.5 MB`)，100% 仅依赖系统自带基础库；`examples/inspector` 在移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT `QuickJS-NG` 冷启动中位 **`25.95 ms`**（`< 200 ms`）、工具栏自动折行零横向溢出并切换竖向分栏、2 万行 120Hz 触屏惯性飞滚平均 **`0.004 ms`/帧**（峰值 `0.051 ms`/帧，`< 8.33 ms`）且 **0 白屏行**；40 万帧 20 指令 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。

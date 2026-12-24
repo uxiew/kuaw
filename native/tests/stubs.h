@@ -4,7 +4,7 @@
 static char *ed_text, *clip_text;
 static bool ed_composing, ed_visible;
 static uint32_t ev_n, ev_last[3], cmd_last[4];
-static char ev_text[256];
+static char ev_text[256], title_text[128];
 void plat_measure(const char *s, uint32_t n, float z, bool bold, float mw, float *w, float *h) {
   volatile char c = 0;
   for (uint32_t k = 0; k < n; k++) c ^= s[k]; // 每个字节都摸一遍，越界就会被抓到
@@ -60,6 +60,9 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   } else if (cmd == CMD_CLIP_GET) {
     const char *c = clip_text ? clip_text : "";
     host_emit(EV_REPLY, req_id, clip_text != NULL, c, (uint32_t)strlen(c));
+  } else if (cmd == CMD_TITLE) {
+    snprintf(title_text, sizeof title_text, "%.*s", (int)len, len ? s : "");
+    host_emit(EV_REPLY, req_id, 1, "", 0);
   } else {
     host_emit(EV_REPLY, req_id, 0, "", 0);
   }

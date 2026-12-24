@@ -35,6 +35,106 @@ if (!g.setTimeout) {
 
 g.queueMicrotask ??= (fn: () => void) => { Promise.resolve().then(fn); };
 
+if (!g.performance) {
+  const t0 = kuaw.now();
+  g.performance = {
+    timeOrigin: Date.now(),
+    now: () => (kuaw.now() - t0) / 1e6,
+  };
+}
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+if (!g.btoa) {
+  g.btoa = (data: string): string => {
+    const s = String(data);
+    let out = '';
+    for (let i = 0; i < s.length; i += 3) {
+      const a = s.charCodeAt(i);
+      const hasB = i + 1 < s.length, hasC = i + 2 < s.length;
+      const b = hasB ? s.charCodeAt(i + 1) : 0;
+      const c = hasC ? s.charCodeAt(i + 2) : 0;
+      if (a > 0xff || b > 0xff || c > 0xff) {
+        throw Object.assign(Error('btoa 仅支持 Latin1 单字节字符（UTF-8 请先经 TextEncoder 编码）'), { name: 'InvalidCharacterError' });
+      }
+      const n = (a << 16) | (b << 8) | c;
+      out += B64[(n >> 18) & 63]! + B64[(n >> 12) & 63]! + (hasB ? B64[(n >> 6) & 63]! : '=') + (hasC ? B64[n & 63]! : '=');
+    }
+    return out;
+  };
+}
+
+if (!g.atob) {
+  g.atob = (encoded: string): string => {
+    const s = String(encoded).replace(/[\t\n\f\r ]+/g, '');
+    const pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+    if ((pad > 0 && s.length % 4 !== 0) || s.length % 4 === 1) {
+      throw Object.assign(Error('非法的 Base64 字符串长度'), { name: 'InvalidCharacterError' });
+    }
+    const body = pad ? s.slice(0, -pad) : s;
+    let out = '', buf = 0, bits = 0;
+    for (let i = 0; i < body.length; i++) {
+      const v = B64.indexOf(body[i]!);
+      if (v < 0) throw Object.assign(Error('非法的 Base64 字符'), { name: 'InvalidCharacterError' });
+      buf = (buf << 6) | v;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out += String.fromCharCode((buf >> bits) & 0xff);
+      }
+    }
+    return out;
+  };
+}
+
+if (!g.structuredClone) {
+  const cloneVal = (val: any, seen: WeakMap<object, any>): any => {
+    if (val === null || typeof val !== 'object') {
+      if (typeof val === 'function' || typeof val === 'symbol') {
+        throw Object.assign(Error('structuredClone 不支持克隆函数或 Symbol'), { name: 'DataCloneError' });
+      }
+      return val;
+    }
+    if (seen.has(val)) return seen.get(val);
+    if (val instanceof Date) return new Date(val.getTime());
+    if (val instanceof RegExp) return new RegExp(val.source, val.flags);
+    if (val instanceof ArrayBuffer) {
+      const copy = val.slice(0);
+      seen.set(val, copy);
+      return copy;
+    }
+    if (ArrayBuffer.isView(val)) {
+      const bufCopy = cloneVal(val.buffer, seen) as ArrayBuffer;
+      const Ctor = val.constructor as any;
+      return val instanceof DataView
+        ? new DataView(bufCopy, val.byteOffset, val.byteLength)
+        : new Ctor(bufCopy, val.byteOffset, (val as any).length);
+    }
+    if (Array.isArray(val)) {
+      const arr: any[] = new Array(val.length);
+      seen.set(val, arr);
+      for (let i = 0; i < val.length; i++) arr[i] = cloneVal(val[i], seen);
+      return arr;
+    }
+    if (val instanceof Map) {
+      const m = new Map();
+      seen.set(val, m);
+      val.forEach((v, k) => m.set(cloneVal(k, seen), cloneVal(v, seen)));
+      return m;
+    }
+    if (val instanceof Set) {
+      const st = new Set();
+      seen.set(val, st);
+      val.forEach(v => st.add(cloneVal(v, seen)));
+      return st;
+    }
+    const obj: Record<string, any> = {};
+    seen.set(val, obj);
+    for (const k of Object.keys(val)) obj[k] = cloneVal(val[k], seen);
+    return obj;
+  };
+  g.structuredClone = <T>(value: T): T => cloneVal(value, new WeakMap());
+}
+
 function utf8Encode(str: string): Uint8Array {
   const out: number[] = [];
   for (let i = 0; i < str.length; i++) {
@@ -122,7 +222,12 @@ if (!g.AbortController) {
 if (!g.URLSearchParams) {
   g.URLSearchParams = class URLSearchParams {
     private items: [string, string][] = [];
+    _onChange?: () => void;
     constructor(init?: string | Record<string, string> | [string, string][] | URLSearchParams) {
+      this._reset(init);
+    }
+    _reset(init?: string | Record<string, string> | [string, string][] | URLSearchParams) {
+      this.items = [];
       if (!init) return;
       if (typeof init === 'string') {
         const s = init.startsWith('?') ? init.slice(1) : init;
@@ -141,7 +246,7 @@ if (!g.URLSearchParams) {
         for (const [k, v] of Object.entries(init)) this.items.push([k, String(v)]);
       }
     }
-    append(k: string, v: string) { this.items.push([String(k), String(v)]); }
+    append(k: string, v: string) { this.items.push([String(k), String(v)]); this._onChange?.(); }
     set(k: string, v: string) {
       const sk = String(k), sv = String(v);
       let hit = false;
@@ -151,17 +256,198 @@ if (!g.URLSearchParams) {
         return false;
       }).map(([ik, iv]) => (ik === sk ? [ik, sv] : [ik, iv]));
       if (!hit) this.items.push([sk, sv]);
+      this._onChange?.();
     }
     get(k: string): string | null { const f = this.items.find(([ik]) => ik === k); return f ? f[1] : null; }
     getAll(k: string): string[] { return this.items.filter(([ik]) => ik === k).map(([, v]) => v); }
     has(k: string): boolean { return this.items.some(([ik]) => ik === k); }
-    delete(k: string) { this.items = this.items.filter(([ik]) => ik !== k); }
+    delete(k: string) { this.items = this.items.filter(([ik]) => ik !== k); this._onChange?.(); }
+    sort() { this.items.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)); this._onChange?.(); }
+    get size(): number { return this.items.length; }
     forEach(cb: (v: string, k: string) => void) { for (const [k, v] of this.items) cb(v, k); }
     *entries(): IterableIterator<[string, string]> { yield* this.items; }
+    *keys(): IterableIterator<string> { for (const [k] of this.items) yield k; }
+    *values(): IterableIterator<string> { for (const [, v] of this.items) yield v; }
     [Symbol.iterator]() { return this.entries(); }
     toString(): string {
       return this.items.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
     }
+  };
+}
+
+if (!g.URL) {
+  const DEF_PORT: Record<string, string> = { 'http:': '80', 'https:': '443', 'ws:': '80', 'wss:': '443' };
+  const SPECIAL = new Set(['http:', 'https:', 'ws:', 'wss:', 'file:']);
+  const SLASH2 = '/' + '/';
+  const normPath = (raw: string): string => {
+    const parts = raw.split('/');
+    const out: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i]!;
+      if (seg === '.' || (seg === '' && i > 0 && i < parts.length - 1)) continue;
+      if (seg === '..') { out.pop(); continue; }
+      if (seg !== '' || i === parts.length - 1) out.push(seg);
+    }
+    const endsDir = raw.endsWith('/') || raw.endsWith('/.') || raw.endsWith('/..');
+    let res = '/' + out.filter((s, idx) => !(s === '' && idx === out.length - 1)).join('/');
+    if (endsDir && !res.endsWith('/')) res += '/';
+    return res || '/';
+  };
+
+  g.URL = class URL {
+    protocol = '';
+    username = '';
+    password = '';
+    hostname = '';
+    private _port = '';
+    private _pathname = '/';
+    private _search = '';
+    private _hash = '';
+    private _hasSlashes = true;
+    private _syncing = false;
+    readonly searchParams: any;
+
+    constructor(input: string | URL, base?: string | URL) {
+      this.searchParams = new g.URLSearchParams();
+      this.searchParams._onChange = () => {
+        if (this._syncing) return;
+        const qs = this.searchParams.toString();
+        this._search = qs ? `?${qs}` : '';
+      };
+      this._parse(String(input ?? ''), base !== undefined ? (base instanceof URL ? base : new URL(String(base))) : undefined);
+    }
+
+    private _parse(rawInput: string, base?: URL) {
+      let s = rawInput.trim();
+      const hashAt = s.indexOf('#');
+      const rawHash = hashAt >= 0 ? s.slice(hashAt) : '';
+      if (hashAt >= 0) s = s.slice(0, hashAt);
+      const qAt = s.indexOf('?');
+      const rawSearch = qAt >= 0 ? s.slice(qAt) : '';
+      if (qAt >= 0) s = s.slice(0, qAt);
+
+      const schemeMatch = /^([a-zA-Z][a-zA-Z\d+.-]*):(.*)$/.exec(s);
+      if (schemeMatch && !(base && schemeMatch[1]!.toLowerCase() === base.protocol.slice(0, -1) && !schemeMatch[2]!.startsWith(SLASH2))) {
+        this.protocol = `${schemeMatch[1]!.toLowerCase()}:`;
+        const rest = schemeMatch[2]!;
+        if (rest.startsWith(SLASH2) || SPECIAL.has(this.protocol)) {
+          this._hasSlashes = true;
+          const body = rest.replace(/^\/+/, '');
+          if (this.protocol === 'file:' && rest.startsWith(SLASH2 + '/')) {
+            this.hostname = '';
+            this._port = '';
+            this._pathname = normPath('/' + body);
+          } else {
+            const sl = body.indexOf('/');
+            const authHost = sl >= 0 ? body.slice(0, sl) : body;
+            const pathPart = sl >= 0 ? body.slice(sl) : '/';
+            this._parseAuthority(authHost);
+            this._pathname = normPath(pathPart);
+          }
+        } else {
+          this._hasSlashes = false;
+          this.hostname = '';
+          this._port = '';
+          this._pathname = rest;
+        }
+      } else if (base) {
+        this.protocol = base.protocol;
+        this._hasSlashes = base._hasSlashes;
+        if (s.startsWith(SLASH2)) {
+          const body = s.slice(2);
+          const sl = body.indexOf('/');
+          this._parseAuthority(sl >= 0 ? body.slice(0, sl) : body);
+          this._pathname = normPath(sl >= 0 ? body.slice(sl) : '/');
+        } else {
+          this.username = base.username;
+          this.password = base.password;
+          this.hostname = base.hostname;
+          this._port = base._port;
+          if (!s) {
+            this._pathname = base._pathname;
+            if (!rawSearch) {
+              this._setSearch(rawHash ? base._search : base._search);
+              this._hash = rawHash && rawHash !== '#' ? rawHash : '';
+              return;
+            }
+          } else if (s.startsWith('/')) {
+            this._pathname = normPath(s);
+          } else {
+            const dir = base._pathname.slice(0, base._pathname.lastIndexOf('/') + 1);
+            this._pathname = normPath(dir + s);
+          }
+        }
+      } else {
+        throw TypeError(`Invalid URL: ${rawInput}`);
+      }
+      this._setSearch(rawSearch);
+      this._hash = rawHash && rawHash !== '#' ? rawHash : '';
+    }
+
+    private _parseAuthority(authHost: string) {
+      const at = authHost.lastIndexOf('@');
+      let hostPort = authHost;
+      if (at >= 0) {
+        const cred = authHost.slice(0, at);
+        hostPort = authHost.slice(at + 1);
+        const col = cred.indexOf(':');
+        this.username = col >= 0 ? cred.slice(0, col) : cred;
+        this.password = col >= 0 ? cred.slice(col + 1) : '';
+      } else {
+        this.username = '';
+        this.password = '';
+      }
+      if (hostPort.startsWith('[')) {
+        const rb = hostPort.indexOf(']');
+        if (rb < 0) throw TypeError(`Invalid IPv6 URL host: ${authHost}`);
+        this.hostname = hostPort.slice(0, rb + 1).toLowerCase();
+        const rem = hostPort.slice(rb + 1);
+        this.port = rem.startsWith(':') ? rem.slice(1) : '';
+      } else {
+        const col = hostPort.indexOf(':');
+        this.hostname = (col >= 0 ? hostPort.slice(0, col) : hostPort).toLowerCase();
+        this.port = col >= 0 ? hostPort.slice(col + 1) : '';
+      }
+      if (!this.hostname && this.protocol !== 'file:') throw TypeError(`Invalid URL host: ${authHost}`);
+    }
+
+    private _setSearch(raw: string) {
+      this._syncing = true;
+      const clean = raw && raw !== '?' ? (raw.startsWith('?') ? raw : `?${raw}`) : '';
+      this._search = clean;
+      this.searchParams._reset(clean);
+      this._syncing = false;
+    }
+
+    get port(): string { return this._port; }
+    set port(v: string) {
+      const p = String(v ?? '').trim();
+      if (!p) { this._port = ''; return; }
+      const n = Number(p);
+      if (!Number.isInteger(n) || n < 0 || n > 65535) throw TypeError(`Invalid URL port: ${v}`);
+      const ps = String(n);
+      this._port = DEF_PORT[this.protocol] === ps ? '' : ps;
+    }
+    get host(): string { return this._port ? `${this.hostname}:${this._port}` : this.hostname; }
+    set host(v: string) { this._parseAuthority(String(v)); }
+    get pathname(): string { return this._pathname; }
+    set pathname(v: string) { this._pathname = this._hasSlashes ? normPath(v.startsWith('/') ? v : `/${v}`) : String(v); }
+    get search(): string { return this._search; }
+    set search(v: string) { this._setSearch(String(v ?? '')); }
+    get hash(): string { return this._hash; }
+    set hash(v: string) { const s = String(v ?? ''); this._hash = !s || s === '#' ? '' : (s.startsWith('#') ? s : `#${s}`); }
+    get origin(): string {
+      if (this.protocol === 'file:' || !this._hasSlashes || !this.hostname) return 'null';
+      return `${this.protocol}${SLASH2}${this.host}`;
+    }
+    get href(): string {
+      const auth = this.username || this.password ? `${this.username}${this.password ? `:${this.password}` : ''}@` : '';
+      const prefix = this._hasSlashes ? `${this.protocol}${SLASH2}${auth}${this.host}` : this.protocol;
+      return `${prefix}${this._pathname}${this._search}${this._hash}`;
+    }
+    set href(v: string) { this._parse(String(v)); }
+    toString(): string { return this.href; }
+    toJSON(): string { return this.href; }
   };
 }
 

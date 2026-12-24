@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { audit, buildNative } from '../../../native/scripts/build-native.mjs';
@@ -8,14 +8,15 @@ import type { PackTarget, TargetArch } from './packer.ts';
 import { BUILD_DIR, DIST, ensureDeps, ROOT } from './workspace.ts';
 
 type BuildTarget = PackTarget | 'ios' | 'android';
+const hostTarget = (): PackTarget => (process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'macos');
 
 const HELP = `用法：
-  kuaw init <应用目录> [--title 标题]                                              一键生成纯 ESM + Vue 3 + .tsx 跨端起始项目
-  kuaw dev <应用目录> [--port 9229]                                                 开窗口、热更新、可断点
-  kuaw pack <应用目录> --target macos|windows|linux [--arch x64|arm64] [--out 文件]  零 C 编译器秒级单文件封包
-  kuaw build <应用目录> --target macos|windows|linux|ios|android [--arch x64|arm64]  从 C 源码全量编译单文件或原生库
-  kuaw test [名字…]                                                                跑全部门禁，或只跑几项
-  kuaw doctor                                                                      检查本机环境
+  kuaw init <应用目录> [--title 标题]                                                  一键生成纯 ESM + Vue 3 + .tsx 跨端起始项目
+  kuaw dev <应用目录> [--port 9229]                                                     开窗口、热更新、可断点
+  kuaw pack <应用目录> [--target macos|windows|linux] [--arch x64|arm64] [--out 文件]   零 C 编译器秒级单文件封包（默认当前系统）
+  kuaw build <应用目录> [--target macos|windows|linux|ios|android] [--arch x64|arm64]   从 C 源码全量编译单文件或原生库（默认当前系统）
+  kuaw test [名字…]                                                                    跑全部门禁，或只跑几项
+  kuaw doctor                                                                          检查本机编译器、跨编译链与预编译基底缓存
 产物和缓存都在 ${BUILD_DIR}（用 KUAW_BUILD_DIR 改）`;
 const LIMIT: Record<BuildTarget, number> = { macos: 1.2, windows: 1.5, linux: 1.2, ios: 4.0, android: 1.5 }; // 体积门禁，MB
 
@@ -49,9 +50,27 @@ async function build(dir: string, target: BuildTarget, archOpt?: TargetArch, out
 function doctor() {
   const run = (c: string, a: string[]) => { const r = spawnSync(c, a, { encoding: 'utf8' }); return r.status === 0 ? (r.stdout || r.stderr).trim().split('\n')[0]! : null; };
   const rows: [string, boolean, string][] = [['Node ≥ 24', +process.versions.node.split('.')[0]! >= 24, process.version]];
-  if (process.platform === 'darwin') { const c = run('clang', ['--version']); rows.push(['clang（编 macOS 版）', !!c, c ?? '没有，运行 xcode-select --install']); }
+  if (process.platform === 'darwin') {
+    const c = run('clang', ['--version']);
+    rows.push(['clang（编译 macOS / iOS 原生宿主）', !!c, c ?? '未安装，运行 xcode-select --install']);
+  } else if (process.platform === 'linux') {
+    const c = run('clang', ['--version']) ?? run('cc', ['--version']);
+    rows.push(['clang / cc（编译 Linux 原生宿主）', !!c, c ?? '未安装（若仅用 kuaw pack 秒级封包可无需安装）']);
+  }
   const z = run('zig', ['version']);
-  rows.push(['zig（交叉编译 Windows & Linux x64/arm64）', !!z?.startsWith('0.17'), z ?? '没有，只影响 --target windows / linux']);
+  rows.push(['zig（交叉编译 Windows / Linux x64 & arm64 / Android）', !!z?.startsWith('0.17'), z ?? '未安装，仅影响 kuaw build 跨系统交叉编译']);
+  const stubDir = resolve(process.env.KUAW_STUB_DIR || join(BUILD_DIR, 'stub'));
+  const cachedStubs = existsSync(stubDir) ? readdirSync(stubDir).filter(f => f.startsWith('kuaw-stub-')).sort() : [];
+  const mirror = process.env.KUAW_STUB_URL?.trim();
+  rows.push([
+    '预编译封包基底（kuaw pack 零编译器）',
+    cachedStubs.length > 0 || Boolean(mirror),
+    cachedStubs.length > 0
+      ? `${stubDir}（已就绪：${cachedStubs.join(', ')}）`
+      : mirror
+        ? `已配置远程镜像 KUAW_STUB_URL=${mirror}`
+        : `尚未生成（首次 kuaw pack 时自动构建或经 KUAW_STUB_URL 拉取至 ${stubDir}）`,
+  ]);
   rows.push(['依赖', true, ensureDeps()], ['构建目录', existsSync(BUILD_DIR), BUILD_DIR]);
   for (const [n, ok, d] of rows) console.log(`${ok ? '✓' : '✗'} ${n}：${d}`);
 }
@@ -78,7 +97,7 @@ export async function main(argv: string[]) {
     const targetDir = rest[0];
     if (!targetDir) throw Error(`kuaw init 需要指定要创建的应用目录。\n${HELP}`);
     const res = (await import('./init.ts')).initProject({ dir: targetDir, title: v.title });
-    console.log(`已初始化 kuaw 项目：${res.dir}（${res.files.length} 个文件）\n  开发调试：kuaw dev ${targetDir}\n  秒级封包：kuaw pack ${targetDir} --target ${process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'macos'}`);
+    console.log(`已初始化 kuaw 项目：${res.dir}（${res.files.length} 个文件）\n  开发调试：kuaw dev ${targetDir}\n  秒级封包：kuaw pack ${targetDir}`);
     return;
   }
   const dir = rest[0];
@@ -87,15 +106,16 @@ export async function main(argv: string[]) {
   if (cmd === 'dev') return (await import('./dev-server.ts')).dev(dir, { port: v.port === undefined ? undefined : +v.port, host: v.host });
   if (cmd !== 'build' && cmd !== 'pack') throw Error(HELP);
   if (v.arch !== undefined && v.arch !== 'x64' && v.arch !== 'arm64') throw Error('--arch 只能是 x64 或 arm64');
+  const target = v.target ?? hostTarget();
   try {
     if (cmd === 'pack') {
-      if (v.target !== 'macos' && v.target !== 'windows' && v.target !== 'linux') throw Error('kuaw pack 的 --target 要写 macos、windows 或 linux');
-      await (await import('./packer.ts')).packApp({ dir, target: v.target, arch: v.arch, stub: v.stub, out: v.out });
+      if (target !== 'macos' && target !== 'windows' && target !== 'linux') throw Error('kuaw pack 的 --target 要写 macos、windows 或 linux');
+      await (await import('./packer.ts')).packApp({ dir, target, arch: v.arch, stub: v.stub, out: v.out });
     } else {
-      if (v.target !== 'macos' && v.target !== 'windows' && v.target !== 'linux' && v.target !== 'ios' && v.target !== 'android') {
+      if (target !== 'macos' && target !== 'windows' && target !== 'linux' && target !== 'ios' && target !== 'android') {
         throw Error('kuaw build 的 --target 要写 macos、windows、linux、ios 或 android');
       }
-      await build(dir, v.target, v.arch, v.out);
+      await build(dir, target, v.arch, v.out);
     }
   } catch (e) { throw Error(explain(e)); }
 }

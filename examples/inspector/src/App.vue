@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, provide, ref } from 'vue'
+import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import {
   Button, clipboard, defineTheme, fs, Icon, Input, openFilesDialog,
-  saveFileDialog, setTheme, showMenu, Split, Text, useHotkey, useViewport, View, VirtualTable,
+  saveFileDialog, setTheme, setWindowTitle, showMenu, Split, Text, useHotkey, useViewport, View, VirtualTable,
   type Column, type InputHandle, type VirtualTableHandle,
 } from '@kuaw/vue'
 import { append, clear, formatCurl, formatPayload, packets, parseCaptureJson, replacePackets, type Packet } from './packets'
@@ -54,11 +54,16 @@ const shown = computed(() => {
 })
 const errors = computed(() => shown.value.filter(p => p.status >= 400).length)
 
+watch([() => shown.value.length, () => packets.value.length, paused, live], ([m, tot, isPaused, isLive]) => {
+  const tag = isPaused ? ' · 已暂停' : isLive ? ' · 实时流' : ''
+  void setWindowTitle(`报文工作台 · ${m}/${tot} 条${tag}`)
+})
+
 const columns: Column<Packet>[] = [
   { key: 'method', width: 56, class: 'text-accent bold' },
   { key: 'url' },
-  { text: p => String(p.status), width: 48, class: 'text-ok', cellClass: p => (p.status >= 400 ? 'text-bad bold' : undefined) },
-  { text: p => `${p.ms} ms`, width: 72, class: 'text-muted' },
+  { text: p => String(p.status), width: 48, class: 'text-ok text-right', cellClass: p => (p.status >= 400 ? 'text-bad bold' : undefined) },
+  { text: p => `${p.ms} ms`, width: 72, class: 'text-muted text-right' },
 ]
 
 function toggle() {
@@ -208,8 +213,8 @@ useHotkey('Escape', () => {
         <View class="row items-center h-28 px-8 gap-8 bg-control">
           <Text class="w-56 text-12 text-muted bold">方法</Text>
           <Text class="grow text-12 text-muted bold">请求地址</Text>
-          <Text class="w-48 text-12 text-muted bold">状态</Text>
-          <Text class="w-72 text-12 text-muted bold">耗时</Text>
+          <Text class="w-48 text-12 text-muted bold text-right">状态</Text>
+          <Text class="w-72 text-12 text-muted bold text-right">耗时</Text>
         </View>
         <VirtualTable
           ref="tableRef"

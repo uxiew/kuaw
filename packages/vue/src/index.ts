@@ -14,6 +14,6 @@ export type {
 } from './components.ts';
 export type { HotkeyOptions, KeyEvent, SafeInsets, ViewportState };
 export {
-  blurField, clipboard, currentTheme, defineTheme, focusNode, fs, httpRequest, openFileDialog, openFilesDialog, saveFileDialog, setTheme, showMenu,
+  blurField, clipboard, currentTheme, defineTheme, focusNode, fs, httpRequest, openFileDialog, openFilesDialog, saveFileDialog, setTheme, setWindowTitle, showMenu,
   type Color, type HttpRequestOptions, type HttpResponse, type MenuItem, type OpenFileOptions, type SaveFileOptions, type StyleProps, type Theme,
 } from '@kuaw/runtime';

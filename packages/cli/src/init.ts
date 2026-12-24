@@ -131,7 +131,8 @@ export function MetricCard(p: MetricCardProps) {
 import { computed, ref } from 'vue'
 import {
   Button, defineTheme, Icon, Input, ScrollView, setTheme,
-  Split, Text, useViewport, View, VirtualTable, type Column,
+  Split, Text, useHotkey, useViewport, View, VirtualTable,
+  type Column, type InputHandle,
 } from '@kuaw/vue'
 import { MetricCard } from './MetricCard.tsx'
 
@@ -154,6 +155,7 @@ const SEED: QueryRow[] = [
 ]
 
 const vp = useViewport()
+const searchInput = ref<InputHandle | null>(null)
 const rows = ref<QueryRow[]>([...SEED])
 const keyword = ref('')
 const dark = ref(false)
@@ -180,8 +182,8 @@ const current = computed(() => (picked.value >= 0 ? filtered.value[picked.value]
 const columns: Column<QueryRow>[] = [
   { key: 'dataset', width: 92, class: 'bold' },
   { key: 'endpoint' },
-  { text: r => String(r.status), width: 48, class: 'text-ok', cellClass: r => (r.status >= 400 ? 'text-bad bold' : undefined) },
-  { text: r => \`\${r.ms} ms\`, width: 68, class: 'text-muted' },
+  { text: r => String(r.status), width: 48, class: 'text-ok text-right', cellClass: r => (r.status >= 400 ? 'text-bad bold' : undefined) },
+  { text: r => \`\${r.ms} ms\`, width: 68, class: 'text-muted text-right' },
 ]
 
 function addSample() {
@@ -196,6 +198,19 @@ function toggleTheme() {
   dark.value = !dark.value
   setTheme(dark.value ? 'dark' : 'light')
 }
+
+function onSearchEnter() {
+  if (filtered.value.length > 0) picked.value = 0
+  void searchInput.value?.blur()
+}
+
+useHotkey(['Mod+K', '/'], () => { void searchInput.value?.focus() })
+useHotkey('ArrowDown', () => {
+  if (filtered.value.length > 0) picked.value = Math.min(filtered.value.length - 1, picked.value + 1)
+})
+useHotkey('ArrowUp', () => {
+  if (filtered.value.length > 0) picked.value = Math.max(0, picked.value - 1)
+})
 </script>
 
 <template>
@@ -205,10 +220,12 @@ function toggleTheme() {
         <View :class="vp.compact ? 'row wrap items-center gap-6 grow' : 'row items-center gap-8'">
           <Icon name="search" :size="15" class="text-muted" aria-label="搜索图标" />
           <Input
+            ref="searchInput"
             v-model="keyword"
             placeholder="过滤数据集或接口…"
             aria-label="过滤数据集或接口"
             :class="vp.compact ? 'w-160 grow h-28 rounded-6' : 'w-240 h-28 rounded-6'"
+            @enter="onSearchEnter"
           />
           <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="addSample">新增记录</Button>
           <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="toggleTheme">{{ dark ? '浅色' : '深色' }}主题</Button>
@@ -233,8 +250,8 @@ function toggleTheme() {
         <View class="row items-center h-28 px-8 gap-8 bg-control">
           <Text class="w-92 text-12 text-muted bold">数据集</Text>
           <Text class="grow text-12 text-muted bold">接口路径</Text>
-          <Text class="w-48 text-12 text-muted bold">状态</Text>
-          <Text class="w-68 text-12 text-muted bold">耗时</Text>
+          <Text class="w-48 text-12 text-muted bold text-right">状态</Text>
+          <Text class="w-68 text-12 text-muted bold text-right">耗时</Text>
         </View>
         <VirtualTable
           class="grow bg-panel"

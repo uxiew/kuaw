@@ -243,6 +243,11 @@ static void set_str_slot(char **slot, const char *s, uint32_t n) {
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
   (void)a;
   (void)b;
+  if (cmd == CMD_TITLE) {
+    snprintf(g_title, sizeof g_title, "%.*s", (int)len, s ? s : "");
+    host_emit(EV_REPLY, req_id, 1, "", 0);
+    return;
+  }
   if (cmd == CMD_CLIP_SET) {
     set_str_slot(&g_mem_clip, s ? s : "", len);
     host_emit(EV_REPLY, req_id, 1, "", 0);
@@ -729,7 +734,9 @@ static void run_cmd(const char *line) {
     fputs("{\"ok\":true,\"text\":[", stdout);
     int cnt = 0;
     if (g_cap > 1) dump_walk(1, &cnt);
-    fprintf(stdout, "],\"live\":%u,\"field\":%u,\"shown\":%s,\"rejects\":%u,\"styles\":%u}\n",
+    fputs("],\"title\":", stdout);
+    jstr(g_title);
+    fprintf(stdout, ",\"live\":%u,\"field\":%u,\"shown\":%s,\"rejects\":%u,\"styles\":%u}\n",
             g_live, g_field, ed_shown ? "true" : "false", g_rejects, g_nstyle);
     goto done;
   }
@@ -875,8 +882,8 @@ static void run_cmd(const char *line) {
     plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, n->w, &fw, &fh);
     core_box(i, b, cl);
     uint32_t pbg = n->parent ? style_of(&g_nodes[n->parent])->bg : 0;
-    fprintf(stdout, "{\"ok\":true,\"id\":%u,\"kind\":%u,\"sid\":%u,\"hsid\":%u,\"hot\":%u,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"bx\":%.2f,\"by\":%.2f,\"natural\":%.2f,\"line\":%.2f,\"want\":%.2f,\"fg\":\"%08x\",\"bg\":\"%08x\",\"parentBg\":\"%08x\"}\n",
-            i, n->kind, n->sid, n->hsid, n->hot, n->x, n->y, n->w, n->h, b[0], b[1], tw, th, fh, s->fg, s->bg, pbg);
+    fprintf(stdout, "{\"ok\":true,\"id\":%u,\"kind\":%u,\"sid\":%u,\"hsid\":%u,\"hot\":%u,\"align\":%d,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"bx\":%.2f,\"by\":%.2f,\"natural\":%.2f,\"line\":%.2f,\"want\":%.2f,\"fg\":\"%08x\",\"bg\":\"%08x\",\"parentBg\":\"%08x\"}\n",
+            i, n->kind, n->sid, n->hsid, n->hot, text_align_of(n, s), n->x, n->y, n->w, n->h, b[0], b[1], tw, th, fh, s->fg, s->bg, pbg);
     goto done;
   }
   if (!strcmp(cmd, "kindbox")) {

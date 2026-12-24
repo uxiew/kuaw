@@ -34,6 +34,7 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['无障碍 role 角色枚举值写错', 'App.vue', 'aria-label="搜索图标"', 'aria-label="搜索图标" role="invalid-role"'],
     ['useViewport 只读视口字段禁止直接篡改', 'App.vue', 'const vp = useViewport()', 'const vp = useViewport(); vp.width = 500'],
     ['useHotkey 的 allowInInput 选项类型写错', 'App.vue', '{ allowInInput: true }', "{ allowInInput: 'yes' }"],
+    ['样式对象 textAlign 枚举值写错', 'StatusBadge.tsx', '<View class="row', "<View style={{ textAlign: 'justify' }} class=\"row"],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });

@@ -93,9 +93,23 @@ for (const [target, arch, stub, maxMb] of [
     { ms, a, err: rp.stderr });
   rmSync(out, { force: true });
 }
+{
+  const hostStub = process.platform === 'win32' ? stubWin : process.platform === 'linux' ? stubLin : stubMac;
+  const outHost = join(TMP, `init-packed-default-${process.pid}${process.platform === 'win32' ? '.exe' : ''}`);
+  const rpDefault = spawnSync(join(bareBin, 'node'), [cli, 'pack', appDir, '--stub', hostStub, '--out', outHost], {
+    env: bareEnv,
+    cwd: ROOT,
+    encoding: 'utf8',
+  });
+  const aDefault = existsSync(outHost) ? audit(outHost) : null;
+  check('kuaw pack 省略 --target 时自动默认当前宿主系统并完成单文件封包',
+    rpDefault.status === 0 && !!aDefault && aDefault.bad.length === 0 && !aDefault.leak,
+    { status: rpDefault.status, err: rpDefault.stderr, aDefault });
+  rmSync(outHost, { force: true });
+}
 rmSync(bareBin, { recursive: true, force: true });
 
-// 4. 在 kuaw-headless 中实跑新建项目：验证 .vue/.tsx 渲染、点击新增、输入过滤与 390×844 useViewport 自适应
+// 4. 在 kuaw-headless 中实跑新建项目：验证 .vue/.tsx 渲染、Mod+K 快捷键获焦、text-right 对齐、点击新增、输入过滤与 390×844 useViewport 自适应
 const appCfg = readApp(appDir);
 const bundleOut = join(BUILD_DIR, 'gen', `init-demo-${process.pid}.mjs`);
 await bundleApp(appCfg, bundleOut);
@@ -107,11 +121,18 @@ await buildNative({ target: 'macos', kind: 'headless', out: hlBin });
   const st = await c('start');
   await c('wait 30');
   const t0 = await h.text();
+  const alignHdr = await c('node 耗时');
+  const alignNum = await c('node 502');
   await c('click 新增记录');
   const t1 = await h.text();
-  await c('focus 0');
+  await c('key Mod+k');
+  await c('wait 30');
+  const fSearch = await c('field');
   await c('type 漏斗');
   await c('wait 30');
+  await c('key Enter');
+  await c('wait 30');
+  const fAfterEnter = await c('field');
   const t2 = await h.text();
   await c('size 390 844');
   await c('wait 40');
@@ -121,12 +142,14 @@ await buildNative({ target: 'macos', kind: 'headless', out: hlBin });
   const d = await c('dump');
   await h.quit();
 
-  check('新建项目在无头宿主中完成首帧渲染、点击新增、关键字过滤及 390×844 useViewport() 竖屏自适应',
+  check('新建项目在无头宿主中完成首帧渲染、Mod+K/@enter 键盘流、text-right 数值右对齐与 390×844 useViewport() 竖屏自适应',
     st.ok && t0.includes('桌面宽屏 960×640') && t0.includes('4 条') &&
-    t1.includes('5 条') && t2.includes('1 条') && t2.includes('异常漏斗') &&
+    alignHdr.align === 2 && alignNum.align === 2 &&
+    t1.includes('5 条') && fSearch.on > 0 && fSearch.hint === '过滤数据集或接口…' && fAfterEnter.on === 0 &&
+    t2.includes('1 条') && t2.includes('异常漏斗') &&
     tMobile.includes('紧凑竖屏 390×844') && !!splitMobile && splitMobile.value === '280' &&
     d.rejects === 0 && h.err === '',
-    { t0, t1, t2, tMobile, splitMobile, rejects: d.rejects, err: h.err });
+    { t0, alignHdr, alignNum, t1, fSearch, fAfterEnter, t2, tMobile, splitMobile, rejects: d.rejects, err: h.err });
 }
 
 rmSync(bundleOut, { force: true });

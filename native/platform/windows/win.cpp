@@ -138,7 +138,9 @@ static IDWriteTextLayout *cached(Node *n, float w, float h, bool *is_hint) {
   c->h = h;
   c->hint = show_hint;
   if (!c->l) return nullptr;
-  if (n->kind == K_BUTTON) c->l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+  int ta = text_align_of(n, s);
+  if (ta == KTA_CENTER) c->l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+  else if (ta == KTA_RIGHT) c->l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
   if (n->kind != K_TEXT && !is_multi_input(n)) c->l->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
   if ((s->flags & S_ELLIPSIS) || (n->kind == K_INPUT && !is_multi_input(n))) {
     DWRITE_TRIMMING t = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
@@ -1325,6 +1327,12 @@ static void exec_async_cmd(CmdMsg *cm) {
       drop(item);
     }
     drop(dlg);
+  } else if (cm->cmd == CMD_TITLE) {
+    if (g_win) {
+      Wide wt(cm->s, cm->len);
+      SetWindowTextW(g_win, wt.s);
+    }
+    host_emit(EV_REPLY, cm->req, 1, "", 0);
   }
 }
 static char *g_win_clip;

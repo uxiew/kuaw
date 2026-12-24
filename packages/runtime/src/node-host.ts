@@ -1,5 +1,7 @@
 // 让业务跑在标准 Node 子进程里：fd 0 收事件，fd 3 交帧。加 --inspect 就能用任何 Node 调试器。必须最先执行，所以用 node --import 加载。
-import { readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import './protocol.ts';
 
 const write = (b: Uint8Array) => {
@@ -17,6 +19,42 @@ globalThis.kuaw = {
   },
   writeFile(path, content) {
     try { writeFileSync(path, content, 'utf8'); return true; } catch { return false; }
+  },
+  existsFile(path) {
+    try { return Boolean(path) && existsSync(path); } catch { return false; }
+  },
+  mkdirp(path) {
+    try {
+      if (!path) return false;
+      mkdirSync(path, { recursive: true });
+      return statSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  },
+  removeFile(path) {
+    try {
+      if (!path || !existsSync(path)) return false;
+      const st = statSync(path);
+      if (st.isDirectory()) rmdirSync(path);
+      else unlinkSync(path);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  dataDir(appName) {
+    const app = appName ?? 'kuaw';
+    if (process.platform === 'darwin') {
+      const base = join(process.env.HOME || homedir(), 'Library', 'Application Support');
+      return app ? join(base, app) : base;
+    }
+    if (process.platform === 'win32') {
+      const base = process.env.APPDATA || join(process.env.USERPROFILE || homedir(), 'AppData', 'Roaming');
+      return app ? join(base, app) : base;
+    }
+    const base = process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), '.config');
+    return app ? join(base, app) : base;
   },
   strs(list, ab, n, off) {
     const b = Buffer.from(ab), u = new Uint32Array(ab);

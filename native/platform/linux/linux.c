@@ -149,7 +149,7 @@ static void ensure_measure_cr(void) {
     g_meas_cr = G.cairo_create(g_meas_surf);
   }
 }
-static void *build_pango(void *cr, const char *s, uint32_t n, float size, bool bold, float maxw, bool wrap, bool ellip, bool center) {
+static void *build_pango(void *cr, const char *s, uint32_t n, float size, bool bold, float maxw, bool wrap, bool ellip, int align) {
   void *lay = G.pango_cairo_create_layout(cr);
   void *desc = G.pango_font_description_new();
   G.pango_font_description_set_family(desc, "Sans");
@@ -165,7 +165,7 @@ static void *build_pango(void *cr, const char *s, uint32_t n, float size, bool b
   } else {
     G.pango_layout_set_width(lay, -1);
   }
-  G.pango_layout_set_alignment(lay, center ? PANGO_ALIGN_CENTER_K : PANGO_ALIGN_LEFT_K);
+  G.pango_layout_set_alignment(lay, align == KTA_CENTER ? PANGO_ALIGN_CENTER_K : align == KTA_RIGHT ? PANGO_ALIGN_RIGHT_K : PANGO_ALIGN_LEFT_K);
   return lay;
 }
 void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
@@ -176,7 +176,7 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
     return;
   }
   bool has_nl = s && n && memchr(s, '\n', n) != NULL;
-  void *lay = build_pango(g_meas_cr, s, n, size, bold, maxw, maxw > 0 || has_nl, false, false);
+  void *lay = build_pango(g_meas_cr, s, n, size, bold, maxw, maxw > 0 || has_nl, false, KTA_LEFT);
   int pw = 0, ph = 0;
   G.pango_layout_get_pixel_size(lay, &pw, &ph);
   G.g_object_unref(lay);
@@ -218,14 +218,14 @@ static void fill_box(void *cr, double x, double y, double w, double h, double ra
     G.cairo_stroke(cr);
   }
 }
-static void draw_str_cairo(void *cr, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, bool center) {
+static void draw_str_cairo(void *cr, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align) {
   const KStyle *s = style_of(n);
   float x, y, w, h;
   core_inner(n, &x, &y, &w, &h);
   if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
   bool single = core_single(n);
   bool ellip = (s->flags & S_ELLIPSIS) != 0;
-  void *lay = build_pango(cr, s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, w, !single, ellip, center);
+  void *lay = build_pango(cr, s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, w, !single, ellip, align);
   int pw = 0, ph = 0;
   G.pango_layout_get_pixel_size(lay, &pw, &ph);
   float top = (n->kind == K_TEXT || is_multi_input(n)) ? 0.f : fmaxf(0.f, roundf((h - (float)ph) * 0.5f));
@@ -289,17 +289,17 @@ static void paint_node(void *cr, uint32_t id, float top, float bot) {
     fill_box(cr, n->x, n->y, n->w, n->h, rad, id == g_down_node ? 0x00000024u : (!n->hsid ? 0x00000010u : 0u), 0, 0);
   }
   if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    draw_str_cairo(cr, n, n->text, n->len, s->fg, n->kind == K_BUTTON);
+    draw_str_cairo(cr, n, n->text, n->len, s->fg, text_align_of(n, s));
   } else if (n->kind == K_INPUT && id != g_field) {
     if (n->len > 0) {
       if (is_pass_input(n)) {
         uint32_t ml = 0;
         char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-        draw_str_cairo(cr, n, m, ml, s->fg, false);
+        draw_str_cairo(cr, n, m, ml, s->fg, KTA_LEFT);
         free(m);
-      } else draw_str_cairo(cr, n, n->text, n->len, s->fg, false);
+      } else draw_str_cairo(cr, n, n->text, n->len, s->fg, KTA_LEFT);
     } else if (n->hlen > 0) {
-      draw_str_cairo(cr, n, n->hint, n->hlen, hint_color_of(s), false);
+      draw_str_cairo(cr, n, n->hint, n->hlen, hint_color_of(s), KTA_LEFT);
     }
   }
   if (n->kind == K_SVG) draw_svg_cairo(cr, n);
@@ -635,7 +635,10 @@ static void on_legacy_portal_resp(void *dlg, int resp, void *ud) {
 typedef struct { uint32_t req, cmd, a, b, len; char s[]; } MainCmd;
 static int exec_cmd_idle(void *ud) {
   MainCmd *mc = (MainCmd *)ud;
-  if (mc->cmd == CMD_CLIP_SET) {
+  if (mc->cmd == CMD_TITLE) {
+    if (g_win) G.gtk_window_set_title(g_win, mc->s);
+    host_emit(EV_REPLY, mc->req, 1, "", 0);
+  } else if (mc->cmd == CMD_CLIP_SET) {
     free(g_mem_clip);
     g_mem_clip = strdup(mc->s);
     void *clip = g_win ? G.gtk_widget_get_clipboard(g_win) : NULL;

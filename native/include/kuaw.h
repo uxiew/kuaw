@@ -85,6 +85,7 @@ enum {
   CMD_SAVE_FILE = 5, // 系统原生保存文件对话框（NSSavePanel / IFileSaveDialog）
   CMD_HTTP = 6,      // 跨平台系统原生异步 HTTP/HTTPS 请求（驱动嵌入式 QuickJS globalThis.fetch）
   CMD_FOCUS = 7,     // 编程式输入框焦点控制：arg_a 为目标 K_INPUT 节点 ID（0 = 收起焦点 blur）
+  CMD_TITLE = 8,     // 动态更新原生窗口标题：payload 为 UTF-8 标题字符串
   CMD_MAX
 };
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
@@ -116,9 +117,11 @@ enum {
   S_ALIGN = 6,   // 位移，3 位：0 stretch 1 start 2 center 3 end
   S_BOLD = 1 << 9,
   S_ELLIPSIS = 1 << 10, // 单行，放不下显示省略号
+  S_TEXT_ALIGN = 11,    // 位移，2 位：0 默认（按钮居中/其余靠左）1 center 2 right 3 left
   S_BORDER = 16,        // 位移，8 位：边框粗细
   S_RADIUS = 24         // 位移，8 位：圆角
 };
+enum { KTA_AUTO = 0, KTA_CENTER = 1, KTA_RIGHT = 2, KTA_LEFT = 3 };
 #define KSTYLE_WORDS 12
 #define KSTYLE_LAYOUT_BYTES 36
 
@@ -240,6 +243,11 @@ void kuaw_http_async(uint32_t req_id, uint32_t timeout_ms, const char *s, uint32
 
 static inline uint16_t active_sid(const Node *n) { return n->hot && n->hsid ? n->hsid : n->sid; }
 static inline const KStyle *style_of(const Node *n) { return &g_styles[active_sid(n)]; }
+static inline int text_align_of(const Node *n, const KStyle *s) {
+  if (n->kind == K_INPUT) return KTA_LEFT;
+  int a = (int)((s->flags >> S_TEXT_ALIGN) & 3u);
+  return a ? a : (n->kind == K_BUTTON ? KTA_CENTER : KTA_LEFT);
+}
 static inline float font_of(const KStyle *s) { uint32_t f = s->gap_font >> 16; return f ? f : 13; }
 static inline float border_of(const KStyle *s) { return s->flags >> S_BORDER & 255; }
 static inline float radius_of(const KStyle *s) { return s->flags >> S_RADIUS; }

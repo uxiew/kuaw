@@ -270,12 +270,17 @@ class KuawView(
             val ellip = (flags and 4) != 0
             val center = (flags and 8) != 0
             val vcenter = (flags and 16) != 0
+            val right = (flags and 32) != 0
             textPaint.textSize = fs * density
             textPaint.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             textPaint.color = rgbaToArgb(fg)
             val widthPx = ceil(w * density).toInt().coerceAtLeast(1)
             val builder = StaticLayout.Builder.obtain(str, 0, str.length, textPaint, widthPx)
-              .setAlignment(if (center) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL)
+              .setAlignment(when {
+                right -> Layout.Alignment.ALIGN_OPPOSITE
+                center -> Layout.Alignment.ALIGN_CENTER
+                else -> Layout.Alignment.ALIGN_NORMAL
+              })
               .setIncludePad(false)
             if (single) builder.setMaxLines(1)
             if (ellip) builder.setEllipsize(TextUtils.TruncateAt.END)
@@ -542,6 +547,10 @@ class KuawView(
               }
             }
           }.start()
+        }
+        8 -> {
+          (context as? android.app.Activity)?.title = payload
+          nativeReplyCmd(reqId, 1, "")
         }
         else -> nativeReplyCmd(reqId, 0, "")
       }
