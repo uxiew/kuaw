@@ -1,6 +1,6 @@
 // 样式：原子类字符串、类型化对象 → KStyle 的 12 个字 → 16 位编号。
 // 内容相同的样式只分配一个编号、只发一次；颜色写成 token 的，换主题时对同一个编号重发，不用重建组件树。
-import { batch, f, OP } from './protocol.ts';
+import { batch, f, KIND, OP } from './protocol.ts';
 
 export type Token = 'text' | 'muted' | 'surface' | 'panel' | 'control' | 'field' | 'line' | 'accent' | (string & {});
 /** `#rgb`、`#rrggbb`、`#rrggbbaa`，或主题 token 名 */
@@ -23,6 +23,8 @@ export interface StyleProps {
   borderWidth?: number;
   borderRadius?: number;
 }
+/** 标签自带的样子，全用主题 token，class 和 style 可以覆盖 */
+export const TAG_STYLE: Record<number, string> = { [KIND.BUTTON]: 'bg-control border-1 border-line rounded-5', [KIND.INPUT]: 'bg-field border-1 border-line rounded-5' };
 const JUSTIFY = { 'flex-start': 0, start: 0, center: 1, 'flex-end': 2, end: 2, 'space-between': 3, between: 3, 'space-around': 4, around: 4, 'space-evenly': 5, evenly: 5 };
 const ALIGN = { stretch: 0, 'flex-start': 1, start: 1, center: 2, 'flex-end': 3, end: 3 };
 const TEXT_ALIGN = { center: 1, right: 2, left: 3 } as const;

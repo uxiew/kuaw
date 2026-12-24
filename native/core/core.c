@@ -19,7 +19,7 @@
 
 Node *g_nodes;
 KStyle *g_styles;
-uint32_t g_cap, g_live, g_measured, g_nstyle;
+uint32_t g_cap, g_live, g_measured, g_nstyle, g_nbp;
 static YGNodeRef *protos; // 每个样式编号留一个样板 Yoga 节点，建节点时整份拷样式
 static bool *redo, redo_any; // 这一帧里被重新定义、还没同步到节点的样式
 static uint32_t style_cap, g_modal_id;
@@ -28,11 +28,13 @@ static float last_w, last_h, cur_scale = 2.f, safe_pad[4], vp_w = -1.f, vp_h = -
 typedef struct {
   uint32_t kind, parent, sf, slots, off, len;
 } BpNode;
-static struct {
-  uint32_t n;
+typedef struct {
+  uint32_t n; // 0 = 没定义过
   BpNode *v;
   char *pool;
-} bps[256];
+} Blueprint;
+static Blueprint *bps;
+static uint32_t bp_cap;
 
 #ifdef _WIN32
 uint64_t kuaw_now(void) {
@@ -65,6 +67,7 @@ uint64_t kuaw_cpu(void) {
 #endif
 
 static bool defined(uint32_t sid) { return sid < g_nstyle && protos[sid]; }
+static bool bp_defined(uint32_t id) { return id < g_nbp && bps[id].n; }
 static bool boxy(uint32_t id) {
   uint8_t k = g_nodes[id].kind;
   return k == K_BOX || k == K_VLIST || k == K_SCROLL || k == K_SPLIT;
@@ -280,6 +283,16 @@ static bool grow_styles(uint32_t sid) {
   if (sid >= g_nstyle) g_nstyle = sid + 1;
   return true;
 }
+static void grow_bps(uint32_t id) {
+  if (id >= bp_cap) {
+    uint32_t c = bp_cap ? bp_cap : 64;
+    while (c <= id) c *= 2;
+    bps = realloc(bps, c * sizeof *bps);
+    memset(bps + bp_cap, 0, (c - bp_cap) * sizeof *bps);
+    bp_cap = c;
+  }
+  if (id >= g_nbp) g_nbp = id + 1;
+}
 static void define_style(uint32_t sid, const uint32_t *words) {
   static const YGJustify J[8] = {YGJustifyFlexStart, YGJustifyCenter, YGJustifyFlexEnd, YGJustifySpaceBetween, YGJustifySpaceAround, YGJustifySpaceEvenly};
   static const YGAlign A[8] = {YGAlignStretch, YGAlignFlexStart, YGAlignCenter, YGAlignFlexEnd};
@@ -487,13 +500,12 @@ void core_reset(void) {
   }
   for (uint32_t i = 1; i < g_cap; i++)
     if (g_nodes[i].used && !g_nodes[i].parent) remove_node(i);
-  for (int i = 0; i < 256; i++) {
+  for (uint32_t i = 0; i < bp_cap; i++) {
     free(bps[i].v);
     free(bps[i].pool);
-    bps[i].v = NULL;
-    bps[i].pool = NULL;
-    bps[i].n = 0;
+    bps[i] = (Blueprint){0};
   }
+  g_nbp = 0;
   for (uint32_t i = 0; i < style_cap; i++) {
     if (protos[i]) YGNodeFree(protos[i]);
     protos[i] = NULL;
@@ -777,7 +789,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     case OP_DEFBP: {
       NEED(2);
       uint32_t id = p[0], c = p[1], tot = 0;
-      if (id > 255 || !c || c > 256 || bps[id].n) return "蓝图不合法或重复定义";
+      if (id > 0xffff || !c || c > 256 || bp_defined(id)) return "蓝图不合法或重复定义";
       p += 2;
       NEED(c * 6);
       for (uint32_t k = 0; k < c; k++) {
@@ -788,6 +800,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
         if ((uint64_t)tot + q[5] > pn) return "蓝图静态文字过长";
         tot += q[5];
       }
+      grow_bps(id); // 全部校验通过才扩容：被拒收的帧不能让表变大
       BpNode *v = bps[id].v = malloc(c * sizeof(BpNode));
       memcpy(v, p, c * sizeof(BpNode));
       char *s = bps[id].pool = malloc(tot + 1);
@@ -804,7 +817,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     case OP_INST: {
       NEED(4);
       uint32_t id = p[0], base = p[1], par = p[2], bef = p[3];
-      if (id > 255 || !bps[id].n || !core_alive(par) || (bef && !core_alive(bef))) return "蓝图或父节点不存在";
+      if (!bp_defined(id) || !core_alive(par) || (bef && !core_alive(bef))) return "蓝图或父节点不存在";
       p += 4;
       for (uint32_t k = 0; k < bps[id].n; k++) {
         BpNode *t = &bps[id].v[k];
@@ -821,7 +834,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
           sf = *p++;
         }
         if (!create(base + k, t->kind, sf)) return "蓝图展开时编号冲突";
-        if (t->slots & BP_TEXT) set_text(base + k, pool + tx[0], tx[1], ACK_FORCE);
+        if (t->slots & BP_TEXT && tx[1]) set_text(base + k, pool + tx[0], tx[1], ACK_FORCE); // 空的不设：和单独建节点时一样，没有文字的节点按一行高占位
         else if (t->slots & BP_STATIC) set_text(base + k, bps[id].pool + t->off, t->len, ACK_FORCE);
         if (k && !insert(base + t->parent, base + k, 0)) return "蓝图展开失败";
       }
@@ -864,7 +877,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     }
     case OP_VDATA: {
       NEED(4);
-      if (!core_alive(p[0]) || !g_nodes[p[0]].vl || g_nodes[p[0]].vl->row || p[1] > 255 || !bps[p[1]].n || !p[3] || p[3] > 4096) return "数据表参数不对";
+      if (!core_alive(p[0]) || !g_nodes[p[0]].vl || g_nodes[p[0]].vl->row || !bp_defined(p[1]) || !p[3] || p[3] > 4096) return "数据表参数不对";
       if (p[2] < 2 || (uint64_t)p[2] + (uint64_t)p[3] * bps[p[1]].n > MAX_ID) return "数据表的节点编号超出范围";
       VList *v = g_nodes[p[0]].vl;
       uint32_t total = v->total;

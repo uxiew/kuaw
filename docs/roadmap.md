@@ -1,7 +1,7 @@
 # `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M9）
 
 核对日期：2026-12-24
-配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
+配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
 
 ## 1. 核心路线辨析：`createRenderer`（V-A）与非 DOM `Vapor IR`（V-B）
 
@@ -78,8 +78,50 @@
 | **M6：高密桌面组件族、顶层浮层、矢量图表与实时流网络** | **v1.1**（✅ 已完成） | 1. **顶层浮动层与锚定选择器**：`NF_FLOAT`、`CMD_RECT`（`measureNode`）与 `<Overlay>` / `<Popover>` / 泛型 `<Select>`，彻底逃逸 `<ScrollView>` / `<Split>` 裁剪区；2. **`<VirtualTable>` 专业表格全套能力**：内置同步表头、首尾冻结列（`pinned: 'left' \| 'right'` + `1px` 分隔线 + 0 行重传横向平移 `setColumnOffset`）、三态列排序、基于可变 `sid` 的 120Hz 零行重传拖拽调列宽，以及 `Click` / `Shift+Click` / `Mod+Click` 多行框选与 RFC 4180 CSV / TSV 一键剪贴板导出；3. **`@kuaw/charts` 轻量硬件矢量图表包**：内置 LTTB 保峰降采样的 `<Sparkline>` 与 `<BarChart>`，编译为 `K_SVG` 三次贝塞尔指令流（C 微内核 `0` 字节新增）；4. **实时流式 `fetch`（`ReadableStream<Uint8Array>` / `parseSse` / `parseNdjson`）与即时连接中止（`CMD_HTTP_STREAM` / `CMD_HTTP_ABORT`）**：响应头到达即兑现流，跨分片多字节 UTF-8 无损解码，`AbortController` / `for await` `break` 立即关闭底层原生套接字。 | 完整交付实测单文件 macOS `1.05 MB` / Linux `arm64` `1.13 MB` & `x64` `1.18 MB`（`< 1.2 MB`）/ Win11 `1.29 MB`（`< 1.5 MB`）；14 步 **235 项**断言 + 40 万帧 ASan+UBSan Fuzz 全绿。 |
 | **M7：系统原生位图管线与桌面工作流深化** | **v1.2**（✅ 已完成） | 1. **零解码库膨胀的 `<Image>` 原语（`K_IMAGE = 8` / `OP_IMAGE = 21`）**：复用操作系统内置硬件解码器（macOS/iOS `ImageIO`、Windows `WIC` COM 按需创建零新增 DLL、Linux `GdkPixbuf` `dlopen`、Android `KDL_IMAGE` 版本号门控 + `BitmapFactory` LRU 缓存），支持本地文件、`data:image/...;base64,...` 与内存 `Uint8Array` / `ArrayBuffer`、O(1) 头部尺寸嗅探驱动 Yoga 固有纵横比自适应与圆角裁剪；2. **`<Tooltip>` 悬停提示与 `<Dialog>` 模态焦点陷阱（`CMD_MODAL = 12`）**：LIFO 模态栈联动微内核锁定 `Tab`/`Shift+Tab` 焦点环、读屏无障碍树模态隔离（自动透出模态内打开的顶层 `<Select>` / `<Popover>` 浮层）与 `returnFocus` 焦点归还；3. **桌面系统托盘、全局唤醒热键与跨重启布局自动记忆（`CMD_TRAY` / `CMD_GLOBAL_KEY` / `CMD_WINDOW`）**：`useTray` 响应式状态栏菜单与 `closeToTray` 关闭隐藏拦截、`useGlobalHotkey` 64 槽系统级唤醒快捷键（macOS 按需 `dlopen` Carbon 免 TCC 弹窗 / Win32 `RegisterHotKey`）、`useWindowPersist` + `<Split persist-key>` 跨重启防离屏钳制与首帧零闪烁恢复（`fs.dataDir()/ui-state.json`）。 | 完整交付实测单文件 macOS `1.08 MB` / Linux `arm64` `1.06 MB` & `x64` `1.11 MB`（`< 1.2 MB`）/ Win11 `1.27 MB`（`< 1.5 MB`），`0` 新增外部动态库；14 步 **259 项**断言 + 40 万帧 21 指令/15 命令 Fuzz 全绿。 |
 | **M8：原生 C 扩展插件 ABI 与社区引擎桥接** | **v1.3**（✅ 已完成） | 1. **稳定微内核扩展头文件 `native/include/kuaw_ext.h`（`kuaw_ext_v1`）**：提供宿主无关（零 QuickJS/GUI 耦合）的双线程后台 C Worker 任务调度（含 `KUAW_EXT_SERIAL` 插件级 FIFO 串行保序）、零拷贝 `ArrayBuffer` 双向传递（`ExtPin` 入参锁定 + `transfer:true` 原地转移 + `0 memcpy` 自定义终结器输出）、`emit_event`（`EV_EXT = 18`）与 LIFO 逆序 `on_cleanup` 契约；2. **官方可选社区库桥接插件（按需引入，不进默认基底）**：`ext-sqlite`（官方 SQLite 3.49.1 amalgamation，WAL 并发持久化、FTS5、JSON1、`batch` 预编译事务与 `KSQL` 零拷贝 BLOB 视图）与 `ext-keychain`（macOS/iOS `dlopen` `Security.framework` / Win32 `crypt32.dll` DPAPI / Linux `dlopen` `libsecret` + 256-bit CSPRNG & HMAC-SHA256 认证加密本地保险库 `KVLT` v1）；3. **`kuaw build --ext` & `kuaw dev --ext`（+ `package.json` `kuaw.extensions` 与自定义 `.c`/`.cpp` 插件）**：按需把 C/C++ 插件静态编入单文件（并在 `--child node` 开发态经 `CMD_EXT = 16` 同构路由），无插件项目依旧走零编译器 `kuaw pack`。 | 实测不带 `--ext` 时四端 `kuaw-stub-*` 严格 **`0` 字节增长**；`ext-sqlite` 后台扫描 **1,000,000 行**期间 UI 主线程 120Hz 虚拟表滚动帧耗时增量仅 **`0.0914 ms`（`< 0.2 ms`）**、**0 白屏**；三端 `--ext sqlite,keychain` 单文件 **0 非系统依赖**；15 步 **278 项**断言全绿。 |
-| **M9：全平台分发流水线与编译期蓝图优化（v2.0）** | **v2.0** | 1. **`kuaw release` 商业级分发打包器**：一键生成 macOS `.app` Bundle / `.dmg`（对接 `notarytool` 公证）、Windows 版本资源/图标注入与 Authenticode 签名、Linux `.AppImage` / `.deb`、iOS `.xcframework` 与 Android `.aar`；2. **独立 npm 生态发布**：将 `@kuaw/runtime`、`@kuaw/vue`、`@kuaw/charts` 与 `create-kuaw` 发布为标准 Pure ESM npm 包；3. **编译期静态子树自动蓝图化**：在 `@kuaw/cli` SFC/TSX 编译插件中自动识别纯静态组件子树并提炼为 `OP_DEFBP` + `OP_INST` 指令，保留 100% Vue 3 生态兼容性的同时将复杂表单首屏挂载再提速 `2～3x`。 | 五端正式安装包签名/公证流水线在 CI 全自动跑通；`npx create-kuaw my-app` 脱离源码仓独立运行 `< 3 秒` 拉起首个原生窗口。 |
+| **M9：全平台分发流水线与编译期蓝图优化** | **v2.0**（✅ 已完成，见 [`m9-report.md`](./m9-report.md)） | 1. **`kuaw release` 发布打包器**：macOS `.app` / `.dmg`（含 Intel + Apple 芯片通用包，可接 Developer ID 与 `notarytool`）、Windows 带图标与版本信息的 `.exe` / `.zip`（可接 Authenticode）、Linux `.deb` / `.tar.gz`、iOS `.xcframework`、Android `.aar`。原计划的 `.AppImage` 改掉了：它依赖 `libfuse2`，Ubuntu 24.04 起默认不装，双击没反应；2. **独立 npm 包**：`@kuaw/{runtime,vue,charts,cli}` 与 `create-kuaw`，由 `kuaw npm-pack` 打包；3. **编译期静态子树下沉**：只做 `.vue` 模板，`.tsx` 不做（没有模板语法树，无法证明一段 JSX 是静态的）。 | 仓外独立项目在没有 C 编译器的机器上封包 **`0.23 秒`**（`< 3 秒`）；100 张卡片首帧指令减少 **`93.4%`**（`≥ 70%`）、挂载提速 **`2.1～3.6` 倍**，开关下沉的界面逐节点相同，`ASan + UBSan` 下 0 报错；通用 `.app` 在 `arm64` 和 `x86_64` 下都实际启动过；单文件 macOS `1.07 MB` / Linux `arm64` `1.07 MB` & `x64` `1.12 MB` / Win11 `1.27 MB`；全量 28 步 **629 项**断言全绿。 |
 
-### 4.2 近期下一步推进顺序（M9 — v2.0 收官）
+### 4.2 v2.0 之后
 
-作为通用轻量级跨平台原生桌面与移动 UI 框架，在 M6（v1.1）、M7（v1.2）以及 **M8（v1.3）**（宿主无关原生 C 扩展插件 ABI `kuaw_ext.h`、零默认基底膨胀、按需静态编入的 `ext-sqlite` 3.49.1 百万行离线分析引擎与 `ext-keychain` 系统级加密凭据桥接，以及 `kuaw build/dev --ext` 同构链路）已全部交付并通过 15 步 278 项门禁验证后，下一步推进 **M9（v2.0）— 全平台商业级分发打包器（`kuaw release`）、独立 Pure ESM npm 包发布与编译期静态子树自动蓝图化**。
+M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需要外部条件的几件事：
+
+1. **正式签名与公证**：代码路径都在，但需要 Apple Developer ID 证书和 Windows 代码签名证书才能实测。
+2. **Windows 11 真机复核发布包**：图标在资源管理器、标题栏、任务栏的显示，以及签名后能否启动。
+3. **首次发布 npm 包**：打 `v2.0.0` 标签前先在仓库里配好 `NPM_TOKEN`；不配的话 CI 只把 `.tgz` 传到 GitHub Release。
+
+## 5. 与跨端四大流派的边界对比及 `v2.1+` 演进储备
+
+### 5.1 跨端 UI 四大主流流派与 `kuaw` 的定位对照
+
+`kuaw` 不隶属于任一传统单一流派，而是**「C 微内核 + OS 原生硬件 2D 矢量/文字/位图光栅化 + 单一获焦共享系统原生输入控件 + 双线程二进制帧驱动官方 Vue 3 / TSX」**的混合架构：
+
+| 对比维度 | 流派一：WebView 套壳派（Electron / Tauri） | 流派二：GPU / Skia 全自绘派（Flutter / Freya / Fyne） | 流派三：OS 真原生控件树派（NSH / NSGo / React Native） | 流派四：纯 CPU 即时自绘派（CPUI / Dear ImGui） | `kuaw`（v2.0 实测） |
+| --- | --- | --- | --- | --- | --- |
+| **桌面单文件体积** | Electron `> 100 MB`；Tauri `3～8 MB`（依赖系统 WebView） | `20～35 MB`（静态捆绑 Skia / Impeller / HarfBuzz / ICU） | Go / Rust 真原生视图树 `8～18 MB` | `2.5～4 MB`（自带字体光栅化） | **macOS `1.07 MB` / Linux `1.07～1.12 MB` / Win11 `1.27 MB`**（0 外部运行时库） |
+| **2 万行实时表内存** | `180～500+ MB` | `120～160 MB` | `70～200 MB`（原生视图实例重） | **`25～40 MB`**（无保留树） | **Win11 `37 MB` / macOS `48.6 MB`**（C 主线程槽位直绑，0 白屏） |
+| **中日韩输入法（IME）** | 浏览器引擎原生支持 | 需自研跨平台 IME 桥接，易现候选框错位 | 100% 系统原生控件 | 软肋（多需自绘光标与候选桥） | **获焦挂载共享系统原生输入控件 + `seq/ack` 防吞字，0 px 跳动** |
+| **万行滚动与断点抗卡** | JS 主线程卡顿易出白屏 | 独立光栅线程流畅，但引擎极重 | 原生 `NSTableView` 重且跨端难统一 | 每帧全量 CPU 扫描，静止时有空转 | **JS 停在 VS Code 断点上，C 主线程滚表/拖分栏依然 120Hz 满帧** |
+| **特效上限与富文本** | 完整 CSS3 / WebGL / DOM 富文本 | 任意自定义 Shader、复杂阴影与混排 | 享有系统毛玻璃材质与原生排版控件 | 仅基础几何，高分屏易耗 CPU | 专注高密工具台，暂缺任意 CSS 滤镜、段内混排富文本与内置过渡动画 |
+
+### 5.2 `v2.1+` 四项高性价比演进储备（严守默认单文件 `< 1.2 / 1.5 MB` 红线）
+
+在不破环微内核体积与纯粹性的前提下，后续按需演进以下四项能力：
+
+1. **C 主线程 120Hz 属性插值引擎（`OP_ANIM`）与 Vue `<Transition>` 零逐帧 IPC 对接**：
+   - **核心原则**：严禁在 QuickJS / Node 工作线程跑 `requestAnimationFrame` 每帧跨管道发 120 次样式更新；JS 只在状态切换瞬间下发 1 条声明式 `OP_ANIM`，由 C 主线程随系统垂直同步（macOS/iOS `CADisplayLink`、Win32 DWM 合成时钟、GTK4 `GtkTickCallback`、Android `postInvalidateOnAnimation`）执行插值，动画全部收敛后立即停表（静止态 **0% CPU 空转**）。
+   - **合成层属性与布局属性物理隔离**：
+     - **纯合成通道（`K_ANIM_OPACITY | K_ANIM_TX | K_ANIM_TY | K_ANIM_SCALE | K_ANIM_BG`，零 Yoga 重排）**：在 `Node` 旁路挂接按需分配的 40 字节 `KAnimState`（无动画节点 `0` 字节开销），每帧仅对子树透明度相乘并施加 `CGContextConcatCTM` / `D2D1::Matrix3x2F` / `cairo_transform` / `Canvas.concat` 硬件仿射变换，支撑 `<Dialog>`、`<Popover>`、`<Select>`、`<Tooltip>` 抽屉和弹窗的 **120Hz 零重排丝滑进出场**。
+     - **几何通道（`K_ANIM_WIDTH | K_ANIM_HEIGHT`）**：按需标记 `YGNodeMarkDirty` 驱动手风琴折叠面板，与合成通道严格分流。
+   - **打断无缝折返与 `<Transition>` 闭环**：动画中途反向关闭时，C 端以**当前瞬时插值快照**作为新起点平滑折返（绝不闪跳回 `from`）；离场动画结束后由 C 端回发单条 `EV_ANIM_DONE(id, anim_seq)`（序号过期自动丢弃），精准驱动 `@kuaw/vue` `<KuawTransition>` 调用 `done()` 卸载节点，并自动遵循各系统 `Reduce Motion` 减弱动态效果无障碍偏好。
+   - **桌面原生窗口毛玻璃材质（`CMD_WINDOW` 扩展）**：通过系统自带合成器按需开启 macOS `NSVisualEffectView`、Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE`（Mica / Acrylic），C 代码增量 `< 3 KB`。
+2. **原生内联富文本片段 `<RichText>` / `<Span>`（解决代码高亮与搜索命中染色）**：
+   - 不做 HTML/DOM 解析器；在现有系统排版器（`CTTypesetter` / `IDWriteTextLayout` / `PangoAttrList` / `SpannableStringBuilder`）上暴露紧凑字节区间属性表 `[start, len, fg, bg, bold, monospace]`，覆盖日志关键字高亮、JSON 载荷着色与代码块展示。
+3. **细粒度脏矩形裁剪（`plat_damage(rect)`）与多平台黄金像素对比回归（Golden Pixel Diff）**：
+   - 在 `core.c` 记录样式、文本、动画或滚动变更节点的旧包围盒与新包围盒并集 `damage_rect`，静止界面局部闪烁光标或刷新单个状态徽章时仅重绘脏区域，大幅降低 4K/5K 屏 GPU 带宽与笔记本待机功耗；同时在 `tests/` 建立跨平台基准像素容差回归。
+4. **按需内嵌系统 WebView 逃生舱插件（`--ext webview`，基于 `kuaw_ext_v1`）**：
+   - 针对 OAuth 第三方网页登录、富 HTML 邮件预览或第三方重型 Web 画布，作为可选 C 扩展桥接系统自带 `WKWebView` / `WebView2` / `WebKitGTK`，挂载在指定 `<View>` 矩形区域内；不传 `--ext webview` 的默认应用保持 **`0` 字节体积增长**。
+
+### 5.3 永久架构禁区（“三不做”红线）
+
+1. **绝不实现 CSS 级联选择器引擎（Cascade / Specificity / 复杂伪类）**：所有样式在 JS 层编译或驻留为扁平 48 字节 `KStyle`（`sid`），彻底杜绝树深增长后的样式重算退化。
+2. **绝不在微内核自绘输入法光标与候选词状态机**：永远复用“单一获焦共享系统原生输入控件 + `seq/ack` 协议”，零维护成本享受五端系统级原生输入法、辅助功能、听写与密码自动填充演进。
+3. **绝不在默认微内核静态捆绑 FreeType / HarfBuzz / Skia / libpng 等重型图形解码库**：操作系统已内置且硬件加速的图形、字体与图像栈一律直调系统 API，重型垂直能力一律走 `kuaw_ext.h` 按需扩展。

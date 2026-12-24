@@ -4,6 +4,7 @@ import type { FunctionalComponent } from '@vue/runtime-core';
 export * from '@vue/runtime-core';
 export { createApp } from './index.ts';
 export { render, vModelText, vShow } from './renderer.ts';
+export { defineStaticBlueprint } from '@kuaw/runtime'; // 只给编译产物用，见 packages/cli/src/blueprint.ts
 type Fn = (...a: any[]) => any;
 /** 只有 .stop 有意义，其余修饰符是浏览器概念 */
 export const withModifiers = (fn: Fn, mods: string[]): Fn => (mods.includes('stop') ? (e: any, ...a: any[]) => { e?.stopPropagation?.(); return fn(e, ...a); } : fn);

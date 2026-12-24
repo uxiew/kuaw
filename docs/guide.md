@@ -1,9 +1,23 @@
 # `kuaw` 开发者手册与全量 API 参考
 
 核对日期：2026-12-24
-配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M5 演进）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
+配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M9 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
+
+**只想用 `kuaw` 写应用，不需要克隆这个仓库**（要 Node.js `>= 24`，不需要 C 编译器）：
+
+```bash
+npm create kuaw@latest my-app -- --title "我的应用"
+cd my-app && npm install
+npm run dev        # 开窗口，改代码立刻生效
+npm run pack       # 打成一个单文件程序
+npm run release    # 出正式安装包
+```
+
+第一次 `dev` / `pack` 会从 GitHub Release 下载一个约 1 MB 的预编译空壳，之后都用缓存。连不上 GitHub 时用 `KUAW_STUB_URL` 指到镜像或本地目录。
+
+下面是仓库里的用法，命令和参数一样，只是把 `kuaw` 换成 `node packages/cli/bin/kuaw.mjs`。
 
 `kuaw` 要求 **Node.js `>= 24`**（直接原生执行 TypeScript，零 Babel 编译链）。使用 `kuaw pack` 零编译器秒级封包时，**无需安装任何 C/C++ 编译器或 Xcode**；仅在执行 `kuaw build` 从 C/C++ 源码全量编译时才需要 `clang`（macOS）或 `zig 0.17`（交叉编译 Windows / Linux `x64` & `arm64`）。
 
@@ -25,10 +39,18 @@ node packages/cli/bin/kuaw.mjs pack ./my-app --target linux --arch arm64
 # 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库（支持 --ext 按需静态编入官方或自定义 C/C++ 插件）
 node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain|./native/my_ext.c]
 
-# 6. 运行全套或单项自动化验收门禁
+# 6. 出正式安装包（见 1.2）
+node packages/cli/bin/kuaw.mjs release ./my-app --target macos --arch universal
+
+# 7. 把 @kuaw/* 和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
+node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
+
+# 8. 运行全套或单项自动化验收门禁
 node packages/cli/bin/kuaw.mjs test
-node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 hygiene
+node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 hygiene
 ```
+
+`kuaw init` 默认生成放在本仓库里跑的项目；加 `--standalone` 就和 `npm create kuaw` 生成的一样，用 npm 装依赖。
 
 ### 1.1 应用配置（`package.json`）与环境变量
 
@@ -52,14 +74,63 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 hygiene
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `KUAW_BUILD_DIR` | macOS/Linux `/tmp/kuaw-build`，Windows `%TEMP%\kuaw-build` | 存放 Yoga/QuickJS/SQLite 锁定源码、`.o` 缓存、Zig 缓存与 `dist/` 产物（仓库内零构建残留） |
-| `KUAW_STUB_DIR` | `${KUAW_BUILD_DIR}/stub` | 指向 CI 预编译好的 `kuaw-stub-*` 缓存目录，供无编译器的机器直接运行 `kuaw pack` |
-| `KUAW_STUB_URL` | 未设置 | 无编译器机器首次 `kuaw pack` 时的预编译基底拉取镜像地址（支持本地镜像目录、`file:` 或远程地址） |
+| `KUAW_STUB_DIR` | `${KUAW_BUILD_DIR}/stub/<内核版本>` | 指向 CI 预编译好的 `kuaw-stub-*` 目录，供无编译器的机器直接运行 `kuaw pack`。默认目录按内核版本分开，升级后不会误用旧空壳；自己指定时要自己保证版本对得上 |
+| `KUAW_STUB_URL` | 未设置 | 首次 `kuaw pack` 时去哪拿预编译空壳（本地目录、`file:` 或网址）。不设时：npm 安装的 CLI 在没有编译器的机器上去 GitHub Release 拿同版本的；其余情况在本机编 |
 | `KUAW_STUB_SHA256` | 未设置 | 配合 `KUAW_STUB_URL` 对拉取的预编译基底执行严格 SHA-256 摘要校验（篡改立即拒收不落盘） |
 | `KUAW_SQLITE_ZIP` | 未设置 | 可选离线镜像路径，指向官方 `sqlite-amalgamation-3490100.zip`（内置 SHA-256 锁死校验） |
 | `KUAW_KEYCHAIN_DIR` | 未设置 | 显式启用 `ext-keychain` 独立目录 `KVLT` v1（256-bit CSPRNG + HMAC-SHA256）认证加密凭据保险库 |
 | `ANDROID_NDK_HOME` | 未设置 | 执行 `kuaw build --target android` 时定位 Android NDK Clang 工具链 |
 | `KUAW_DATA_DIR` | 系统标准应用配置根目录 | 显式覆盖 `fs.dataDir(appName)` 根路径（便携绿色版或自动化跨重启测试隔离） |
+| `KUAW_NO_BP` | 未设置 | 设为 `1` 关掉静态子树下沉（见 2.1），怀疑它出错时用来对照 |
+| `KUAW_APPLE_SIGN_IDENTITY` | `-`（临时签名） | `kuaw release` 给 `.app` / `.dmg` 签名用的 Developer ID 证书名 |
+| `KUAW_APPLE_NOTARY_PROFILE` | 未设置 | `xcrun notarytool store-credentials` 存好的配置名；设了就提交公证并把结果钉进 `.dmg` |
+| `KUAW_WIN_SIGN_CMD` | 未设置 | Windows 签名命令，`{file}` 会换成 `.exe` 路径，如 `signtool sign /fd SHA256 /a {file}` |
 | `KUAW_HIDDEN` | 未设置 | 设为 `1` 时以隐藏窗口模式运行 GUI 自检（`--self-test`） |
+
+### 1.2 出正式安装包（`kuaw release`）
+
+```bash
+kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--ext sqlite,keychain] [--out <目录>]
+```
+
+产物默认在 `/tmp/kuaw-build/dist/release/<名字>-<版本>/`，同目录的 `SHA256SUMS.txt` 列出每个文件的摘要，可以用 `shasum -c SHA256SUMS.txt` 校验。
+
+| 平台 | 产物 | 要什么工具 |
+| --- | --- | --- |
+| `macos` | `<标题>.app` + `.dmg`。`--arch universal` 让一个包同时支持 Intel 和 Apple 芯片 | macOS 自带的 `codesign`、`hdiutil`。没有 `hdiutil` 时改出 `.app.tar.gz` |
+| `windows` | 带图标、版本信息和高分屏清单的 `.exe` + `.zip`（只有 x64） | 不需要，macOS / Linux 上也能出 |
+| `linux` | `.deb` + 解压即用的 `.tar.gz` | 不需要 |
+| `ios` | `<标题>.xcframework` + `.zip` | 完整的 Xcode；或者用 `--prebuilt-ios` 给编好的 `libkuaw.a` |
+| `android` | `.aar`（含 `KuawView.kt` 源码，拷进自己的工程一起编译） | `ANDROID_NDK_HOME`；或者用 `--prebuilt-android` 给编好的 arm64 `libkuaw.so` |
+
+在 `package.json` 里写发布信息，全部可以不写：
+
+```json
+{
+  "version": "1.2.0",
+  "description": "一句话说明",
+  "author": "Example Team <team@example.com>",
+  "kuaw": {
+    "title": "抓包工作台",
+    "appId": "com.example.inspector",
+    "icon": "assets/icon.png",
+    "copyright": "Copyright (c) Example Team"
+  }
+}
+```
+
+| 字段 | 不写时 | 要求 |
+| --- | --- | --- |
+| `version` | `0.1.0` | `1.2.3` 或 `1.2.3-beta.1` |
+| `kuaw.appId` | `dev.kuaw.<目录名>` | 倒过来的域名。发布后别改，系统靠它认出是同一个应用 |
+| `kuaw.icon` | 自带的蓝色默认图标 | 正方形 PNG，8 位、非交错，边长 256～4096。建议 1024，各平台要的小尺寸会自动缩 |
+| `kuaw.copyright` | `Copyright (c) <标题>` | |
+
+几个容易撞的墙：
+
+- **`.app` 发给别人打不开，提示"已损坏"或"无法验证开发者"**：默认是临时签名，只能在自己机器上开。要发出去必须设置 `KUAW_APPLE_SIGN_IDENTITY` 和 `KUAW_APPLE_NOTARY_PROFILE`。
+- **`--target all` 会跳过 iOS / Android**：没有对应工具链时跳过并说明；单独点名 `--target android` 则直接报错，不会给你一个缺 `.so` 的包。
+- **为什么没有 `.AppImage`**：它靠 `libfuse2`，而 Ubuntu 24.04 起默认不装，用户双击没有任何反应。用 `.deb` 或 `.tar.gz`。
 
 ## 2. `.vue` SFC 与 `.tsx` 同树混写
 
@@ -67,6 +138,28 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 hygiene
 
 - **注意**：`kuaw` 不使用浏览器 DOM/CSS 级联选择器，`.vue` 中的 `<style>` 标签不会生效，所有布局和视觉样式统一通过 **`class` 原子类** 或类型安全的 **`style` 对象** 编写，并由 C 微内核驻留为固定 48 字节的 `KStyle`。
 - **VS Code 源码级调试**：在终端启动 `kuaw dev <目录>` 后，在 VS Code 按 `F5`（Attach `127.0.0.1:9229`），不仅可以在 `.ts` / `.tsx` 和 `<script setup>` 中命中断点，还能直接在 `.vue` 的 `<template>` 行上打断点；**断点挂起 JS 线程期间，C 主线程托管的窗口缩放、`<Split>` 分栏拖拽与 `<VirtualTable>` 2 万行滚动依然保持 120Hz 满帧响应**。
+
+### 2.1 静态子树自动下沉（不用改代码）
+
+`kuaw pack` / `build` / `release` 会把 `.vue` 模板里"结构和样式都写死、只有文字会变"的一片，编译成一份蓝图：挂载时一条指令建好整片，更新时只比对变了的那几个字符串。实测 100 张卡片（707 个原生节点）首帧指令从 `1927` 条降到 `128` 条；挂载耗时，卡片直接写在 `v-for` 里时从 `6.5 ms` 降到 `1.8 ms`，拆成组件时从 `11.4 ms` 降到 `5.4 ms`。
+
+```vue
+<!-- 整张卡片收成 1 份蓝图，两处 {{ }} 各是一个动态文字槽 -->
+<View v-for="c in cards" :key="c.id" class="col gap-4 p-8 bg-panel">
+  <View class="row justify-between"><Text class="text-muted">{{ c.name }}</Text><Text>实时</Text></View>
+  <Text class="bold">共 {{ c.value }} 条</Text>
+  <Button>详情</Button>
+</View>
+```
+
+一片里**每个**元素都满足下面几条才会下沉，有一处不满足就往里找更小的一片：
+
+- 只有 `View`、`Text`、`Button`（大小写都行），至少 2 个、最多 256 个；自己写的同名组件不算。
+- 除了写死的 `class`，没有别的属性：指令、事件、`ref`、`:class`、`style`、`hover-class`、`aria-*` 都不行。
+- **只有最外层例外**，可以写 `v-for`、`v-if` / `v-else-if` / `v-else` 和 `key`。里层的元素写了这些，整片就不收：节点数会变，没法当成固定的蓝图。
+- 文字只写在 `Text` / `Button` 里，里面不再套标签。
+
+最外层要挂 `@click`、`:class` 或 `v-show` 时，把卡片抽成组件，写在使用它的地方：`<Card v-for="…" @click="…" />`。卡片内部照样整片下沉，透传进来的这几样照常生效。`kuaw dev` 不做下沉，断点和热更新不受影响；`.tsx` 也不做。
 
 ## 3. 内置原生组件参考（`@kuaw/vue`）
 
@@ -380,6 +473,7 @@ C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility
 | 指令 | 说明 |
 | --- | --- |
 | `start` / `wait <ms>` / `frame <sec>` | 等待首帧完成并输出耗时、等待指定毫秒排空帧队列、等待下一帧提交 |
+| `tree` | 逐节点输出整棵树：层级、种类、标记、位置大小、颜色、文字，另带最大节点编号 `top` 和蓝图数 `bps`。不含节点编号和样式编号，两种写法的界面可以直接比 |
 | `dump` / `node <文本>` / `kindbox <kind> <idx>` / `imginfo [idx]` | 导出可见文本数组（密码框自动圆点脱敏）、当前窗口 `title`、当前模态锁定根 `modal` 与活跃节点统计；查询节点包围盒、颜色、水平对齐 `align` 以及 `<Image>` 嗅探格式、固有尺寸与 `fit` 绘制矩形 |
 | `click <文本>` / `clickmod <Shift\|Mod> <文本>` / `clickasync <文本>` / `rclick <文本>` | 鼠标左键点击（普通 / 携带修饰键区间或多选切换 / 异步不等帧）、右键触发上下文菜单 |
 | `hover <文本>` / `move <x> <y>` / `leave` / `drag <x0> <y0> <x1> <y1>` | 悬停样式与光标检测、鼠标按住拖拽 `<Split>` 分栏条、表头列宽手柄或滚动条 |

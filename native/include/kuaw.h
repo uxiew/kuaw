@@ -21,7 +21,7 @@ enum {
   OP_TEXT,       // id, off, len, ack
   OP_REMOVE,     // id（整棵子树）
   OP_DEFSTYLE,   // sid, KStyle 的 12 个字。对在用的 sid 重发就是换主题
-  OP_DEFBP,      // bp, n, n×{kind, parent, sid|flags<<16, slots, off, len}。定义后不可改：在用它的表按旧列数读数据
+  OP_DEFBP,      // bp（0～65535）, n（1～256）, n×{kind, parent, sid|flags<<16, slots, off, len}。定义后不可改：在用它的表按旧列数读数据
   OP_INST,       // bp, base, parent, before, 按节点顺序：有文字槽的 {off,len}，有样式槽的 {sid|flags<<16}
   OP_STAMP,      // 起点低位, 起点高位, 业务线程 CPU 纳秒, 业务墙钟纳秒（只用于测量）
   OP_VLIST,      // id, 总行数, 行高（对数据表重发可以增减行数）
@@ -246,7 +246,7 @@ typedef struct {
 // ---------- 内核 ----------
 extern Node *g_nodes; // 1 号节点是根，永远在
 extern KStyle *g_styles;
-extern uint32_t g_cap, g_live, g_measured, g_nstyle, g_hot_leaf, g_down_node;
+extern uint32_t g_cap, g_live, g_measured, g_nstyle, g_nbp, g_hot_leaf, g_down_node; // g_nstyle、g_nbp：样式、蓝图的最大编号 + 1
 uint64_t kuaw_now(void), kuaw_cpu(void);
 const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi); // 返回 NULL 表示成功，否则是拒收原因
 bool core_layout(float w, float h);                                // 返回是否真的重排过

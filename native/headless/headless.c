@@ -39,7 +39,9 @@ static void hl_wake(void) { WakeAllConditionVariable(&g_cv); }
 static void hl_wait_ms(int ms) { SleepConditionVariableSRW(&g_cv, &g_mu, ms < 0 ? 0 : (DWORD)ms, 0); }
 static void hl_sleep_ms(int ms) { if (ms > 0) Sleep((DWORD)ms); }
 #else
+#include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
@@ -758,6 +760,17 @@ static void dump_walk(uint32_t id, int *cnt) {
   for (uint32_t c = n->first; c; c = g_nodes[c].next) dump_walk(c, cnt);
 }
 
+// 整棵树逐节点输出：[层级, 种类, 标记, x, y, w, h, 文字色, 底色, 边框色, 文字]。不带节点编号和样式编号，两种写法的界面可以直接比
+static void tree_walk(uint32_t id, int depth, int *cnt) {
+  Node *n = &g_nodes[id];
+  const KStyle *s = style_of(n);
+  fprintf(stdout, "%s[%d,%u,%u,%.2f,%.2f,%.2f,%.2f,\"%08x\",\"%08x\",\"%08x\",", (*cnt)++ ? "," : "", depth, n->kind, n->flags, n->x, n->y, n->w, n->h, s->fg, s->bg, s->border);
+  if (n->text && !is_pass_input(n)) jstr_n(n->text, n->len);
+  else fputs("null", stdout);
+  fputc(']', stdout);
+  for (uint32_t c = n->first; c; c = g_nodes[c].next) tree_walk(c, depth + 1, cnt);
+}
+
 static void print_frame_info(uint64_t t0) {
   double tot = g_t_done >= t0 ? (double)(g_t_done - t0) / 1e6 : elapsed_ms(t0);
   fprintf(stdout, "{\"ok\":true,\"js\":%.4f,\"bytes\":%u,\"ops\":%u,\"decode\":%.4f,\"layout\":%.4f,\"draw\":%.4f,\"laid\":%s,\"measured\":%u,\"total\":%.4f,\"live\":%u}\n",
@@ -777,6 +790,22 @@ static int split_words(char *buf, char **out, int max_w) {
   return n;
 }
 
+/** 读一个字符。kuaw dev 和宿主共用一个标准输入，那边的 Node 随时可能把它改成非阻塞；
+ *  这时"暂时没有数据"和"输入结束"都返回 EOF，不分开的话宿主会莫名其妙地退出 */
+static int next_char(void) {
+  for (;;) {
+    int ch = fgetc(stdin);
+#ifndef _WIN32
+    if (ch == EOF && ferror(stdin) && errno == EAGAIN) {
+      clearerr(stdin);
+      struct pollfd p = {0, POLLIN, 0};
+      poll(&p, 1, -1);
+      continue;
+    }
+#endif
+    return ch;
+  }
+}
 static void run_cmd(const char *line) {
   const char *sp = strchr(line, ' ');
   size_t clen = sp ? (size_t)(sp - line) : strlen(line);
@@ -796,8 +825,8 @@ static void run_cmd(const char *line) {
   if (!strcmp(cmd, "start")) {
     bool ok = hl_wait_frame(0, 20.0);
     double ms = g_t_done >= g_t0_boot ? (double)(g_t_done - g_t0_boot) / 1e6 : elapsed_ms(g_t0_boot);
-    fprintf(stdout, "{\"ok\":%s,\"ms\":%.3f,\"live\":%u,\"decode\":%.4f,\"layout\":%.4f,\"draw\":%.4f,\"title\":",
-            ok ? "true" : "false", ms, g_live, g_fi.decode_ms, g_fi.layout_ms, g_fi.draw_ms);
+    fprintf(stdout, "{\"ok\":%s,\"ms\":%.3f,\"live\":%u,\"ops\":%u,\"bytes\":%u,\"decode\":%.4f,\"layout\":%.4f,\"draw\":%.4f,\"title\":",
+            ok ? "true" : "false", ms, g_live, g_fi.ops, g_fi.bytes, g_fi.decode_ms, g_fi.layout_ms, g_fi.draw_ms);
     jstr(g_title);
     fprintf(stdout, ",\"w\":%.0f,\"h\":%.0f}\n", g_win_w, g_win_h);
     goto done;
@@ -959,6 +988,16 @@ static void run_cmd(const char *line) {
     jstr(g_title);
     fprintf(stdout, ",\"live\":%u,\"field\":%u,\"shown\":%s,\"rejects\":%u,\"styles\":%u,\"modal\":%u}\n",
             g_live, g_field, ed_shown ? "true" : "false", g_rejects, g_nstyle, core_modal_root());
+    goto done;
+  }
+  if (!strcmp(cmd, "tree")) {
+    uint32_t top = 0;
+    for (uint32_t i = 1; i < g_cap; i++)
+      if (g_nodes[i].used) top = i;
+    fprintf(stdout, "{\"ok\":true,\"live\":%u,\"top\":%u,\"bps\":%u,\"rejects\":%u,\"nodes\":[", g_live, top, g_nbp, g_rejects); // top：在用的最大节点编号。反复开关还在涨，就是编号没还干净
+    int cnt = 0;
+    if (g_cap > 1) tree_walk(1, 0, &cnt);
+    fputs("]}\n", stdout);
     goto done;
   }
   if (!strcmp(cmd, "focus")) {
@@ -1584,7 +1623,7 @@ int main(int ac, char **av) {
   size_t cap = 4096, len = 0;
   char *line = malloc(cap);
   int ch;
-  while ((ch = fgetc(stdin)) != EOF) {
+  while ((ch = next_char()) != EOF) {
     if (ch == '\r') continue;
     if (ch == '\n') {
       line[len] = 0;

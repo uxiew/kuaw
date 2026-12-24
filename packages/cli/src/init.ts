@@ -1,10 +1,13 @@
-// kuaw init <目录> [--title 标题]：零样板一键生成纯 ESM + Vue 3 SFC + 零 Babel .tsx + useViewport 自适应多端项目。
+// kuaw init 和 npm create kuaw 共用的项目模板：纯 ESM + Vue 3 SFC + 零 Babel .tsx + useViewport 自适应多端项目。
+// create-kuaw 发包时会把这个文件整个打进去，所以这里只能用 node: 内置模块。
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 export interface InitOptions {
   dir: string;
   title?: string;
+  /** 独立项目：写上要依赖的 @kuaw/* 版本，npm install 就能用。不给就是放在 kuaw 仓库里跑的项目，依赖指向工作区 */
+  version?: string;
 }
 
 const ALLOWED_EXISTING = new Set(['.git', '.gitignore', '.DS_Store']);
@@ -41,8 +44,11 @@ export function initProject(opts: InitOptions): { dir: string; files: string[] }
         version: '0.1.0',
         private: true,
         type: 'module',
+        ...(opts.version && { scripts: { dev: 'kuaw dev .', pack: 'kuaw pack .', build: 'kuaw build .', release: 'kuaw release .' } }),
         kuaw: { title, width: 960, height: 640 },
-        dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' },
+        dependencies: opts.version
+          ? { '@kuaw/cli': `^${opts.version}`, '@kuaw/vue': `^${opts.version}`, vue: '^3.5.48' }
+          : { '@kuaw/vue': `workspace:${'*'}`, vue: '3.5.48' }, // 拆开写：发布出去的包里不许出现完整的工作区引用，门禁按字面查
       },
       null,
       2,

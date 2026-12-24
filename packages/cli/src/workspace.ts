@@ -1,4 +1,7 @@
 // 仓库在哪、产物放哪、第三方包从哪找。所有构建产物和下载都在 BUILD_DIR，仓库里不落东西。
+//
+// CLI 有两种跑法：在 kuaw 仓库里直接跑 .ts 源码；或者装成 npm 包（@kuaw/cli）跑编译好的 .mjs。
+// 后一种不能碰 .ts：Node 24 起不肯给 node_modules 里的文件去类型，会报 ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING。
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -6,7 +9,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+/** @kuaw/cli 自己的目录：仓库里是 packages/cli，装成 npm 包时是 node_modules/@kuaw/cli */
+const CLI_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const CLI_VERSION: string = JSON.parse(readFileSync(join(CLI_DIR, 'package.json'), 'utf8')).version;
+export const IN_REPO = existsSync(join(CLI_DIR, '../../packages/vue/src/index.ts'));
+/** 仓库里是仓库根，装成 npm 包时是 @kuaw/cli 的目录。两种情况下 native/ 都在它下面 */
+export const ROOT = IN_REPO ? resolve(CLI_DIR, '../..') : CLI_DIR;
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
 export const DIST = join(BUILD_DIR, 'dist');
 
@@ -17,6 +25,7 @@ export function modulesDir(): string {
   return existsSync(join(local, '@vue/compiler-sfc')) ? local : join(external, 'node_modules');
 }
 export function ensureDeps(log: (s: string) => void = console.error): string {
+  if (!IN_REPO) return CLI_DIR; // 依赖由 npm / pnpm 装好了
   if (modulesDir().startsWith(ROOT)) return modulesDir();
   const manifests = ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', ...['packages', 'examples'].flatMap(d => readdirSync(join(ROOT, d)).map(p => `${d}/${p}/package.json`))].filter(f => existsSync(join(ROOT, f)));
   const key = createHash('sha256').update(manifests.map(f => readFileSync(join(ROOT, f), 'utf8')).join('\0')).digest('hex'), stamp = join(external, '.installed');
@@ -29,5 +38,6 @@ export function ensureDeps(log: (s: string) => void = console.error): string {
   writeFileSync(stamp, key);
   return modulesDir();
 }
-// 用绝对路径 import 第三方包，因为它们可能不在仓库的 node_modules 里
-export async function load<T>(file: string): Promise<T> { return import(pathToFileURL(join(modulesDir(), file)).href) as Promise<T>; }
+/** 已安装的包里某个模块的文件路径，如 '@vue/runtime-core/dist/x.js'。仓库里直接拼路径，因为依赖可能装在仓库外面 */
+export const depFile = (spec: string): string => (IN_REPO ? join(modulesDir(), spec) : fileURLToPath(import.meta.resolve(spec)));
+export async function load<T>(file: string): Promise<T> { return import(pathToFileURL(depFile(file)).href) as Promise<T>; }

@@ -198,3 +198,10 @@ export function alloc(n = 1): number {
   return next - n;
 }
 export function release(id: number, n = 1) { (pools[n] ??= []).push(id); }
+
+// 蓝图编号全仓只从这里发：编译期静态蓝图和 VirtualTable 各数各的会撞号，C 端直接拒收整帧。C 端没有"删蓝图"，所以只增不减
+let nextBlueprint = 0;
+export function allocBlueprintId(): number {
+  if (nextBlueprint > 0xffff) throw Error('蓝图超过 65536 个');
+  return nextBlueprint++;
+}

@@ -15,11 +15,12 @@ const cli = join(ROOT, 'packages/cli/bin/kuaw.mjs');
 // ============================================================================
 // 1. 默认预编译空壳基底（kuaw-stub-*）零字节膨胀门禁 + 默认无扩展宿主隔离校验
 // ============================================================================
+// 改了内核代码后这几个数会变，重新量一遍填进来即可；要守住的是"扩展没有偷偷编进默认基底"
 const STUB_BASELINES = [
-  ['macos', 'arm64', 'kuaw-stub-macos-arm64', 973376],
-  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1170432],
-  ['linux', 'x64', 'kuaw-stub-linux-x64', 1011024],
-  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 958080],
+  ['macos', 'arm64', 'kuaw-stub-macos-arm64', 973280],
+  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1171456],
+  ['linux', 'x64', 'kuaw-stub-linux-x64', 1011232],
+  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 958328],
 ];
 
 const stubCheckDir = join(TMP, `m8-stub-check-${process.pid}`);
@@ -551,8 +552,12 @@ createApp(App).mount();
   // 先预热一次虚拟列表槽位，再采样空闲态 120 步 UI 主线程滚动基线耗时
   await c('scroll 260 20');
   await c('scroll -6000 1');
-  const baseScroll = await c('scroll 260 120');
-  await c('scroll -40000 1');
+  let baseScroll; // 量三遍取最快的：机器忙的时候基线只会被拖慢，拿一次偏慢的当基线，会把真正的增量盖过去
+  for (let i = 0; i < 3; i++) {
+    const s = await c('scroll 260 120');
+    if (!baseScroll || s.avg < baseScroll.avg) baseScroll = { ...s, worstBlank: Math.max(s.worstBlank, baseScroll?.worstBlank ?? 0) };
+    await c('scroll -40000 1');
+  }
 
   // 触发后台 C Worker 扫描 1,000,000 行（双轮全表聚合），同时立即在 UI 主线程执行 120 步 120Hz 虚拟表快滚！
   await c('clickasync 扫百万行');
@@ -568,7 +573,7 @@ createApp(App).mount();
   rmSync(perfSrc, { force: true });
   rmSync(perfBundle, { force: true });
 
-  const deltaAvgMs = Math.abs(busyScroll.avg - baseScroll.avg);
+  const deltaAvgMs = busyScroll.avg - baseScroll.avg; // 负数就是没变慢。不能取绝对值，否则并发时反而更快也会被判超标
   note(`1,000,000 行 SQLite 后台全表扫描期间 UI 主线程滚动耗时：空闲基线 ${baseScroll.avg.toFixed(4)} ms/帧，并发扫描 ${busyScroll.avg.toFixed(4)} ms/帧（增量 ${deltaAvgMs.toFixed(4)} ms < 0.2000 ms，峰值 ${busyScroll.max.toFixed(4)} ms）`);
   check('ext-sqlite 1,000,000 行后台聚合查询并发 120Hz 2 万行虚拟表滚动：0 白屏且 UI 主线程帧耗时增量 < 0.2 ms',
     ready &&

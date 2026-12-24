@@ -33,11 +33,12 @@ static uint32_t fresh(uint32_t span) {
 static uint32_t far_sid[16];
 static uint32_t sid(void) { return rnd(4) ? rnd(8) : far_sid[rnd(16)]; }
 static uint32_t new_sid(void) { return rnd(4) ? rnd(8) : (far_sid[rnd(16)] = rnd(rnd(8) ? 3000 : 65536)); }
-static uint32_t bp_n[8], bp_slots[8];
+static uint32_t bp_id[16], bp_n[16]; // 记住 16 个蓝图：编号大多很小，四分之一落在 256 以上，偶尔到 65535
+static uint32_t new_bp(uint32_t k) { return bp_id[k] = rnd(4) ? k : rnd(rnd(8) ? 3000 : 65536); }
 int main(int ac, char **av) {
   int N = ac > 1 ? atoi(av[1]) : 100000, yes = 0, no = 0, resets = 0;
   long hit[OP_MAX + 2] = {0};
-  uint32_t top = 0;
+  uint32_t top = 0, top_bp = 0;
   FrameInfo fi;
   if (ac > 2) seed = (uint32_t)atoi(av[2]);
   core_reset();
@@ -65,25 +66,23 @@ int main(int ac, char **av) {
       for (int k = 0; k < 3; k++) w[p++] = v(rnd(1 << 30));
       break;
     case OP_DEFBP: {
-      uint32_t id = rnd(8), c = 1 + rnd(5), sl = 0;
-      w[p++] = v(id), w[p++] = v(c);
+      uint32_t bk = rnd(16), c = 1 + rnd(5);
+      w[p++] = v(new_bp(bk)), w[p++] = v(c);
       for (uint32_t k = 0; k < c; k++) {
-        uint32_t f = rnd(8);
-        if (f & 1) sl++;
-        w[p++] = v(k ? rnd(4) : 0), w[p++] = v(0), w[p++] = SF(), w[p++] = v(f), STR_();
+        w[p++] = v(k ? rnd(4) : 0), w[p++] = v(0), w[p++] = SF(), w[p++] = v(rnd(8)), STR_();
       }
-      bp_n[id] = c, bp_slots[id] = sl;
+      bp_n[bk] = c;
       break;
     }
     case OP_INST: {
-      uint32_t id = rnd(8);
-      w[p++] = v(id), w[p++] = v(fresh(bp_n[id])), w[p++] = v(live(rnd(2) ? K_BOX : K_SCROLL)), w[p++] = 0;
+      uint32_t bk = rnd(16);
+      w[p++] = v(bp_id[bk]), w[p++] = v(fresh(bp_n[bk])), w[p++] = v(live(rnd(2) ? K_BOX : K_SCROLL)), w[p++] = 0;
       for (int k = 0; k < 15; k++) w[p++] = v(rnd(8));
       break;
     }
     case OP_VLIST: w[p++] = v(live(K_VLIST)), w[p++] = v(rnd(3000)), w[p++] = v(1 + rnd(40)); break;
     case OP_INDEX: w[p++] = v(live(-1)), w[p++] = v(rnd(3000)); break;
-    case OP_VDATA: w[p++] = v(live(K_VLIST)), w[p++] = v(rnd(8)), w[p++] = v(400 + rnd(200)), w[p++] = v(1 + rnd(12)); break;
+    case OP_VDATA: w[p++] = v(live(K_VLIST)), w[p++] = v(bp_id[rnd(16)]), w[p++] = v(400 + rnd(200)), w[p++] = v(1 + rnd(12)); break;
     case OP_ROWS: {
       uint32_t l = live(K_VLIST), c = rnd(4), t = g_nodes[l].vl ? g_nodes[l].vl->total : 1, cols = g_nodes[l].vl ? g_nodes[l].vl->cols : 1;
       w[p++] = v(l), w[p++] = v(rnd(t + 1)), w[p++] = v(c), w[p++] = v(cols);
@@ -130,6 +129,7 @@ int main(int ac, char **av) {
     }
     free(b);
     if (g_nstyle > top) top = g_nstyle;
+    if (g_nbp > top_bp) top_bp = g_nbp;
     if (!rnd(3)) core_layout(300 + rnd(400), 200 + rnd(300)), field_sync();
     float mx = (float)rnd(600), my = (float)rnd(600);
     bool nl = false;
@@ -184,8 +184,8 @@ int main(int ac, char **av) {
     if (g_live > 250 || !rnd(3000)) {
       core_reset();
       resets++;
-      if (g_live != 1 || g_nstyle != 1 || g_field) {
-        printf("重置后不干净：节点 %u 样式 %u 焦点 %u\n", g_live, g_nstyle, g_field);
+      if (g_live != 1 || g_nstyle != 1 || g_nbp || g_field) {
+        printf("重置后不干净：节点 %u 样式 %u 蓝图 %u 焦点 %u\n", g_live, g_nstyle, g_nbp, g_field);
         return 1;
       }
     }
@@ -197,7 +197,7 @@ int main(int ac, char **av) {
   free(ed_text);
   free(clip_text);
   ed_text = clip_text = NULL;
-  printf("灌了 %d 帧（种子 %s）：接受 %d，拒收 %d，重置 %d 次，样式编号最高到 %u，没有崩。各指令成功次数:", N, ac > 2 ? av[2] : "1", yes, no, resets, top - 1);
+  printf("灌了 %d 帧（种子 %s）：接受 %d，拒收 %d，重置 %d 次，样式编号最高到 %u，蓝图编号最高到 %u，没有崩。各指令成功次数:", N, ac > 2 ? av[2] : "1", yes, no, resets, top - 1, top_bp ? top_bp - 1 : 0);
   for (int k = 1; k < OP_MAX; k++) printf(" %ld", hit[k]);
   printf("\n");
   return 0;

@@ -1,64 +1,27 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { buildNative, resolveExtensions } from '../../../native/scripts/build-native.mjs';
-import { audit } from './binary-audit.ts';
-import { bundleApp, explain, readApp } from './compiler.ts';
-import type { PackTarget, TargetArch } from './packer.ts';
-import { BUILD_DIR, DIST, ensureDeps, ROOT } from './workspace.ts';
+import { build } from './build.ts';
+import { explain } from './compiler.ts';
+import { stubDir as stubCacheDir, type PackTarget } from './packer.ts';
+import { BUILD_DIR, CLI_VERSION, ensureDeps, IN_REPO, ROOT } from './workspace.ts';
 
-type BuildTarget = PackTarget | 'ios' | 'android';
 const hostTarget = (): PackTarget => (process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'macos');
 
 const HELP = `用法：
-  kuaw init <应用目录> [--title 标题]                                                  一键生成纯 ESM + Vue 3 + .tsx 跨端起始项目
+  kuaw init <应用目录> [--title 标题] [--standalone]                                   一键生成纯 ESM + Vue 3 + .tsx 跨端起始项目（--standalone：脱离本仓库，用 npm 装依赖）
   kuaw dev <应用目录> [--port 9229] [--ext sqlite,keychain]                            开窗口、热更新、可断点（支持按需挂载原生 C 扩展）
   kuaw pack <应用目录> [--target macos|windows|linux] [--arch x64|arm64] [--out 文件]   零 C 编译器秒级单文件封包（无扩展项目专用）
   kuaw build <应用目录> [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain|./plugin.c]
                                                                                       从 C 源码全量编译单文件或原生库（支持按需静态编入 C 扩展）
-  kuaw test [名字…]                                                                    跑全部门禁，或只跑几项
+  kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--ext …] [--out <目录>]
+                                                                                      出正式安装包：.app/.dmg、带图标和版本信息的 .exe/.zip、.deb/.tar.gz、.xcframework、.aar
+                                                                                      （iOS / Android 没有工具链时用 --prebuilt-ios、--prebuilt-android 给现成的库）
+  kuaw npm-pack [--out <目录>]                                                         把 @kuaw/* 和 create-kuaw 打成可发布的 npm 包（只在仓库里用）
+  kuaw test [名字…]                                                                    跑全部门禁，或只跑几项（只在仓库里用）
   kuaw doctor                                                                          检查本机编译器、跨编译链与预编译基底缓存
 产物和缓存都在 ${BUILD_DIR}（用 KUAW_BUILD_DIR 改）`;
-const LIMIT: Record<BuildTarget, number> = { macos: 1.2, windows: 1.5, linux: 1.2, ios: 4.0, android: 1.5 }; // 默认无扩展微内核体积红线（MB）
-
-function extBudgetMb(resolved: { id: string }[]): number {
-  let add = 0;
-  for (const e of resolved) add += e.id === 'sqlite' ? 0.95 : 0.15;
-  return add;
-}
-
-async function build(dir: string, target: BuildTarget, archOpt?: TargetArch, out?: string, cliExts: readonly string[] = []) {
-  const app = readApp(dir), t = performance.now();
-  const mergedExts = [...app.extensions, ...cliExts];
-  const resolvedExts = resolveExtensions(mergedExts, app.dir);
-  const arch: TargetArch = target === 'windows' ? 'x64' : (archOpt ?? ((target === 'ios' || target === 'android') ? 'arm64' : process.arch === 'arm64' ? 'arm64' : 'x64'));
-  mkdirSync(DIST, { recursive: true });
-  const ext = target === 'windows' ? '.exe' : target === 'ios' ? '.a' : target === 'android' ? '.so' : '';
-  const tag = target === 'windows' ? 'win' : target;
-  out = resolve(out ?? join(DIST, `${target === 'android' ? 'libkuaw-' : 'kuaw-'}${app.name}-${tag}-${arch}${ext}`));
-  const js = await bundleApp(app, join(BUILD_DIR, 'gen', `${app.name}-${process.pid}-${target}-${arch}.mjs`)), t1 = performance.now();
-  console.log(`JS 包 ${js.bytes} 字节（${Object.entries(js.by).map(([k, v]) => `${k} ${v}`).join('，')}），${Math.round(t1 - t)} ms`);
-  if (resolvedExts.length) console.log(`静态编入原生 C 扩展（${resolvedExts.length} 个）：${resolvedExts.map(e => e.id).join(', ')}`);
-  const r = await buildNative({ target, arch, kind: 'app', bundle: js.outfile, exts: mergedExts, extBaseDir: app.dir, out, window: app, log: console.log });
-  console.log(`原生部分编译 ${r.compiled} 个文件（复用 ${r.reused}）${r.compileMs} ms，链接 ${r.linkMs} ms，中间文件 ${r.objBytes} 字节`);
-  if (target === 'ios') {
-    console.log(`${out}\n${r.bytes} 字节（iOS 静态库），总共 ${((performance.now() - t) / 1000).toFixed(1)} 秒`);
-    return;
-  }
-  const limitMb = +(LIMIT[target] + extBudgetMb(resolvedExts)).toFixed(2);
-  const a = audit(out), max = limitMb * 1024 * 1024;
-  const bad = [
-    a.bad.length && `依赖了非系统库 ${a.bad.join('、')}`,
-    a.leak && '混进了本机家目录路径',
-    a.bytes >= max && `体积超过 ${limitMb} MB`,
-    target === 'android' && (a.pageAlign ?? 0) < 16384 && `ELF PT_LOAD 页对齐 ${a.pageAlign} < 16384（不满足 Android 15+ 16KB 页要求）`,
-  ].filter(Boolean);
-  console.log(`依赖 ${a.libs.length} 个${bad.length ? '' : '，全部系统自带'}：${a.libs.map(l => l.split('/').at(-1)).join(' ')}`);
-  console.log(`${out}\n${a.bytes} 字节（${(a.bytes / 1024 / 1024).toFixed(2)} MB，上限 ${limitMb} MB），总共 ${((performance.now() - t) / 1000).toFixed(1)} 秒`);
-  if (bad.length) throw Error(bad.join('；'));
-}
-
 function doctor() {
   const run = (c: string, a: string[]) => { const r = spawnSync(c, a, { encoding: 'utf8' }); return r.status === 0 ? (r.stdout || r.stderr).trim().split('\n')[0]! : null; };
   const rows: [string, boolean, string][] = [['Node ≥ 24', +process.versions.node.split('.')[0]! >= 24, process.version]];
@@ -71,7 +34,7 @@ function doctor() {
   }
   const z = run('zig', ['version']);
   rows.push(['zig（交叉编译 Windows / Linux x64 & arm64 / Android）', !!z?.startsWith('0.17'), z ?? '未安装，仅影响 kuaw build 跨系统交叉编译']);
-  const stubDir = resolve(process.env.KUAW_STUB_DIR || join(BUILD_DIR, 'stub'));
+  const stubDir = stubCacheDir();
   const cachedStubs = existsSync(stubDir) ? readdirSync(stubDir).filter(f => f.startsWith('kuaw-stub-')).sort() : [];
   const mirror = process.env.KUAW_STUB_URL?.trim();
   rows.push([
@@ -99,24 +62,39 @@ export async function main(argv: string[]) {
       stub: { type: 'string' },
       host: { type: 'string' },
       title: { type: 'string' },
+      standalone: { type: 'boolean' },
+      'prebuilt-ios': { type: 'string' },
+      'prebuilt-android': { type: 'string' },
       ext: { type: 'string', multiple: true },
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (v.help || !cmd) return console.log(HELP);
   if (cmd === 'doctor') return doctor();
+  if ((cmd === 'test' || cmd === 'npm-pack') && !IN_REPO) throw Error(`kuaw ${cmd} 只能在 kuaw 仓库里用`);
+  if (cmd === 'npm-pack') {
+    ensureDeps();
+    const t = performance.now(), packs = await (await import('./npm-pack.ts')).npmPack(v.out);
+    for (const p of packs) console.log(`${p.file}：${p.bytes} 字节，${p.files} 个文件`);
+    return console.log(`打好 ${packs.length} 个 npm 包，${Math.round(performance.now() - t)} ms`);
+  }
   if (cmd === 'test') { const r = spawnSync(process.execPath, [join(ROOT, 'tests/run.mjs'), ...rest], { stdio: 'inherit' }); process.exitCode = r.status ?? 1; return; }
   if (cmd === 'init') {
     const targetDir = rest[0];
     if (!targetDir) throw Error(`kuaw init 需要指定要创建的应用目录。\n${HELP}`);
-    const res = (await import('./init.ts')).initProject({ dir: targetDir, title: v.title });
-    console.log(`已初始化 kuaw 项目：${res.dir}（${res.files.length} 个文件）\n  开发调试：kuaw dev ${targetDir}\n  秒级封包：kuaw pack ${targetDir}`);
+    const standalone = v.standalone || !IN_REPO; // 装成 npm 包用的人没有这个仓库，工作区引用在他那儿装不上
+    const res = (await import('./init.ts')).initProject({ dir: targetDir, title: v.title, version: standalone ? CLI_VERSION : undefined });
+    console.log(`已初始化 kuaw 项目：${res.dir}（${res.files.length} 个文件）\n${standalone ? `  cd ${targetDir} && npm install\n  开发调试：npm run dev\n  秒级封包：npm run pack` : `  开发调试：kuaw dev ${targetDir}\n  秒级封包：kuaw pack ${targetDir}`}`);
     return;
   }
   const dir = rest[0];
   if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) throw Error(`要给一个应用目录。\n${HELP}`);
   ensureDeps();
   if (cmd === 'dev') return (await import('./dev-server.ts')).dev(dir, { port: v.port === undefined ? undefined : +v.port, host: v.host, exts: v.ext });
+  if (cmd === 'release') {
+    try { return void await (await import('./release.ts')).release({ dir, target: v.target ?? hostTarget(), arch: v.arch, out: v.out, exts: v.ext, prebuiltIos: v['prebuilt-ios'], prebuiltAndroid: v['prebuilt-android'] }); }
+    catch (e) { throw Error(explain(e)); }
+  }
   if (cmd !== 'build' && cmd !== 'pack') throw Error(HELP);
   if (v.arch !== undefined && v.arch !== 'x64' && v.arch !== 'arm64') throw Error('--arch 只能是 x64 或 arm64');
   const target = v.target ?? hostTarget();

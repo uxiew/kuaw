@@ -25,6 +25,9 @@ if (!g.setTimeout) {
       q.splice(q.indexOf(x), 1);
       try { x.fn(); } catch (e) { console.error(e); }
     }
+    // 刚执行过就返回 0，让宿主马上再问一次：await 后面的代码要等这个函数返回之后才跑，它新设的定时器现在还看不见。
+    // 直接按队列算的话，`while (true) { await sleep(1000); … }` 跑一两轮就停住，直到用户动一下鼠标才继续
+    if (due.length) return 0;
     return q.length ? Math.max(0, Math.min(...q.map(x => x.at)) - now()) : -1;
   };
 }

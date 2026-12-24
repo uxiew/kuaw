@@ -5,7 +5,7 @@ import {
   type DefineSetupFnComponent, type PropType, type SlotsType, type VNode,
 } from '@vue/runtime-core';
 import {
-  alloc, allocMutableSid, batch, clipboard, f, FLAG, hold, KIND, OP, release, sidOf, SLOT, updateMutableSid,
+  alloc, allocBlueprintId, allocMutableSid, batch, clipboard, f, FLAG, hold, KIND, OP, release, sidOf, SLOT, updateMutableSid,
   type StyleProps,
 } from '@kuaw/runtime';
 import type { ClickEvent, DragEvent, PointerModifiers } from './primitives.ts';
@@ -155,8 +155,11 @@ const EMPTY_MODS: PointerModifiers = {
   mods: 0, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, modKey: false,
 };
 
-let blueprints = 0;
 const bpOf = new Map<string, number>();
+/** 列宽能拖、列能平移的表要独占一份蓝图和一批可变样式。C 端删不掉蓝图，所以表卸载后留着，
+ *  给下一张列结构相同的表接着用；不回收的话，反复开关这种表会把 65535 个样式编号用光 */
+interface Dedicated { bp: number; colSids: number[]; spacerSid: number; extra: Map<string, number>[] }
+const idle = new Map<string, Dedicated[]>();
 
 function defaultCompare<T>(col: Column<T>, a: T, b: T): number {
   if (col.key) {
@@ -256,7 +259,7 @@ export const VirtualTable = defineComponent({
     const isMutableCol = (k: number) =>
       (hasResizable && !!cols[k]!.resizable && (widths.value[k] ?? 0) > 0) ||
       (canPanCols && centerPosOf[k]! >= 0 && centerPosOf[k]! < maxColOffset);
-    let dedicatedBp = false;
+    let dedicatedBp = false, dedicated: { shape: string; use: Dedicated } | null = null;
 
     const widths = ref<number[]>(cols.map(c => (c.width && c.width > 0 ? Math.round(c.width) : 0)));
     const sortCol = shallowRef(-1);
@@ -289,9 +292,9 @@ export const VirtualTable = defineComponent({
     const pinnedSids = new Set<number>();
     const pin = (s: number) => { if (!pinnedSids.has(s)) { hold(s); pinnedSids.add(s); } return s; };
 
-    const colSids: number[] = [];
+    let colSids: number[] = [];
     let spacerSid = 0;
-    const extraMutable: Map<string, number>[] = cols.map(() => new Map());
+    let extraMutable: Map<string, number>[] = cols.map(() => new Map());
     const needsRightSpacer = (off = colOffset.value) => {
       if (!hasRightSpacer) return false;
       for (let pos = off; pos < centerCols.length; pos++) {
@@ -662,22 +665,18 @@ export const VirtualTable = defineComponent({
       if (!n || el === n) return;
       el = n;
       const rSid = pin(sid(rowBase));
-      const wantMutable = hasResizable || canPanCols || hasRightSpacer;
-      dedicatedBp = wantMutable && blueprints < 240;
-
-      for (let k = 0; k < cols.length; k++) {
-        colSids[k] = dedicatedBp && isMutableCol(k)
-          ? allocMutableSid(cellBaseFor(k), undefined, cellStyleObj(k))
-          : pin(sid(cellBaseFor(k), undefined, cellStyleObj(k)));
-      }
-      if (hasRightSpacer) {
-        const active = needsRightSpacer();
-        spacerSid = dedicatedBp
-          ? allocMutableSid(active ? 'grow' : '', undefined, active ? undefined : COLLAPSED_STYLE)
-          : pin(sid(active ? 'grow' : '', undefined, active ? undefined : COLLAPSED_STYLE));
-      }
+      dedicatedBp = hasResizable || canPanCols || hasRightSpacer;
       const divMidSid = pin(sid(`w-1 h-${rh()} mr-${GAP_PX} bg-line`));
       const divEndSid = pin(sid(`w-1 h-${rh()} bg-line`));
+      const fixedSids = cols.map((_, k) => (dedicatedBp && isMutableCol(k) ? -1 : pin(sid(cellBaseFor(k), undefined, cellStyleObj(k)))));
+      // 列结构：写进蓝图改不了的那部分。-1 是可变样式，换一张表用只要改内容
+      const shape = [rSid, ...parts.map(pt => (pt.kind === 'div' ? `d:${pt.isLast ? divEndSid : divMidSid}` : pt.kind === 'spacer' ? 's' : `c:${fixedSids[pt.origIdx]}`))].join();
+      const reuse = dedicatedBp ? idle.get(shape)?.pop() : undefined;
+      if (reuse) ({ colSids, spacerSid, extra: extraMutable } = reuse);
+      else colSids = fixedSids.map((s, k) => (s < 0 ? allocMutableSid(cellBaseFor(k), undefined, cellStyleObj(k)) : s));
+      if (hasRightSpacer && !reuse) spacerSid = allocMutableSid('');
+      if (reuse) for (let k = 0; k < cols.length; k++) refreshMutableColSid(k);
+      refreshSpacerSid();
       const bpNodes = parts.flatMap(pt => {
         if (pt.kind === 'div') {
           return [KIND.BOX, 0, pt.isLast ? divEndSid : divMidSid, 0, 0, 0];
@@ -688,19 +687,13 @@ export const VirtualTable = defineComponent({
         return [KIND.TEXT, 0, colSids[pt.origIdx]!, SLOT.TEXT, 0, 0];
       });
 
-      let bp: number | undefined;
-      if (dedicatedBp) {
-        bp = blueprints++;
+      let bp = dedicatedBp ? reuse?.bp : bpOf.get(shape);
+      if (bp === undefined) {
+        bp = allocBlueprintId();
+        if (!dedicatedBp) bpOf.set(shape, bp);
         batch.words(OP.DEFBP, [bp, bn, KIND.BOX, 0, rSid | FLAG.CLICK, 0, 0, 0, ...bpNodes]);
-      } else {
-        const key = [rSid, ...parts.map(pt => (pt.kind === 'div' ? `d:${pt.isLast ? divEndSid : divMidSid}` : pt.kind === 'spacer' ? `s:${spacerSid}` : `c:${colSids[pt.origIdx]}`))].join();
-        bp = bpOf.get(key);
-        if (bp === undefined) {
-          if (blueprints > 255) throw Error('不同列结构的 VirtualTable 超过 256 种');
-          bpOf.set(key, (bp = blueprints++));
-          batch.words(OP.DEFBP, [bp, bn, KIND.BOX, 0, rSid | FLAG.CLICK, 0, 0, 0, ...bpNodes]);
-        }
       }
+      if (dedicatedBp) dedicated = { shape, use: { bp, colSids, spacerSid, extra: extraMutable } };
       resize(0);
       batch.words(OP.VDATA, [n.id, bp, (base = alloc(SLOTS * bn)), SLOTS]);
       rawData = (p.rows ?? rawData).slice();
@@ -720,6 +713,10 @@ export const VirtualTable = defineComponent({
       base = 0;
       el = null;
       if (b) Promise.resolve().then(() => release(b, SLOTS * bn));
+      if (dedicated) {
+        const { shape, use } = dedicated;
+        idle.set(shape, [...(idle.get(shape) ?? []), use]);
+      }
     });
     watch(() => p.rows, r => { if (r && el) setRows(r); });
     watch(() => p.selected, (now, was) => {

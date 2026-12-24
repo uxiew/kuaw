@@ -203,8 +203,23 @@ importers:
         specifier: 3.5.48
         version: 3.5.48(typescript@5.9.3)
 
+  packages/charts:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../vue
+      '@vue/runtime-core':
+        specifier: 3.5.48
+        version: 3.5.48
+
   packages/cli:
     dependencies:
+      '@kuaw/charts':
+        specifier: workspace:*
+        version: link:../charts
       '@kuaw/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -214,9 +229,14 @@ importers:
       '@vue/compiler-sfc':
         specifier: 3.5.48
         version: 3.5.48
+      '@vue/runtime-core':
+        specifier: 3.5.48
+        version: 3.5.48
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+
+  packages/create-kuaw: {}
 
   packages/runtime: {}
 

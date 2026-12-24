@@ -20,7 +20,7 @@ if (want('inspector')) {
   check('拖动示例应用 Split 分隔条：主栏实时缩窄 80 px', Math.abs(sp1.split - (sp0.split - 80)) < 3, [sp0.split, sp1.split]);
   let f = await c('click 暂停'); d = await h.text(); check('点按钮：按钮文字变，.tsx 通过 inject 看到暂停状态', d.includes('继续') && d.includes('已暂停抓包'), d.slice(0, 14));
   note(`点一次按钮：${f.ops} 条指令 ${f.bytes} 字节，业务 ${f.js.toFixed(2)} ms，解码 ${f.decode.toFixed(3)} 布局 ${f.layout.toFixed(3)} 绘制 ${f.draw.toFixed(2)} ms`);
-  await c('type 图片'); f = await c('frame 3'); note(`过滤 2 万行：一帧 ${f.bytes} 字节，业务 ${f.js.toFixed(1)} 解码 ${f.decode.toFixed(2)} 布局 ${f.layout.toFixed(2)} 绘制 ${f.draw.toFixed(1)} ms`); await c('wait 100'); check('搜索：中文过滤 2 万行', await has('已匹配 6666 / 共 20000 条'), await h.text());
+  void c('type 图片'); f = await c('frame 3'); note(`过滤 2 万行：一帧 ${f.bytes} 字节，业务 ${f.js.toFixed(1)} 解码 ${f.decode.toFixed(2)} 布局 ${f.layout.toFixed(2)} 绘制 ${f.draw.toFixed(1)} ms`); await c('wait 100'); check('搜索：中文过滤 2 万行', await has('已匹配 6666 / 共 20000 条'), await h.text());
   await c('mark jie kou'); await c('wait 100'); let v = await c('field'); check('拼音没选字：业务收不到，拼音不断', v.marked && await has('已匹配 6666 / 共 20000 条'), v);
   await c('clear'); await c('mark jie kou'); await c('type 接口'); await c('wait 150'); check('选字上屏：业务收到最终文字', await has('已匹配 6667 / 共 20000 条'), (await h.text()).slice(0, 8));
   await c('clear'); await c('wait 150');
@@ -140,7 +140,9 @@ if (want('table')) {
   await c('click 实时流 50/s');
   show('50 条/秒实时灌流 + 负载下快甩', sLive);
   check('M3 实时流（50 条/秒）突破 2 万行并叠加负载快甩：0 白屏行', sLive.worstBlank === 0 && sLive.total >= 20020, sLive);
-  await c('wait 1000'); const u2 = await c('use'); note(`内存（活动监视器显示的那个数）：刚打开 ${u0.foot.toFixed(1)}，刚滚完 ${u1.foot.toFixed(1)}，实时流停下后 ${u2.foot.toFixed(1)}，全程最高 ${u2.peak.toFixed(1)} MB；RSS ${u2.rss.toFixed(1)} MB，其中约 77 MB 是系统共享库`);
+  // 停手后系统要过 1～2 秒才回收多出来的两张离屏画布（各 9.7 MB）。只等 1 秒量到的是 80 MB，2 秒后是 54 MB，后者才是稳态
+  let u2; for (let k = 0; k < 5; k++) { await c('wait 1000'); u2 = await c('use'); if (u2.foot < 65) break; }
+  note(`内存（活动监视器显示的那个数）：刚打开 ${u0.foot.toFixed(1)}，刚滚完 ${u1.foot.toFixed(1)}，实时流停下后 ${u2.foot.toFixed(1)}，全程最高 ${u2.peak.toFixed(1)} MB；RSS ${u2.rss.toFixed(1)} MB，其中约 77 MB 是系统共享库`);
   if (!SAN) { check('2 万+ 行实时流稳态内存 < 65 MB', u0.foot < 65 && u2.foot < 65, [u0, u2]); check('极限滚动与实时流内存峰值 < 85 MB', u2.peak < 85, u2); }
   await clean(h, '大表');
 }

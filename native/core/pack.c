@@ -1,11 +1,12 @@
 // kuaw pack 自解压加载器：O(1) 定位注入在可执行文件内的 JS 业务包与窗口元数据。
-// - Windows PE / Linux ELF：位于文件末尾 EOF - 128 字节（PE Overlay）；
-// - macOS Mach-O 64：位于 __LINKEDIT 段内 LC_CODE_SIGNATURE.dataoff - 128 字节（兼容 Apple Silicon 严格签名）。
+// - Windows PE / Linux ELF：位于文件末尾 EOF - 128 字节（PE Overlay）；PE 签过名时证书在最末尾，改从证书前面找；
+// - macOS Mach-O 64：位于 __LINKEDIT 段内 LC_CODE_SIGNATURE.dataoff - 128 字节（兼容 Apple Silicon 严格签名）；
+//   通用二进制（kuaw release --arch universal）里每个架构各带一份，偏移都从自己那一片的开头算起。
 #ifndef _WIN32
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
-#include "kuaw.h"
+#include "internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,10 +75,50 @@ static bool valid_footer(const KuawPackFooter *ft, uint64_t limit) {
   return true;
 }
 
-static uint64_t macho_sig_offset(FILE *f, uint64_t file_size) {
+// signtool 把 Authenticode 证书追加在文件最末尾，并把位置写进数据目录第 4 项。载荷在证书前面，照旧从文件末尾找就找不到，签完名的程序打开是空白的。
+// 返回证书的起点；没签名、不是 PE64 或目录项越界就返回 size。只看文件头，不碰文件，所以三个平台都能测
+uint64_t pack_pe_end(const uint8_t *h, size_t n, uint64_t size) {
+  uint32_t pe = 0, off = 0, len = 0;
+  uint16_t magic = 0;
+  if (n < 64 || h[0] != 'M' || h[1] != 'Z') return size;
+  memcpy(&pe, h + 60, 4);
+  size_t dir = (size_t)pe + 24 + 112 + 4 * 8;
+  if (pe > n || dir + 8 > n) return size;
+  memcpy(&magic, h + pe + 24, 2);
+  memcpy(&off, h + dir, 4);
+  memcpy(&len, h + dir + 4, 4);
+  return magic == 0x20b && off >= 128 && len && (uint64_t)off + len <= size ? off : size;
+}
+
+// 通用二进制：返回当前架构那一片在文件里的起点，大小写回 *size。普通 Mach-O 返回 0。不这么找的话读不到 JS，窗口打开是空白的
+static uint64_t macho_slice(FILE *f, uint64_t *size) {
+#if defined(__APPLE__)
+#if defined(__aarch64__)
+  const uint32_t me = 0x0100000Cu;
+#else
+  const uint32_t me = 0x01000007u;
+#endif
+  uint8_t h[8 + 8 * 20];
+  size_t got = seek_at(f, 0) ? fread(h, 1, sizeof h, f) : 0;
+#define BE32(o) ((uint32_t)h[o] << 24 | (uint32_t)h[(o) + 1] << 16 | (uint32_t)h[(o) + 2] << 8 | h[(o) + 3])
+  if (got < 8 || BE32(0) != 0xcafebabeu) return 0;
+  for (uint32_t i = 0, n = BE32(4); i < n && 8 + (i + 1) * 20 <= got; i++) {
+    uint32_t e = 8 + i * 20, off = BE32(e + 8), len = BE32(e + 12);
+    if (BE32(e) != me || (uint64_t)off + len > *size) continue;
+    *size = len;
+    return off;
+  }
+#undef BE32
+#else
+  (void)f, (void)size;
+#endif
+  return 0;
+}
+
+static uint64_t macho_sig_offset(FILE *f, uint64_t base, uint64_t file_size) {
   uint8_t hdr[8192];
   size_t want = file_size < sizeof hdr ? (size_t)file_size : sizeof hdr;
-  if (!seek_at(f, 0) || fread(hdr, 1, want, f) != want || want < 32) return 0;
+  if (!seek_at(f, base) || fread(hdr, 1, want, f) != want || want < 32) return 0;
   uint32_t magic = 0, ncmds = 0, sizeofcmds = 0;
   memcpy(&magic, hdr, 4);
   memcpy(&ncmds, hdr + 16, 4);
@@ -109,10 +150,14 @@ const PackInfo *pack_load(void) {
   if (!f) return NULL;
   KuawPackFooter ft;
   bool found = false;
-  uint64_t sig_off = macho_sig_offset(f, file_size);
-  if (sig_off >= 128 && seek_at(f, sig_off - 128) && fread(&ft, 1, 128, f) == 128 && valid_footer(&ft, sig_off)) {
+#ifdef _WIN32
+  uint8_t head[4096];
+  file_size = pack_pe_end(head, seek_at(f, 0) ? fread(head, 1, sizeof head, f) : 0, file_size);
+#endif
+  uint64_t base = macho_slice(f, &file_size), sig_off = macho_sig_offset(f, base, file_size);
+  if (sig_off >= 128 && seek_at(f, base + sig_off - 128) && fread(&ft, 1, 128, f) == 128 && valid_footer(&ft, sig_off)) {
     found = true;
-  } else if (file_size >= 128 && seek_at(f, file_size - 128) && fread(&ft, 1, 128, f) == 128 && valid_footer(&ft, file_size)) {
+  } else if (file_size >= 128 && seek_at(f, base + file_size - 128) && fread(&ft, 1, 128, f) == 128 && valid_footer(&ft, file_size)) {
     found = true;
   }
   if (!found) {
@@ -120,7 +165,7 @@ const PackInfo *pack_load(void) {
     return NULL;
   }
   char *js = malloc((size_t)ft.js_len + 1);
-  if (!js || !seek_at(f, ft.js_off) || fread(js, 1, ft.js_len, f) != ft.js_len) {
+  if (!js || !seek_at(f, base + ft.js_off) || fread(js, 1, ft.js_len, f) != ft.js_len) {
     free(js);
     fclose(f);
     return NULL;

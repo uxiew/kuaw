@@ -211,6 +211,7 @@ export async function fetchSqliteSource(log = () => {}) {
   renameSync(part, dir);
 }
 
+let tmpSeq = 0;
 /**
  * @param {{ target?: 'macos'|'windows'|'linux'|'ios'|'android', arch?: 'x64'|'arm64', kind: 'host'|'app'|'stub'|'headless'|'unit'|'fuzz',
  *           bundle?: string, exts?: string | readonly string[], extBaseDir?: string, out: string, test?: boolean, sanitize?: boolean, simulator?: boolean,
@@ -345,7 +346,7 @@ export async function buildNative(o) {
   const todo = objs.filter(j => !existsSync(j.obj));
   const worker = async () => {
     for (let j; (j = todo.shift()); compiled++) {
-      const tmp = `${j.obj}.${process.pid}.tmp.o`;
+      const tmp = `${j.obj}.${process.pid}-${++tmpSeq}.tmp.o`; // 同一进程里可能并行着两个构建，都缺同一个 .o 时各编各的，不能写同一个临时文件
       await exec(j.compiler, [...((win || linux) ? [j.src.endsWith('.cpp') ? 'c++' : 'cc'] : []), ...j.args, '-c', j.src, '-o', tmp]);
       renameSync(tmp, j.obj);
     }

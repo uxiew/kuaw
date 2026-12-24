@@ -5,13 +5,14 @@
 // - macOS Mach-O 64：注入 __LINKEDIT 段并由纯 JS 生成 Apple Silicon 兼容的 CS_SuperBlob + CS_CodeDirectory (SHA-256 4KB 页哈希) ad-hoc 签名，
 //   全程零 clang、零 zig、零 ld、零 /usr/bin/codesign 依赖，耗时 < 0.3 秒。
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildNative } from '../../../native/scripts/build-native.mjs';
 import { audit } from './binary-audit.ts';
-import { bundleApp, readApp } from './compiler.ts';
-import { BUILD_DIR, DIST } from './workspace.ts';
+import { bundleApp, loweredNote, readApp } from './compiler.ts';
+import { BUILD_DIR, CLI_VERSION, DIST, IN_REPO, ROOT } from './workspace.ts';
 
 const MAGIC0 = 0x5741554b; // 'KUAW'
 const MAGIC1 = 0x4b434150; // 'PACK'
@@ -39,29 +40,32 @@ function makeFooter(jsOff: number, jsLen: number, win: PackWindow): Buffer {
   return ft;
 }
 
-function packOverlayBuffer(stub: Buffer, js: Buffer, win: PackWindow, minHeaderBytes: number): Buffer {
-  let baseEnd = stub.length;
-  if (stub.length >= 128 && stub.readUInt32LE(stub.length - 128) === MAGIC0 && stub.readUInt32LE(stub.length - 124) === MAGIC1) {
-    const prevOff = stub.readUInt32LE(stub.length - 120);
-    if (prevOff >= minHeaderBytes && prevOff <= stub.length - 128) baseEnd = prevOff;
+/** 已经封过包的文件里，原来那个空壳在哪结束；没封过包就是文件长度 */
+export function overlayStart(exe: Buffer): number {
+  if (exe.length >= 192 && exe.readUInt32LE(exe.length - 128) === MAGIC0 && exe.readUInt32LE(exe.length - 124) === MAGIC1) {
+    const off = exe.readUInt32LE(exe.length - 120);
+    if (off >= 64 && off <= exe.length - 128) return off;
   }
-  const jsOff = (baseEnd + 15) & ~15;
-  const pad0 = Buffer.alloc(jsOff - baseEnd, 0);
-  const nul = Buffer.from([0]);
-  const ft = makeFooter(jsOff, js.length, win);
-  return Buffer.concat([stub.subarray(0, baseEnd), pad0, js, nul, ft]);
+  return exe.length;
+}
+function packOverlayBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
+  const baseEnd = overlayStart(stub), jsOff = (baseEnd + 15) & ~15;
+  // js 后面补 0：至少一个（QuickJS 要求源码以 0 结尾），再补到 footer 落在 16 的倍数上。
+  // signtool 追加证书前会把文件补齐到 8 字节，长度不齐的话 footer 和证书之间就多出几个字节，签名后找不到载荷
+  const tail = Buffer.alloc(((js.length + 16) & ~15) - js.length);
+  return Buffer.concat([stub.subarray(0, baseEnd), Buffer.alloc(jsOff - baseEnd), js, tail, makeFooter(jsOff, js.length, win)]);
 }
 
 export function packPeBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
   if (stub.length < 64 || stub.toString('latin1', 0, 2) !== 'MZ') throw Error('基底文件不是合法的 Windows PE 可执行文件');
-  return packOverlayBuffer(stub, js, win, 64);
+  return packOverlayBuffer(stub, js, win);
 }
 
 export function packElfBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
   if (stub.length < 64 || stub.readUInt32BE(0) !== 0x7f454c46 || stub[4] !== 2) {
     throw Error('基底文件不是合法的 64 位 Linux ELF 可执行文件');
   }
-  return packOverlayBuffer(stub, js, win, 64);
+  return packOverlayBuffer(stub, js, win);
 }
 
 export function packMachoBuffer(stub: Buffer, js: Buffer, win: PackWindow, ident = 'kuaw-app'): Buffer {
@@ -162,7 +166,7 @@ export function packMachoBuffer(stub: Buffer, js: Buffer, win: PackWindow, ident
   return out;
 }
 
-function resolveArch(target: PackTarget, arch?: TargetArch): TargetArch {
+export function resolveArch(target: PackTarget, arch?: TargetArch): TargetArch {
   if (target === 'windows') return 'x64';
   if (arch === 'x64' || arch === 'arm64') return arch;
   return process.arch === 'arm64' ? 'arm64' : 'x64';
@@ -184,6 +188,21 @@ function verifyStubBytes(target: PackTarget, buf: Buffer, expectedSha256?: strin
   }
 }
 
+/** 基底放哪：按内核版本分目录。只按文件名缓存的话，升级 CLI 或改了 C 代码之后还在用旧内核封包 */
+export function stubDir(): string {
+  if (process.env.KUAW_STUB_DIR) return resolve(process.env.KUAW_STUB_DIR);
+  if (!IN_REPO) return join(BUILD_DIR, 'stub', `v${CLI_VERSION}`);
+  const h = createHash('sha256');
+  for (const d of ['core', 'include', 'js', 'platform', 'scripts'])
+    for (const f of (readdirSync(join(ROOT, 'native', d), { recursive: true, withFileTypes: true })).filter(e => e.isFile()).map(e => join(e.parentPath, e.name)).sort()) h.update(readFileSync(f));
+  return join(BUILD_DIR, 'stub', `src-${h.digest('hex').slice(0, 10)}`);
+}
+/** 本机有没有能编这个目标的编译器。macOS 先问 xcode-select：没装命令行工具时直接跑 clang 会弹出系统安装框 */
+export function hasCompiler(target: PackTarget): boolean {
+  const run = (c: string, a: string[]) => { const r = spawnSync(c, a, { encoding: 'utf8' }); return r.status === 0 ? r.stdout : ''; };
+  return target === 'macos' ? process.platform === 'darwin' && !!run('xcode-select', ['-p']) && !!run('clang', ['--version']) : run('zig', ['version']).startsWith('0.17');
+}
+
 async function fetchPrebuiltStub(mirror: string, name: string, target: PackTarget, dest: string, log: (s: string) => void): Promise<string> {
   const cleanBase = mirror.replace(/\/+$/, '');
   const full = `${cleanBase}/${name}`;
@@ -195,7 +214,7 @@ async function fetchPrebuiltStub(mirror: string, name: string, target: PackTarge
     bytes = readFileSync(localPath);
   } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(full)) {
     const res = await fetch(full, { redirect: 'follow' });
-    if (!res.ok) throw Error(`拉取预编译基底失败（HTTP ${res.status}）：${full}`);
+    if (!res.ok) throw Error(`拉取预编译基底失败（HTTP ${res.status}）：${full}\n可以用 KUAW_STUB_URL 换一个镜像（网址或本地目录），或者装好 C 编译器在本机编`);
     bytes = Buffer.from(await res.arrayBuffer());
   } else {
     const localPath = resolve(cleanBase, name);
@@ -218,14 +237,17 @@ export async function ensureStub(target: PackTarget, explicitStub?: string, log:
     return p;
   }
   const a = resolveArch(target, arch);
-  const stubDir = resolve(process.env.KUAW_STUB_DIR || join(BUILD_DIR, 'stub'));
   const name = target === 'windows' ? 'kuaw-stub-windows-x64.exe' : `kuaw-stub-${target}-${a}`;
-  const p = join(stubDir, name);
+  const p = join(stubDir(), name);
   if (existsSync(p)) return p;
-  const mirror = process.env.KUAW_STUB_URL?.trim();
+  const mirror = process.env.KUAW_STUB_URL?.trim() || (!IN_REPO && !hasCompiler(target) ? `https://github.com/uxiew/kuaw/releases/download/v${CLI_VERSION}` : '');
   if (mirror) return fetchPrebuiltStub(mirror, name, target, p, log);
   log(`首次初始化 ${target}-${a} 预编译空壳基底 ${p}（后续 kuaw pack 无需 C 编译器）…`);
-  await buildNative({ target, arch: a, kind: 'stub', out: p, log });
+  mkdirSync(stubDir(), { recursive: true });
+  const part = mkdtempSync(join(stubDir(), 'part-')); // 编完再挪过去：并行的另一次封包不会读到写了一半的文件。每次一个新目录，几个平台同时编时才不会互相删。文件名不变，因为 codesign 拿它当签名标识
+  await buildNative({ target, arch: a, kind: 'stub', out: join(part, name), log });
+  renameSync(join(part, name), p);
+  rmSync(part, { recursive: true, force: true });
   return p;
 }
 
@@ -273,7 +295,7 @@ export async function packApp(opts: PackOptions) {
   const packMs = Math.round(performance.now() - t0);
   const injectMs = Math.round(performance.now() - tBundle);
 
-  log(`JS 包 ${jsRes.bytes} 字节（${Math.round(tBundle - t0)} ms），纯 JS 注入${target === 'macos' ? '与重签' : ''} ${injectMs} ms，总计 ${packMs} ms`);
+  log(`JS 包 ${jsRes.bytes} 字节（${Math.round(tBundle - t0)} ms）${loweredNote(jsRes.lowered)}，纯 JS 注入${target === 'macos' ? '与重签' : ''} ${injectMs} ms，总计 ${packMs} ms`);
   let auditRes: ReturnType<typeof audit> | undefined;
   if (!opts.skipAudit) {
     auditRes = audit(out);

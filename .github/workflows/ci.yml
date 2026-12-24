@@ -38,12 +38,12 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run full headless, sanitizer, fuzz, cross-compile, pack, m5, init, m8 & hygiene gates
+      - name: Run full headless, sanitizer, fuzz, cross-compile, pack, m5, init, m8, m9 & hygiene gates
         run: |
           node tests/run.mjs \
             build-native build-macos build-windows build-linux \
             unit types fuzz-1 fuzz-2 \
-            headless asan-headless pack m5 init m8 hygiene
+            headless asan-headless pack m5 init m8 m9 hygiene
 
       - name: Build and audit prebuilt zero-compiler stubs (macOS / Windows / Linux)
         run: |
@@ -64,11 +64,45 @@ jobs:
           path: /tmp/kuaw-stubs/*
           if-no-files-found: error
 
-      - name: Publish prebuilt stubs to GitHub Release on version tags
+      # 已发布的 @kuaw/cli 会按 v<包版本> 去 Release 下载空壳，标签和包版本不一致的话用户第一次封包就 404
+      - name: Check that the tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION="$(jq -r .version packages/cli/package.json)"
+          test "$GITHUB_REF_NAME" = "v$VERSION" || { echo "tag $GITHUB_REF_NAME != package version $VERSION"; exit 1; }
+
+      # KUAW_APPLE_SIGN_IDENTITY / KUAW_APPLE_NOTARY_PROFILE / KUAW_WIN_SIGN_CMD 没配置时出临时签名的包，见 docs/guide.md
+      - name: Build npm tarballs and desktop release bundles
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          node packages/cli/bin/kuaw.mjs npm-pack --out /tmp/kuaw-npm
+          for target in "macos --arch universal" "windows" "linux --arch x64" "linux --arch arm64"; do
+            node packages/cli/bin/kuaw.mjs release examples/inspector --target $target --out /tmp/kuaw-bundles
+          done
+          # Release 附件不能是目录，只传安装包；摘要按实际上传的文件重算，把空壳和 npm 包也算进去
+          mkdir -p /tmp/kuaw-release
+          cp /tmp/kuaw-stubs/* /tmp/kuaw-npm/*.tgz /tmp/kuaw-release/
+          find /tmp/kuaw-bundles -maxdepth 1 -type f ! -name SHA256SUMS.txt -exec cp {} /tmp/kuaw-release/ \;
+          cd /tmp/kuaw-release && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Publish stubs, npm tarballs and installers to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --generate-notes
-          gh release upload "$TAG" /tmp/kuaw-stubs/* --clobber
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" /tmp/kuaw-release/* --clobber
+
+      # 顺序不能乱：被依赖的包先发。没配 NPM_TOKEN 就跳过
+      - name: Publish packages to npm
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then echo "NPM_TOKEN is not set, skipping npm publish"; exit 0; fi
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc"
+          echo "//registry.npmjs.org/:_authToken=\${NPM_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
+          VERSION="${GITHUB_REF_NAME#v}"
+          for name in kuaw-runtime kuaw-vue kuaw-charts kuaw-cli create-kuaw; do
+            npm publish "/tmp/kuaw-npm/$name-$VERSION.tgz" --access public
+          done

@@ -1309,6 +1309,85 @@ static void m8_ext_abi_and_plugins(void) {
      kc_info_ok && set_txt_ok && get_txt_ok && set_bin_ok && get_bin_ok && tamper_rejected);
 }
 
+// ---------- M9：蓝图表动态扩容 + 静态文字 / 动态文字混合槽 ----------
+static void bp_card(Fb *f, uint32_t id, const char *label) { // 盒子 > [固定标签, 动态数值]
+  FB_OP(f, OP_DEFBP, id, 3, K_BOX, 0, 1, 0, 0, 0, K_TEXT, 0, 2, BP_STATIC);
+  fb_s(f, label);
+  const uint32_t tail[] = {K_TEXT, 0, 2, BP_TEXT, 0, 0};
+  for (int i = 0; i < 6; i++) fb_w(f, tail[i]);
+}
+static void bp_inst(Fb *f, uint32_t id, uint32_t base, uint32_t before, const char *value) {
+  FB_OP(f, OP_INST, id, base, 1, before);
+  fb_s(f, value);
+}
+static void m9_blueprints(void) {
+  core_reset();
+  Fb f = {0};
+  sc_style(&f, 1, S_ROW, 0, 20, 0, 4, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 0, 0, 0, 0, 0, SC_INK);
+  char t[32];
+  for (uint32_t i = 0; i < 400; i++) {
+    snprintf(t, sizeof t, "标签%u", i);
+    bp_card(&f, i, t);
+  }
+  ok("一口气定义 400 个蓝图（旧上限 256）", !fb_apply(&f) && g_nbp == 400);
+  bp_inst(&f, 399, 1000, 0, "值甲");
+  bp_inst(&f, 300, 2000, 1000, "值乙");
+  bool made = !fb_apply(&f);
+  core_layout(640, 480);
+  Node *n = g_nodes;
+  ok("256 以上的蓝图展开正确：固定文字来自蓝图，动态文字来自指令，按 before 插到前面",
+     made && n[1].first == 2000 && n[2000].next == 1000 && !strcmp(n[1001].text, "标签399") && !strcmp(n[1002].text, "值甲") &&
+       !strcmp(n[2001].text, "标签300") && !strcmp(n[2002].text, "值乙") && n[1002].x == n[1001].w + 4 && n[1000].y == 20);
+  sc_text(&f, 1002, "值改长了");
+  float was = n[1002].w;
+  bool patched = !fb_apply(&f);
+  core_layout(640, 480);
+  ok("只改动态槽那一个节点：文字和宽度变，旁边的固定文字不动", patched && g_nodes[1002].w > was && !strcmp(g_nodes[1001].text, "标签399"));
+  bp_inst(&f, 7, 5000, 0, "");
+  ok("动态槽给空文字：节点没有文字，照样占一行高", !fb_apply(&f) && !g_nodes[5002].text && (core_layout(640, 480), g_nodes[5002].h > 0));
+  uint32_t live = g_live;
+  FB_OP(&f, OP_REMOVE, 1000);
+  bool gone = !fb_apply(&f) && g_live == live - 3 && !g_nodes[1001].used && !g_nodes[1002].used;
+  bp_inst(&f, 5, 1000, 0, "复用");
+  ok("删根节点连带整段编号一起释放，同一段编号能马上展开别的蓝图", gone && !fb_apply(&f) && !strcmp(g_nodes[1001].text, "标签5"));
+  bp_card(&f, 399, "重复");
+  ok("重复定义被拒收，原来的蓝图不受影响", fb_apply(&f) != NULL && g_nbp == 400);
+  bp_card(&f, 65535, "最大");
+  bp_inst(&f, 65535, 3000, 0, "到顶");
+  ok("最大编号 65535 能用", !fb_apply(&f) && g_nbp == 65536 && !strcmp(g_nodes[3001].text, "最大"));
+  bp_card(&f, 65536, "越界");
+  ok("编号 65536 被拒收", fb_apply(&f) != NULL);
+  bp_inst(&f, 40000, 4000, 0, "空");
+  ok("中间没定义过的编号不能展开", fb_apply(&f) != NULL);
+  core_reset();
+  ok("重置后蓝图全部清空", g_nbp == 0 && g_live == 1);
+  sc_style(&f, 1, 0, 0, 0, 0, 0, 0, 0);
+  sc_style(&f, 2, 0, 0, 0, 0, 0, 0, 0);
+  bp_card(&f, 399, "新的");
+  bp_inst(&f, 399, 1000, 0, "值");
+  ok("重置后同一个编号可以重新定义", !fb_apply(&f) && !strcmp(g_nodes[1001].text, "新的"));
+  FB_OP(&f, OP_DEFBP, 60000, 1, K_BOX, 0, 777, 0, 0, 0);
+  ok("定义被拒收时表不扩容", fb_apply(&f) != NULL && g_nbp == 400);
+  core_reset();
+}
+
+uint64_t pack_pe_end(const uint8_t *head, size_t n, uint64_t file_size); // core/pack.c 内部函数
+static void m9_signed_pe(void) { // 签名后的 PE：载荷要在证书前面找
+  uint8_t h[512] = {'M', 'Z'};
+  const uint32_t pe = 0x80, dir = pe + 24 + 112 + 32;
+  uint32_t cert[2] = {90000, 5000};
+  memcpy(h + 60, &pe, 4);
+  h[pe + 24] = 0x0b, h[pe + 25] = 0x02;
+  ok("没签名的 PE：终点就是文件末尾", pack_pe_end(h, sizeof h, 95000) == 95000);
+  memcpy(h + dir, cert, 8);
+  ok("签过名的 PE：终点是证书开头", pack_pe_end(h, sizeof h, 95000) == 90000);
+  ok("证书范围超出文件：当没签名处理", pack_pe_end(h, sizeof h, 94000) == 94000);
+  uint32_t far_pe = 0xfffffff0u;
+  memcpy(h + 60, &far_pe, 4);
+  ok("PE 头位置离谱、文件头太短、不是 PE：都不越界", pack_pe_end(h, sizeof h, 95000) == 95000 && pack_pe_end(h, 63, 95000) == 95000 && pack_pe_end((const uint8_t *)"\x7f" "ELF", 4, 10) == 10);
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -1324,6 +1403,8 @@ int main(void) {
   m6_float_drag_and_rect();
   m7_image_and_modal();
   m8_ext_abi_and_plugins();
+  m9_blueprints();
+  m9_signed_pe();
   shims();
   free(ed_text);
   free(clip_text);

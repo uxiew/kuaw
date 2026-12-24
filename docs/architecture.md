@@ -1,7 +1,7 @@
 # `kuaw` 微内核 v1 工程化与 Vue/TSX 开发体验架构规范
 
 核对日期：2026-12-24
-配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M5 规划）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
+配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M9 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
 
 ## 1. M0 双关收官基线与 M1 守门红线
 
@@ -62,8 +62,9 @@ kuaw/
 ├── docs/
 │   ├── guide.md                 # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport、fetch/系统服务、无障碍与无头 REPL）
 │   ├── architecture.md          # 微内核 v1 架构契约、正交模块边界与 DX 设计规范（本文档）
+│   ├── m9-report.md             # M9（v2.0）实施方案、五项避坑契约与全平台验收报告
 │   ├── m1-report.md             # macOS arm64 与 Windows 11 x64 双端实测报告
-│   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用、M0–M5 演进与 M6–M9 后续规划
+│   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用、M0–M9 全周期演进与 v2.1+ 演进储备
 ├── native/                      # 原生微内核与跨平台宿主（零 Rust，C11 + C++20）
 │   ├── include/
 │   │   ├── kuaw.h               # 跨平台微内核公共 ABI、KUAW v1 二进制协议（21 条指令）、16 类系统/扩展命令与封包契约
@@ -93,7 +94,7 @@ kuaw/
 │   │   ├── ios/                 # ios.h + ios.m（免 JIT QuickJS-NG + UIKit + CoreText/CoreGraphics/ImageIO + 120Hz CADisplayLink + VoiceOver + NSURLSession 流式）
 │   │   └── android/             # jni_abi.h + android_jni.c + KuawView.kt + CMakeLists.txt（单 DirectByteBuffer JNI + StaticLayout + BitmapFactory LRU + 16KB 页对齐 + TalkBack）
 │   ├── tests/
-│   │   ├── unit.c               # 微内核与原生扩展 ABI 全子系统单元测试（136 项）
+│   │   ├── unit.c               # 微内核与原生扩展 ABI 全子系统单元测试（152 项）
 │   │   ├── fuzz.c               # 协议畸形帧模糊测试器（40 万帧 ASan+UBSan 覆盖全部 21 条指令、16 类命令、触屏、键盘与无障碍树）
 │   │   ├── m5_linux_smoke.c     # Linux GTK4 + PangoCairo + Wayland IME + Portal ASan+UBSan 全路径自检
 │   │   ├── m5_ios_smoke.m       # iOS UIKit + 真 CoreGraphics/CoreText 光栅化 + 120Hz 惯性 + VoiceOver ASan+UBSan 自检
@@ -102,18 +103,20 @@ kuaw/
 │   └── scripts/
 │       └── build-native.mjs     # 统一原生并行增量编译与按需 C 扩展解析/SQLite 源码 SHA-256 校验驱动
 ├── .github/workflows/
-│   └── ci.yml                   # GitHub Actions 全门禁回归与五平台预编译 kuaw-stub-* 构建发布流水线
+│   └── ci.yml                   # GitHub Actions 全门禁回归；打 v* 标签时发布 kuaw-stub-*、npm 包与桌面安装包
 ├── packages/
 │   ├── runtime/                 # @kuaw/runtime：协议帧编码器、ID 回收池、16 位驻留与可变样式表、系统服务/流式 HTTP、C 扩展同构桥与分层 Web 标准前奏
 │   │   └── src/
-│   │       ├── {index,protocol,style,desktop,ext,sqlite,keychain,sse,node-host,qjs-prelude}.ts
+│   │       ├── {index,protocol,style,blueprint,desktop,ext,sqlite,keychain,sse,node-host,qjs-prelude}.ts
 │   │       └── prelude/         # timers.ts(时钟/队列)、encoding.ts(流式 UTF-8/高速 Base64/深拷贝)、url.ts(RFC 3986 URL)、fetch.ts(ReadableStream/流式 fetch)
 │   ├── vue/                     # @kuaw/vue：Vue 3 createRenderer + 分层组件体系 + 顶层浮层 + 托盘/全局热键 + 布局持久化 + 响应式视口/快捷键 + HMR + 严格 TSX 运行时
 │   │   └── src/                 # renderer.ts, primitives.ts, icons.ts, split.ts, overlay.ts, virtual.ts, components.ts, tray.ts, persist.ts, viewport.ts, hotkeys.ts, hmr.ts, jsx-runtime.ts, vue.ts, env.d.ts
 │   ├── charts/                  # @kuaw/charts：零 C 微内核膨胀的 LTTB 保峰降采样硬件矢量微图表包（Sparkline / BarChart）
 │   │   └── src/index.ts
-│   └── cli/                     # @kuaw/cli：脚手架（init）、开发服务（dev-server）、封包（packer）与纯 JS 二进制审计（binary-audit）
-│       └── src/                 # cli.ts, init.ts, compiler.ts, packer.ts, binary-audit.ts, dev-server.ts, dev-client.ts, workspace.ts
+│   ├── cli/                     # @kuaw/cli：脚手架、开发服务、编译、封包、五端发布包、npm 打包与纯 JS 二进制审计
+│   │   └── src/                 # cli.ts, init.ts, workspace.ts, compiler.ts, blueprint.ts(静态子树下沉), dev-server.ts, dev-client.ts, packer.ts, build.ts,
+│   │                            # release.ts, pe-resource.ts(Windows 资源段), icon.ts, archive.ts(tar/zip/ar), npm-pack.ts, binary-audit.ts
+│   └── create-kuaw/             # create-kuaw：npm create kuaw 用的零依赖脚手架，模板与 kuaw init 同一份
 ├── examples/
 │   └── inspector/               # 标杆跨端报文检视工作台（.vue SFC + .tsx 同树混写 + 顶层 Select + 可排序/调列宽 VirtualTable + Sparkline + 50/s 实时流）
 └── tests/                       # 端到端自动化门禁套件（全 ASCII 规范路径，含 25 项 fixtures/features 特性矩阵与 9 项仓库洁癖门禁）
@@ -153,7 +156,7 @@ kuaw/
   - `u32 ver_frame = (1u << 24) | (frame_seq & 0x00FFFFFFu)`（高 8 位锁死协议版本号 `1`，版本不匹配时 C 端明确报错拒收）
   - `u32 op_count`
   - `u32 str_off`（4 字节对齐且 `16 <= str_off <= total_bytes`）
-- **核心指令集**：覆盖节点生命周期、12 字样式定义、属性与文本更新、`OP_SCROLL` 编程滚动，以及虚拟表格专用的 `OP_DEFBP` / `OP_VDATA` / `OP_ROWS`（支持行级与单元格级独立样式）。
+- **核心指令集**：覆盖节点生命周期、12 字样式定义、属性与文本更新、`OP_SCROLL` 编程滚动，虚拟表格专用的 `OP_VDATA` / `OP_ROWS`（支持行级与单元格级独立样式），以及数据表和编译期静态子树共用的蓝图指令 `OP_DEFBP` / `OP_INST`（编号 `0～65535`，每份最多 256 个节点）。
 - **Fuzz 安全防线**：尺寸 `isfinite` 且在 `[0, 1e6]`、`OP_INSERT` 祖先环检测、`OP_DEFBP` 定义后不可变、字符串池 `(uint64_t)off + len <= pool_len` 防溢出、`<KeepAlive>` 离树容器复用与 `core_reset` 全量回收。
 
 ### 3.4 列表双层原语：`<VirtualList>` 与零白屏 `<VirtualTable>`
@@ -273,10 +276,29 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
    - **`ext-sqlite`（官方 SQLite 3.49.1 Amalgamation + SHA-256 锁死校验）**：支持 UTF-8 文件库（默认开启 WAL 并发模式）与 `:memory:` 内存库、FTS5 全文检索、JSON1、C 侧预编译事务批处理 `batch`、`KSQLP` 二进制强类型参数绑定（保留 64 位 `BigInt` 与原始 `BLOB`）及 `KSQL` 零拷贝结果集解码（`SqliteBinaryTable`，BLOB 列直接映射为底层 `ArrayBuffer` 的 `Uint8Array` 切片）。实测后台 C Worker 连续全表聚合扫描 **1,000,000 行**本地数据时，UI 主线程 120Hz 2 万行 `<VirtualTable>` 滚动平均帧耗时增量仅 **`0.0914 ms`**（远低于 `< 0.2 ms` 红线）且 **0 白屏**。
    - **`ext-keychain`（零新增动态库的系统级凭据加密存储）**：macOS / iOS 运行时 `dlopen` 系统 `Security.framework`（`SecItem*`），Windows 运行时 `LoadLibraryW("crypt32.dll")` 调用会话级 DPAPI（`CryptProtectData` / `CryptUnprotectData`），Linux 运行时 `dlopen("libsecret-1.so.0")` 对接 Secret Service，无桌面会话或指定 `KUAW_KEYCHAIN_DIR` 时启用内置 FIPS 180-4 SHA-256 + 256-bit CSPRNG 主密钥 + 128-bit 随机 Nonce + RFC 2104 HMAC-SHA256 认证加密保险库（`KVLT` v1），磁盘密文翻转单比特立即拒收；静态编入 `sqlite + keychain` 的三端单文件可执行程序（macOS `1.89 MB` / Windows `2.05 MB` / Linux `1.89 MB`）依然保持 **0 非系统动态库依赖**。
 
-## 10. M1–M8 量化验收门禁
+## 10. M9（v2.0）：编译期静态子树下沉、独立 npm 包与五端发布包
 
-所有门禁由 `pnpm test`（`kuaw test`，共 15 步 278 项断言）自动化套件统一把关：
+怎么用见 [`guide.md`](./guide.md) 的 1.2 和 2.1，这里只记设计约束和改了会怎样。
 
-1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、托盘/全局热键/窗口命令契约、OS 原生位图（`OP_IMAGE` / `K_IMAGE`）、模态焦点陷阱（`CMD_MODAL`）、实时流式 HTTP 与触屏物理全覆盖**：`unit` 微内核单测 **136/136 全过**（含 `kuaw_ext_v1` ABI 版本门禁与 LIFO 逆序清理、双线程池 `KUAW_EXT_SERIAL` FIFO 保序与零拷贝缓冲、`ext-sqlite` 3.49.1 FTS5/JSON1/`KSQL` 二进制帧及 `ext-keychain` `KVLT` 单比特篡改拒收）；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
-2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 全栈联调及三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **34/34** 全过（含 `openDatabase`、`keychain.set` 与 `callExtension` 负向类型反查）；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **26/26**（`ASan` **24/24**）全过；`m8` 扩展专项门禁 **12/12** 全过（四端 `kuaw-stub-*` **0 字节膨胀**、自定义用户 `.c` 插件 64KB `ArrayBuffer` `transfer:true` 零拷贝与 `on_cleanup`、1,000,000 行 SQLite 并发 120Hz UI 滚动增量 **`0.0914 ms < 0.2 ms`**、`--child node` 管道同构、三端 `kuaw build --ext` 二进制审计与 `kuaw pack` 护栏）；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过。
-3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积保持 macOS arm64 **`1.08 MB`** (`1,137,552 B`)、Linux arm64 **`1.06 MB`** (`1,115,824 B`)、Linux x64 **`1.11 MB`**（`< 1.2 MB`），Windows x64 **`1.27 MB`** (`1,328,128 B`，`< 1.5 MB`)，四端预编译 `kuaw-stub-*` 增长 **`0` 字节**；移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT 冷启动中位数 **`33.45 ms`**（`< 200 ms`）、2 万行 120Hz 触屏惯性飞滚平均 **`0.005 ms`/帧** 且 **0 白屏行**；40 万帧 `ASan + UBSan` Fuzz（覆盖全部 21 条指令与 16 类命令）**0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+1. **静态子树下沉（`packages/cli/src/blueprint.ts` → `OP_DEFBP` + `OP_INST`）**：
+   - **编译期**：作为 `nodeTransform` 挂进 Vue 官方编译器，进根节点时改写语法树，插值表达式仍由 Vue 翻译，所以 `v-for` 作用域、`ref` 解包、自动 `key` 都不用自己处理。资格用白名单判断：以后 Vue 或 `kuaw` 加了新属性，默认是不下沉，而不是出错。`v-if` / `v-for` 只许写在最外层：Vue 会把它们剥成包在外面的条件和循环，不影响蓝图里的结构；放到里层，蓝图的节点数就不固定了。
+   - **元素名带内容哈希（`__bp:<哈希>`）**：两份不同的蓝图对 Vue 是两种元素，同一位置切换时一定重建；不带哈希的话 Vue 会就地复用，界面停在旧结构上。
+   - **编号整段归还**：蓝图根在 JS 侧只有一个 `HostNode`，却占 `id～id+span-1` 共 `span` 个编号。只还 1 个，反复开关的界面会让 C 端节点数组越长越大。
+   - **点击要找回主人**：蓝图里的按钮没有自己的 `HostNode`，`EV_PRESS` 带回的是内部编号，要往前找到蓝图根再冒泡，否则外层 `@click` 收不到。
+   - **蓝图编号只从 `allocBlueprintId()` 发**：静态蓝图和 `<VirtualTable>` 各数各的会撞号，C 端拒收整帧。带可拖列宽的表独占蓝图和可变样式，卸载后留给下一张同结构的表复用；不复用的话 65535 个样式编号迟早用光。
+2. **两种运行方式（`workspace.ts`）**：仓库里直接跑 `.ts` 源码；装成 npm 包时跑编译好的 `.mjs`，框架模块用 `import.meta.resolve` 找。Node 24 不给 `node_modules` 里的文件去类型，混用会报 `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`。`kuaw npm-pack` 按文件一对一编译，不合并：`@kuaw/runtime` 的几个入口共用同一份状态，各打一包就变成好几份。
+3. **发布包（`release.ts`）**：
+   - **Windows 先写资源、再封 JS**：JS 载荷的位置是写死的文件偏移，反过来做会读不到。Authenticode 证书由 `signtool` 追加在最末尾，所以 `pack.c` 从数据目录第 4 项找到证书起点，在它前面找载荷；载荷尾部按 16 字节对齐，避开 `signtool` 的补齐。
+   - **Windows 图标按像素取，不能用 `LR_SHARED`**：它按资源名缓存、不看尺寸，先取过 32 像素再取 16，拿到的还是 32，标题栏和托盘会发糊。窗口图标跟着显示器缩放比重取，换上新的再释放旧的。
+   - **macOS 通用二进制每片 16 KB 对齐，各带一份 JS**：`pack.c` 先按当前芯片找到自己那一片，偏移都从片头算。直接在文件开头找只会看到 `0xcafebabe`，窗口打开是空白的。
+   - **Linux 目录项要写全**：`dpkg` 不会自己建缺少的目录，精简系统上没有 `hicolor` 图标目录，漏写就装不上。
+   - **归档全部自己写（`archive.ts`）**：macOS / Windows 上没有 `dpkg-deb`；时间戳写死，同样的输入打出来逐字节相同。
+
+## 11. M1–M9 量化验收门禁
+
+所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 28 步 629 项，CI 跑其中 16 步 351 项。
+
+1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、托盘/全局热键/窗口命令契约、OS 原生位图（`OP_IMAGE` / `K_IMAGE`）、模态焦点陷阱（`CMD_MODAL`）、实时流式 HTTP 与触屏物理全覆盖**：`unit` 微内核单测 **152/152 全过**（含蓝图编号到 `65535` 的扩容与重置、签名后 PE 的载荷定位、 `kuaw_ext_v1` ABI 版本门禁与 LIFO 逆序清理、双线程池 `KUAW_EXT_SERIAL` FIFO 保序与零拷贝缓冲、`ext-sqlite` 3.49.1 FTS5/JSON1/`KSQL` 二进制帧及 `ext-keychain` `KVLT` 单比特篡改拒收）；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
+2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 全栈联调及三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **34/34** 全过（含 `openDatabase`、`keychain.set` 与 `callExtension` 负向类型反查）；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **26/26**（`ASan` **24/24**）全过；`m8` 扩展专项门禁 **12/12** 全过（不带 `--ext` 时四端 `kuaw-stub-*` 里没有扩展代码、自定义用户 `.c` 插件 64KB `ArrayBuffer` `transfer:true` 零拷贝与 `on_cleanup`、1,000,000 行 SQLite 并发 120Hz UI 滚动增量 **`0.0914 ms < 0.2 ms`**、`--child node` 管道同构、三端 `kuaw build --ext` 二进制审计与 `kuaw pack` 护栏）；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过。
+3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.07 MB`** (`1,121,024 B`)、Linux arm64 **`1.07 MB`** (`1,117,736 B`)、Linux x64 **`1.12 MB`** (`1,170,608 B`)（`< 1.2 MB`），Windows x64 **`1.27 MB`** (`1,331,200 B`，`< 1.5 MB`)；移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT 冷启动中位数 **`33.45 ms`**（`< 200 ms`）、2 万行 120Hz 触屏惯性飞滚平均 **`0.005 ms`/帧** 且 **0 白屏行**；40 万帧 `ASan + UBSan` Fuzz（覆盖全部 21 条指令与 16 类命令）**0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+4. **静态下沉、npm 包与发布包（`m9`，57 项）**：同一界面下沉开、关两种产物跑同一套操作，每步逐节点比整棵树，`ASan + UBSan` 下重跑一遍；`v-if` 装拆 50 轮节点和编号零泄漏；5 个 npm 包解到仓库外、在没有编译器的 `PATH` 里封包、开发、类型检查；五个平台的发布包逐个拆开核对，macOS 的真的启动，Windows 的模拟签名后确认载荷还在。

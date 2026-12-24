@@ -9,12 +9,13 @@ import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type * as Esbuild from 'esbuild';
 import { buildNative, resolveExtensions } from '../../../native/scripts/build-native.mjs';
 import { ALIAS, aliasPlugin, baseOptions, compileVue, esbuild, explain, readApp, withMap, type AppConfig, type Compiled } from './compiler.ts';
 import type { ToChild, ToServer } from './dev-client.ts';
-import { BUILD_DIR, ROOT } from './workspace.ts';
+import { ensureStub } from './packer.ts';
+import { BUILD_DIR, IN_REPO, ROOT } from './workspace.ts';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 10);
 const isComponent = (f: string) => /\.(vue|tsx|jsx)$/.test(f);
@@ -40,7 +41,7 @@ class Graph {
     const A = ALIAS();
     await this.es.build({
       ...baseOptions(true), platform: 'node', splitting: true, outdir: join(this.out, 'lib'), outExtension: { '.js': '.mjs' }, chunkNames: 'chunk-[hash]', absWorkingDir: ROOT, plugins: [aliasPlugin()],
-      entryPoints: { vue: A.vue!, 'kuaw-vue': A['@kuaw/vue']!, charts: A['@kuaw/charts']!, jsx: A['@kuaw/vue/jsx-runtime']!, hmr: A['@kuaw/vue/hmr']!, runtime: A['@kuaw/runtime']!, core: A['@vue/runtime-core']!, client: join(ROOT, 'packages/cli/src/dev-client.ts'), 'node-host': A['@kuaw/runtime/node-host']! },
+      entryPoints: { vue: A.vue!, 'kuaw-vue': A['@kuaw/vue']!, charts: A['@kuaw/charts']!, jsx: A['@kuaw/vue/jsx-runtime']!, hmr: A['@kuaw/vue/hmr']!, runtime: A['@kuaw/runtime']!, core: A['@vue/runtime-core']!, client: fileURLToPath(new URL(`dev-client${extname(import.meta.url)}`, import.meta.url)), 'node-host': A['@kuaw/runtime/node-host']! },
     });
   }
   private vendorName(id: string): string | undefined { return ({ vue: 'vue', '@vue/runtime-core': 'core', '@kuaw/vue': 'kuaw-vue', '@kuaw/charts': 'charts', '@kuaw/vue/jsx-runtime': 'jsx', '@kuaw/vue/jsx-dev-runtime': 'jsx', '@kuaw/runtime': 'runtime' } as Record<string, string>)[id]; }
@@ -138,7 +139,8 @@ export async function dev(dir: string, { port = 9229, host: given, exts = [] }: 
   const hostTarget = process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'macos';
   const hostBin = process.platform === 'win32' ? `kuaw-host${extSuffix}.exe` : `kuaw-host${extSuffix}`;
   const [host] = await Promise.all([
-    given ?? buildNative({ target: hostTarget, kind: 'host', exts: mergedExts, extBaseDir: app.dir, out: join(BUILD_DIR, 'bin', hostBin), log }).then(r => { if (r.compiled) log(`原生宿主编译了 ${r.compiled} 个文件，${ms(r.compileMs + r.linkMs)}`); return r.out; }),
+    // 装成 npm 包时用发布版的空壳当宿主：它也认 --child，用户机器上不用装 C 编译器就能 kuaw dev
+    given ?? (!IN_REPO && !resolvedExts.length ? ensureStub(hostTarget, undefined, log) : undefined) ?? buildNative({ target: hostTarget, kind: 'host', exts: mergedExts, extBaseDir: app.dir, out: join(BUILD_DIR, 'bin', hostBin), log }).then(r => { if (r.compiled) log(`原生宿主编译了 ${r.compiled} 个文件，${ms(r.compileMs + r.linkMs)}`); return r.out; }),
     g.vendor(),
   ]);
 

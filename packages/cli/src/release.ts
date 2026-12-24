@@ -1,0 +1,315 @@
+// kuaw release：把应用打成能直接发给用户的安装包。
+//
+//   macOS    <标题>.app + .dmg（没有 hdiutil 的机器上改出 .app.tar.gz），可选两种芯片通用、Developer ID 签名、公证
+//   Windows  带图标、版本信息、高分屏清单的 .exe + .zip，可选 Authenticode 签名
+//   Linux    .deb + 解压即用的 .tar.gz。不做 AppImage：它靠 libfuse2，而 Ubuntu 24.04 起默认不装，用户双击没反应
+//   iOS      .xcframework（+ .zip）    Android  .aar
+//
+// 除了签名、公证和 dmg，全部是纯 Node 生成的，三种系统上都能出三种系统的包。
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { buildNative } from '../../../native/scripts/build-native.mjs';
+import { ar, tgz, zip, type Entry } from './archive.ts';
+import { auditElf } from './binary-audit.ts';
+import { build } from './build.ts';
+import { bundleApp, readApp, type AppConfig } from './compiler.ts';
+import { icns, icoImages, loadIcon, type IconSet } from './icon.ts';
+import { ensureStub, packApp, resolveArch, type TargetArch } from './packer.ts';
+import { injectPeResources } from './pe-resource.ts';
+import { BUILD_DIR, DIST, ROOT } from './workspace.ts';
+
+export interface ReleaseOptions { dir: string; target: string; arch?: string; out?: string; exts?: readonly string[]; prebuiltIos?: string; prebuiltAndroid?: string }
+interface Meta {
+  app: AppConfig; exts: string[];
+  /** 文件名、命令名、包名用的：只有小写字母、数字和 . - */
+  bin: string;
+  /** 给人看的名字，也是 .app 的名字 */
+  title: string;
+  appId: string; version: string; copyright: string; description: string; maintainer: string; icon: IconSet;
+}
+type Log = (s: string) => void;
+const TARGETS = ['macos', 'windows', 'linux', 'ios', 'android'] as const;
+type Target = (typeof TARGETS)[number];
+
+function readMeta(opts: ReleaseOptions): Meta {
+  const app = readApp(opts.dir), p = JSON.parse(readFileSync(join(app.dir, 'package.json'), 'utf8')), k = p.kuaw ?? {};
+  const slug = (s: unknown) => String(s ?? '').replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+  const bin = [slug(app.name), slug(p.name)].find(s => s.length > 1) ?? 'kuaw-app'; // Debian 包名至少两个字符
+  const line = (s: unknown) => String(s).replace(/\s+/g, ' ').trim(); // 这些值要写进按行解析的文件，换行会变成新字段
+  const title = line(app.title) || bin, version = String(k.version ?? p.version ?? '0.1.0'), appId = String(k.appId ?? `dev.kuaw.${bin}`);
+  if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) throw Error(`版本号要写成 1.2.3 或 1.2.3-beta.1，现在是 "${version}"`);
+  if (!/^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$/.test(appId)) throw Error(`kuaw.appId 要写成倒过来的域名，如 com.example.app，现在是 "${appId}"`);
+  const who = typeof p.author === 'string' ? line(p.author) : p.author?.name ? `${line(p.author.name)} <${line(p.author.email ?? 'noreply@example.invalid')}>` : '';
+  return {
+    app, exts: [...app.extensions, ...(opts.exts ?? [])], bin, title, appId, version,
+    copyright: line(k.copyright ?? `Copyright (c) ${title}`), description: line(p.description ?? title),
+    maintainer: /<.+@.+>$/.test(who) ? who : `${who || title} <noreply@example.invalid>`, // deb 规定必须有邮箱
+    icon: loadIcon(k.icon ? resolve(app.dir, k.icon) : undefined),
+  };
+}
+const core = (v: string) => v.split('-')[0]!;
+const xml = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const plist = (body: string) => `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${body}\n</plist>\n`;
+/** 标题里不能出现在文件名里的字符换掉 */
+const fileName = (s: string) => s.replace(/[/\\:*?"<>|\u0000-\u001f]/g, '-').replace(/^\.+|[. ]+$/g, '') || 'kuaw app';
+function run(cmd: string, args: string[], why: string): string {
+  const r = spawnSync(cmd, args, { encoding: 'utf8' });
+  if (r.status !== 0) throw Error(`${why}失败（${cmd} ${r.error ? r.error.message : `退出码 ${r.status}`}）\n${r.stdout ?? ''}${r.stderr ?? ''}`.trim());
+  return `${r.stdout}${r.stderr}`;
+}
+const filesIn = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? filesIn(join(d, e.name)) : [join(d, e.name)])).sort();
+const entriesOf = (d: string): Entry[] => filesIn(d).map(f => ({ name: relative(dirname(d), f).replaceAll('\\', '/'), data: readFileSync(f), mode: statSync(f).mode & 0o111 ? 0o755 : 0o644 }));
+
+/** 出一个单文件程序。没有 C 扩展时不需要编译器。stub 给定制过的空壳（Windows 先写好资源的那个） */
+async function program(m: Meta, target: 'macos' | 'windows' | 'linux', arch: TargetArch, tmp: string, stub?: string): Promise<Buffer> {
+  const out = join(tmp, `${m.bin}-${target}-${arch}${target === 'windows' ? '.exe' : ''}`); // zig 见到没有后缀的 Windows 产物会自己加 .exe
+  if (m.exts.length) await build(m.app.dir, target, arch, out, m.exts);
+  else await packApp({ dir: m.app.dir, target, arch, out, stub, quiet: true });
+  return readFileSync(out);
+}
+
+// ---------- macOS ----------
+/** 两种芯片的程序拼成一个通用二进制。每一片从 16 KB 边界开始：Apple 芯片的内存页是 16 KB，不对齐系统拒绝启动 */
+export function fatMacho(slices: Buffer[]): Buffer {
+  const ALIGN = 14, head = Buffer.alloc(8 + slices.length * 20);
+  head.writeUInt32BE(0xcafebabe, 0);
+  head.writeUInt32BE(slices.length, 4);
+  const parts: Buffer[] = [head];
+  let at = head.length;
+  slices.forEach((s, i) => {
+    if (s.readUInt32LE(0) !== 0xfeedfacf) throw Error('只能合并 64 位 Mach-O');
+    const pad = -at & ((1 << ALIGN) - 1), e = 8 + i * 20;
+    parts.push(Buffer.alloc(pad), s);
+    at += pad;
+    head.writeUInt32BE(s.readUInt32LE(4), e); // 芯片类型、子类型照抄
+    head.writeUInt32BE(s.readUInt32LE(8), e + 4);
+    head.writeUInt32BE(at, e + 8);
+    head.writeUInt32BE(s.length, e + 12);
+    head.writeUInt32BE(ALIGN, e + 16);
+    at += s.length;
+  });
+  return Buffer.concat(parts);
+}
+async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: string, log: Log): Promise<string[]> {
+  const exe = arch === 'universal' ? fatMacho([await program(m, 'macos', 'x64', tmp), await program(m, 'macos', 'arm64', tmp)]) : await program(m, 'macos', arch, tmp);
+  const app = join(out, `${fileName(m.title)}.app`), put = (p: string, data: Buffer | string) => { mkdirSync(dirname(join(app, p)), { recursive: true }); writeFileSync(join(app, p), data); };
+  rmSync(app, { recursive: true, force: true });
+  const text = { CFBundleIdentifier: m.appId, CFBundleName: m.title, CFBundleDisplayName: m.title, CFBundleExecutable: m.bin, CFBundleIconFile: 'AppIcon', CFBundlePackageType: 'APPL', CFBundleInfoDictionaryVersion: '6.0', CFBundleShortVersionString: core(m.version), CFBundleVersion: core(m.version), LSMinimumSystemVersion: '13.0', NSHumanReadableCopyright: m.copyright, NSPrincipalClass: 'NSApplication' };
+  put('Contents/Info.plist', plist(`<dict>\n${Object.entries(text).map(([k, v]) => `  <key>${k}</key><string>${xml(v)}</string>`).join('\n')}
+  <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleAllowMixedLocalizations</key><true/>
+</dict>`)); // 最后一项：没有它，打开文件、右键菜单这些系统界面不管系统是什么语言都显示英文
+  put('Contents/PkgInfo', 'APPL????');
+  put(`Contents/MacOS/${m.bin}`, exe);
+  chmodSync(join(app, 'Contents/MacOS', m.bin), 0o755);
+  put('Contents/Resources/AppIcon.icns', icns(m.icon));
+
+  const stem = `${m.bin}-${m.version}-macos-${arch}`, mac = process.platform === 'darwin', id = process.env.KUAW_APPLE_SIGN_IDENTITY?.trim() || '-', real = id !== '-', notary = process.env.KUAW_APPLE_NOTARY_PROFILE?.trim();
+  if (!mac && (real || notary)) throw Error('Developer ID 签名和公证只能在 macOS 上做');
+  if (notary && !real) throw Error('公证要求先用 Developer ID 签名：设置 KUAW_APPLE_SIGN_IDENTITY');
+  if (mac) {
+    run('codesign', ['--force', '--deep', '-s', id, ...(real ? ['--options', 'runtime', '--timestamp'] : []), app], '签名 .app ');
+    run('codesign', ['--verify', '--deep', '--strict', app], '校验 .app 签名');
+    if (!real) log('  .app 用的是临时签名：自己机器上能开，发给别人会被 Gatekeeper 拦下。正式发布要设置 KUAW_APPLE_SIGN_IDENTITY');
+  }
+  const dmg = join(out, `${stem}.dmg`), stage = join(tmp, 'dmg');
+  if (mac) {
+    mkdirSync(stage);
+    cpSync(app, join(stage, basename(app)), { recursive: true });
+    symlinkSync('/Applications', join(stage, 'Applications')); // 打开 dmg 直接往旁边一拖就装好
+    const r = spawnSync('hdiutil', ['create', '-volname', m.title, '-srcfolder', stage, '-ov', '-format', 'UDZO', dmg], { encoding: 'utf8' });
+    if (r.status === 0) {
+      if (real) run('codesign', ['--force', '-s', id, '--timestamp', dmg], '签名 .dmg ');
+      if (notary) {
+        log('  提交公证，通常要几分钟…');
+        run('xcrun', ['notarytool', 'submit', dmg, '--keychain-profile', notary, '--wait'], '公证');
+        run('xcrun', ['stapler', 'staple', dmg], '把公证结果钉进 .dmg ');
+      }
+      return [app, dmg];
+    }
+    if (notary) throw Error(`做不出 .dmg，没法公证：\n${r.stderr}`);
+    log(`  hdiutil 用不了，改出 .app.tar.gz：${r.stderr.trim().split('\n').at(-1)}`);
+  }
+  const tar = join(out, `${stem}.app.tar.gz`);
+  writeFileSync(tar, tgz(entriesOf(app)));
+  return [app, tar];
+}
+
+// ---------- Windows ----------
+async function windows(m: Meta, out: string, tmp: string): Promise<string[]> {
+  const [a = 0, b = 0, c = 0] = core(m.version).split('.').map(Number), stem = `${m.bin}-${m.version}-windows-x64`, exe = join(out, `${stem}.exe`);
+  const res = { icons: icoImages(m.icon), version: [a, b, c, 0] as [number, number, number, number], strings: { FileDescription: m.title, ProductName: m.title, FileVersion: m.version, ProductVersion: m.version, LegalCopyright: m.copyright, OriginalFilename: `${m.bin}.exe` } };
+  if (m.exts.length) writeFileSync(exe, injectPeResources(await program(m, 'windows', 'x64', tmp), res)); // JS 编在程序里，没有末尾载荷，写完就行
+  else { // 先给空壳写资源，再封 JS，顺序不能反（见 pe-resource.ts）
+    const shell = join(tmp, 'shell.exe');
+    writeFileSync(shell, injectPeResources(readFileSync(await ensureStub('windows')), res));
+    writeFileSync(exe, await program(m, 'windows', 'x64', tmp, shell));
+  }
+  const sign = process.env.KUAW_WIN_SIGN_CMD?.trim();
+  if (sign) {
+    const q = process.platform === 'win32' ? `"${exe}"` : `'${exe.replaceAll("'", "'\\''")}'`, cmd = sign.includes('{file}') ? sign.replaceAll('{file}', () => q) : `${sign} ${q}`;
+    const r = spawnSync(cmd, { shell: true, encoding: 'utf8' });
+    if (r.status !== 0) throw Error(`Windows 签名失败（KUAW_WIN_SIGN_CMD 退出码 ${r.status}）\n${r.stdout}${r.stderr}`);
+  }
+  const z = join(out, `${stem}.zip`);
+  writeFileSync(z, zip([{ name: `${m.bin}.exe`, data: readFileSync(exe), mode: 0o755 }]));
+  return [exe, z];
+}
+
+// ---------- Linux ----------
+async function linux(m: Meta, arch: TargetArch, out: string, tmp: string): Promise<string[]> {
+  const exe = await program(m, 'linux', arch, tmp), png = m.icon.png(256), deb = arch === 'x64' ? 'amd64' : 'arm64';
+  // StartupWMClass：窗口上报的程序名是命令名，和 .desktop 文件名（appId）不同，不写的话程序坞里会多出一个没有图标的条目
+  const desktop = Buffer.from(`[Desktop Entry]\nType=Application\nName=${m.title.replaceAll('\\', '\\\\')}\nComment=${m.description.replaceAll('\\', '\\\\')}\nExec=${m.bin}\nIcon=${m.bin}\nTerminal=false\nCategories=Utility;\nStartupWMClass=${m.bin}\n`);
+  const files: Entry[] = [
+    { name: `usr/bin/${m.bin}`, data: exe, mode: 0o755 },
+    { name: `usr/share/applications/${m.appId}.desktop`, data: desktop },
+    { name: `usr/share/icons/hicolor/256x256/apps/${m.bin}.png`, data: png },
+  ];
+  const dirs = [...new Set(files.flatMap(f => f.name.split('/').slice(0, -1).map((_, i, a) => `${a.slice(0, i + 1).join('/')}/`)))].sort(); // 目录要写全：dpkg 不会自己建，最小化安装的系统上没有 hicolor 目录
+  const none = Buffer.alloc(0), control = `Package: ${m.bin}
+Version: ${m.version.replace('-', '~')}
+Section: utils
+Priority: optional
+Architecture: ${deb}
+Installed-Size: ${Math.ceil(files.reduce((s, f) => s + f.data.length, 0) / 1024)}
+Depends: libc6 (>= 2.28), libgtk-4-1
+Recommends: libcurl4
+Maintainer: ${m.maintainer}
+Description: ${m.description}
+`; // libcurl：fetch 一个 https 地址时才用到。预发布版的 - 换成 ~：dpkg 认为 1.0.0~beta 比 1.0.0 旧，写 - 就反了，正式版装不上去
+  const md5 = files.map(f => `${createHash('md5').update(f.data).digest('hex')}  ${f.name}\n`).join('');
+  const debFile = join(out, `${m.bin}_${m.version}_${deb}.deb`), stem = `${m.bin}-${m.version}-linux-${arch}`, tar = join(out, `${stem}.tar.gz`);
+  writeFileSync(debFile, ar([ // 这三个成员的顺序是格式规定的
+    { name: 'debian-binary', data: Buffer.from('2.0\n') },
+    { name: 'control.tar.gz', data: tgz([{ name: './', data: none }, { name: './control', data: Buffer.from(control) }, { name: './md5sums', data: Buffer.from(md5) }]) },
+    { name: 'data.tar.gz', data: tgz([{ name: './', data: none }, ...dirs.map(name => ({ name: `./${name}`, data: none })), ...files.map(f => ({ ...f, name: `./${f.name}` }))]) },
+  ]));
+  writeFileSync(tar, tgz([{ name: `${stem}/${m.bin}`, data: exe, mode: 0o755 }, { name: `${stem}/${m.appId}.desktop`, data: desktop }, { name: `${stem}/${m.bin}.png`, data: png }]));
+  return [debFile, tar];
+}
+
+// ---------- iOS / Android ----------
+class NoToolchain extends Error {}
+async function mobileLib(m: Meta, target: 'ios' | 'android', tmp: string, simulator = false): Promise<Buffer> {
+  const js = await bundleApp(m.app, join(tmp, `${target}.mjs`)), out = join(tmp, `${target}${simulator ? '-sim' : ''}.lib`);
+  await buildNative({ target, arch: 'arm64', kind: 'app', bundle: js.outfile, exts: m.exts, extBaseDir: m.app.dir, simulator, out, window: m.app });
+  return readFileSync(out);
+}
+/** 某个平台的 SDK 在不在 */
+const appleSdk = (name: string) => process.platform === 'darwin' && spawnSync('xcrun', ['--sdk', name, '--show-sdk-path'], { encoding: 'utf8' }).status === 0;
+
+async function ios(m: Meta, out: string, tmp: string, prebuilt: string | undefined, log: Log): Promise<string[]> {
+  const DEVICE = 'ios-arm64', SIM = 'ios-arm64-simulator', libs = new Map<string, Buffer>();
+  if (prebuilt) { // 一个 .a 当真机版；或者一个目录，里面按 ios-arm64/libkuaw.a、ios-arm64-simulator/libkuaw.a 放
+    const p = resolve(prebuilt);
+    if (!existsSync(p)) throw Error(`--prebuilt-ios 指的 ${p} 不存在`);
+    if (statSync(p).isFile()) libs.set(DEVICE, readFileSync(p));
+    else for (const id of [DEVICE, SIM]) if (existsSync(join(p, id, 'libkuaw.a'))) libs.set(id, readFileSync(join(p, id, 'libkuaw.a')));
+    if (!libs.size) throw Error(`${p} 里没有 ${DEVICE}/libkuaw.a`);
+  } else {
+    if (!appleSdk('iphoneos')) throw new NoToolchain('iOS 要在装了完整 Xcode 的 macOS 上编，或者用 --prebuilt-ios 给一个编好的 libkuaw.a');
+    libs.set(DEVICE, await mobileLib(m, 'ios', tmp));
+    if (appleSdk('iphonesimulator')) libs.set(SIM, await mobileLib(m, 'ios', tmp, true));
+    else log('  没有模拟器 SDK，.xcframework 只含真机版');
+  }
+  for (const [id, b] of libs) if (b.toString('latin1', 0, 8) !== '!<arch>\n') throw Error(`${id} 的库不是静态库（.a）`);
+  const dir = join(out, `${fileName(m.title)}.xcframework`), native = join(ROOT, 'native');
+  rmSync(dir, { recursive: true, force: true });
+  const headers = [join(native, 'include/kuaw.h'), join(native, 'include/kuaw_ext.h'), join(native, 'platform/ios/ios.h')];
+  for (const at of ['Headers', ...[...libs.keys()].map(id => `${id}/Headers`)]) { // Xcode 只认每个架构目录里的那份；最外面一份给手工集成的人
+    mkdirSync(join(dir, at), { recursive: true });
+    for (const h of headers) copyFileSync(h, join(dir, at, basename(h)));
+  }
+  for (const [id, b] of libs) writeFileSync(join(dir, id, 'libkuaw.a'), b);
+  writeFileSync(join(dir, 'Info.plist'), plist(`<dict>
+  <key>AvailableLibraries</key><array>
+${[...libs.keys()].map(id => `    <dict>
+      <key>BinaryPath</key><string>libkuaw.a</string>
+      <key>HeadersPath</key><string>Headers</string>
+      <key>LibraryIdentifier</key><string>${id}</string>
+      <key>LibraryPath</key><string>libkuaw.a</string>
+      <key>SupportedArchitectures</key><array><string>arm64</string></array>
+      <key>SupportedPlatform</key><string>ios</string>${id === SIM ? '\n      <key>SupportedPlatformVariant</key><string>simulator</string>' : ''}
+    </dict>`).join('\n')}
+  </array>
+  <key>CFBundlePackageType</key><string>XFWK</string>
+  <key>XCFrameworkFormatVersion</key><string>1.0</string>
+</dict>`));
+  const z = join(out, `${m.bin}-${m.version}.xcframework.zip`);
+  writeFileSync(z, zip(entriesOf(dir)));
+  return [dir, z];
+}
+
+async function android(m: Meta, out: string, tmp: string, prebuilt: string | undefined, log: Log): Promise<string[]> {
+  let so: Buffer;
+  if (prebuilt) so = readFileSync(resolve(prebuilt));
+  else {
+    if (!process.env.ANDROID_NDK_HOME && !process.env.ANDROID_NDK_ROOT) throw new NoToolchain('Android 要设置 ANDROID_NDK_HOME，或者用 --prebuilt-android 给一个编好的 arm64 libkuaw.so。没有它，.aar 装上也启动不了');
+    so = await mobileLib(m, 'android', tmp);
+  }
+  const probe = join(tmp, 'libkuaw.so');
+  writeFileSync(probe, so);
+  const a = auditElf(probe);
+  if (!a.arm64) throw Error(`libkuaw.so 要是 arm64 的，现在是 ${a.arch}`);
+  if ((a.pageAlign ?? 0) < 16384) throw Error(`libkuaw.so 的段对齐是 ${a.pageAlign}，要 16384：Android 15 起有 16 KB 内存页的设备，对齐不够加载不了。链接时加 -Wl,-z,max-page-size=16384`);
+  log('  KuawView.kt 以源码形式放在 .aar 里（没有内置 Kotlin 编译器）：把它拷进自己的 App 工程一起编译');
+  const file = join(out, `${m.bin}-${m.version}.aar`), pkg = m.appId.replaceAll('-', '_'); // Android 的包名不许有 -
+  writeFileSync(file, zip([
+    { name: 'AndroidManifest.xml', data: Buffer.from(`<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}" android:versionName="${m.version}">\n  <uses-sdk android:minSdkVersion="24" />\n</manifest>\n`) },
+    { name: 'classes.jar', data: zip([{ name: 'META-INF/MANIFEST.MF', data: Buffer.from(`Manifest-Version: 1.0\r\nCreated-By: kuaw\r\n\r\n`) }]) },
+    { name: 'R.txt', data: Buffer.alloc(0) }, // 没有资源，但文件必须在
+    { name: 'proguard.txt', data: Buffer.from('# JNI 按名字找这些类和方法，混淆改名后一启动就崩\n-keep class dev.kuaw.** { *; }\n') },
+    { name: 'KuawView.kt', data: readFileSync(join(ROOT, 'native/platform/android/KuawView.kt')) },
+    { name: 'jni/arm64-v8a/libkuaw.so', data: so, mode: 0o755 },
+  ]));
+  return [file];
+}
+
+// ---------- 入口 ----------
+/** 列出每个产物的摘要。分几次往同一个目录出不同平台的包时，之前那些还在的也保留 */
+function sums(out: string, made: string[]): string {
+  const file = join(out, 'SHA256SUMS.txt'), name = (f: string) => relative(out, f).replaceAll('\\', '/');
+  const before = existsSync(file) ? readFileSync(file, 'utf8').split('\n').map(l => l.slice(66)).filter(n => n && existsSync(join(out, n))) : [];
+  const roots = made.map(name), all = new Set([...before.filter(n => !roots.some(r => n.startsWith(`${r}/`))), ...made.flatMap(f => (statSync(f).isDirectory() ? filesIn(f) : [f])).map(name)]);
+  writeFileSync(file, [...all].sort().map(n => `${createHash('sha256').update(readFileSync(join(out, n))).digest('hex')}  ${n}\n`).join(''));
+  return file;
+}
+export async function release(opts: ReleaseOptions): Promise<{ out: string; files: string[] }> {
+  const { target, arch } = opts, all = target === 'all', log: Log = console.log;
+  if (!all && !TARGETS.includes(target as Target)) throw Error(`kuaw release 的 --target 要写 ${TARGETS.join('、')} 或 all`);
+  if (arch !== undefined && arch !== 'x64' && arch !== 'arm64' && arch !== 'universal') throw Error('--arch 只能是 x64、arm64 或 universal');
+  if (arch === 'universal' && !all && target !== 'macos') throw Error('--arch universal 只有 macOS 有');
+  if (target === 'windows' && arch === 'arm64') throw Error('Windows 目前只有 x64');
+  if ((target === 'ios' || target === 'android') && arch === 'x64') throw Error('iOS / Android 只出 arm64');
+  const m = readMeta(opts), t0 = performance.now(), out = resolve(opts.out ?? join(DIST, 'release', `${m.bin}-${m.version}`));
+  const one = (t: 'macos' | 'linux') => resolveArch(t, arch === 'universal' ? undefined : arch);
+  mkdirSync(out, { recursive: true });
+  mkdirSync(join(BUILD_DIR, 'gen'), { recursive: true });
+  const tmp = mkdtempSync(join(BUILD_DIR, 'gen/release-')), made: string[] = [], skipped: string[] = [];
+  const jobs: Record<Target, (t: string) => Promise<string[]>> = {
+    macos: t => macos(m, arch === 'universal' ? arch : one('macos'), out, t, log), windows: t => windows(m, out, t), linux: t => linux(m, one('linux'), out, t),
+    ios: t => ios(m, out, t, opts.prebuiltIos, log), android: t => android(m, out, t, opts.prebuiltAndroid, log),
+  };
+  try {
+    for (const t of all ? TARGETS : [target as Target]) {
+      const t1 = performance.now(), work = join(tmp, t);
+      mkdirSync(work);
+      try {
+        const files = await jobs[t](work);
+        made.push(...files);
+        log(`${t}（${Math.round(performance.now() - t1)} ms）\n${files.map(f => `  ${relative(out, f)}${statSync(f).isDirectory() ? '/' : `  ${statSync(f).size} 字节`}`).join('\n')}`);
+      } catch (e) {
+        if (!all || !(e instanceof NoToolchain)) throw e; // 点名要的平台出不来就是失败；all 才允许跳过
+        skipped.push(t);
+        log(`${t} 跳过：${e.message}`);
+      }
+    }
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  if (!made.length) throw Error('一个包都没出来');
+  const list = sums(out, made);
+  log(`${out}\n摘要在 ${basename(list)}${skipped.length ? `；跳过了 ${skipped.join('、')}` : ''}。共 ${((performance.now() - t0) / 1000).toFixed(1)} 秒`);
+  return { out, files: [...made, list] };
+}

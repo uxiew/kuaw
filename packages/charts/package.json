@@ -1,9 +1,14 @@
 {
   "name": "@kuaw/charts",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@kuaw/runtime": "workspace:*",
+    "@kuaw/vue": "workspace:*",
+    "@vue/runtime-core": "3.5.48"
   }
 }

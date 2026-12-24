@@ -1303,6 +1303,22 @@ struct WinGlobalKey {
 };
 static WinGlobalKey g_win_gkeys[GKEY_MAX_SLOTS + 1];
 static NOTIFYICONDATAW g_nid;
+static HICON g_small_icon;     // 主显示器缩放比下的小图标，窗口类和托盘共用，进程活着就一直留着
+static HICON g_win_icons[2];   // 窗口自己的 [小, 大] 图标，跟着所在显示器的缩放比换
+// kuaw release 把应用图标写成 1 号资源，里面有 16～256 六档；按实际要显示的像素取，系统才会挑最接近的一档，不然标题栏和托盘里发糊。
+// kuaw pack / build 的产物没有这个资源，返回空，沿用系统默认图标。
+// 不能加 LR_SHARED：它按资源名缓存、不看尺寸，先取过 32 再取 16，拿到的还是 32。所以句柄归调用方管
+static HICON load_icon(int cx, int cy) { return (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR); }
+static void sync_window_icons(HWND h, UINT dpi) {
+  static const int cx[2] = {SM_CXSMICON, SM_CXICON}, cy[2] = {SM_CYSMICON, SM_CYICON};
+  for (int i = ICON_SMALL; i <= ICON_BIG; i++) {
+    HICON now = load_icon(GetSystemMetricsForDpi(cx[i], dpi), GetSystemMetricsForDpi(cy[i], dpi));
+    if (!now) continue;
+    SendMessageW(h, WM_SETICON, (WPARAM)i, (LPARAM)now);
+    if (g_win_icons[i]) DestroyIcon(g_win_icons[i]); // 先换上新的再释放旧的，中间窗口不会指着一个已经销毁的图标
+    g_win_icons[i] = now;
+  }
+}
 static bool g_tray_added, g_force_quit;
 static uint32_t g_tray_flags;
 static char *g_tray_menu_spec;
@@ -1571,7 +1587,7 @@ static void exec_async_cmd(CmdMsg *cm) {
     g_nid.uID = 1;
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
-    g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    g_nid.hIcon = g_small_icon ? g_small_icon : LoadIconW(nullptr, IDI_APPLICATION);
     Wide wtip(tip_s, tip_n);
     wcsncpy(g_nid.szTip, wtip.s, (sizeof g_nid.szTip / sizeof(wchar_t)) - 1);
     BOOL ok = Shell_NotifyIconW(g_tray_added ? NIM_MODIFY : NIM_ADD, &g_nid);
@@ -1772,6 +1788,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   case WM_DPICHANGED: {
     RECT *r = (RECT *)l;
     set_scale(HIWORD(w));
+    sync_window_icons(h, HIWORD(w));
     SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
     relayout();
     UpdateWindow(h);
@@ -1956,6 +1973,8 @@ static bool open_window(const wchar_t *title, int width, int height) {
   c.lpfnWndProc = wnd_proc;
   c.hInstance = GetModuleHandleW(nullptr);
   c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  c.hIcon = load_icon(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+  c.hIconSm = g_small_icon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
   c.lpszClassName = L"kuaw";
   RegisterClassExW(&c);
   g_win = CreateWindowExW(0, L"kuaw", title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr, c.hInstance, nullptr);
@@ -1964,6 +1983,7 @@ static bool open_window(const wchar_t *title, int width, int height) {
   UINT dpi = GetDpiForWindow(g_win);
   if (!dpi) dpi = 96;
   set_scale(dpi);
+  sync_window_icons(g_win, dpi);
   RECT r = {0, 0, (LONG)(width * g_scale), (LONG)(height * g_scale)};
   AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
   SetWindowPos(g_win, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);

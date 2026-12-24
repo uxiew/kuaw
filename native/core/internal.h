@@ -27,6 +27,9 @@ static inline bool core_in_rect(float x, float y, const float r[4]) {
   return r[2] > 0 && r[3] > 0 && x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
 }
 
+// pack.c：PE 文件里载荷区的终点（签过名的要刨掉末尾的证书）
+uint64_t pack_pe_end(const uint8_t *head, size_t n, uint64_t file_size);
+
 // core.c 提供的内部布局与视觉同步原语
 void core_apply_visual_style(uint32_t id, uint16_t prev_asid);
 float core_split_clamp(const Node *n, float want);

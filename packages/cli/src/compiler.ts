@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import type * as Esbuild from 'esbuild';
 import type * as Sfc from '@vue/compiler-sfc';
-import { load, modulesDir, ROOT } from './workspace.ts';
+import { staticBlueprints, type LowerStats } from './blueprint.ts';
+import { depFile, IN_REPO, load, modulesDir, ROOT } from './workspace.ts';
 
 export const esbuild = async (): Promise<typeof Esbuild> => { const m = await load<any>('esbuild/lib/main.js'); return m.default ?? m; };
 let sfc: typeof Sfc | undefined;
@@ -12,18 +13,22 @@ async function compilerSfc(): Promise<typeof Sfc> {
   if (!sfc) { const m = await load<any>('@vue/compiler-sfc/dist/compiler-sfc.cjs.js'); sfc = (m.default ?? m) as typeof Sfc; }
   return sfc;
 }
-const pkg = (p: string) => join(ROOT, 'packages', p);
+/** 框架模块 → 仓库里的源码位置（packages/ 下）。装成 npm 包时按同样的名字去 node_modules 里找编译好的 .mjs */
+const SOURCES: Record<string, string> = {
+  '@kuaw/vue': 'vue/src/index.ts', '@kuaw/vue/vue': 'vue/src/vue.ts', '@kuaw/vue/jsx-runtime': 'vue/src/jsx-runtime.ts', '@kuaw/vue/jsx-dev-runtime': 'vue/src/jsx-runtime.ts', '@kuaw/vue/hmr': 'vue/src/hmr.ts',
+  '@kuaw/charts': 'charts/src/index.ts',
+  '@kuaw/runtime': 'runtime/src/index.ts', '@kuaw/runtime/node-host': 'runtime/src/node-host.ts', '@kuaw/runtime/qjs-prelude': 'runtime/src/qjs-prelude.ts',
+};
+let alias: Record<string, string> | undefined;
 /** 框架自己的包，以及全仓只能有一份的 Vue 核心 */
-export const ALIAS = (): Record<string, string> => ({
-  vue: pkg('vue/src/vue.ts'),
-  '@kuaw/vue': pkg('vue/src/index.ts'), '@kuaw/vue/jsx-runtime': pkg('vue/src/jsx-runtime.ts'), '@kuaw/vue/jsx-dev-runtime': pkg('vue/src/jsx-runtime.ts'), '@kuaw/vue/hmr': pkg('vue/src/hmr.ts'),
-  '@kuaw/charts': pkg('charts/src/index.ts'),
-  '@kuaw/runtime': pkg('runtime/src/index.ts'), '@kuaw/runtime/node-host': pkg('runtime/src/node-host.ts'), '@kuaw/runtime/qjs-prelude': pkg('runtime/src/qjs-prelude.ts'),
-  '@vue/runtime-core': join(modulesDir(), '@vue/runtime-core/dist/runtime-core.esm-bundler.js'),
-});
+export const ALIAS = (): Record<string, string> => {
+  if (alias) return alias;
+  const A = Object.fromEntries(Object.entries(SOURCES).map(([id, src]) => [id, IN_REPO ? join(ROOT, 'packages', src) : depFile(id)]));
+  return (alias = { ...A, vue: A['@kuaw/vue/vue']!, '@vue/runtime-core': depFile('@vue/runtime-core/dist/runtime-core.esm-bundler.js') });
+};
 export const baseOptions = (dev: boolean): Esbuild.BuildOptions => ({
   bundle: true, format: 'esm', target: 'es2023', logLevel: 'silent', metafile: true, legalComments: 'none', charset: 'utf8',
-  jsx: 'automatic', jsxImportSource: '@kuaw/vue', mainFields: ['module', 'main'], conditions: ['import', 'module'], nodePaths: [modulesDir()],
+  jsx: 'automatic', jsxImportSource: '@kuaw/vue', mainFields: ['module', 'main'], conditions: ['import', 'module'], nodePaths: IN_REPO ? [modulesDir()] : [],
   tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: false } as Record<string, unknown> },
   define: { 'process.env.NODE_ENV': dev ? '"development"' : '"production"', __VUE_OPTIONS_API__: 'false', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },
 });
@@ -32,8 +37,9 @@ const NATIVE = ['view', 'text', 'button', 'input', 'scroll', 'svg', 'image'], TA
 const idOf = (f: string) => createHash('sha1').update(relative(ROOT, f)).digest('hex').slice(0, 8);
 export interface Compiled { code: string; map: any; template?: () => { code: string; map: any } }
 
-/** 一个 .vue 文件。split（开发态）时模板单独成一个模块、带自己的 sourcemap，这样模板行上也能打断点 */
-export async function compileVue(file: string, source: string, split: boolean): Promise<Compiled> {
+/** 一个 .vue 文件。split（开发态）时模板单独成一个模块、带自己的 sourcemap，这样模板行上也能打断点。
+ *  给了 stats 就做静态子树下沉（见 blueprint.ts），只在非 split 时有效：下沉后模板行和代码对不上，断点会失准 */
+export async function compileVue(file: string, source: string, split: boolean, stats?: LowerStats): Promise<Compiled> {
   const S = await compilerSfc();
   const opts = (native: (t: string) => boolean) => ({ isNativeTag: (t: string) => TAGS.has(t), isCustomElement: (t: string) => /^[A-Z]/.test(t) && native(t), isVoidTag: (t: string) => t === 'input' || t === 'img', hoistStatic: false, whitespace: 'condense' as const }); // hoistStatic 会把静态块变成 innerHTML，原生端没有
   // tag 只为区分缓存：compiler-sfc 按选项的文本算缓存键，函数闭包里的差别它看不出来，会拿回上一次的解析结果
@@ -46,7 +52,7 @@ export async function compileVue(file: string, source: string, split: boolean): 
     const go = () => S.compileScript(d, { id, sourceMap: true, isProd: !split, inlineTemplate: false, ...o });
     try { return go(); } catch (e) {
       if (!/typescript/i.test((e as Error).message)) throw e;
-      const ts = await load<any>('typescript/lib/typescript.js'); // defineProps<从别的文件引来的类型>() 才需要
+      const ts = await load<any>('typescript/lib/typescript.js').catch(() => { throw Error(`${file}：defineProps 用了从别的文件引来的类型，需要 TypeScript 才能展开，请先安装：npm i -D typescript`); });
       S.registerTS(() => ts.default ?? ts);
       return go();
     }
@@ -67,8 +73,9 @@ export async function compileVue(file: string, source: string, split: boolean): 
     };
   }
   const p = own.size ? parse(src, native, [...own].join()) : r;
-  const c = await script(p.descriptor, { inlineTemplate: true, templateOptions: { compilerOptions } });
-  return { code: c.content, map: c.map };
+  const bp = stats && staticBlueprints(stats);
+  const c = await script(p.descriptor, { inlineTemplate: true, templateOptions: { compilerOptions: bp ? { ...compilerOptions, nodeTransforms: [bp.transform] } : compilerOptions } });
+  return { code: c.content + (bp?.epilogue() ?? ''), map: c.map };
 }
 export const withMap = (code: string, map: any) => (map ? `${code}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}` : code);
 /** 编译器的报错 → 带文件名、行号的一段话 */
@@ -77,10 +84,10 @@ export function explain(e: any, file?: string): string {
   const at = e?.loc?.start, name = file ? relative(process.cwd(), file) : '';
   return `${name}${at ? `:${at.line}:${at.column}` : ''} ${e?.message ?? e}`;
 }
-export function vuePlugin(split: boolean): Esbuild.Plugin {
+export function vuePlugin(split: boolean, stats?: LowerStats): Esbuild.Plugin {
   return { name: 'vue', setup(b) {
     b.onLoad({ filter: /\.vue$/ }, async a => {
-      try { const c = await compileVue(a.path, readFileSync(a.path, 'utf8'), split); return { contents: withMap(c.code, c.map), loader: 'ts', resolveDir: dirname(a.path) }; }
+      try { const c = await compileVue(a.path, readFileSync(a.path, 'utf8'), split, stats); return { contents: withMap(c.code, c.map), loader: 'ts', resolveDir: dirname(a.path) }; }
       catch (e: any) { const l = e.loc?.start; return { errors: [{ text: e.message.split('\n')[0], location: l ? { file: relative(process.cwd(), a.path), line: l.line, column: l.column - 1, lineText: readFileSync(a.path, 'utf8').split('\n')[l.line - 1] } : { file: relative(process.cwd(), a.path) } }] }; }
     });
   } };
@@ -101,15 +108,20 @@ export function readApp(dir: string): AppConfig {
   const extensions = Array.isArray(k.extensions) ? k.extensions.map((x: unknown) => String(x).trim()).filter(Boolean) : [];
   return { dir, name: basename(dir), entry, title: k.title ?? basename(dir), width: k.width ?? 960, height: k.height ?? 640, extensions };
 }
-/** 生产态打包。返回 JS 文件路径和体积构成 */
+export const loweredNote = (l: LowerStats) => (l.blueprints ? `，${l.nodes} 个静态节点收成 ${l.blueprints} 份蓝图` : '');
+/** 生产态打包。返回 JS 文件路径、体积构成和静态蓝图下沉的统计。KUAW_NO_BP=1 关掉下沉，用来对照 */
 export async function bundleApp(app: AppConfig, outfile: string, { dev = false, entry = app.entry } = {}) {
-  const es = await esbuild();
+  const es = await esbuild(), lowered: LowerStats = { blueprints: 0, nodes: 0, slots: 0 };
   const r = await es.build({
     ...baseOptions(dev), platform: 'neutral', minify: !dev, sourcemap: 'external', outfile, absWorkingDir: ROOT,
     stdin: { contents: `import '@kuaw/runtime/qjs-prelude';\nimport ${JSON.stringify(entry)};`, resolveDir: app.dir, sourcefile: 'entry.ts', loader: 'ts' },
-    plugins: [aliasPlugin(), vuePlugin(false)],
+    plugins: [aliasPlugin(), vuePlugin(false, process.env.KUAW_NO_BP === '1' ? undefined : lowered)],
   });
   const o = Object.entries(r.metafile!.outputs).find(([f]) => f.endsWith('.mjs'))![1], by: Record<string, number> = {};
-  for (const [f, i] of Object.entries(o.inputs)) { const k = /@vue|\/vue\//.test(f) && f.includes('node_modules') ? 'Vue 核心' : f.includes('node_modules') ? '第三方库' : f.startsWith('packages/') ? 'kuaw 运行时' : '业务'; by[k] = (by[k] ?? 0) + i.bytesInOutput; }
-  return { outfile, bytes: o.bytes, by };
+  for (const [f, i] of Object.entries(o.inputs)) {
+    const p = resolve(ROOT, f).replaceAll('\\', '/');
+    const k = /\/node_modules\/@kuaw\/(?:.*\/)?dist\//.test(p) || f.startsWith('packages/') ? 'kuaw 运行时' : !p.includes('/node_modules/') ? '业务' : /@vue|\/vue\//.test(p) ? 'Vue 核心' : '第三方库';
+    by[k] = (by[k] ?? 0) + i.bytesInOutput;
+  }
+  return { outfile, bytes: o.bytes, by, lowered };
 }

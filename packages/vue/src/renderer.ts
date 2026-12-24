@@ -5,7 +5,7 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchExtEventFromNative, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, EV, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type NodeRect, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchExtEventFromNative, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, ensureBlueprint, EV, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, staticBlueprint, SVG_MODE, TAG_STYLE, type NodeRect, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import type { PointerModifiers } from './primitives.ts';
 import { updateViewportFromNative } from './viewport.ts';
@@ -40,6 +40,8 @@ interface AriaState {
 }
 export interface HostNode {
   id: number;
+  /** 占几个连续编号。静态蓝图的一整棵子树只有根有影子节点，编号却占了 id～id+span-1，卸载时要整段还 */
+  span: number;
   kind: number;
   parent: HostNode | null; prev: HostNode | null; next: HostNode | null; first: HostNode | null; last: HostNode | null;
   tag: string;
@@ -64,6 +66,9 @@ export interface HostNode {
   svg?: SvgState;
   img?: ImgState;
   aria?: AriaState;
+  bp?: StaticBlueprint;
+  /** 蓝图各动态文字槽当前的内容 */
+  bpSlots?: readonly string[];
   focus(): Promise<boolean>;
   blur(): Promise<boolean>;
   measure(): Promise<NodeRect | null>;
@@ -74,8 +79,6 @@ const TAGS: Record<string, number> = {
   image: KIND.IMAGE, img: KIND.IMAGE,
   View: KIND.BOX, Text: KIND.TEXT, Button: KIND.BUTTON, Input: KIND.INPUT, ScrollView: KIND.SCROLL, Svg: KIND.SVG, Image: KIND.IMAGE,
 };
-/** 标签自带的样子，全用主题 token，class 和 style 可以覆盖 */
-const BASE: Record<number, string> = { [KIND.BUTTON]: 'bg-control border-1 border-line rounded-5', [KIND.INPUT]: 'bg-field border-1 border-line rounded-5' };
 const leaf = (n: HostNode | null) => !!n && (n.kind === KIND.TEXT || n.kind === KIND.BUTTON);
 const boolAttr = (v: unknown) => v === '' || (!!v && v !== 'false');
 
@@ -86,7 +89,7 @@ const hostProto = {
   measure(this: HostNode): Promise<NodeRect | null> { return this.id ? measureNode(this.id) : Promise.resolve(null); },
 };
 const make = (id: number, kind: number, tag = '', str = ''): HostNode => Object.assign(Object.create(hostProto) as HostNode, {
-  id, kind, tag, str, parent: null, prev: null, next: null, first: null, last: null,
+  id, span: 1, kind, tag, str, parent: null, prev: null, next: null, first: null, last: null,
   sid: 0, hsid: 0, flags: 0, cls: null, style: null, hcls: null, hstyle: null, sent: undefined, hint: undefined, seq: 0, on: null,
 });
 export const root = make(ROOT, KIND.BOX);
@@ -115,7 +118,7 @@ function shelf(): HostNode {
 }
 function forget(n: HostNode) { // 原生节点没了：编号、样式引用都还回去
   if (!n.id || n.id === attic) return;
-  release(n.id);
+  release(n.id, n.span);
   byId[n.id] = undefined;
   drop(n.sid);
   if (n.hsid) { drop(n.hsid); n.hsid = 0; }
@@ -131,10 +134,29 @@ function create(n: HostNode) {
   hold(n.sid);
   batch.op(OP.CREATE, n.id, n.kind === STR ? KIND.TEXT : n.kind, n.sid | n.flags);
 }
-function attach(c: HostNode) {
+/** c 后面第一个有原生节点的兄弟，0 = 插到末尾 */
+function anchorOf(c: HostNode): number {
   let a = c.next;
   while (a && !a.id) a = a.next;
-  batch.op(OP.INSERT, c.parent!.id, c.id, a ? a.id : 0);
+  return a ? a.id : 0;
+}
+function attach(c: HostNode) { batch.op(OP.INSERT, c.parent!.id, c.id, anchorOf(c)); }
+/** 静态蓝图第一次插进树里才建：OP_INST 要同时给出父节点和位置，createElement 时还不知道。
+ *  在这之前 id 是 0，class、事件这些只记在影子节点上；父组件透传给根节点的，建好之后再补一条改样式 */
+function stamp(n: HostNode) {
+  const bp = n.bp!, id = ensureBlueprint(bp);
+  n.id = alloc(n.span);
+  byId[n.id] = n;
+  n.sid = hold((n.cls ?? '') === bp.nodes[0]![2] && !n.style ? bp.sid : styleOf(n));
+  batch.words(OP.INST, [id, n.id, n.parent!.id, anchorOf(n), ...n.bpSlots!]);
+  if (n.sid !== bp.sid || n.flags) batch.op(OP.STYLE, n.id, n.sid | n.flags);
+  rehover(n);
+}
+function setSlots(n: HostNode, next: readonly string[]) {
+  const was = n.bpSlots!;
+  n.bpSlots = next;
+  if (n.id) { for (let i = 0; i < next.length; i++) if (next[i] !== was[i]) batch.text(n.id + n.bp!.slots[i]!, next[i]!, ACK_FORCE); }
+  else changed(n);
 }
 /** 散在容器里的文字（<View>你好</View>）：有内容才建原生节点 */
 function materialize(n: HostNode) {
@@ -152,7 +174,7 @@ function touchSvg(n: HostNode) { dirtySvg.add(n); batch.schedule(); }
 function touchImg(n: HostNode) { dirtyImg.add(n); batch.schedule(); }
 function touchAria(n: HostNode) { dirtyAria.add(n); batch.schedule(); }
 function send(n: HostNode, s: string) { if (s !== n.sent) { n.sent = s; batch.text(n.id, s, ACK_FORCE); } }
-function collect(n: HostNode): string { let s = n.str; for (let c = n.first; c; c = c.next) s += collect(c); return s; }
+function collect(n: HostNode): string { let s = n.str, k = 0; if (n.bp) for (const [, , , t] of n.bp.nodes) s += t === 0 ? n.bpSlots![k++] : t ?? ''; for (let c = n.first; c; c = c.next) s += collect(c); return s; }
 batch.beforeCommit.push(() => {
   for (const n of dirty) if (n.id) send(n, collect(n));
   dirty.clear();
@@ -185,12 +207,12 @@ batch.beforeCommit.push(() => {
   }
   dirtyAria.clear();
 });
-/** n 的文字变了：找到最外面那个文字节点，提交前统一重拼一次 */
-function changed(n: HostNode | null) { for (; n; n = n.parent) if (leaf(n) && !leaf(n.parent)) return touch(n); }
+/** n 的文字变了：找到真正画出来的那个文字节点（套在别的文字里的没有原生节点），提交前统一重拼一次 */
+function changed(n: HostNode | null) { for (; n; n = n.parent) if (leaf(n) && n.id) return touch(n); }
 
 // ---------- 属性 ----------
-const styleOf = (n: HostNode) => sidOf(BASE[n.kind] ?? '', n.cls, n.style);
-const hoverStyleOf = (n: HostNode) => (n.hcls || n.hstyle ? sidOf(BASE[n.kind] ?? '', `${n.cls ?? ''} ${n.hcls ?? ''}`, n.hstyle ? { ...n.style, ...n.hstyle } : n.style) : 0);
+const styleOf = (n: HostNode) => sidOf(TAG_STYLE[n.kind] ?? '', n.cls, n.style);
+const hoverStyleOf = (n: HostNode) => (n.hcls || n.hstyle ? sidOf(TAG_STYLE[n.kind] ?? '', `${n.cls ?? ''} ${n.hcls ?? ''}`, n.hstyle ? { ...n.style, ...n.hstyle } : n.style) : 0);
 function rehover(n: HostNode) {
   if (!n.id) return;
   const h = hoverStyleOf(n);
@@ -274,9 +296,9 @@ const IGNORED = new Set(['key', 'ref', 'modelModifiers']);
 const options = {
   createElement(tag: string, _ns?: unknown, _is?: unknown, props?: Record<string, any> | null): HostNode {
     if (tag === 'div') return shelf();
-    const kind = TAGS[tag];
+    const own = TAGS[tag], bp = own === undefined ? staticBlueprint(tag) : undefined, kind = bp ? KIND.BOX : own; // 蓝图的根一定是 <View>，编译器保证
     if (kind === undefined) throw Error(`不认识的标签 <${tag}>，能用的有 View Text Button Input ScrollView Split Svg Image Icon Overlay Popover Select Tooltip Dialog VirtualList VirtualTable`);
-    const n = make(0, kind, tag);
+    const n = make(0, kind, bp ? 'View' : tag);
     if (props) { // 样式和标记位在建节点时一起带上，省一条指令
       if (typeof props.class === 'string') n.cls = props.class;
       if (props.style && typeof props.style === 'object') n.style = props.style;
@@ -289,6 +311,12 @@ const options = {
         if (boolAttr(props.password) || props.type === 'password') n.flags |= FLAG.PASS;
         if (boolAttr(props.multiline)) n.flags |= FLAG.MULTI;
       }
+    }
+    if (bp) {
+      n.bp = bp;
+      n.span = bp.nodes.length;
+      n.bpSlots = props?.bpSlots ?? [];
+      return n;
     }
     if (kind === KIND.BUTTON) n.flags |= FLAG.CLICK; // 按钮总是接住点击，不会漏给后面的
     n.sid = styleOf(n);
@@ -313,13 +341,14 @@ const options = {
     if (from) unlink(c);
     link(c, p, a);
     if (leaf(p)) {
-      if (c.id) { // <Text> 里套 <Text>：v1 没有富文本，只取它的文字
+      if (c.id || c.bp) { // <Text> 里套 <Text>：v1 没有富文本，只取它的文字
         console.warn(`[kuaw] <${p.tag}> 里面的 <${c.tag}> 只取文字，样式和事件不生效`);
-        batch.op(OP.REMOVE, c.id);
-        forget(c);
+        if (c.id) batch.op(OP.REMOVE, c.id);
+        recycle(c); // 里面各层的编号都要清掉，否则以后更新会往已经删掉的节点发文字，整帧被拒收
       }
       changed(p);
     } else if (c.id) attach(c);
+    else if (c.bp) stamp(c);
     else materialize(c);
     if (leaf(from)) changed(from);
   },
@@ -333,6 +362,7 @@ const options = {
   parentNode: (n: HostNode) => n.parent,
   nextSibling: (n: HostNode) => n.next,
   patchProp(n: HostNode, key: string, _prev: any, next: any) {
+    if (key === 'bpSlots') return next === n.bpSlots ? undefined : setSlots(n, next);
     if (key === 'class') { n.cls = next || null; return restyle(n); }
     if (key === 'style') { n.style = next && typeof next === 'object' ? next : null; return restyle(n); }
     if (key === 'hoverClass' || key === 'hover-class') { n.hcls = next || null; return rehover(n); }
@@ -423,9 +453,16 @@ const decodeMods = (raw: string): PointerModifiers => {
 };
 /** 测试用：宿主发来 EV.TEST 时调 */
 export const testHooks: Record<number, (seq: number, text: string) => void> = {};
+/** 按钮编号 → 影子节点。蓝图里的按钮没有自己的影子节点，往前找到包着它的蓝图根，点击才能照常冒泡给外层。
+ *  一段编号最多 256 个（C 端对蓝图的限制），所以最多往前看 255 个 */
+function ownerOf(id: number): HostNode | undefined {
+  let at = id, n = byId[id];
+  while (!n && --at > 0 && id - at < 256) n = byId[at];
+  return n && n.id + n.span > id ? n : undefined;
+}
 kuaw.onevent = (kind, id, seq, text) => {
   batch.begin();
-  const n = byId[id];
+  const n = kind === EV.PRESS ? ownerOf(id) : byId[id];
   try {
     switch (kind) {
       case EV.PRESS: { // 从点中的节点往上找第一个有处理函数的

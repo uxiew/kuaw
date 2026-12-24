@@ -578,12 +578,8 @@ createApp(App).mount();
 {
   const { createServer } = await import('node:http');
   const openSseRes = new Set();
-  let ndjsonCloseResolve = null;
   let ndjsonClosedAt = 0;
-  const ndjsonClosed = new Promise(resolve => { ndjsonCloseResolve = resolve; });
-  let hangCloseResolve = null;
   let hangClosedAt = 0;
-  const hangClosed = new Promise(resolve => { hangCloseResolve = resolve; });
 
   let srv = createServer((req, res) => {
     if (req.url === '/v1/sse') {
@@ -634,7 +630,6 @@ createApp(App).mount();
         clearInterval(iv);
         if (!ndjsonClosedAt) {
           ndjsonClosedAt = Date.now();
-          ndjsonCloseResolve?.(ndjsonClosedAt);
         }
       });
       return;
@@ -650,7 +645,6 @@ createApp(App).mount();
       req.on('close', () => {
         if (!hangClosedAt) {
           hangClosedAt = Date.now();
-          hangCloseResolve?.(hangClosedAt);
         }
       });
       return;
@@ -807,6 +801,8 @@ createApp(App).mount();
 
   // 9A. 流式 SSE / NDJSON / 二进制 tee + AbortController 实时断连
   let sseOk = false, ndOk = false, abOk = false, fastTeardownOk = true;
+  // 无头宿主只在收到命令时才处理业务帧：干等套接字关闭的话，发请求和中止的指令都压在队列里没人执行，量出来的永远是超时上限
+  const pumpUntil = async done => { for (const end = Date.now() + 1200 * slow; !done() && Date.now() < end;) await c('wait 5'); };
   if (liveNet) {
     await c('clickasync 测SSE');
     await c(`wait ${140 * slow}`);
@@ -816,14 +812,14 @@ createApp(App).mount();
 
     const tNd0 = Date.now();
     await c('clickasync 测NDJSON');
-    await Promise.race([ndjsonClosed, new Promise(r => setTimeout(r, 1200 * slow))]);
+    await pumpUntil(() => ndjsonClosedAt);
     await c(`wait ${60 * slow}`);
     const ndTeardownMs = ndjsonClosedAt ? ndjsonClosedAt - tNd0 : 9999;
     ndOk = await has('ND_OK|1:流节点-1,2:流节点-2');
 
     const tAb0 = Date.now();
     await c('clickasync 测流中止');
-    await Promise.race([hangClosed, new Promise(r => setTimeout(r, 1200 * slow))]);
+    await pumpUntil(() => hangClosedAt);
     await c(`wait ${60 * slow}`);
     const abTeardownMs = hangClosedAt ? hangClosedAt - tAb0 : 9999;
     abOk = await has('AB_OK|deadbeef|AbortError');
