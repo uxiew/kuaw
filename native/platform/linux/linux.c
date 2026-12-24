@@ -80,15 +80,15 @@ static bool load_gtk4(void) {
   if (g_gtk_loaded) return true;
   static const char *const names[] = {
     "libgtk-4.so.1", "libpangocairo-1.0.so.0", "libpango-1.0.so.0",
-    "libcairo.so.2", "libgio-2.0.so.0", "libgobject-2.0.so.0", "libglib-2.0.so.0"
+    "libcairo.so.2", "libgio-2.0.so.0", "libgobject-2.0.so.0", "libglib-2.0.so.0", "libgdk_pixbuf-2.0.so.0"
   };
-  void *libs[7] = {0};
-  for (int i = 0; i < 7; i++) libs[i] = dlopen(names[i], RTLD_LAZY | RTLD_LOCAL);
+  void *libs[8] = {0};
+  for (int i = 0; i < 8; i++) libs[i] = dlopen(names[i], RTLD_LAZY | RTLD_LOCAL);
   if (!libs[0] || !libs[1] || !libs[2] || !libs[3]) {
     fprintf(stderr, "未找到系统 GTK4 运行库（需要 libgtk-4.so.1、libpangocairo-1.0.so.0、libcairo.so.2）。在无桌面服务器上请使用 kuaw-headless。\n");
     return false;
   }
-#define BIND(fn) G.fn = (__typeof__(G.fn))sym_from(libs, 7, #fn)
+#define BIND(fn) G.fn = (__typeof__(G.fn))sym_from(libs, 8, #fn)
 #define REQ(fn) do { BIND(fn); if (!G.fn) { fprintf(stderr, "GTK4 缺少符号: %s\n", #fn); return false; } } while (0)
   REQ(g_free); REQ(g_object_unref); REQ(g_signal_connect_data); REQ(g_idle_add);
   REQ(g_menu_new); REQ(g_menu_append); REQ(g_menu_append_section);
@@ -137,6 +137,10 @@ static bool load_gtk4(void) {
   BIND(gtk_event_controller_get_current_event_state);
   BIND(gtk_file_chooser_native_new); BIND(gtk_native_dialog_show);
   BIND(gtk_file_chooser_get_file); BIND(gtk_file_chooser_set_current_name);
+  BIND(cairo_scale); BIND(cairo_paint);
+  BIND(gdk_pixbuf_loader_new); BIND(gdk_pixbuf_loader_write); BIND(gdk_pixbuf_loader_close);
+  BIND(gdk_pixbuf_loader_get_pixbuf); BIND(gdk_pixbuf_get_width); BIND(gdk_pixbuf_get_height);
+  BIND(gdk_cairo_set_source_pixbuf);
 #undef REQ
 #undef BIND
   g_gtk_loaded = true;
@@ -280,6 +284,57 @@ static void draw_svg_cairo(void *cr, Node *n) {
   }
   G.cairo_restore(cr);
 }
+typedef struct {
+  void *loader, *pix;
+  int w, h;
+  uint32_t rev;
+} LinuxImgCache;
+static LinuxImgCache *linux_decode_image(Node *n) {
+  Img *im = n->img;
+  if (!im || !im->data || !im->size || !G.gdk_pixbuf_loader_new || !G.gdk_pixbuf_loader_write ||
+      !G.gdk_pixbuf_loader_close || !G.gdk_pixbuf_loader_get_pixbuf || !G.gdk_pixbuf_get_width ||
+      !G.gdk_pixbuf_get_height || !G.gdk_cairo_set_source_pixbuf || !G.cairo_scale || !G.cairo_paint) return NULL;
+  LinuxImgCache *c = (LinuxImgCache *)n->view;
+  if (c && c->rev == im->rev) return c->pix ? c : NULL;
+  if (!c) n->view = c = calloc(1, sizeof *c);
+  if (c->loader) { G.g_object_unref(c->loader); c->loader = c->pix = NULL; }
+  c->rev = im->rev;
+  c->w = c->h = 0;
+  void *ld = G.gdk_pixbuf_loader_new();
+  if (!ld) return NULL;
+  void *err1 = NULL, *err2 = NULL;
+  int w_ok = G.gdk_pixbuf_loader_write(ld, im->data, im->size, &err1);
+  int c_ok = G.gdk_pixbuf_loader_close(ld, &err2);
+  if (err1) G.g_free(err1);
+  if (err2) G.g_free(err2);
+  void *px = (w_ok && c_ok) ? G.gdk_pixbuf_loader_get_pixbuf(ld) : NULL;
+  if (!px) { G.g_object_unref(ld); return NULL; }
+  c->loader = ld;
+  c->pix = px;
+  c->w = G.gdk_pixbuf_get_width(px);
+  c->h = G.gdk_pixbuf_get_height(px);
+  return (c->w > 0 && c->h > 0) ? c : NULL;
+}
+static void draw_image_cairo(void *cr, Node *n, float rad) {
+  LinuxImgCache *c = linux_decode_image(n);
+  if (!c || !c->pix) return;
+  float x, y, w, h;
+  core_inner(n, &x, &y, &w, &h);
+  if (w <= 0.f || h <= 0.f) return;
+  float bw = border_of(style_of(n)), ir = fmaxf(0.f, rad - bw), dst[4];
+  core_image_fit_rect(n->img->fit, w, h, (float)c->w, (float)c->h, dst);
+  if (dst[2] <= 0.f || dst[3] <= 0.f) return;
+  G.cairo_save(cr);
+  if (ir > 0.f || n->img->fit == IMG_FIT_COVER) {
+    rounded_path(cr, x, y, w, h, ir);
+    G.cairo_clip(cr);
+  }
+  G.cairo_translate(cr, x + dst[0], y + dst[1]);
+  G.cairo_scale(cr, (double)dst[2] / (double)c->w, (double)dst[3] / (double)c->h);
+  G.gdk_cairo_set_source_pixbuf(cr, c->pix, 0.0, 0.0);
+  G.cairo_paint(cr);
+  G.cairo_restore(cr);
+}
 static void paint_node(void *cr, uint32_t id, float top, float bot) {
   Node *n = &g_nodes[id];
   if ((n->flags & NF_HIDE) || n->y >= bot || n->y + n->h <= top) return;
@@ -304,6 +359,7 @@ static void paint_node(void *cr, uint32_t id, float top, float bot) {
     }
   }
   if (n->kind == K_SVG) draw_svg_cairo(cr, n);
+  if (n->kind == K_IMAGE) draw_image_cairo(cr, n, rad);
   if (!n->vl && !n->sc) {
     for (uint32_t c = n->first; c; c = g_nodes[c].next) paint_node(cr, c, top, bot);
     return;
@@ -400,7 +456,13 @@ void plat_edit_hide(void) {
   g_im_composing = false;
   if (g_active_ed) G.gtk_widget_set_visible(g_active_ed, 0);
 }
-void plat_destroy(uint32_t id) { (void)id; }
+void plat_destroy(uint32_t id) {
+  LinuxImgCache *c = (LinuxImgCache *)g_nodes[id].view;
+  if (!c) return;
+  if (c->loader && G.g_object_unref) G.g_object_unref(c->loader);
+  free(c);
+  g_nodes[id].view = NULL;
+}
 void plat_damage(uint32_t id) {
   (void)id;
   if (g_area) G.gtk_widget_queue_draw(g_area);

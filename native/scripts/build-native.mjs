@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { audit, auditElf, auditMacho, auditPe } from '../../packages/cli/src/binary-audit.ts';
 
 export { audit, auditElf, auditMacho, auditPe };
-export const CORE_SOURCES = ['core/core.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/svg.c', 'core/pack.c', 'core/http.c'];
+export const CORE_SOURCES = ['core/core.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/svg.c', 'core/image.c', 'core/pack.c', 'core/http.c'];
 
 const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
@@ -166,6 +166,7 @@ export async function buildNative(o) {
     ['a11y', 'core/a11y.c', ['-std=c11', ...warn], 1],
     ['field', 'core/field.c', ['-std=c11', ...warn], 1],
     ['svg', 'core/svg.c', ['-std=c11', ...warn], 1],
+    ['image', 'core/image.c', ['-std=c11', ...warn], 1],
     ['pack', 'core/pack.c', ['-std=c11', ...warn], 1],
     ['http', 'core/http.c', ['-std=gnu11', ...warn], 1],
   ];
@@ -218,7 +219,7 @@ export async function buildNative(o) {
     rmSync(out, { force: true });
     await exec('ar', ['rcs', out, ...files]);
   } else {
-    const guiFw = (lib || headless) ? [] : ['-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'QuartzCore'];
+    const guiFw = (lib || headless) ? [] : ['-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'QuartzCore'];
     await exec(cc, [...base.filter(a => a !== '-g'), ...guiFw, '-lc++', '-Wl,-dead_strip', ...files, '-o', out]);
     if (!sanitize && !lib) {
       await exec('strip', [out]);

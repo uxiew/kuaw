@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import {
-  Button, clipboard, defineTheme, fs, Icon, Input, openFilesDialog,
-  saveFileDialog, Select, setTheme, setWindowTitle, showMenu, Split, Text, useHotkey, useViewport, View, VirtualTable,
+  Button, clipboard, defineTheme, Dialog, fs, Icon, Image, Input, openFilesDialog,
+  saveFileDialog, Select, setTheme, setWindowTitle, showMenu, Split, Text, Tooltip, useHotkey, useViewport, View, VirtualTable,
   type Column, type InputHandle, type PointerModifiers, type SelectOption, type VirtualTableHandle,
 } from '@kuaw/vue'
 import { append, clear, formatCurl, formatPayload, packets, parseCaptureJson, replacePackets, type Packet } from './packets'
@@ -13,9 +13,18 @@ import { SummaryBar } from './SummaryBar'
 defineTheme('light', { ok: '#15803d', bad: '#dc2626', warn: '#d97706', select: '#dbeafe' })
 defineTheme('dark', { ok: '#4ade80', bad: '#f87171', warn: '#fbbf24', select: '#1e3a5f' })
 
+// 75B 4×2 RGBA 主题蓝徽标位图（零第三方解码库，直接走 OS 原生 ImageIO / WIC / GdkPixbuf / BitmapFactory 并由 Yoga 按 2:1 固有纵横比自动推导高度）
+const PROBE_BADGE_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAEklEQVR42mNQTX79HxkzoAsAAEBpE5FA8lD+AAAAAElFTkSuQmCC'
+
 type MethodFilter = 'ALL' | Packet['method']
 const METHOD_OPTIONS: readonly SelectOption<MethodFilter>[] = [
   { label: '全部方法', value: 'ALL' },
+  { label: 'GET', value: 'GET' },
+  { label: 'POST', value: 'POST' },
+  { label: 'PUT', value: 'PUT' },
+  { label: 'DELETE', value: 'DELETE' },
+]
+const DRAFT_METHODS: readonly SelectOption<Packet['method']>[] = [
   { label: 'GET', value: 'GET' },
   { label: 'POST', value: 'POST' },
   { label: 'PUT', value: 'PUT' },
@@ -28,6 +37,7 @@ const tableRef = ref<VirtualTableHandle<Packet> | null>(null)
 const keyword = ref(''), methodFilter = ref<MethodFilter>('ALL'), paused = ref(false), dark = ref(false), picked = ref(-1)
 const selectedRows = ref<number[]>([])
 const splitWidth = ref(600), splitHeight = ref(340), ctxNote = ref(''), onlyErr = ref(false), live = ref(false), sortRev = ref(0)
+const composeOpen = ref(false), draftMethod = ref<Packet['method']>('POST'), draftUrl = ref(''), draftStatus = ref('200')
 const splitSize = computed({
   get: () => (vp.compact ? splitHeight.value : splitWidth.value),
   set: v => {
@@ -95,6 +105,26 @@ function clearAll() {
   picked.value = -1
   selectedRows.value = []
   clear()
+}
+function openCompose() {
+  draftMethod.value = 'POST'
+  draftUrl.value = ''
+  draftStatus.value = '200'
+  composeOpen.value = true
+}
+function submitDraft() {
+  const rawPath = draftUrl.value.trim() || '/v1/probe/health'
+  const normUrl = rawPath.startsWith('/') ? `${['probe', 'internal'].join('.')}${rawPath}` : rawPath
+  const code = Math.min(599, Math.max(100, Number.parseInt(draftStatus.value.trim(), 10) || 200))
+  const nextId = packets.value.reduce((mx, p) => (p.id > mx ? p.id : mx), 0) + 1
+  const created: Packet = { id: nextId, method: draftMethod.value, url: normUrl, status: code, ms: 12 }
+  replacePackets([created, ...packets.value])
+  composeOpen.value = false
+  picked.value = 0
+  tableRef.value?.setSelection([0])
+  tableRef.value?.scrollTo(0)
+  sortRev.value++
+  ctxNote.value = `已新建探测报文 #${nextId} ${created.method} ${created.url}`
 }
 async function copyCurl(row: Packet) {
   await clipboard.writeText(formatCurl(row))
@@ -178,20 +208,21 @@ function onFilterEnter() {
   void searchInput.value?.blur()
 }
 
-// 工作台键盘快捷键与 2 万行大表全键盘游标导航（⌘K/Ctrl+K 或 / 聚焦搜索，↑/↓/PgUp/PgDn/Home/End 翻阅，⌘A 全选，⌘C 复制 cURL 或多选 TSV，Esc 清除）
-useHotkey(['Mod+K', '/'], () => { void searchInput.value?.focus() })
-useHotkey('ArrowDown', () => selectRow(picked.value < 0 ? 0 : picked.value + 1))
-useHotkey('ArrowUp', () => selectRow(picked.value <= 0 ? 0 : picked.value - 1))
-useHotkey('PageDown', () => selectRow(picked.value < 0 ? 10 : picked.value + 12))
-useHotkey('PageUp', () => selectRow(picked.value < 0 ? 0 : picked.value - 12))
-useHotkey('Home', () => selectRow(0))
-useHotkey('End', () => selectRow(shown.value.length - 1))
+// 工作台键盘快捷键与 2 万行大表全键盘游标导航（⌘K/Ctrl+K 或 / 聚焦搜索，⌘N 新建探测报文，↑/↓/PgUp/PgDn/Home/End 翻阅，⌘A 全选，⌘C 复制 cURL 或多选 TSV，Esc 清除）
+useHotkey(['Mod+K', '/'], () => { void searchInput.value?.focus() }, { enabled: () => !composeOpen.value })
+useHotkey('Mod+N', () => { openCompose() }, { enabled: () => !composeOpen.value })
+useHotkey('ArrowDown', () => selectRow(picked.value < 0 ? 0 : picked.value + 1), { enabled: () => !composeOpen.value })
+useHotkey('ArrowUp', () => selectRow(picked.value <= 0 ? 0 : picked.value - 1), { enabled: () => !composeOpen.value })
+useHotkey('PageDown', () => selectRow(picked.value < 0 ? 10 : picked.value + 12), { enabled: () => !composeOpen.value })
+useHotkey('PageUp', () => selectRow(picked.value < 0 ? 0 : picked.value - 12), { enabled: () => !composeOpen.value })
+useHotkey('Home', () => selectRow(0), { enabled: () => !composeOpen.value })
+useHotkey('End', () => selectRow(shown.value.length - 1), { enabled: () => !composeOpen.value })
 useHotkey('Mod+A', () => {
   if (!shown.value.length) return
   tableRef.value?.selectAll()
   if (picked.value < 0) picked.value = 0
   ctxNote.value = `已全选 ${shown.value.length} 条记录`
-})
+}, { enabled: () => !composeOpen.value })
 useHotkey('Mod+C', () => {
   if (selectedRows.value.length > 1) {
     void copyTableSelection('tsv')
@@ -199,7 +230,7 @@ useHotkey('Mod+C', () => {
   }
   const row = currentPacket.value
   if (row) void copyCurl(row)
-})
+}, { enabled: () => !composeOpen.value })
 useHotkey('Escape', () => {
   if (ctxNote.value) ctxNote.value = ''
   else if (selectedRows.value.length > 1) tableRef.value?.clearSelection()
@@ -211,7 +242,7 @@ useHotkey('Escape', () => {
   <View :class="vp.compact ? 'col grow gap-6 p-8 bg-surface' : 'col grow gap-8 p-12 bg-surface'">
     <View class="col gap-6 px-10 py-8 rounded-6 border-1 border-line bg-panel">
       <View :class="vp.compact ? 'col gap-6' : 'row items-center justify-between gap-8'">
-        <View :class="vp.compact ? 'row wrap items-center gap-6' : 'row items-center gap-8'">
+        <View :class="vp.compact ? 'row wrap items-center gap-6' : 'row items-center gap-6'">
           <Icon name="search" :size="15" class="text-muted" aria-label="搜索图标" />
           <Select v-model="methodFilter" :options="METHOD_OPTIONS" aria-label="请求方法筛选" class="w-88" />
           <Input
@@ -219,12 +250,12 @@ useHotkey('Escape', () => {
             v-model="keyword"
             placeholder="过滤请求 URL…"
             aria-label="过滤请求 URL"
-            :class="vp.compact ? 'w-160 grow h-28 rounded-6 bg-field border-line' : 'w-220 h-28 rounded-6 bg-field border-line'"
+            :class="vp.compact ? 'w-160 grow h-28 rounded-6 bg-field border-line' : 'w-164 h-28 rounded-6 bg-field border-line'"
             @enter="onFilterEnter"
           />
-          <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="toggle">{{ paused ? '继续' : '暂停' }}</Button>
+          <Button class="w-64 h-28 rounded-6" hover-class="bg-panel border-accent" @click="toggle">{{ paused ? '继续' : '暂停' }}</Button>
           <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="append(100)">再来 100 条</Button>
-          <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="clearAll">清空</Button>
+          <Button class="w-64 h-28 rounded-6" hover-class="bg-panel border-accent" @click="clearAll">清空</Button>
           <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="flip">{{ dark ? '浅色' : '深色' }}主题</Button>
         </View>
         <View :class="vp.compact ? 'row wrap items-center gap-6' : 'row items-center gap-6'">
@@ -244,14 +275,24 @@ useHotkey('Escape', () => {
             <Icon name="filter" :size="13" :class="onlyErr ? 'text-bad' : 'text-muted'" />
             <Text :class="onlyErr ? 'text-12 text-bad bold' : 'text-12'">仅异常</Text>
           </View>
-          <View class="row items-center gap-4 px-8 h-26 rounded-6 bg-control border-1 border-line" hover-class="bg-surface border-accent" @click="importCapture">
-            <Icon name="upload" :size="13" class="text-accent" />
-            <Text class="text-12">导入</Text>
-          </View>
-          <View class="row items-center gap-4 px-8 h-26 rounded-6 bg-control border-1 border-line" hover-class="bg-surface border-accent" @click="exportCapture(shown, 'capture.json')">
-            <Icon name="download" :size="13" class="text-accent" />
-            <Text class="text-12">导出</Text>
-          </View>
+          <Tooltip content="新建探测报文 (Mod+N)" placement="bottom">
+            <View class="row items-center gap-4 px-8 h-26 rounded-6 bg-control border-1 border-line" hover-class="bg-surface border-accent" @click="openCompose">
+              <Icon name="plus" :size="13" class="text-accent" />
+              <Text class="text-12">新建</Text>
+            </View>
+          </Tooltip>
+          <Tooltip content="导入 JSON 抓包文件" placement="bottom">
+            <View class="row items-center gap-4 px-8 h-26 rounded-6 bg-control border-1 border-line" hover-class="bg-surface border-accent" @click="importCapture">
+              <Icon name="upload" :size="13" class="text-accent" />
+              <Text class="text-12">导入</Text>
+            </View>
+          </Tooltip>
+          <Tooltip content="导出当前匹配记录" placement="bottom-end">
+            <View class="row items-center gap-4 px-8 h-26 rounded-6 bg-control border-1 border-line" hover-class="bg-surface border-accent" @click="exportCapture(shown, 'capture.json')">
+              <Icon name="download" :size="13" class="text-accent" />
+              <Text class="text-12">导出</Text>
+            </View>
+          </Tooltip>
         </View>
       </View>
       <SummaryBar :matched="shown.length" :total="packets.length" :errors="errors" :latencies="latencyTrend" />
@@ -286,5 +327,43 @@ useHotkey('Escape', () => {
         @export-one="p => exportCapture([p], `packet-${p.id}.json`)"
       />
     </Split>
+
+    <Dialog
+      v-model:open="composeOpen"
+      title="新建探测报文"
+      description="构造一条自定义探测记录并插入列表首行，Tab 键焦点严格锁定在对话框内。"
+      :width="420"
+      :return-focus="searchInput"
+    >
+      <View class="col gap-10">
+        <View class="row items-center gap-8 px-10 py-6 rounded-6 bg-surface border-1 border-line">
+          <Image :src="PROBE_BADGE_PNG" fit="contain" alt="探测徽标" class="w-32 rounded-3" />
+          <Text class="text-12 text-muted grow">OS 原生位图徽标（2:1 固有纵横比自动排版）</Text>
+        </View>
+        <View class="row items-center gap-8">
+          <Select v-model="draftMethod" :options="DRAFT_METHODS" aria-label="新建请求方法" class="w-96" />
+          <Input
+            v-model="draftUrl"
+            placeholder="探测路径，如 /v1/probe/health"
+            aria-label="探测请求路径"
+            class="grow h-28 rounded-6 bg-field border-line"
+          />
+        </View>
+        <View class="row items-center justify-between gap-8">
+          <Text class="text-12 text-muted">预期 HTTP 响应状态码</Text>
+          <Input
+            v-model="draftStatus"
+            placeholder="状态码"
+            aria-label="探测响应状态码"
+            class="w-96 h-28 rounded-6 bg-field border-line"
+            @enter="submitDraft"
+          />
+        </View>
+      </View>
+      <template #footer="{ close }">
+        <Button class="w-72 h-28 rounded-6" hover-class="bg-surface border-accent" @click="close">取消</Button>
+        <Button class="w-88 h-28 rounded-6 bg-select border-accent" hover-class="border-accent" @click="submitDraft">确认插入</Button>
+      </template>
+    </Dialog>
   </View>
 </template>

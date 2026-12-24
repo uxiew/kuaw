@@ -70,6 +70,23 @@ export function base64ToBytes(encoded: string): Uint8Array {
   return o === out.length ? out : out.subarray(0, o);
 }
 
+/** O(N) 将原始二进制字节编码为标准 RFC 4648 Base64 ASCII 字符串（供 <Image :src="bytes"> 内联传输） */
+export function bytesToBase64(bytes: Uint8Array): string {
+  let out = '';
+  const n = bytes.length;
+  let i = 0;
+  for (; i + 3 <= n; i += 3) {
+    const v = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
+    out += B64[(v >> 18) & 63]! + B64[(v >> 12) & 63]! + B64[(v >> 6) & 63]! + B64[v & 63]!;
+  }
+  if (i < n) {
+    const has2 = i + 1 < n;
+    const v = (bytes[i]! << 16) | (has2 ? (bytes[i + 1]! << 8) : 0);
+    out += B64[(v >> 18) & 63]! + B64[(v >> 12) & 63]! + (has2 ? B64[(v >> 6) & 63]! : '=') + '=';
+  }
+  return out;
+}
+
 function utf8ExpectedLen(lead: number): number {
   if (lead >= 0xc2 && lead <= 0xdf) return 2;
   if (lead >= 0xe0 && lead <= 0xef) return 3;

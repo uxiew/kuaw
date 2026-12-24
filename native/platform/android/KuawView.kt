@@ -8,6 +8,8 @@ package dev.kuaw
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -63,6 +65,7 @@ class KuawView(
     private const val KDL_CLIP_PUSH = 5
     private const val KDL_CLIP_POP = 6
     private const val KDL_EDIT_SYNC = 7
+    private const val KDL_IMAGE = 8
     private const val KAX_MAGIC = 0x5841574B
   }
 
@@ -80,6 +83,9 @@ class KuawView(
   private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
   private val tmpRect = RectF()
   private val svgPath = Path()
+  private val bitmapCache = object : LinkedHashMap<Long, Bitmap>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Bitmap>?): Boolean = size > 128
+  }
 
   private var safeTop = 0f
   private var safeRight = 0f
@@ -133,6 +139,7 @@ class KuawView(
   }
 
   override fun onDetachedFromWindow() {
+    bitmapCache.clear()
     nativeDestroy()
     super.onDetachedFromWindow()
   }
@@ -340,6 +347,42 @@ class KuawView(
           val txt = readBytesUtf8(b)
           val hint = readBytesUtf8(b)
           syncSharedEdit(vis, mode, dirty, x, y, w, h, fs, fg, txt, hint)
+        }
+        KDL_IMAGE -> {
+          val nodeId = b.int
+          val rev = b.int
+          val cx = b.float; val cy = b.float; val cw = b.float; val ch = b.float; val rad = b.float
+          val dx = b.float; val dy = b.float; val dw = b.float; val dh = b.float
+          val hasPayload = b.int != 0
+          val key = (nodeId.toLong() shl 32) or (rev.toLong() and 0xffffffffL)
+          if (hasPayload) {
+            val n = b.int
+            val pad = (4 - (n and 3)) and 3
+            if (n > 0) {
+              val arr = ByteArray(n)
+              b.get(arr)
+              b.position(b.position() + pad)
+              BitmapFactory.decodeByteArray(arr, 0, n)?.let { bitmapCache[key] = it }
+            } else {
+              b.position(b.position() + pad)
+            }
+          }
+          val bmp = bitmapCache[key]
+          if (bmp != null && dw > 0f && dh > 0f && cw > 0f && ch > 0f) {
+            canvas.save()
+            if (rad > 0f) {
+              svgPath.reset()
+              tmpRect.set(cx, cy, cx + cw, cy + ch)
+              svgPath.addRoundRect(tmpRect, rad, rad, Path.Direction.CW)
+              canvas.clipPath(svgPath)
+            } else {
+              canvas.clipRect(cx, cy, cx + cw, cy + ch)
+            }
+            tmpRect.set(dx, dy, dx + dw, dy + dh)
+            boxPaint.isFilterBitmap = true
+            canvas.drawBitmap(bmp, null, tmpRect, boxPaint)
+            canvas.restore()
+          }
         }
         else -> break@loop
       }

@@ -1,6 +1,6 @@
 import type { Component } from '@vue/runtime-core';
 import {
-  Button, Icon, ICONS, Input, Overlay, overlayRoot, Popover, ScrollView, Select, Split, Svg, Text, View, VirtualList, VirtualTable,
+  Button, Dialog, Icon, ICONS, Image, Input, Overlay, overlayRoot, Popover, ScrollView, Select, Split, Svg, Text, Tooltip, View, VirtualList, VirtualTable,
 } from './components.ts';
 import { useHotkey, type HotkeyOptions, type KeyEvent } from './hotkeys.ts';
 import { createAppWith } from './renderer.ts';
@@ -15,6 +15,8 @@ export const createApp = (root: Component, props?: Record<string, unknown> | nul
       Overlay: Overlay as unknown as Component,
       Popover: Popover as unknown as Component,
       Select: Select as unknown as Component,
+      Tooltip: Tooltip as unknown as Component,
+      Dialog: Dialog as unknown as Component,
       VirtualList,
       VirtualTable: VirtualTable as unknown as Component,
     },
@@ -22,19 +24,20 @@ export const createApp = (root: Component, props?: Record<string, unknown> | nul
     props,
   );
 export {
-  Button, Icon, ICONS, Input, Overlay, overlayRoot, Popover, ScrollView, Select, Split, Svg, Text,
+  Button, Dialog, Icon, ICONS, Image, Input, Overlay, overlayRoot, Popover, ScrollView, Select, Split, Svg, Text, Tooltip,
   useHotkey, useViewport, View, VirtualList, VirtualTable,
 };
 export type {
   AriaRole, BaseProps, ButtonProps, ClickEvent, Column, ColumnPin, ContextEvent, DelimitedExportOptions, DelimitedFormat,
-  DragEvent, IconName, IconProps, InputHandle, InputProps, NodeHandle, OverlayProps, PointerModifiers, PopoverPlacement,
-  PopoverProps, ScrollViewProps, SelectOption, SelectProps, SortOrder, SortState, SplitProps, SvgProps, TextProps,
-  ViewProps, VirtualTableHandle, VirtualTableProps,
+  DialogProps, DragEvent, IconName, IconProps, ImageFit, ImageProps, ImageSource, InputHandle, InputProps, NodeHandle,
+  OverlayProps, PointerModifiers, PopoverPlacement, PopoverProps, ScrollViewProps, SelectOption, SelectProps, SortOrder,
+  SortState, SplitProps, SvgProps, TextProps, TooltipPlacement, TooltipProps, ViewProps, VirtualTableHandle, VirtualTableProps,
 } from './components.ts';
 export type { HotkeyOptions, KeyEvent, SafeInsets, ViewportState };
 export {
-  blurField, clipboard, currentTheme, defineTheme, focusNode, fs, httpAbort, httpRequest, httpStream, measureNode,
-  openFileDialog, openFilesDialog, parseNdjson, parseSse, saveFileDialog, setTheme, setWindowTitle, showMenu,
+  base64ToBytes, blurField, bytesToBase64, clipboard, currentTheme, defineTheme, focusNode, fs, httpAbort, httpRequest,
+  httpStream, measureNode, openFileDialog, openFilesDialog, parseNdjson, parseSse, saveFileDialog, setModalRoot, setTheme,
+  setWindowTitle, showMenu,
   type ByteStreamSource, type Color, type HttpRequestOptions, type HttpResponse, type HttpStreamCallbacks,
   type HttpStreamController, type MenuItem, type NodeRect, type OpenFileOptions, type SaveFileOptions,
   type SseMessage, type StyleProps, type Theme,

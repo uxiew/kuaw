@@ -43,7 +43,7 @@ static GtkDrawingAreaDrawFunc g_draw_fn;
 static void *g_draw_area;
 static int (*g_pending_idle)(void *);
 static void *g_pending_idle_ud;
-static int g_cairo_fills, g_cairo_strokes, g_cairo_curves, g_pango_shows;
+static int g_cairo_fills, g_cairo_strokes, g_cairo_curves, g_pango_shows, g_pixbuf_paints;
 static unsigned int g_cur_btn = 1;
 static char g_clip_store[256];
 static const char *g_portal_pick_path = "/tmp/kuaw-portal-capture.json";
@@ -134,6 +134,21 @@ static void m_cr_lw(void *c, double w) { (void)c; (void)w; }
 static void m_cr_int(void *c, int v) { (void)c; (void)v; }
 static void m_cr_fill(void *c) { (void)c; g_cairo_fills++; }
 static void m_cr_stroke(void *c) { (void)c; g_cairo_strokes++; }
+static void m_cr_paint(void *c) { (void)c; g_pixbuf_paints++; }
+static void *m_pb_new(void) { MockObj *o = track_obj(40); o->w = 4; o->h = 2; return o; }
+static int m_pb_write(void *l, const uint8_t *b, size_t n, void **e) {
+  (void)e;
+  uint16_t w = 0, h = 0;
+  if (kuaw_image_sniff(b, n, &w, &h) != IMG_FMT_PNG) return 0;
+  ((MockObj *)l)->w = w;
+  ((MockObj *)l)->h = h;
+  return 1;
+}
+static int m_pb_close(void *l, void **e) { (void)l; (void)e; return 1; }
+static void *m_pb_get(void *l) { return l; }
+static int m_pb_w(const void *p) { return ((const MockObj *)p)->w; }
+static int m_pb_h(const void *p) { return ((const MockObj *)p)->h; }
+static void m_gdk_cr_pb(void *cr, const void *pb, double x, double y) { (void)cr; (void)pb; (void)x; (void)y; }
 
 static void *m_pango_create(void *cr) { (void)cr; return track_obj(30); }
 static void m_pango_show(void *cr, void *lay) { (void)cr; (void)lay; g_pango_shows++; }
@@ -248,12 +263,15 @@ int main(void) {
   api.g_file_get_path = m_gfile_path; api.g_list_model_get_n_items = m_list_n; api.g_list_model_get_item = m_list_item;
   api.cairo_image_surface_create = m_surf_create; api.cairo_surface_destroy = m_surf_destroy;
   api.cairo_create = m_cr_create; api.cairo_destroy = m_cr_destroy;
-  api.cairo_save = m_cr_noop; api.cairo_restore = m_cr_noop; api.cairo_translate = m_cr_tr;
+  api.cairo_save = m_cr_noop; api.cairo_restore = m_cr_noop; api.cairo_translate = m_cr_tr; api.cairo_scale = m_cr_tr;
   api.cairo_rectangle = m_cr_rect; api.cairo_clip = m_cr_noop; api.cairo_new_path = m_cr_noop; api.cairo_new_sub_path = m_cr_noop;
   api.cairo_move_to = m_cr_pt; api.cairo_line_to = m_cr_pt; api.cairo_curve_to = m_cr_curve; api.cairo_arc = m_cr_arc;
   api.cairo_close_path = m_cr_noop; api.cairo_set_source_rgba = m_cr_rgba; api.cairo_set_line_width = m_cr_lw;
   api.cairo_set_line_cap = m_cr_int; api.cairo_set_line_join = m_cr_int; api.cairo_set_fill_rule = m_cr_int;
-  api.cairo_fill = m_cr_fill; api.cairo_stroke = m_cr_stroke;
+  api.cairo_fill = m_cr_fill; api.cairo_stroke = m_cr_stroke; api.cairo_paint = m_cr_paint;
+  api.gdk_pixbuf_loader_new = m_pb_new; api.gdk_pixbuf_loader_write = m_pb_write; api.gdk_pixbuf_loader_close = m_pb_close;
+  api.gdk_pixbuf_loader_get_pixbuf = m_pb_get; api.gdk_pixbuf_get_width = m_pb_w; api.gdk_pixbuf_get_height = m_pb_h;
+  api.gdk_cairo_set_source_pixbuf = m_gdk_cr_pb;
   api.pango_cairo_create_layout = m_pango_create; api.pango_cairo_show_layout = m_pango_show;
   api.pango_font_description_new = m_font_new; api.pango_font_description_set_family = m_font_fam;
   api.pango_font_description_set_absolute_size = m_font_sz; api.pango_font_description_set_weight = m_font_wt;
@@ -303,6 +321,9 @@ int main(void) {
   FB_OP(&f, OP_CREATE, 12, K_SVG, 3);
   FB_OP(&f, OP_INSERT, 10, 12, 0);
   sc_svg(&f, 12, SVG_STROKE | SVG_FILL, 24.f, 24.f, 2.f, "M2 12A10 10 0 1 1 22 12Q12 22 2 12Z");
+  FB_OP(&f, OP_CREATE, 13, K_IMAGE, 3);
+  FB_OP(&f, OP_INSERT, 10, 13, 0);
+  sc_img(&f, 13, IMG_FIT_COVER, 0.f, 0.f, SC_TINY_PNG_URI);
   uint8_t *raw = NULL;
   size_t raw_len = fb_raw(&f, &raw);
   host_submit(raw, raw_len);
@@ -310,8 +331,8 @@ int main(void) {
   flush_idle();
   void *cr = m_cr_create(NULL);
   g_draw_fn(g_draw_area, cr, 960, 640, NULL);
-  if (g_cairo_fills < 2 || g_pango_shows < 1 || g_cairo_curves < 4) {
-    fprintf(stderr, "Cairo/Pango 绘制计数异常: fills=%d pango=%d curves=%d\n", g_cairo_fills, g_pango_shows, g_cairo_curves);
+  if (g_cairo_fills < 2 || g_pango_shows < 1 || g_cairo_curves < 4 || g_pixbuf_paints != 1) {
+    fprintf(stderr, "Cairo/Pango/Pixbuf 绘制计数异常: fills=%d pango=%d curves=%d pixbuf=%d\n", g_cairo_fills, g_pango_shows, g_cairo_curves, g_pixbuf_paints);
     return 2;
   }
 

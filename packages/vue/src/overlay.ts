@@ -1,15 +1,15 @@
-// 顶层浮动平面组件族（<Overlay> / <Popover> / <Select>）：
-// 基于微内核 NF_FLOAT（顶层绝对定位平面 + 透明空白区穿透 + 下层 Split 防误抢）与 CMD_RECT（measureNode 视口几何查询），
-// 通过 <Teleport :to="overlayRoot"> 将下拉框、气泡卡片与模态对话框挂载到窗口最顶层，彻底逃逸 <ScrollView> 与 <Split> 裁剪区。
+// 顶层浮动平面组件族（<Overlay> / <Popover> / <Select> / <Tooltip> / <Dialog>）：
+// 基于微内核 NF_FLOAT（顶层绝对定位平面 + 透明空白区穿透 + 下层 Split 防误抢）、CMD_RECT（measureNode 视口几何查询）
+// 与 CMD_MODAL（微内核模态键盘焦点陷阱 + 读屏无障碍树隔离），通过 <Teleport :to="overlayRoot"> 将浮层挂载到窗口最顶层。
 import {
   computed, defineComponent, h, nextTick, onBeforeUnmount, ref, shallowRef, Teleport, watch,
   type PropType, type SlotsType, type VNode, type VNodeChild,
 } from '@vue/runtime-core';
-import type { NodeRect, StyleProps } from '@kuaw/runtime';
+import { FLAG, KIND, setModalRoot, type NodeRect, type StyleProps } from '@kuaw/runtime';
 import { useHotkey } from './hotkeys.ts';
 import { Icon } from './icons.ts';
-import type { BaseProps, ClickEvent, NodeHandle } from './primitives.ts';
-import { root as overlayRoot } from './renderer.ts';
+import type { BaseProps, ClickEvent, InputHandle, NodeHandle } from './primitives.ts';
+import { root as overlayRoot, type HostNode } from './renderer.ts';
 import { useViewport } from './viewport.ts';
 
 export { overlayRoot };
@@ -48,7 +48,7 @@ export const Overlay = defineComponent({
     style: { type: Object as PropType<StyleProps>, default: undefined },
   },
   emits: ['update:open', 'close'],
-  slots: Object as SlotsType<{ default?: { close: () => void } }>,
+  slots: Object as SlotsType<{ default: { close: () => void } }>,
   setup(p, { emit, slots }) {
     let stopEsc: (() => void) | null = null;
     const close = () => {
@@ -91,7 +91,7 @@ export const Overlay = defineComponent({
               h('view', {
                 class: p.class,
                 style: p.style,
-                onClick: (e: ClickEvent) => e.stopPropagation(),
+                onClick: p.backdrop ? (e: ClickEvent) => e.stopPropagation() : undefined,
               }, content),
             ]),
           ])
@@ -117,6 +117,7 @@ export const Overlay = defineComponent({
 });
 
 export type PopoverPlacement = 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end';
+export type TooltipPlacement = 'top' | 'bottom' | PopoverPlacement;
 
 export interface PopoverProps {
   open?: boolean;
@@ -139,7 +140,7 @@ function clampPopoverPosition(
   anchor: NodeRect,
   popW: number,
   popH: number,
-  placement: PopoverPlacement,
+  placement: TooltipPlacement,
   gap: number,
   vp: { width: number; height: number; insets: { top: number; right: number; bottom: number; left: number } },
 ): { x: number; y: number } {
@@ -148,7 +149,11 @@ function clampPopoverPosition(
   const minY = vp.insets.top + 6;
   const maxY = Math.max(minY, vp.height - vp.insets.bottom - popH - 6);
 
-  const rawX = placement.endsWith('-end') ? anchor.x + anchor.width - popW : anchor.x;
+  const rawX = placement.endsWith('-end')
+    ? anchor.x + anchor.width - popW
+    : placement.endsWith('-start')
+      ? anchor.x
+      : anchor.x + (anchor.width - popW) * 0.5;
   const belowY = anchor.y + anchor.height + gap;
   const aboveY = anchor.y - popH - gap;
   const wantTop = placement.startsWith('top');
@@ -180,8 +185,8 @@ export const Popover = defineComponent({
   },
   emits: ['update:open', 'close'],
   slots: Object as SlotsType<{
-    trigger?: { open: boolean; toggle: () => void; close: () => void };
-    default?: { close: () => void };
+    trigger: { open: boolean; toggle: () => void; close: () => void };
+    default: { close: () => void };
   }>,
   setup(p, { emit, slots }) {
     const vp = useViewport();
@@ -254,6 +259,340 @@ export const Popover = defineComponent({
           }, slots.default?.({ close })),
         }),
       ]);
+    };
+  },
+});
+
+export interface TooltipProps {
+  /** 悬停气泡提示文字（也可通过 #content 插槽自定义富文本/快捷键徽章） */
+  content?: string;
+  /** 弹出方位（默认 'top'，靠近窗口边缘或安全区时自动翻转并钳制在屏幕内） */
+  placement?: TooltipPlacement;
+  /** 鼠标移入后延迟显示毫秒数（默认 180 ms；传 0 立即显示） */
+  delay?: number;
+  /** 气泡与触发器之间的间距（默认 6 DIP） */
+  offset?: number;
+  disabled?: boolean;
+  open?: boolean;
+  'onUpdate:open'?: (open: boolean) => void;
+  class?: any;
+  popupClass?: string;
+  popupStyle?: StyleProps;
+}
+
+export const Tooltip = defineComponent({
+  name: 'Tooltip',
+  props: {
+    content: { type: String, default: undefined },
+    placement: { type: String as PropType<TooltipPlacement>, default: 'top' },
+    delay: { type: Number, default: 180 },
+    offset: { type: Number, default: 6 },
+    disabled: { type: Boolean, default: false },
+    open: { type: Boolean, default: undefined },
+    class: { type: null as unknown as PropType<any>, default: undefined },
+    popupClass: { type: String, default: 'row items-center px-8 py-4 rounded-5 border-1 border-line bg-panel' },
+    popupStyle: { type: Object as PropType<StyleProps>, default: undefined },
+  },
+  emits: ['update:open'],
+  slots: Object as SlotsType<{
+    default: Record<string, never>;
+    content: Record<string, never>;
+  }>,
+  setup(p, { emit, slots }) {
+    const vp = useViewport();
+    const innerOpen = shallowRef(false);
+    const ready = shallowRef(false);
+    const posX = shallowRef(0), posY = shallowRef(0);
+    const anchorEl = ref<NodeHandle | null>(null);
+    const popupEl = ref<NodeHandle | null>(null);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let token = 0;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    onBeforeUnmount(clearTimer);
+
+    const isOpen = computed(() => !p.disabled && (p.open !== undefined ? p.open : innerOpen.value));
+    const setOpen = (next: boolean) => {
+      if (p.open === undefined) innerOpen.value = next;
+      emit('update:open', next);
+    };
+
+    const onEnter = () => {
+      if (p.disabled || (!p.content && !slots.content)) return;
+      clearTimer();
+      const d = Math.max(0, Math.round(p.delay ?? 180));
+      if (d === 0) {
+        setOpen(true);
+      } else {
+        timer = setTimeout(() => {
+          timer = null;
+          if (!p.disabled) setOpen(true);
+        }, d);
+      }
+    };
+
+    const onLeave = () => {
+      clearTimer();
+      if (isOpen.value || innerOpen.value) setOpen(false);
+    };
+
+    async function measureAndPlace(myToken: number) {
+      const a = await anchorEl.value?.measure();
+      if (myToken !== token || !isOpen.value) return;
+      if (a) {
+        const pos = clampPopoverPosition(a, 120, 26, p.placement, p.offset, vp);
+        posX.value = pos.x;
+        posY.value = pos.y;
+      }
+      ready.value = true;
+      await nextTick();
+      const pop = await popupEl.value?.measure();
+      if (myToken !== token || !isOpen.value || !a || !pop) return;
+      const refined = clampPopoverPosition(a, pop.width, pop.height, p.placement, p.offset, vp);
+      posX.value = refined.x;
+      posY.value = refined.y;
+    }
+
+    watch(isOpen, now => {
+      const t = ++token;
+      if (!now) {
+        ready.value = false;
+        return;
+      }
+      void measureAndPlace(t);
+    }, { immediate: true });
+
+    watch(() => p.disabled, dis => {
+      if (dis) {
+        clearTimer();
+        ready.value = false;
+        innerOpen.value = false;
+      }
+    });
+
+    watch([() => vp.width, () => vp.height], () => {
+      if (isOpen.value) void measureAndPlace(++token);
+    });
+
+    return () => {
+      const hasBody = !!slots.content || (p.content !== undefined && p.content !== '');
+      return h('view', {
+        ref: anchorEl as any,
+        class: p.class ?? 'row items-center',
+        onMouseenter: onEnter,
+        onMouseleave: onLeave,
+      }, [
+        slots.default?.({}),
+        hasBody
+          ? h(Overlay, {
+              open: isOpen.value && ready.value,
+              x: posX.value,
+              y: posY.value,
+              backdrop: false,
+              closeOnEscape: false,
+            }, {
+              default: () => h('view', {
+                ref: popupEl as any,
+                class: p.popupClass,
+                style: p.popupStyle,
+              }, slots.content ? slots.content({}) : [
+                h('text', { class: 'text-11' }, p.content ?? ''),
+              ]),
+            })
+          : null,
+      ]);
+    };
+  },
+});
+
+const modalStack: number[] = [];
+
+function pushModalRoot(id: number) {
+  if (!id) return;
+  const idx = modalStack.indexOf(id);
+  if (idx >= 0) modalStack.splice(idx, 1);
+  modalStack.push(id);
+  void setModalRoot(id);
+}
+
+function popModalRoot(id: number) {
+  if (!id) return;
+  const wasTop = modalStack[modalStack.length - 1] === id;
+  const idx = modalStack.indexOf(id);
+  if (idx >= 0) modalStack.splice(idx, 1);
+  if (wasTop) {
+    const nextTop = modalStack[modalStack.length - 1] ?? 0;
+    void setModalRoot(nextTop);
+  }
+}
+
+function findFirstInput(node: HostNode | null): HostNode | null {
+  if (!node || (node.flags & FLAG.HIDE)) return null;
+  if (node.kind === KIND.INPUT && node.id) return node;
+  for (let c = node.first; c; c = c.next) {
+    const hit = findFirstInput(c);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export interface DialogProps {
+  open?: boolean;
+  'onUpdate:open'?: (open: boolean) => void;
+  onClose?: () => void;
+  /** 对话框标题（也可通过 #header 插槽自定义头部） */
+  title?: string;
+  /** 标题下方的辅助说明文案 */
+  description?: string;
+  /** 对话框目标宽度（默认 420 DIP，紧凑小屏自动按安全区内缩钳制） */
+  width?: number;
+  /** 点击半透明暗色遮罩是否自动关闭（默认 true） */
+  closeOnBackdrop?: boolean;
+  /** 按下 Escape 键是否自动关闭（默认 true） */
+  closeOnEscape?: boolean;
+  /** 打开后是否自动聚焦对话框内首个可见 <Input>（默认 true） */
+  autoFocus?: boolean;
+  /** 关闭后自动恢复焦点的目标 <Input>（支持传入 ref 模板引用或其当前值） */
+  returnFocus?: InputHandle | { readonly value: InputHandle | null | undefined } | null;
+  /** 是否显示右上角关闭按钮（默认 true） */
+  showClose?: boolean;
+  backdropClass?: string;
+  class?: any;
+  style?: StyleProps;
+}
+
+export const Dialog = defineComponent({
+  name: 'Dialog',
+  props: {
+    open: { type: Boolean, default: false },
+    title: { type: String, default: undefined },
+    description: { type: String, default: undefined },
+    width: { type: Number, default: 420 },
+    closeOnBackdrop: { type: Boolean, default: true },
+    closeOnEscape: { type: Boolean, default: true },
+    autoFocus: { type: Boolean, default: true },
+    returnFocus: {
+      type: Object as PropType<InputHandle | { readonly value: InputHandle | null | undefined } | null>,
+      default: null,
+    },
+    showClose: { type: Boolean, default: true },
+    backdropClass: { type: String, default: 'bg-#0f172a66' },
+    class: { type: null as unknown as PropType<any>, default: undefined },
+    style: { type: Object as PropType<StyleProps>, default: undefined },
+  },
+  emits: ['update:open', 'close'],
+  slots: Object as SlotsType<{
+    header: { close: () => void };
+    default: { close: () => void };
+    footer: { close: () => void };
+  }>,
+  setup(p, { emit, slots }) {
+    const vp = useViewport();
+    const dialogEl = ref<HostNode | null>(null);
+    let lockedId = 0;
+    let openSeq = 0;
+
+    const close = () => {
+      emit('update:open', false);
+      emit('close');
+    };
+
+    const resolveReturnTarget = (): InputHandle | null => {
+      const rf = p.returnFocus;
+      if (!rf) return null;
+      if (typeof (rf as InputHandle).focus === 'function') return rf as InputHandle;
+      return (rf as { readonly value: InputHandle | null | undefined }).value ?? null;
+    };
+
+    const unlockModal = (restore: boolean) => {
+      const wasLocked = lockedId;
+      lockedId = 0;
+      if (wasLocked) popModalRoot(wasLocked);
+      if (restore) {
+        const target = resolveReturnTarget();
+        if (target) void target.focus();
+      }
+    };
+
+    watch(
+      () => p.open,
+      async (now, was) => {
+        const mySeq = ++openSeq;
+        if (!now) {
+          if (was || lockedId) unlockModal(!!was);
+          return;
+        }
+        await nextTick();
+        if (mySeq !== openSeq || !p.open) return;
+        const el = dialogEl.value;
+        if (el?.id) {
+          if (lockedId && lockedId !== el.id) popModalRoot(lockedId);
+          lockedId = el.id;
+          pushModalRoot(el.id);
+          if (p.autoFocus) {
+            const firstInput = findFirstInput(el);
+            if (firstInput) void firstInput.focus();
+          }
+        }
+      },
+      { immediate: true },
+    );
+
+    onBeforeUnmount(() => {
+      openSeq++;
+      if (lockedId) unlockModal(false);
+    });
+
+    return () => {
+      const availW = Math.max(200, vp.width - vp.insets.left - vp.insets.right - 24);
+      const cardW = Math.round(Math.min(Math.max(200, p.width ?? 420), availW));
+      const hasHeader = !!slots.header || !!p.title || !!p.description || p.showClose;
+
+      return h(Overlay, {
+        open: p.open,
+        backdrop: true,
+        backdropClass: p.backdropClass,
+        closeOnBackdrop: p.closeOnBackdrop,
+        closeOnEscape: p.closeOnEscape,
+        'onUpdate:open': (v: boolean) => { if (!v) close(); },
+      }, {
+        default: () => h('view', {
+          ref: dialogEl as any,
+          class: p.class ?? 'col gap-12 p-16 rounded-8 border-1 border-line bg-panel',
+          style: { ...p.style, width: cardW },
+        }, [
+          hasHeader
+            ? (slots.header
+                ? slots.header({ close })
+                : h('view', { class: 'row items-start justify-between gap-8' }, [
+                    h('view', { class: 'col gap-4 grow' }, [
+                      p.title ? h('text', { class: 'text-14 bold' }, p.title) : null,
+                      p.description ? h('text', { class: 'text-12 text-muted wrap' }, p.description) : null,
+                    ]),
+                    p.showClose
+                      ? h('view', {
+                          role: 'button',
+                          ariaLabel: '关闭对话框',
+                          class: 'row items-center justify-center w-24 h-24 rounded-5 bg-control border-1 border-line',
+                          hoverClass: 'bg-panel border-accent',
+                          onClick: () => close(),
+                        }, [
+                          h(Icon, { name: 'close', size: 12, class: 'text-muted', ariaHidden: true }),
+                        ])
+                      : null,
+                  ]))
+            : null,
+          slots.default?.({ close }),
+          slots.footer
+            ? h('view', { class: 'row items-center justify-end gap-8' }, slots.footer({ close }))
+            : null,
+        ]),
+      });
     };
   },
 });

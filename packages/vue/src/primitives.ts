@@ -1,4 +1,4 @@
-// 零运行时组件包装开销的原生宿主标签原语（View / Text / Button / Input / ScrollView / Svg）与公共属性类型契约。
+// 零运行时组件包装开销的原生宿主标签原语（View / Text / Button / Input / ScrollView / Svg / Image）与公共属性类型契约。
 import type { FunctionalComponent, VNodeChild, VNodeRef } from '@vue/runtime-core';
 import type { NodeRect, StyleProps } from '@kuaw/runtime';
 import type { KeyEvent } from './hotkeys.ts';
@@ -117,12 +117,29 @@ export interface SvgProps extends BaseProps {
   evenOdd?: boolean;
 }
 
+export type ImageFit = 'contain' | 'cover' | 'fill';
+export type ImageSource = string | Uint8Array | ArrayBuffer;
+
+export interface ImageProps extends BaseProps {
+  /** 图像数据源：本地文件路径（含 file://）、data:image/...;base64,... 内联 URI 或内存二进制字节（Uint8Array / ArrayBuffer） */
+  src?: ImageSource;
+  /** 缩放裁剪模式：'contain' 等比完整留白（默认）、'cover' 等比铺满裁切、'fill' 拉伸填满 */
+  fit?: ImageFit;
+  /** 无障碍替代文本（非空时对读屏暴露为 AX_IMAGE；缺省或空串时视为纯装饰图静默跳过） */
+  alt?: string;
+  /** 未能从文件头嗅探尺寸时的回退固有像素宽度 */
+  intrinsicWidth?: number;
+  /** 未能从文件头嗅探尺寸时的回退固有像素高度 */
+  intrinsicHeight?: number;
+}
+
 type Native<P> = FunctionalComponent<P, {}, { default?: () => VNodeChild }>;
 export const View = 'view' as unknown as Native<ViewProps>;
 export const Text = 'text' as unknown as Native<TextProps>;
 export const Button = 'button' as unknown as Native<ButtonProps>;
 export const ScrollView = 'scroll' as unknown as Native<ScrollViewProps>;
 export const Svg = 'svg' as unknown as FunctionalComponent<SvgProps>;
+export const Image = 'image' as unknown as FunctionalComponent<ImageProps>;
 export const Input = 'input' as unknown as FunctionalComponent<
   InputProps,
   {

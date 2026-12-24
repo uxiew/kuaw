@@ -75,7 +75,7 @@ static void ax_walk(uint32_t id, AxVec *out) {
     else if (n->kind == K_BUTTON) role = AX_BUTTON;
     else if ((n->flags & NF_CLICK) && !in_table) role = AX_BUTTON;
     else if (n->kind == K_TEXT) role = AX_TEXT;
-    else if (n->kind == K_SVG && n->alen > 0) role = AX_IMAGE;
+    else if ((n->kind == K_SVG || n->kind == K_IMAGE) && n->alen > 0) role = AX_IMAGE;
     else if (n->kind == K_SPLIT) role = AX_SPLITTER;
   }
   bool skip_children = false;
@@ -161,7 +161,20 @@ static void ax_walk(uint32_t id, AxVec *out) {
 
 uint32_t core_ax_collect(AxItem **out) {
   AxVec v = {0};
-  if (core_alive(1)) ax_walk(1, &v);
+  if (core_alive(1)) {
+    uint32_t m = core_modal_root();
+    if (m) {
+      ax_walk(m, &v);
+      uint32_t top = m;
+      while (top && g_nodes[top].parent && g_nodes[top].parent != 1) top = g_nodes[top].parent;
+      if (top && g_nodes[top].parent == 1) {
+        for (uint32_t c = g_nodes[top].next; c; c = g_nodes[c].next)
+          if (g_nodes[c].flags & NF_FLOAT) ax_walk(c, &v);
+      }
+    } else {
+      ax_walk(1, &v);
+    }
+  }
   *out = v.v;
   return v.n;
 }
@@ -178,7 +191,7 @@ void core_ax_free(AxItem *items, uint32_t n) {
 
 bool core_ax_press(uint32_t id) {
   float b[4], c[4];
-  if (!core_alive(id) || !core_box(id, b, c)) return false;
+  if (!core_alive(id) || !core_in_modal_scope(id) || !core_box(id, b, c)) return false;
   for (uint32_t k = id; k; k = g_nodes[k].parent)
     if ((g_nodes[k].flags & NF_HIDE) || g_nodes[k].role == AX_NONE) return false;
   float ix0 = fmaxf(b[0], c[0]), iy0 = fmaxf(b[1], c[1]);

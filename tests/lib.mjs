@@ -15,14 +15,16 @@ ensureDeps();
 export const SAN = process.env.KUAW_SAN === '1'; // 用 ASan + UBSan 版宿主跑同一套测试
 export const host = async kind => (await buildNative({ kind, test: true, sanitize: SAN, bundle: kind === 'app' ? join(ROOT, 'tests/fixtures/empty.mjs') : undefined, out: join(BUILD_DIR, 'bin', `test-${kind}${SAN ? '-asan' : ''}-${process.pid}`) })).out;
 
+const SYS_XPC_NOISE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ [^\n]*(?:Connection [Ii]nvalid|NSXPCSharedListener|com\.apple\.(?:hiservices-xpcservice|view-bridge))\b[^\n]*\n?/gm;
 export function drive(p) {
   const wait = [];
   let err = '';
+  const cleanErr = () => err.replace(SYS_XPC_NOISE, '');
   const h = {
-    p, get err() { return err; },
-    cmd: s => new Promise(r => { if (h.exited !== undefined) return r({ ok: false, why: `宿主已退出 ${h.exited}\n${err}` }); wait.push(r); p.stdin.write(`${s}\n`); }),
+    p, get err() { return cleanErr(); },
+    cmd: s => new Promise(r => { if (h.exited !== undefined) return r({ ok: false, why: `宿主已退出 ${h.exited}\n${cleanErr()}` }); wait.push(r); p.stdin.write(`${s}\n`); }),
     quit: () => new Promise(r => { if (h.exited !== undefined) return r(h.exited); p.on('exit', r); p.stdin.end(); }),
-    until: async (re, ms = 20000) => { const end = Date.now() + ms; for (;;) { const m = re.exec(err); if (m) return m; if (Date.now() > end || h.exited !== undefined) throw Error(`没等到 ${re}：\n${err}`); await new Promise(r => setTimeout(r, 5)); } },
+    until: async (re, ms = 20000) => { const end = Date.now() + ms; for (;;) { const m = re.exec(cleanErr()); if (m) return m; if (Date.now() > end || h.exited !== undefined) throw Error(`没等到 ${re}：\n${cleanErr()}`); await new Promise(r => setTimeout(r, 5)); } },
     text: async () => { const d = await h.cmd('dump'); if (!d.ok) throw Error(d.why); return d.text; },
   };
   p.stderr.on('data', d => { err += d; if (process.env.VERBOSE) process.stderr.write(d); });

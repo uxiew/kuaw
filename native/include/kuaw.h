@@ -33,11 +33,12 @@ enum {
   OP_HOVER,      // id, hover_sid（0 = 清除；C 主线程零延迟切换悬停样式，天然跟随换主题）
   OP_SPLIT,      // id, size_f32, min_a_f32, min_b_f32（K_SPLIT 分栏：size=0 默认对半）
   OP_SVG,        // id, mode_flags, vb_w_f32, vb_h_f32, stroke_w_f32, off, len（SVG 路径或完整 <svg> 片段）
-  OP_CMD,        // req_id, cmd_kind, arg_a, arg_b, off, len（剪贴板 / 原生弹出菜单 / 原生文件对话框 / 异步与流式 HTTP）
+  OP_CMD,        // req_id, cmd_kind, arg_a, arg_b, off, len（剪贴板 / 原生弹出菜单 / 原生文件对话框 / 异步与流式 HTTP / 模态根）
   OP_ARIA,       // id, role, off, len（显式无障碍角色与读屏标签 aria-label）
+  OP_IMAGE,      // id, fit_mode, fallback_w_f32, fallback_h_f32, off, len（系统原生解码位图：本地路径或 data:image/...;base64,...）
   OP_MAX
 };
-enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG };
+enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG, K_IMAGE };
 enum {
   NF_CLICK = 1,  // 可左键点击（@click）
   NF_HIDE = 2,   // 隐藏（v-show="false"）
@@ -81,6 +82,8 @@ enum { CUR_ARROW = 0, CUR_IBEAM = 1, CUR_COL_RESIZE = 2, CUR_ROW_RESIZE = 3 };
 enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3 };
 enum { SVG_STROKE = 1, SVG_FILL = 2, SVG_EVENODD = 4 };
 enum { SVG_M = 0, SVG_L = 1, SVG_C = 2, SVG_Z = 3 };
+enum { IMG_FIT_CONTAIN = 0, IMG_FIT_COVER = 1, IMG_FIT_FILL = 2 };
+enum { IMG_FMT_NONE = 0, IMG_FMT_PNG = 1, IMG_FMT_JPEG = 2, IMG_FMT_GIF = 3, IMG_FMT_WEBP = 4, IMG_FMT_BMP = 5, IMG_FMT_ICO = 6 };
 enum {
   CMD_CLIP_GET = 1,     // 读取系统剪贴板纯文本
   CMD_CLIP_SET = 2,     // 写入系统剪贴板纯文本
@@ -93,6 +96,7 @@ enum {
   CMD_RECT = 9,         // 查询节点在当前视口中的滚动后实际包围盒：arg_a 为节点 ID，EV_REPLY 回传 "x,y,w,h"
   CMD_HTTP_STREAM = 10, // 跨平台流式 HTTP/HTTPS 请求（ReadableStream / SSE / NDJSON，经 EV_HTTP_STREAM 实时推送分块）
   CMD_HTTP_ABORT = 11,  // 立即中止正在传输的 CMD_HTTP / CMD_HTTP_STREAM 底层连接：arg_a 为目标 req_id
+  CMD_MODAL = 12,       // 设定当前模态焦点陷阱与读屏隔离根节点：arg_a 为模态容器节点 ID（0 = 解除模态锁定）
   CMD_MAX
 };
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
@@ -142,6 +146,13 @@ typedef struct Svg {
   SvgCmd *cmds;
 } Svg;
 
+typedef struct Img {
+  uint8_t *data;
+  uint32_t size, rev;
+  uint16_t nat_w, nat_h;
+  uint8_t fmt, fit;
+} Img;
+
 typedef struct VList VList;
 typedef struct Scroll Scroll;
 typedef struct Split Split;
@@ -157,6 +168,7 @@ typedef struct {
   Scroll *sc;
   Split *sp;
   Svg *svg;
+  Img *img;
 } Node;
 struct VList {
   uint32_t total;
@@ -249,6 +261,13 @@ bool core_key(const char *key, uint32_t mods);                                //
 char *core_mask_alloc(const char *s, uint32_t len, const char *glyph, uint32_t *out_len); // 按 UTF-8 码点数生成密码掩码串（调用方 free）
 Svg *svg_compile(const char *src, uint32_t len, uint32_t mode, float vw, float vh, float sw); // 编译 SVG 路径或 <svg> 片段为三次贝塞尔指令流
 void svg_free(Svg *sv);
+uint8_t kuaw_image_sniff(const uint8_t *b, size_t n, uint16_t *w_out, uint16_t *h_out);       // 嗅探 PNG/JPEG/GIF/WebP/BMP/ICO 固有宽高
+bool kuaw_base64_decode(const char *src, size_t len, uint8_t **out_buf, uint32_t *out_len);   // RFC 4648 Base64 解码（调用方 free）
+Img *image_load(const char *src, uint32_t len, uint8_t fit, float fb_w, float fb_h, uint32_t prev_rev); // 加载本地路径或 data: 图像字节
+void image_free(Img *im);
+void core_image_fit_rect(uint8_t fit, float box_w, float box_h, float nat_w, float nat_h, float dst[4]); // 计算 contain/cover/fill 绘制矩形
+uint32_t core_modal_root(void);                    // 当前生效的模态焦点陷阱与无障碍隔离根节点 ID（无则 0）
+bool core_in_modal_scope(uint32_t id);             // 节点是否处于当前活跃模态层（或其上方浮层）作用域内
 uint32_t core_ax_collect(AxItem **out);            // 按可见树序生成统一读屏节点数组（调用方 core_ax_free）
 void core_ax_free(AxItem *items, uint32_t n);      // 释放读屏节点数组
 bool core_ax_press(uint32_t id);                   // 执行无障碍默认动作（按钮点击 / 输入框获焦）

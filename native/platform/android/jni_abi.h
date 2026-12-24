@@ -58,7 +58,8 @@ enum {
   KDL_SVG = 4,       // ox, oy, scale, strokeW (4×f32), fg(u32), mode(u32), ncmd(u32), ncmd×{op(u32), p[6](6×f32)}
   KDL_CLIP_PUSH = 5, // x, y, w, h, scrollY (5×f32)
   KDL_CLIP_POP = 6,  // 无附加字
-  KDL_EDIT_SYNC = 7  // visible(u32), nodeId(u32), mode(u32: 0=plain,1=pass,2=multi), dirtyText(u32), x,y,w,h,fontSize(5×f32), fg(u32), textLen(u32), hintLen(u32), text+hint+pad
+  KDL_EDIT_SYNC = 7, // visible(u32), nodeId(u32), mode(u32: 0=plain,1=pass,2=multi), dirtyText(u32), x,y,w,h,fontSize(5×f32), fg(u32), textLen(u32), hintLen(u32), text+hint+pad
+  KDL_IMAGE = 8      // nodeId(u32), rev(u32), clipX,clipY,clipW,clipH,rad,dstX,dstY,dstW,dstH(9×f32), hasPayload(u32), [if hasPayload: byteLen(u32)+rawBytes+4B pad]
 };
 
 enum {

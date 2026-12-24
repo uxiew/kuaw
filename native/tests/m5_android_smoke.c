@@ -131,6 +131,9 @@ int main(void) {
   FB_OP(&f, OP_CREATE, 13, K_SVG, 4);
   FB_OP(&f, OP_INSERT, 10, 13, 0);
   sc_svg(&f, 13, SVG_STROKE, 24.f, 24.f, 2.f, "M3 12h18M12 3v18");
+  FB_OP(&f, OP_CREATE, 15, K_IMAGE, 4);
+  FB_OP(&f, OP_INSERT, 10, 15, 0);
+  sc_img(&f, 15, IMG_FIT_CONTAIN, 0.f, 0.f, SC_TINY_PNG_URI);
   FB_OP(&f, OP_CREATE, 14, K_VLIST, 5);
   FB_OP(&f, OP_INSERT, 10, 14, 0);
   FB_OP(&f, OP_VLIST, 14, 300, 30);
@@ -155,7 +158,7 @@ int main(void) {
   memcpy(&magic, dl_mem + p, 4); p += 4;
   memcpy(&ver, dl_mem + p, 4); p += 4;
   if (magic != KDL_MAGIC || ver != 1u) return 3;
-  int n_clear = 0, n_rrect = 0, n_text = 0, n_svg = 0, n_clip = 0, n_edit = 0, saw_end = 0;
+  int n_clear = 0, n_rrect = 0, n_text = 0, n_svg = 0, n_img = 0, n_img_payload = 0, n_clip = 0, n_edit = 0, saw_end = 0;
   while (p + 4 <= (size_t)bytes1) {
     uint32_t op = 0;
     memcpy(&op, dl_mem + p, 4); p += 4;
@@ -173,6 +176,17 @@ int main(void) {
       memcpy(&ncmd, dl_mem + p + 24, 4);
       p += 28 + (size_t)ncmd * 28;
       n_svg++;
+    } else if (op == KDL_IMAGE) {
+      uint32_t has_pl = 0;
+      memcpy(&has_pl, dl_mem + p + 44, 4);
+      p += 48;
+      if (has_pl) {
+        uint32_t sl = 0;
+        memcpy(&sl, dl_mem + p, 4); p += 4;
+        p += sl + ((4u - (sl & 3u)) & 3u);
+        n_img_payload++;
+      }
+      n_img++;
     } else if (op == KDL_CLIP_PUSH) { p += 20; n_clip++; }
     else if (op == KDL_CLIP_POP) { n_clip--; }
     else if (op == KDL_EDIT_SYNC) {
@@ -185,8 +199,10 @@ int main(void) {
       n_edit++;
     } else return 4;
   }
-  if (!saw_end || n_clear != 1 || n_rrect < 3 || n_text < 5 || n_svg != 1 || n_clip != 0 || n_edit != 1) {
-    fprintf(stderr, "DisplayList 解码计数异常: rrect=%d text=%d svg=%d clip=%d edit=%d\n", n_rrect, n_text, n_svg, n_clip, n_edit);
+  jint step2 = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 1016000000ll, &db);
+  int bytes2 = step2 & 0x3fffffff;
+  if (!saw_end || n_clear != 1 || n_rrect < 3 || n_text < 5 || n_svg != 1 || n_img != 1 || n_img_payload != 1 || bytes2 >= bytes1 - 60 || n_clip != 0 || n_edit != 1) {
+    fprintf(stderr, "DisplayList 解码计数异常: rrect=%d text=%d svg=%d img=%d/%d b1=%d b2=%d clip=%d edit=%d\n", n_rrect, n_text, n_svg, n_img, n_img_payload, bytes1, bytes2, n_clip, n_edit);
     return 5;
   }
   // 16 行相同文本应当触发 C 侧 512 槽位文字测量缓存，避免重复回调 Kotlin StaticLayout

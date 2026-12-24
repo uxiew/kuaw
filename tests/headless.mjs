@@ -946,6 +946,155 @@ createApp(App).mount();
     { tsvLines, csvLines, rejects: d.rejects, err: h.err });
 }
 
+// 11. M7 Phase 1：零第三方库 OS 原生 <Image>（data:Base64 / Uint8Array 内存字节 / 本地文件 + Yoga 固有纵横比自适应 + contain/cover/fill + 装饰图静默读屏）
+//     以及 Inspector 工作台 <Tooltip> 悬停气泡与 <Dialog> 微内核模态焦点陷阱（CMD_MODAL + 读屏隔离 + 模态内 <Select> 浮层透出 + Escape / returnFocus）
+{
+  const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAEklEQVR42mNQTX79HxkzoAsAAEBpE5FA8lD+AAAAAElFTkSuQmCC';
+  const localPng = join(TMP, `hl-m7-badge-${process.pid}.png`);
+  writeFileSync(localPng, Buffer.from(pngB64, 'base64'));
+  const imgAppSrc = join(TMP, `hl-m7-img-${process.pid}.ts`);
+  const imgBundle = join(TMP, `hl-m7-img-${process.pid}.mjs`);
+  writeFileSync(
+    imgAppSrc,
+    `import { defineComponent, h } from 'vue';
+import { base64ToBytes, createApp, Image, View } from '@kuaw/vue';
+
+const b64 = ${JSON.stringify(pngB64)};
+const dataUri = 'data:image/png;base64,' + b64;
+const memBytes = base64ToBytes(b64);
+
+const App = defineComponent({
+  setup() {
+    return () => h(View, { class: 'col gap-8 p-12' }, [
+      h(Image, { src: dataUri, class: 'w-80 rounded-6', alt: '内联徽标' }),
+      h(Image, { src: memBytes, fit: 'cover', class: 'w-60 h-60', alt: '内存位图' }),
+      h(Image, { src: ${JSON.stringify(localPng)}, fit: 'fill', class: 'h-24' }),
+    ]);
+  },
+});
+createApp(App).mount();
+`,
+  );
+  await bundleApp({ dir: ROOT, name: 'hl-m7-img', entry: imgAppSrc }, imgBundle);
+  const hi = launch(macBuild.out, ['--size', '400x320', imgBundle]), ci = hi.cmd;
+  await ci('start');
+  await ci(`wait ${60 * slow}`);
+  const im0 = await ci('imginfo 0');
+  const im1 = await ci('imginfo 1');
+  const im2 = await ci('imginfo 2');
+  const axImg = await ci('axtree');
+  const imgRoles = axImg.items.filter(x => x.role === 'image').map(x => x.label);
+  const di = await ci('dump');
+  await hi.quit();
+  rmSync(localPng, { force: true });
+  rmSync(imgAppSrc, { force: true });
+  rmSync(imgBundle, { force: true });
+
+  check('M7 <Image> 三源加载（data:URI / Uint8Array / 本地文件）、Yoga 2:1 固有纵横比推导、contain/cover/fill 与装饰图读屏静默全通过',
+    im0.ok && im0.w === 80 && im0.h === 40 && im0.natW === 4 && im0.natH === 2 && im0.bytes === 75 && im0.format === 'png' && im0.fit === 'contain' && im0.radius === 6 &&
+    im1.ok && im1.w === 60 && im1.h === 60 && im1.fit === 'cover' && Math.abs(im1.dx + 30) < 0.5 && Math.abs(im1.dw - 120) < 0.5 && Math.abs(im1.dh - 60) < 0.5 &&
+    im2.ok && im2.w === 48 && im2.h === 24 && im2.fit === 'fill' && Math.abs(im2.dw - 48) < 0.5 && Math.abs(im2.dh - 24) < 0.5 &&
+    imgRoles.length === 2 && imgRoles[0] === '内联徽标' && imgRoles[1] === '内存位图' &&
+    di.rejects === 0 && hi.err === '',
+    { im0, im1, im2, imgRoles, rejects: di.rejects, err: hi.err });
+}
+
+{
+  const h = launch(macBuild.out, ['--size', '960x600', inspBundle]), c = h.cmd;
+  const has = async s => (await h.text()).some(x => x.includes(s));
+  const probeHost = ['probe', 'internal'].join('.');
+  await c('start');
+  await c(`wait ${80 * slow}`);
+
+  // 先把焦点放在主界面搜索框，以便验证 Dialog 关闭时 returnFocus 自动归还焦点
+  await c('key Mod+k');
+  await c(`wait ${40 * slow}`);
+  const fBefore = await c('field');
+
+  // 悬停「新建」胶囊按钮超过 180ms 弹出 <Tooltip>，移开立即消失；再次悬停时直接点击不阻断底层按钮
+  await c('hover 新建');
+  await c(`wait ${230 * slow}`);
+  const tipShown = await has('新建探测报文 (Mod+N)');
+  await c('leave');
+  await c(`wait ${50 * slow}`);
+  const tipHidden = !(await has('新建探测报文 (Mod+N)'));
+
+  await c('hover 新建');
+  await c(`wait ${230 * slow}`);
+  await c('click 新建');
+  await c(`wait ${80 * slow}`);
+
+  const dOpen = await c('dump');
+  const dlgImg = await c('imginfo 0');
+  const fAuto = await c('field');
+
+  // Tab / Shift+Tab 焦点陷阱：仅在对话框内两个输入框之间循环，绝不逃逸到背景「过滤请求 URL…」
+  await c('key Tab');
+  const fTab1 = await c('field');
+  await c('key Tab');
+  const fTab2 = await c('field');
+  await c('key Shift+Tab');
+  const fShiftTab = await c('field');
+  const trapOk =
+    fAuto.hint.includes('探测路径') &&
+    fTab1.hint === '状态码' && fTab1.value === '200' &&
+    fTab2.hint.includes('探测路径') &&
+    fShiftTab.hint === '状态码';
+
+  // 读屏隔离审计：背景搜索框、分栏器与工具栏按钮全部从 axtree 隐身，但模态框内点开的顶层 <Select> 下拉浮层正常透出
+  const axModal = await c('axtree');
+  const noBgLeak = !axModal.items.some(x => x.label === '过滤请求 URL' || x.label === '抓包列表与报文详情分栏' || x.label === '仅异常');
+  const hasModalItems =
+    axModal.items.some(x => x.role === 'image' && x.label === '探测徽标') &&
+    axModal.items.some(x => x.role === 'button' && x.label === '新建请求方法') &&
+    axModal.items.filter(x => x.role === 'input').length === 2;
+
+  await c('axpress 新建请求方法');
+  await c(`wait ${60 * slow}`);
+  const axSelectInModal = await c('axtree');
+  const selectExposedInModal = axSelectInModal.items.some(x => x.label === 'PUT');
+  await c('click PUT');
+  await c(`wait ${50 * slow}`);
+
+  // Escape 关闭 <Dialog>：解除 CMD_MODAL 并按 returnFocus 将焦点归还给主窗口搜索框
+  await c('key Escape');
+  await c(`wait ${60 * slow}`);
+  const dAfterEsc = await c('dump');
+  const fReturned = await c('field');
+
+  // Mod+N 快捷键再次唤起 <Dialog>，录入探测路径与 201 状态码后回车提交插入首行
+  await c('key Mod+n');
+  await c(`wait ${80 * slow}`);
+  await c('type /v1/probe/m7');
+  await c('frame 3');
+  await c(`wait ${40 * slow}`);
+  await c('key Tab');
+  await c('clear');
+  await c('type 201');
+  await c('frame 3');
+  await c(`wait ${40 * slow}`);
+  await c('key Enter');
+  await c(`wait ${80 * slow}`);
+
+  const dDone = await c('dump');
+  const fAfterSubmit = await c('field');
+  const insertedOk =
+    await has('已匹配 20001 / 共 20001 条') &&
+    await has(`${probeHost}/v1/probe/m7`) &&
+    await has('已新建探测报文 #20000 POST');
+
+  await h.quit();
+  check('M7 <Tooltip> 悬停气泡与 <Dialog> 微内核模态焦点陷阱（Tab 锁定 + 读屏隔离 + 内部 <Select> 透出 + Escape/returnFocus + 提交新建）全通过',
+    fBefore.hint === '过滤请求 URL…' &&
+    tipShown && tipHidden &&
+    dOpen.modal > 0 && dlgImg.ok && dlgImg.w === 32 && dlgImg.h === 16 &&
+    trapOk && noBgLeak && hasModalItems && selectExposedInModal &&
+    dAfterEsc.modal === 0 && fReturned.hint === '过滤请求 URL…' &&
+    dDone.modal === 0 && fAfterSubmit.hint === '过滤请求 URL…' && insertedOk &&
+    dDone.rejects === 0 && h.err === '',
+    { tipShown, tipHidden, modalOpen: dOpen.modal, dlgImg, trapOk, noBgLeak, hasModalItems, selectExposedInModal, modalAfterEsc: dAfterEsc.modal, fReturned, modalDone: dDone.modal, insertedOk, rejects: dDone.rejects, err: h.err });
+}
+
 rmSync(inspBundle, { force: true });
 rmSync(mixBundle, { force: true });
 finish();

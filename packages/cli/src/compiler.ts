@@ -28,14 +28,14 @@ export const baseOptions = (dev: boolean): Esbuild.BuildOptions => ({
   define: { 'process.env.NODE_ENV': dev ? '"development"' : '"production"', __VUE_OPTIONS_API__: 'false', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },
 });
 
-const NATIVE = ['view', 'text', 'button', 'input', 'scroll', 'svg'], TAGS = new Set([...NATIVE, 'vlist', 'split', 'View', 'Text', 'Button', 'Input', 'ScrollView', 'Svg']);
+const NATIVE = ['view', 'text', 'button', 'input', 'scroll', 'svg', 'image'], TAGS = new Set([...NATIVE, 'img', 'vlist', 'split', 'View', 'Text', 'Button', 'Input', 'ScrollView', 'Svg', 'Image']);
 const idOf = (f: string) => createHash('sha1').update(relative(ROOT, f)).digest('hex').slice(0, 8);
 export interface Compiled { code: string; map: any; template?: () => { code: string; map: any } }
 
 /** 一个 .vue 文件。split（开发态）时模板单独成一个模块、带自己的 sourcemap，这样模板行上也能打断点 */
 export async function compileVue(file: string, source: string, split: boolean): Promise<Compiled> {
   const S = await compilerSfc();
-  const opts = (native: (t: string) => boolean) => ({ isNativeTag: (t: string) => TAGS.has(t), isCustomElement: (t: string) => /^[A-Z]/.test(t) && native(t), isVoidTag: (t: string) => t === 'input', hoistStatic: false, whitespace: 'condense' as const }); // hoistStatic 会把静态块变成 innerHTML，原生端没有
+  const opts = (native: (t: string) => boolean) => ({ isNativeTag: (t: string) => TAGS.has(t), isCustomElement: (t: string) => /^[A-Z]/.test(t) && native(t), isVoidTag: (t: string) => t === 'input' || t === 'img', hoistStatic: false, whitespace: 'condense' as const }); // hoistStatic 会把静态块变成 innerHTML，原生端没有
   // tag 只为区分缓存：compiler-sfc 按选项的文本算缓存键，函数闭包里的差别它看不出来，会拿回上一次的解析结果
   const parse = (src: string, native: (t: string) => boolean, tag = '') => S.parse(src, { filename: file, sourceMap: true, templateParseOptions: { ...opts(native), tag } as any });
   let src = source, r = parse(src, t => TAGS.has(t));

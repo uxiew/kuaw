@@ -122,7 +122,7 @@ const rIosAsan = buildAndRunAsanHost('ios-uikit', [
   '-fobjc-arc',
   '-DKUAW_IOS_STUB_HEADER="../tests/ios_uikit_stub.h"',
   `-I${join(ROOT, 'native/platform/ios')}`,
-  '-framework', 'Foundation', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'QuartzCore',
+  '-framework', 'Foundation', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'QuartzCore',
   join(ROOT, 'native/platform/ios/ios.m'),
   join(ROOT, 'native/tests/m5_ios_smoke.m'),
 ]);

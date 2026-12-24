@@ -181,7 +181,7 @@ void plat_edit_hide(void) {
   g_ed_shown = false;
   g_ed_composing = false;
 }
-void plat_destroy(uint32_t id) { (void)id; }
+void plat_destroy(uint32_t id) { g_nodes[id].view = NULL; }
 void plat_damage(uint32_t id) { (void)id; }
 
 // ---------- 业务帧队列与原生平台能力队列（剪贴板 / PopupMenu / SAF 文件选择器）----------
@@ -286,6 +286,7 @@ typedef struct {
   uint8_t *b;
   size_t len, cap;
   bool oom;
+  uint32_t sent_n, sent_id[256], sent_rev[256];
 } DlBuf;
 
 static void dl_u32(DlBuf *d, uint32_t v) {
@@ -376,6 +377,30 @@ static void dl_walk(DlBuf *d, uint32_t id, float top, float bot) {
     }
   }
   if (n->kind == K_SVG) dl_emit_svg(d, n);
+  if (n->kind == K_IMAGE && n->img && n->img->data && n->img->size) {
+    Img *im = n->img;
+    float ix, iy, iw, ih;
+    core_inner(n, &ix, &iy, &iw, &ih);
+    if (iw > 0.f && ih > 0.f) {
+      float dst[4], ir = fmaxf(0.f, rad - bw);
+      core_image_fit_rect(im->fit, iw, ih, (float)im->nat_w, (float)im->nat_h, dst);
+      bool need_payload = ((uintptr_t)n->view != (uintptr_t)im->rev);
+      dl_u32(d, KDL_IMAGE);
+      dl_u32(d, id);
+      dl_u32(d, im->rev);
+      dl_f32(d, ix); dl_f32(d, iy); dl_f32(d, iw); dl_f32(d, ih); dl_f32(d, fminf(ir, fminf(iw, ih) * 0.5f));
+      dl_f32(d, ix + dst[0]); dl_f32(d, iy + dst[1]); dl_f32(d, dst[2]); dl_f32(d, dst[3]);
+      dl_u32(d, need_payload ? 1u : 0u);
+      if (need_payload) {
+        dl_bytes(d, (const char *)im->data, im->size);
+        if (d->sent_n < 256) {
+          d->sent_id[d->sent_n] = id;
+          d->sent_rev[d->sent_n] = im->rev;
+          d->sent_n++;
+        }
+      }
+    }
+  }
   if (!n->vl && !n->sc) {
     for (uint32_t c = n->first; c; c = g_nodes[c].next) dl_walk(d, c, top, bot);
     return;
@@ -400,7 +425,7 @@ static void dl_walk(DlBuf *d, uint32_t id, float top, float bot) {
 
 size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap) {
   if (!buf || cap < 32 || !g_cap) return 0;
-  DlBuf d = {buf, 0, cap, false};
+  DlBuf d = {.b = buf, .len = 0, .cap = cap, .oom = false, .sent_n = 0};
   dl_u32(&d, KDL_MAGIC);
   dl_u32(&d, 1u);
   uint32_t bg = 0;
@@ -426,6 +451,11 @@ size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap) {
 
   dl_u32(&d, KDL_END);
   if (d.oom) return 0;
+  for (uint32_t i = 0; i < d.sent_n; i++) {
+    if (d.sent_id[i] < g_cap && g_nodes[d.sent_id[i]].used) {
+      g_nodes[d.sent_id[i]].view = (void *)(uintptr_t)d.sent_rev[i];
+    }
+  }
   g_ed_dirty_set = false;
   return d.len;
 }
@@ -434,7 +464,7 @@ size_t kuaw_android_encode_ax(uint8_t *buf, size_t cap) {
   if (!buf || cap < 16 || !g_cap) return 0;
   AxItem *items = NULL;
   uint32_t count = core_ax_collect(&items);
-  DlBuf d = {buf, 0, cap, false};
+  DlBuf d = {.b = buf, .len = 0, .cap = cap, .oom = false, .sent_n = 0};
   dl_u32(&d, KAX_MAGIC);
   dl_u32(&d, count);
   for (uint32_t i = 0; i < count; i++) {

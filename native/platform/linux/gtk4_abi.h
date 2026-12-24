@@ -87,6 +87,7 @@ typedef struct Gtk4Api {
   void (*cairo_save)(void *cr);
   void (*cairo_restore)(void *cr);
   void (*cairo_translate)(void *cr, double tx, double ty);
+  void (*cairo_scale)(void *cr, double sx, double sy);
   void (*cairo_rectangle)(void *cr, double x, double y, double w, double h);
   void (*cairo_clip)(void *cr);
   void (*cairo_new_path)(void *cr);
@@ -103,6 +104,16 @@ typedef struct Gtk4Api {
   void (*cairo_set_fill_rule)(void *cr, int rule);
   void (*cairo_fill)(void *cr);
   void (*cairo_stroke)(void *cr);
+  void (*cairo_paint)(void *cr);
+
+  // GdkPixbuf（动态可选绑定系统 libgdk_pixbuf-2.0.so.0）
+  void *(*gdk_pixbuf_loader_new)(void);
+  int (*gdk_pixbuf_loader_write)(void *loader, const uint8_t *buf, size_t count, void **error);
+  int (*gdk_pixbuf_loader_close)(void *loader, void **error);
+  void *(*gdk_pixbuf_loader_get_pixbuf)(void *loader);
+  int (*gdk_pixbuf_get_width)(const void *pixbuf);
+  int (*gdk_pixbuf_get_height)(const void *pixbuf);
+  void (*gdk_cairo_set_source_pixbuf)(void *cr, const void *pixbuf, double pixbuf_x, double pixbuf_y);
 
   // Pango & PangoCairo
   void *(*pango_cairo_create_layout)(void *cr);

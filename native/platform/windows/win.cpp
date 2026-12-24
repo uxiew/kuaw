@@ -22,6 +22,7 @@
 #include <d2d1.h>
 #include <d2d1helper.h>
 #include <dwrite.h>
+#include <wincodec.h>
 #include <io.h>
 #include <math.h>
 #include <process.h>
@@ -64,6 +65,7 @@ static IDWriteFactory *g_dw;
 static ID2D1HwndRenderTarget *g_rt;
 static ID2D1SolidColorBrush *g_brush;
 static ID2D1StrokeStyle *g_svg_stroke;
+static IWICImagingFactory *g_wic;
 static bool g_comp; // 正在拼音预编辑
 
 // ---------- 文字 ----------
@@ -112,7 +114,10 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
 struct Cache {
   IDWriteTextLayout *l;
   ID2D1PathGeometry *g;
-  float w, h;
+  ID2D1Bitmap *bmp;
+  ID2D1RenderTarget *bmp_rt;
+  uint32_t img_rev;
+  float w, h, bmp_w, bmp_h;
   bool hint;
 };
 static IDWriteTextLayout *cached(Node *n, float w, float h, bool *is_hint) {
@@ -200,11 +205,67 @@ static ID2D1PathGeometry *svg_geom(Node *n) {
   if (FAILED(hr)) drop(c->g);
   return c->g;
 }
+static IWICImagingFactory *ensure_wic() {
+  if (g_wic) return g_wic;
+  static const GUID kClsidWic2 = {0x317d06e8, 0x5f24, 0x433d, {0xbd, 0xf7, 0x79, 0xce, 0x68, 0xd8, 0xab, 0xc2}};
+  static const GUID kClsidWic1 = {0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+  static const GUID kIidWic = {0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}};
+  if (FAILED(CoCreateInstance(kClsidWic2, nullptr, CLSCTX_INPROC_SERVER, kIidWic, (void **)&g_wic)))
+    CoCreateInstance(kClsidWic1, nullptr, CLSCTX_INPROC_SERVER, kIidWic, (void **)&g_wic);
+  return g_wic;
+}
+static ID2D1Bitmap *wic_bitmap(ID2D1RenderTarget *rt, Node *n, float *out_w, float *out_h) {
+  Img *im = n->img;
+  if (!im || !im->data || !im->size) return nullptr;
+  if (!n->view) n->view = calloc(1, sizeof(Cache));
+  Cache *c = (Cache *)n->view;
+  if (c->img_rev == im->rev && c->bmp_rt == rt) {
+    *out_w = c->bmp_w;
+    *out_h = c->bmp_h;
+    return c->bmp;
+  }
+  drop(c->bmp);
+  c->bmp_rt = rt;
+  c->img_rev = im->rev;
+  c->bmp_w = c->bmp_h = 0.f;
+  IWICImagingFactory *wic = ensure_wic();
+  if (!wic) return nullptr;
+  HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, im->size);
+  if (!hg) return nullptr;
+  void *mem = GlobalLock(hg);
+  if (!mem) { GlobalFree(hg); return nullptr; }
+  memcpy(mem, im->data, im->size);
+  GlobalUnlock(hg);
+  IStream *stm = nullptr;
+  if (FAILED(CreateStreamOnHGlobal(hg, TRUE, &stm)) || !stm) { GlobalFree(hg); return nullptr; }
+  IWICBitmapDecoder *dec = nullptr;
+  IWICBitmapFrameDecode *frame = nullptr;
+  IWICFormatConverter *conv = nullptr;
+  static const GUID kFmt32PBGRA = {0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
+  UINT pw = 0, ph = 0;
+  if (SUCCEEDED(wic->CreateDecoderFromStream(stm, nullptr, WICDecodeMetadataCacheOnDemand, &dec)) && dec &&
+      SUCCEEDED(dec->GetFrame(0, &frame)) && frame &&
+      SUCCEEDED(wic->CreateFormatConverter(&conv)) && conv &&
+      SUCCEEDED(conv->Initialize(frame, kFmt32PBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)) &&
+      SUCCEEDED(conv->GetSize(&pw, &ph)) && pw > 0 && ph > 0 &&
+      SUCCEEDED(rt->CreateBitmapFromWicBitmap(conv, nullptr, &c->bmp))) {
+    c->bmp_w = (float)pw;
+    c->bmp_h = (float)ph;
+  }
+  drop(conv);
+  drop(frame);
+  drop(dec);
+  drop(stm);
+  *out_w = c->bmp_w;
+  *out_h = c->bmp_h;
+  return c->bmp;
+}
 void plat_destroy(uint32_t id) {
   Cache *c = (Cache *)g_nodes[id].view;
   if (!c) return;
   drop(c->l);
   drop(c->g);
+  drop(c->bmp);
   free(c);
   g_nodes[id].view = nullptr;
 }
@@ -522,6 +583,37 @@ static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, f
       rt->SetTransform(&was);
     }
   }
+  if (n->kind == K_IMAGE && n->img) {
+    float x, y, w, h, iw = 0.f, ih = 0.f;
+    core_inner(n, &x, &y, &w, &h);
+    ID2D1Bitmap *bmp = (w > 0.f && h > 0.f) ? wic_bitmap(rt, n, &iw, &ih) : nullptr;
+    if (bmp && iw > 0.f && ih > 0.f) {
+      float dst[4], ir = hi(0.f, rad - bw);
+      core_image_fit_rect(n->img->fit, w, h, iw, ih, dst);
+      D2D1_RECT_F dr = D2D1::RectF(x + dst[0], y + dst[1], x + dst[0] + dst[2], y + dst[1] + dst[3]);
+      D2D1_RECT_F cr = D2D1::RectF(x, y, x + w, y + h);
+      if (ir > 0.f) {
+        float rr_r = lo(ir, lo(w, h) * 0.5f);
+        D2D1_ROUNDED_RECT rr = {cr, rr_r, rr_r};
+        ID2D1RoundedRectangleGeometry *rg = nullptr;
+        ID2D1Layer *ly = nullptr;
+        if (SUCCEEDED(g_d2d->CreateRoundedRectangleGeometry(&rr, &rg)) && rg && SUCCEEDED(rt->CreateLayer(nullptr, &ly)) && ly) {
+          D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(cr, rg);
+          rt->PushLayer(&lp, ly);
+          rt->DrawBitmap(bmp, &dr, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+          rt->PopLayer();
+        }
+        drop(ly);
+        drop(rg);
+      } else if (n->img->fit == IMG_FIT_COVER) {
+        rt->PushAxisAlignedClip(&cr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        rt->DrawBitmap(bmp, &dr, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+        rt->PopAxisAlignedClip();
+      } else {
+        rt->DrawBitmap(bmp, &dr, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+      }
+    }
+  }
   if (!n->vl && !n->sc) {
     for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, top, bot, editing);
     return;
@@ -578,11 +670,19 @@ static bool paint_dc(HDC dc, uint32_t editing) {
     paint_all(rt, b, editing);
     ok = SUCCEEDED(rt->EndDraw());
   }
+  for (uint32_t i = 1; i < g_cap; i++) {
+    Cache *cc = g_nodes[i].used ? (Cache *)g_nodes[i].view : nullptr;
+    if (cc && cc->bmp_rt == rt) { drop(cc->bmp); cc->bmp_rt = nullptr; cc->img_rev = 0; }
+  }
   drop(b);
   drop(rt);
   return ok;
 }
 static void drop_target() {
+  for (uint32_t i = 1; i < g_cap; i++) {
+    Cache *cc = g_nodes[i].used ? (Cache *)g_nodes[i].view : nullptr;
+    if (cc && cc->bmp_rt == g_rt) { drop(cc->bmp); cc->bmp_rt = nullptr; cc->img_rev = 0; }
+  }
   drop(g_brush);
   drop(g_rt);
 }

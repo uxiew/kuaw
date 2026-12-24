@@ -5,7 +5,7 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, dispatchHttpStream, drop, EV, f, FLAG, focusNode, hold, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type NodeRect, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchHttpStream, drop, EV, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type NodeRect, type StyleProps } from '@kuaw/runtime';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import type { PointerModifiers } from './primitives.ts';
 import { updateViewportFromNative } from './viewport.ts';
@@ -20,9 +20,20 @@ interface SvgState {
   stroke?: boolean;
   evenOdd?: boolean;
 }
+interface ImgState {
+  src: string;
+  fit: number;
+  iw: number;
+  ih: number;
+  sentSrc?: string;
+  sentFit?: number;
+  sentIw?: number;
+  sentIh?: number;
+}
 interface AriaState {
   role: number;
-  label: string;
+  label?: string;
+  alt?: string;
   hidden: boolean;
   sentRole?: number;
   sentLabel?: string;
@@ -51,6 +62,7 @@ export interface HostNode {
   total?: number;
   row?: number;
   svg?: SvgState;
+  img?: ImgState;
   aria?: AriaState;
   focus(): Promise<boolean>;
   blur(): Promise<boolean>;
@@ -59,7 +71,8 @@ export interface HostNode {
 const STR = -1;
 const TAGS: Record<string, number> = {
   view: KIND.BOX, text: KIND.TEXT, button: KIND.BUTTON, input: KIND.INPUT, vlist: KIND.VLIST, scroll: KIND.SCROLL, split: KIND.SPLIT, svg: KIND.SVG,
-  View: KIND.BOX, Text: KIND.TEXT, Button: KIND.BUTTON, Input: KIND.INPUT, ScrollView: KIND.SCROLL, Svg: KIND.SVG,
+  image: KIND.IMAGE, img: KIND.IMAGE,
+  View: KIND.BOX, Text: KIND.TEXT, Button: KIND.BUTTON, Input: KIND.INPUT, ScrollView: KIND.SCROLL, Svg: KIND.SVG, Image: KIND.IMAGE,
 };
 /** 标签自带的样子，全用主题 token，class 和 style 可以覆盖 */
 const BASE: Record<number, string> = { [KIND.BUTTON]: 'bg-control border-1 border-line rounded-5', [KIND.INPUT]: 'bg-field border-1 border-line rounded-5' };
@@ -132,10 +145,11 @@ function materialize(n: HostNode) {
   attach(n);
 }
 
-// ---------- 文字拼接、SVG 与无障碍属性合并 ----------
-const dirty = new Set<HostNode>(), dirtySvg = new Set<HostNode>(), dirtyAria = new Set<HostNode>();
+// ---------- 文字拼接、SVG、位图与无障碍属性合并 ----------
+const dirty = new Set<HostNode>(), dirtySvg = new Set<HostNode>(), dirtyImg = new Set<HostNode>(), dirtyAria = new Set<HostNode>();
 function touch(n: HostNode) { dirty.add(n); batch.schedule(); }
 function touchSvg(n: HostNode) { dirtySvg.add(n); batch.schedule(); }
+function touchImg(n: HostNode) { dirtyImg.add(n); batch.schedule(); }
 function touchAria(n: HostNode) { dirtyAria.add(n); batch.schedule(); }
 function send(n: HostNode, s: string) { if (s !== n.sent) { n.sent = s; batch.text(n.id, s, ACK_FORCE); } }
 function collect(n: HostNode): string { let s = n.str; for (let c = n.first; c; c = c.next) s += collect(c); return s; }
@@ -149,13 +163,25 @@ batch.beforeCommit.push(() => {
     batch.words(OP.SVG, [n.id, mode || SVG_MODE.STROKE, f(s.vw), f(s.vh), f(s.sw), s.src]);
   }
   dirtySvg.clear();
+  for (const n of dirtyImg) {
+    if (!n.id || !n.img) continue;
+    const im = n.img;
+    if (im.sentSrc === im.src && im.sentFit === im.fit && im.sentIw === im.iw && im.sentIh === im.ih) continue;
+    im.sentSrc = im.src;
+    im.sentFit = im.fit;
+    im.sentIw = im.iw;
+    im.sentIh = im.ih;
+    batch.words(OP.IMAGE, [n.id, im.fit, f(im.iw), f(im.ih), im.src]);
+  }
+  dirtyImg.clear();
   for (const n of dirtyAria) {
     if (!n.id || !n.aria) continue;
     const a = n.aria, role = a.hidden ? AX_ROLE.NONE : a.role;
-    if (a.sentRole === role && a.sentLabel === a.label) continue;
+    const effLabel = a.label !== undefined ? a.label : (a.alt ?? '');
+    if (a.sentRole === role && a.sentLabel === effLabel) continue;
     a.sentRole = role;
-    a.sentLabel = a.label;
-    batch.aria(n.id, role, a.label);
+    a.sentLabel = effLabel;
+    batch.aria(n.id, role, effLabel);
   }
   dirtyAria.clear();
 });
@@ -214,9 +240,28 @@ function setHint(n: HostNode, v: unknown) {
 function ensureSvg(n: HostNode): SvgState {
   return (n.svg ??= { src: '', vw: 0, vh: 0, sw: 1.85 });
 }
-function ensureAria(n: HostNode): AriaState {
-  return (n.aria ??= { role: AX_ROLE.AUTO, label: '', hidden: false });
+function ensureImg(n: HostNode): ImgState {
+  return (n.img ??= { src: '', fit: IMG_FIT.CONTAIN, iw: 0, ih: 0 });
 }
+function ensureAria(n: HostNode): AriaState {
+  return (n.aria ??= { role: AX_ROLE.AUTO, hidden: false });
+}
+function encodeImageSrc(v: unknown): string {
+  if (v == null || v === '') return '';
+  if (typeof v === 'string') return v;
+  if (v instanceof Uint8Array) return v.byteLength ? `data:application/octet-stream;base64,${bytesToBase64(v)}` : '';
+  if (v instanceof ArrayBuffer) return v.byteLength ? `data:application/octet-stream;base64,${bytesToBase64(new Uint8Array(v))}` : '';
+  if (ArrayBuffer.isView(v)) {
+    const u8 = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    return u8.byteLength ? `data:application/octet-stream;base64,${bytesToBase64(u8)}` : '';
+  }
+  return String(v);
+}
+const FIT_MODES: Record<string, number> = {
+  contain: IMG_FIT.CONTAIN,
+  cover: IMG_FIT.COVER,
+  fill: IMG_FIT.FILL,
+};
 const ROLES: Record<string, number> = {
   none: AX_ROLE.NONE, presentation: AX_ROLE.NONE,
   text: AX_ROLE.TEXT, button: AX_ROLE.BUTTON,
@@ -230,7 +275,7 @@ const options = {
   createElement(tag: string, _ns?: unknown, _is?: unknown, props?: Record<string, any> | null): HostNode {
     if (tag === 'div') return shelf();
     const kind = TAGS[tag];
-    if (kind === undefined) throw Error(`不认识的标签 <${tag}>，能用的有 View Text Button Input ScrollView Split Svg Icon Overlay Popover Select VirtualList VirtualTable`);
+    if (kind === undefined) throw Error(`不认识的标签 <${tag}>，能用的有 View Text Button Input ScrollView Split Svg Image Icon Overlay Popover Select Tooltip Dialog VirtualList VirtualTable`);
     const n = make(0, kind, tag);
     if (props) { // 样式和标记位在建节点时一起带上，省一条指令
       if (typeof props.class === 'string') n.cls = props.class;
@@ -293,7 +338,7 @@ const options = {
     if (key === 'hoverClass' || key === 'hover-class') { n.hcls = next || null; return rehover(n); }
     if (key === 'hoverStyle' || key === 'hover-style') { n.hstyle = next && typeof next === 'object' ? next : null; return rehover(n); }
     if (key === 'floating') return reflag(n, FLAG.FLOAT, boolAttr(next));
-    if (key === 'ariaLabel' || key === 'aria-label') { ensureAria(n).label = next == null ? '' : String(next); return touchAria(n); }
+    if (key === 'ariaLabel' || key === 'aria-label') { ensureAria(n).label = next == null ? undefined : String(next); return touchAria(n); }
     if (key === 'ariaHidden' || key === 'aria-hidden') { ensureAria(n).hidden = boolAttr(next); return touchAria(n); }
     if (key === 'role') { ensureAria(n).role = next == null || next === '' ? AX_ROLE.AUTO : (ROLES[String(next)] ?? AX_ROLE.AUTO); return touchAria(n); }
     if (key.charCodeAt(0) === 111 && key.charCodeAt(1) === 110) { // onXxx
@@ -324,6 +369,14 @@ const options = {
       if (key === 'fill') { s.fill = next == null ? undefined : boolAttr(next); return touchSvg(n); }
       if (key === 'stroke') { s.stroke = next == null ? undefined : boolAttr(next); return touchSvg(n); }
       if (key === 'evenOdd' || key === 'even-odd') { s.evenOdd = next == null ? undefined : boolAttr(next); return touchSvg(n); }
+    }
+    if (n.kind === KIND.IMAGE) {
+      if (key === 'alt') { ensureAria(n).alt = next == null ? undefined : String(next); return touchAria(n); }
+      const im = ensureImg(n);
+      if (key === 'src') { im.src = encodeImageSrc(next); return touchImg(n); }
+      if (key === 'fit') { im.fit = next == null ? IMG_FIT.CONTAIN : (FIT_MODES[String(next)] ?? IMG_FIT.CONTAIN); return touchImg(n); }
+      if (key === 'intrinsicWidth' || key === 'intrinsic-width') { im.iw = next == null ? 0 : Math.max(0, +next || 0); return touchImg(n); }
+      if (key === 'intrinsicHeight' || key === 'intrinsic-height') { im.ih = next == null ? 0 : Math.max(0, +next || 0); return touchImg(n); }
     }
     if (n.kind === KIND.SCROLL && (key === 'scrollTop' || key === 'scroll-top')) {
       if (typeof next === 'number' && n.id) batch.op(OP.SCROLL, n.id, f(Math.max(0, next)));

@@ -5,6 +5,7 @@
 // - 自动监听 safeAreaInsetsDidChange 同步灵动岛/刘海/底部手势条安全区内边距，UILongPressGestureRecognizer 对接原生 ActionSheet 菜单。
 #import "ios.h"
 #import <CoreText/CoreText.h>
+#import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <pthread.h>
@@ -181,6 +182,53 @@ static void ios_draw_svg(CGContextRef c, Node *n) {
   CGContextRestoreGState(c);
   CGPathRelease(path);
 }
+typedef struct {
+  CGImageRef cg;
+  uint32_t rev;
+} IOSImgCache;
+static CGImageRef ios_decode_image(Node *n) {
+  Img *im = n->img;
+  if (!im || !im->data || !im->size) return NULL;
+  IOSImgCache *c = (IOSImgCache *)n->view;
+  if (c && c->rev == im->rev) return c->cg;
+  if (!c) n->view = c = calloc(1, sizeof *c);
+  if (c->cg) { CGImageRelease(c->cg); c->cg = NULL; }
+  c->rev = im->rev;
+  CFDataRef df = CFDataCreateWithBytesNoCopy(NULL, im->data, (CFIndex)im->size, kCFAllocatorNull);
+  if (!df) return NULL;
+  CGImageSourceRef src = CGImageSourceCreateWithData(df, NULL);
+  if (src) {
+    c->cg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+  }
+  CFRelease(df);
+  return c->cg;
+}
+static void ios_draw_image(CGContextRef c, Node *n, float rad) {
+  CGImageRef cg = ios_decode_image(n);
+  if (!cg) return;
+  float x, y, w, h;
+  core_inner(n, &x, &y, &w, &h);
+  if (w <= 0 || h <= 0) return;
+  float iw = (float)CGImageGetWidth(cg), ih = (float)CGImageGetHeight(cg);
+  if (iw <= 0 || ih <= 0) return;
+  float bw = border_of(style_of(n)), ir = fmaxf(0.f, rad - bw), dst[4];
+  core_image_fit_rect(n->img->fit, w, h, iw, ih, dst);
+  CGContextSaveGState(c);
+  if (ir > 0 || n->img->fit == IMG_FIT_COVER) {
+    float cr = fminf(ir, fminf(w, h) * 0.5f);
+    CGPathRef cp = cr > 0 ? CGPathCreateWithRoundedRect(CGRectMake(x, y, w, h), cr, cr, NULL)
+                          : CGPathCreateWithRect(CGRectMake(x, y, w, h), NULL);
+    CGContextAddPath(c, cp);
+    CGContextClip(c);
+    CGPathRelease(cp);
+  }
+  CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+  CGContextTranslateCTM(c, x + dst[0], y + dst[1] + dst[3]);
+  CGContextScaleCTM(c, 1, -1);
+  CGContextDrawImage(c, CGRectMake(0, 0, dst[2], dst[3]), cg);
+  CGContextRestoreGState(c);
+}
 static void ios_paint(CGContextRef c, uint32_t id, CGRect r) {
   Node *n = &g_nodes[id];
   CGRect f = CGRectMake(n->x, n->y, n->w, n->h);
@@ -204,6 +252,7 @@ static void ios_paint(CGContextRef c, uint32_t id, CGRect r) {
     }
   }
   if (n->kind == K_SVG) ios_draw_svg(c, n);
+  if (n->kind == K_IMAGE) ios_draw_image(c, n, rad);
   bool scrollable = n->vl || n->sc;
   if (scrollable) {
     float sc = n->vl ? n->vl->scroll : n->sc->scroll;
@@ -302,7 +351,13 @@ void plat_edit_hide(void) {
     g_ios_clip.hidden = YES;
   }
 }
-void plat_destroy(uint32_t id) { (void)id; }
+void plat_destroy(uint32_t id) {
+  IOSImgCache *c = (IOSImgCache *)g_nodes[id].view;
+  if (!c) return;
+  if (c->cg) CGImageRelease(c->cg);
+  free(c);
+  g_nodes[id].view = NULL;
+}
 void plat_damage(uint32_t id) {
   (void)id;
   [g_ios_view setNeedsDisplay];

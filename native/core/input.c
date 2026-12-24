@@ -635,7 +635,7 @@ uint32_t core_next_field(uint32_t from, bool back) {
   while (id) {
     Node *n = &g_nodes[id];
     bool hide = (n->flags & NF_HIDE) != 0;
-    if (n->kind == K_INPUT && !hide) {
+    if (n->kind == K_INPUT && !hide && core_in_modal_scope(id)) {
       if (!first) first = id;
       if (id == from) seen = true;
       else if (!seen) prev = id;
@@ -665,7 +665,7 @@ bool core_key(const char *key, uint32_t mods) {
   if (!strcmp(key, "Tab") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {
     uint32_t n = core_next_field(g_field, (mods & KMOD_SHIFT) != 0);
     if (n) field_enter(n);
-    return n != 0;
+    return n != 0 || core_modal_root() != 0;
   }
   if (g_field && core_alive(g_field)) {
     if (!strcmp(key, "Escape") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {

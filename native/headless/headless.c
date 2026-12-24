@@ -816,8 +816,8 @@ static void run_cmd(const char *line) {
     if (g_cap > 1) dump_walk(1, &cnt);
     fputs("],\"title\":", stdout);
     jstr(g_title);
-    fprintf(stdout, ",\"live\":%u,\"field\":%u,\"shown\":%s,\"rejects\":%u,\"styles\":%u}\n",
-            g_live, g_field, ed_shown ? "true" : "false", g_rejects, g_nstyle);
+    fprintf(stdout, ",\"live\":%u,\"field\":%u,\"shown\":%s,\"rejects\":%u,\"styles\":%u,\"modal\":%u}\n",
+            g_live, g_field, ed_shown ? "true" : "false", g_rejects, g_nstyle, core_modal_root());
     goto done;
   }
   if (!strcmp(cmd, "focus")) {
@@ -1066,6 +1066,30 @@ static void run_cmd(const char *line) {
       Svg *sv = g_nodes[i].svg;
       fprintf(stdout, "{\"ok\":true,\"id\":%u,\"w\":%.2f,\"h\":%.2f,\"cmds\":%u,\"mode\":%u,\"fg\":\"%08x\"}\n",
               i, b[2], b[3], sv ? sv->ncmd : 0u, sv ? sv->mode : 0u, style_of(&g_nodes[i])->fg);
+      goto done;
+    }
+    fputs("{\"ok\":false}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "imginfo")) {
+    static const char *const fmts[] = {"none", "png", "jpeg", "gif", "webp", "bmp", "ico"};
+    static const char *const fits[] = {"contain", "cover", "fill"};
+    int want = arg[0] ? atoi(arg) : 0, seen = 0;
+    for (uint32_t i = 1; i < g_cap; i++) {
+      if (!hl_live(i) || g_nodes[i].kind != K_IMAGE || (g_nodes[i].flags & NF_HIDE)) continue;
+      if (seen++ != want) continue;
+      float b[4] = {0}, cl[4] = {0}, ix = 0, iy = 0, iw = 0, ih = 0, dst[4] = {0};
+      core_box(i, b, cl);
+      core_inner(&g_nodes[i], &ix, &iy, &iw, &ih);
+      Img *im = g_nodes[i].img;
+      uint8_t fmt = (im && im->fmt <= IMG_FMT_ICO) ? im->fmt : 0;
+      uint8_t fit = (im && im->fit <= IMG_FIT_FILL) ? im->fit : 0;
+      core_image_fit_rect(fit, iw, ih, im ? (float)im->nat_w : 0.f, im ? (float)im->nat_h : 0.f, dst);
+      fprintf(stdout, "{\"ok\":true,\"id\":%u,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"dx\":%.2f,\"dy\":%.2f,\"dw\":%.2f,\"dh\":%.2f,\"natW\":%u,\"natH\":%u,\"bytes\":%u,\"rev\":%u,\"format\":\"%s\",\"fit\":\"%s\",\"radius\":%.1f}\n",
+              i, b[0], b[1], b[2], b[3], dst[0], dst[1], dst[2], dst[3],
+              im ? (unsigned)im->nat_w : 0u, im ? (unsigned)im->nat_h : 0u,
+              im ? im->size : 0u, im ? im->rev : 0u,
+              fmts[fmt], fits[fit], radius_of(style_of(&g_nodes[i])));
       goto done;
     }
     fputs("{\"ok\":false}\n", stdout);

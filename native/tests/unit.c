@@ -831,6 +831,180 @@ static void m6_float_drag_and_rect(void) {
   core_reset();
 }
 
+static void m7_image_and_modal(void) {
+  core_reset();
+  // 1. OP_IMAGE 协议校验：非 K_IMAGE 拒收、非法 fit 拒收、NaN 回退宽高拒收、K_IMAGE 叶子节点禁挂子节点
+  Fb badf = {0};
+  sc_style(&badf, 1, 0, 40, 20, 0, 0, SC_WHITE, SC_INK);
+  sc_node(&badf, 10, K_BOX, 1, 1, NULL);
+  sc_img(&badf, 10, IMG_FIT_CONTAIN, 0, 0, SC_TINY_PNG_URI);
+  ok("给非 K_IMAGE 节点发 OP_IMAGE 被拒收", fb_apply(&badf) != NULL);
+  sc_node(&badf, 11, K_IMAGE, 1, 1, NULL);
+  sc_img(&badf, 11, 9, 0, 0, SC_TINY_PNG_URI);
+  ok("fit > IMG_FIT_FILL 的非法 OP_IMAGE 被拒收", fb_apply(&badf) != NULL);
+  sc_node(&badf, 12, K_IMAGE, 1, 1, NULL);
+  FB_OP(&badf, OP_IMAGE, 12, IMG_FIT_CONTAIN, 0x7fc00000u, 0);
+  fb_s(&badf, SC_TINY_PNG_URI);
+  ok("带 NaN 回退尺寸的 OP_IMAGE 被拒收", fb_apply(&badf) != NULL);
+  core_reset();
+  sc_style(&badf, 1, 0, 40, 20, 0, 0, SC_WHITE, SC_INK);
+  sc_node(&badf, 11, K_IMAGE, 1, 1, NULL);
+  sc_node(&badf, 12, K_TEXT, 1, 11, "子节点");
+  ok("往 K_IMAGE 叶子节点下挂子节点被拒收", fb_apply(&badf) != NULL);
+  core_reset();
+
+  // 2. 六大图像格式头部固有尺寸嗅探（PNG / GIF / JPEG / WebP VP8+VP8L+VP8X / BMP / ICO）
+  uint16_t sw = 0, sh = 0;
+  uint8_t *png_raw = NULL;
+  uint32_t png_len = 0;
+  bool b64_png_ok = kuaw_base64_decode(&SC_TINY_PNG_URI[22], strlen(&SC_TINY_PNG_URI[22]), &png_raw, &png_len);
+  bool sniff_png = b64_png_ok && kuaw_image_sniff(png_raw, png_len, &sw, &sh) == IMG_FMT_PNG && sw == 4 && sh == 2;
+  const uint8_t gif_hdr[10] = {'G', 'I', 'F', '8', '9', 'a', 16, 0, 9, 0};
+  bool sniff_gif = kuaw_image_sniff(gif_hdr, sizeof gif_hdr, &sw, &sh) == IMG_FMT_GIF && sw == 16 && sh == 9;
+  const uint8_t jpg_hdr[] = {
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x12, 0x34,
+    0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0xb4, 0x01, 0x40, 0x01, 0x01, 0x11, 0x00
+  };
+  bool sniff_jpg = kuaw_image_sniff(jpg_hdr, sizeof jpg_hdr, &sw, &sh) == IMG_FMT_JPEG && sw == 320 && sh == 180;
+  const uint8_t webp_vp8[30] = {
+    'R', 'I', 'F', 'F', 22, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' ',
+    10, 0, 0, 0, 0, 0, 0, 0x9d, 0x01, 0x2a, 64, 0, 48, 0
+  };
+  uint32_t vp8l_bits = (127u) | (95u << 14);
+  uint8_t webp_vp8l[25] = {'R', 'I', 'F', 'F', 17, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'L', 5, 0, 0, 0, 0x2f, 0, 0, 0, 0};
+  webp_vp8l[21] = (uint8_t)(vp8l_bits & 0xffu);
+  webp_vp8l[22] = (uint8_t)((vp8l_bits >> 8) & 0xffu);
+  webp_vp8l[23] = (uint8_t)((vp8l_bits >> 16) & 0xffu);
+  webp_vp8l[24] = (uint8_t)((vp8l_bits >> 24) & 0xffu);
+  const uint8_t webp_vp8x[30] = {
+    'R', 'I', 'F', 'F', 22, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'X',
+    10, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 143, 0, 0
+  };
+  bool sniff_webp = kuaw_image_sniff(webp_vp8, sizeof webp_vp8, &sw, &sh) == IMG_FMT_WEBP && sw == 64 && sh == 48 &&
+                    kuaw_image_sniff(webp_vp8l, sizeof webp_vp8l, &sw, &sh) == IMG_FMT_WEBP && sw == 128 && sh == 96 &&
+                    kuaw_image_sniff(webp_vp8x, sizeof webp_vp8x, &sw, &sh) == IMG_FMT_WEBP && sw == 256 && sh == 144;
+  uint8_t bmp_hdr[26] = {'B', 'M'};
+  bmp_hdr[14] = 40;
+  bmp_hdr[18] = 40;
+  int32_t neg_h = -30;
+  memcpy(bmp_hdr + 22, &neg_h, 4);
+  bool sniff_bmp = kuaw_image_sniff(bmp_hdr, sizeof bmp_hdr, &sw, &sh) == IMG_FMT_BMP && sw == 40 && sh == 30;
+  uint8_t ico_hdr[22] = {0, 0, 1, 0, 1, 0, 0, 0};
+  bool sniff_ico = kuaw_image_sniff(ico_hdr, sizeof ico_hdr, &sw, &sh) == IMG_FMT_ICO && sw == 256 && sh == 256;
+  ok("纯 C11 图像头嗅探精准识别 PNG / GIF / JPEG / WebP(VP8·VP8L·VP8X) / BMP(含负高) / ICO 固有尺寸",
+     sniff_png && sniff_gif && sniff_jpg && sniff_webp && sniff_bmp && sniff_ico);
+
+  // 3. 本地文件路径加载 + Yoga 固有纵横比推导 + contain/cover/fill 绘制矩形与无障碍语义映射
+  const char *tmp_png = "/tmp/kuaw-ut-m7-probe.png";
+  FILE *fp = fopen(tmp_png, "wb");
+  if (fp && png_raw) { fwrite(png_raw, 1, png_len, fp); fclose(fp); }
+  free(png_raw);
+
+  Fb imf = {0};
+  sc_style(&imf, 1, 0, 0, 0, 8, 6, SC_WHITE, SC_INK);
+  sc_style(&imf, 2, 0, 80, 0, 0, 0, 0, SC_INK);  // 定宽 80 -> 按 4:2 自动推导高 40
+  sc_style(&imf, 3, 0, 0, 30, 0, 0, 0, SC_INK);  // 定高 30 -> 按 4:2 自动推导宽 60
+  sc_style(&imf, 4, 0, 0, 0, 0, 0, 0, SC_INK);   // 宽高均未设 -> 固有像素 4×2
+  FB_OP(&imf, OP_DEFSTYLE, 5, 0, 0, 0, 0, 0, sc_f(2.f), 0, 0, 13 << 16, 0, 0, 0); // max_w=2 -> 缩至 2×1
+  sc_node(&imf, 20, K_BOX, 1, 1, NULL);
+  sc_node(&imf, 21, K_IMAGE, 2, 20, NULL);
+  sc_img(&imf, 21, IMG_FIT_CONTAIN, 0, 0, SC_TINY_PNG_URI);
+  sc_aria(&imf, 21, AX_AUTO, "应用徽标");
+  sc_node(&imf, 22, K_IMAGE, 3, 20, NULL);
+  sc_img(&imf, 22, IMG_FIT_COVER, 0, 0, tmp_png); // 纯装饰图（无 aria-label）
+  sc_node(&imf, 23, K_IMAGE, 4, 20, NULL);
+  sc_img(&imf, 23, IMG_FIT_FILL, 0, 0, SC_TINY_PNG_URI);
+  sc_node(&imf, 24, K_IMAGE, 5, 20, NULL);
+  sc_img(&imf, 24, IMG_FIT_CONTAIN, 0, 0, SC_TINY_PNG_URI);
+  const char *ime = fb_apply(&imf);
+  remove(tmp_png);
+  core_layout(400, 300);
+  bool ratio_ok = !ime &&
+                  fabsf(g_nodes[21].w - 80.f) < 0.1f && fabsf(g_nodes[21].h - 40.f) < 0.1f &&
+                  g_nodes[22].img && g_nodes[22].img->fmt == IMG_FMT_PNG && g_nodes[22].img->size == png_len &&
+                  fabsf(g_nodes[22].w - 60.f) < 0.1f && fabsf(g_nodes[22].h - 30.f) < 0.1f &&
+                  fabsf(g_nodes[23].w - 4.f) < 0.1f && fabsf(g_nodes[23].h - 2.f) < 0.1f &&
+                  fabsf(g_nodes[24].w - 2.f) < 0.1f && fabsf(g_nodes[24].h - 1.f) < 0.1f;
+  float r_contain[4] = {0}, r_cover[4] = {0}, r_fill[4] = {0};
+  core_image_fit_rect(IMG_FIT_CONTAIN, 100.f, 100.f, 200.f, 100.f, r_contain);
+  core_image_fit_rect(IMG_FIT_COVER, 100.f, 100.f, 200.f, 100.f, r_cover);
+  core_image_fit_rect(IMG_FIT_FILL, 100.f, 100.f, 200.f, 100.f, r_fill);
+  bool fit_ok = fabsf(r_contain[0]) < 0.1f && fabsf(r_contain[1] - 25.f) < 0.1f && fabsf(r_contain[2] - 100.f) < 0.1f && fabsf(r_contain[3] - 50.f) < 0.1f &&
+                fabsf(r_cover[0] - (-50.f)) < 0.1f && fabsf(r_cover[1]) < 0.1f && fabsf(r_cover[2] - 200.f) < 0.1f && fabsf(r_cover[3] - 100.f) < 0.1f &&
+                fabsf(r_fill[2] - 100.f) < 0.1f && fabsf(r_fill[3] - 100.f) < 0.1f;
+  AxItem *ax = NULL;
+  uint32_t axn = core_ax_collect(&ax);
+  bool img_ax_ok = axn == 1 && ax[0].id == 21 && ax[0].role == AX_IMAGE && !strcmp(ax[0].label, "应用徽标");
+  core_ax_free(ax, axn);
+  ok("K_IMAGE 本地文件与 Data URI 装载、Yoga 纵横比自动推导、contain/cover/fill 几何与读屏语义全准确", ratio_ok && fit_ok && img_ax_ok);
+
+  // 4. CMD_MODAL 模态键盘焦点陷阱（Tab/Shift+Tab 严锁对话框内）与读屏树隔离（含模态内上层 NF_FLOAT 下拉浮层透出）
+  core_reset();
+  Fb mf = {0};
+  sc_style(&mf, 1, S_GROW, 0, 0, 8, 6, SC_WHITE, SC_INK);
+  sc_style(&mf, 2, 1u << S_BORDER, 180, 28, 4, 0, SC_WHITE, SC_INK);
+  sc_style(&mf, 3, 0, 0, 0, 0, 0, 0x00000066u, SC_INK);
+  sc_style(&mf, 4, 1u << S_BORDER | 8u << S_RADIUS, 320, 200, 12, 8, SC_WHITE, SC_INK);
+  sc_node(&mf, 100, K_BOX, 1, 1, NULL);
+  sc_node(&mf, 101, K_INPUT, 2, 100, "背景搜索框");
+  sc_node(&mf, 102, K_BUTTON, 2 | (NF_CLICK << 16), 100, "背景清空按钮");
+  // 挂载模态遮罩 + 模态对话框平面 (id=200 NF_FLOAT, 对话框卡片 id=201 含两个输入框 202 / 203)
+  FB_OP(&mf, OP_CREATE, 199, K_BOX, 3 | (NF_FLOAT << 16));
+  FB_OP(&mf, OP_INSERT, 1, 199, 0);
+  sc_aria(&mf, 199, AX_NONE, "");
+  FB_OP(&mf, OP_CREATE, 200, K_BOX, 3 | (NF_FLOAT << 16));
+  FB_OP(&mf, OP_INSERT, 1, 200, 0);
+  sc_node(&mf, 201, K_BOX, 4, 200, NULL);
+  sc_node(&mf, 202, K_INPUT, 2, 201, "端点地址");
+  sc_node(&mf, 203, K_INPUT, 2, 201, "请求头");
+  sc_node(&mf, 204, K_BUTTON, 2 | (NF_CLICK << 16), 201, "确认提交");
+  // 再在模态之后挂载一个顶层 NF_FLOAT 下拉菜单（如对话框内的 <Select> 弹层 id=300 -> 按钮 301）
+  FB_OP(&mf, OP_CREATE, 300, K_BOX, 3 | (NF_FLOAT << 16));
+  FB_OP(&mf, OP_INSERT, 1, 300, 0);
+  sc_node(&mf, 301, K_BUTTON, 2 | (NF_CLICK << 16), 300, "POST 选项");
+  fb_apply(&mf);
+  core_layout(640, 480);
+
+  field_enter(101); // 先让背景输入框获焦
+  Fb lockf = {0};
+  sc_cmd(&lockf, 301, CMD_MODAL, 201, 0, "");
+  bool lock_ok = !fb_apply(&lockf) && core_modal_root() == 201 && g_field == 0; // 背景焦点自动收起
+  // 尝试用 CMD_FOCUS 强行聚焦背景输入框 101 -> 必须被拒绝
+  Fb bg_focus = {0};
+  sc_cmd(&bg_focus, 302, CMD_FOCUS, 101, 0, "");
+  fb_apply(&bg_focus);
+  bool bg_focus_blocked = g_field == 0 && ev_last[0] == EV_REPLY && ev_last[1] == 302 && ev_last[2] == 0;
+  // 按 Tab / Shift+Tab 只能在 202 <-> 203 之间循环，绝不逃逸到 101
+  bool t1 = core_key("Tab", 0) && g_field == 202;
+  bool t2 = core_key("Tab", 0) && g_field == 203;
+  bool t3 = core_key("Tab", 0) && g_field == 202;
+  bool t4 = core_key("Tab", KMOD_SHIFT) && g_field == 203;
+
+  // 读屏隔离：101 / 102 背景控件完全屏蔽，202 / 203 / 204 模态控件与模态之上的 301 浮层选项完整可见
+  ax = NULL;
+  axn = core_ax_collect(&ax);
+  bool saw_bg = false, saw_modal_btn = false, saw_top_pop = false;
+  for (uint32_t i = 0; i < axn; i++) {
+    if (ax[i].id == 101 || ax[i].id == 102) saw_bg = true;
+    if (ax[i].id == 204) saw_modal_btn = true;
+    if (ax[i].id == 301) saw_top_pop = true;
+  }
+  core_ax_free(ax, axn);
+  bool ax_isolated = !saw_bg && saw_modal_btn && saw_top_pop && !core_ax_press(102) && core_ax_press(204);
+
+  // 删除模态节点后自动解除模态锁定，背景 Tab 焦点环立即恢复
+  Fb rmf = {0};
+  FB_OP(&rmf, OP_REMOVE, 200);
+  FB_OP(&rmf, OP_REMOVE, 199);
+  FB_OP(&rmf, OP_REMOVE, 300);
+  fb_apply(&rmf);
+  core_layout(640, 480);
+  bool auto_unlock = core_modal_root() == 0 && core_key("Tab", 0) && g_field == 101;
+  ok("CMD_MODAL 模态键盘 Tab 焦点陷阱、背景焦点拦截、读屏隔离（兼容内部浮层）与卸载自动解锁全准确",
+     lock_ok && bg_focus_blocked && t1 && t2 && t3 && t4 && ax_isolated && auto_unlock);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -844,6 +1018,7 @@ int main(void) {
   m4_accessibility();
   m5_mobile_touch_and_insets();
   m6_float_drag_and_rect();
+  m7_image_and_modal();
   shims();
   free(ed_text);
   free(clip_text);

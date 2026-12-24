@@ -45,7 +45,7 @@ int main(int ac, char **av) {
 #define STR_() (P = rnd(pool), w[p++] = v(P), w[p++] = v(rnd(pool - P + 1)))
 #define SF() v(sid() | rnd(256) << 16)
     switch (op) {
-    case OP_CREATE: w[p++] = v(fresh(1)), w[p++] = v(rnd(8)), w[p++] = SF(); break;
+    case OP_CREATE: w[p++] = v(fresh(1)), w[p++] = v(rnd(9)), w[p++] = SF(); break;
     case OP_STYLE: w[p++] = v(live(-1)), w[p++] = SF(); break;
     case OP_INSERT: {
       int pk = rnd(4);
@@ -97,11 +97,12 @@ int main(int ac, char **av) {
     case OP_SVG: w[p++] = v(live(K_SVG)), w[p++] = v(rnd(8)), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(6))), STR_(); break;
     case OP_CMD: {
       uint32_t ck = 1 + rnd(CMD_MAX - 1);
-      uint32_t ca = ck == CMD_FOCUS ? (rnd(3) ? live(K_INPUT) : 0) : ck == CMD_RECT ? (rnd(4) ? live(-1) : 0) : (rnd(2) ? 0xffffffffu : F(rnd(400)));
+      uint32_t ca = ck == CMD_FOCUS ? (rnd(3) ? live(K_INPUT) : 0) : (ck == CMD_RECT || ck == CMD_MODAL) ? (rnd(4) ? live(-1) : 0) : (rnd(2) ? 0xffffffffu : F(rnd(400)));
       w[p++] = v(1 + rnd(1000)), w[p++] = v(ck), w[p++] = v(ca), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), STR_();
       break;
     }
     case OP_ARIA: w[p++] = v(live(-1)), w[p++] = v(rnd(AX_MAX)), STR_(); break;
+    case OP_IMAGE: w[p++] = v(live(K_IMAGE)), w[p++] = v(rnd(3)), w[p++] = v(F(rnd(128))), w[p++] = v(F(rnd(128))), STR_(); break;
     default:
       for (int k = 0; k < 4; k++) w[p++] = v(rnd(9));
     }
@@ -109,7 +110,7 @@ int main(int ac, char **av) {
     w[0] = v(KUAW_MAGIC), w[1] = v(KUAW_VERSION << 24 | (i & 0xffffff)), w[2] = v(1), w[3] = v(p * 4);
     uint8_t *b = malloc(n); // 刚好这么大：多读一个字节都会被抓到
     memcpy(b, w, p * 4);
-    static const char *const samples[] = {"M2 2L20 18A6 6 0 1 0 8 4Q12 2 18 9Z", "<svg viewBox='0 0 24 24'><circle cx='9' cy='9' r='5'/><rect x='1' y='2' width='9' height='8' rx='2'/></svg>", "id\t2\t复制\t⌘C\n-\t4\t-", "M10-5.5.25-1.2e1s3-2 4 5t2-1z"};
+    static const char *const samples[] = {"M2 2L20 18A6 6 0 1 0 8 4Q12 2 18 9Z", "<svg viewBox='0 0 24 24'><circle cx='9' cy='9' r='5'/><rect x='1' y='2' width='9' height='8' rx='2'/></svg>", "id\t2\t复制\t⌘C\n-\t4\t-", SC_TINY_PNG_URI};
     const char *sp = samples[i & 3];
     size_t sl = strlen(sp);
     for (uint32_t k = 0; k < pool; k++) b[p * 4 + k] = evil() ? (uint8_t)rnd(256) : (uint8_t)sp[k % sl];

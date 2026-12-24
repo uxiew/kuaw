@@ -78,9 +78,12 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
 | `<Split>` | `K_SPLIT` | C 主线程 120Hz 可拖拽双栏容器。属性：`direction?: 'horizontal' \| 'vertical'`、`v-model:size`、`defaultSize`、`min`、`minSecond`、`barSize`。 |
 | `<Overlay>` | `Teleport` + `NF_FLOAT` | 顶层浮动承载层（自动挂载至窗口根顶层，逃逸一切滚动/分栏裁剪并阻断下层 `<Split>` 误抢）。属性：`v-model:open`、`x`、`y`、`backdrop`（设为 `false` 时空白区点击穿透）、`backdropClass`、`closeOnBackdrop`、`closeOnEscape`。 |
 | `<Popover>` | `<Overlay>` + `CMD_RECT` | 锚定气泡浮层（自动测量触发器坐标并在靠近屏幕或移动端安全区边缘时自动翻转/夹紧）。属性：`v-model:open`、`placement`（`'bottom-start' \| 'bottom-end' \| 'top-start' \| 'top-end'`）、`offset`、`width`、`matchTriggerWidth`，含 `#trigger` 与默认插槽。 |
+| `<Tooltip>` | `<Overlay>` + `CMD_RECT` | 悬停轻提示气泡（默认 `180 ms` 延迟，渲染于 `backdrop=false` 穿透层，绝不阻断底层按钮点击，靠近边缘或安全区自动翻转钳制）。属性：`content`、`#content` 插槽、`placement`（`'top' \| 'bottom' \| PopoverPlacement`）、`delay`、`offset`、`disabled`、`v-model:open`。 |
+| `<Dialog>` | `<Overlay>` + `CMD_MODAL` | 微内核模态对话框（维护 LIFO 模态栈联动 `setModalRoot` / `CMD_MODAL = 12`，将 `Tab` / `Shift+Tab` 键盘焦点环严格锁死在对话框内部、自动聚焦首个 `<Input>`、关闭自动归还 `returnFocus`，并将读屏无障碍树隔离至当前模态框及模态内点开的 `<Select>` / `<Popover>` 浮层）。属性：`v-model:open`、`title`、`description`、`width`（默认 `420`，窄屏自动按安全区内缩）、`closeOnBackdrop`、`closeOnEscape`、`autoFocus`、`returnFocus`、`showClose`，含 `#header`、默认与 `#footer` 插槽。 |
 | `<Select>` | `<Overlay>` + `CMD_RECT` | 强类型泛型下拉选择器（支持超长列表自动切换 `<ScrollView>` 与 LIFO 全键盘 `↑`/`↓`/`Enter`/`Escape` 导航）。属性：`v-model`、`options: readonly SelectOption<T>[]`、`placeholder`、`disabled`、`dropdownWidth`、`maxHeight`。 |
+| `<Image>` | `K_IMAGE` + `OP_IMAGE` | 零第三方解码库膨胀的 OS 原生硬件位图（Apple `ImageIO` / Win32 `WIC` / Linux `GdkPixbuf` `dlopen` / Android `BitmapFactory`）。支持本地文件路径（含 `file://`）、`data:image/...;base64,...` 与内存 `Uint8Array` / `ArrayBuffer`，O(1) 嗅探 PNG / JPEG / GIF / WebP / BMP / ICO 头部尺寸供 Yoga 按固有纵横比自动推导缺省宽或高（兼容 `max-w-*` 等比缩放与 `rounded-*` 圆角裁剪）。属性：`src`、`fit?: 'contain' \| 'cover' \| 'fill'`（默认 `'contain'`）、`alt`（非空映射为读屏 `AX_IMAGE`，缺省静默）、`intrinsicWidth`、`intrinsicHeight`。 |
 | `<Svg>` | `K_SVG` | 硬件加速三次贝塞尔矢量图（默认 `16×16` 且 `flexShrink=0` 防挤压，颜色自动跟随 `text-*` 与主题热切）。属性：`d`、`content`、`viewBox`、`strokeWidth`、`fill`、`stroke`、`evenOdd`。 |
-| `<Icon>` | `K_SVG` | 零外部包体积的内置 24×24 工作台图标组件。内置 19 个强类型图标名：`search`、`play`、`pause`、`plus`、`trash`、`sun`、`moon`、`upload`、`download`、`copy`、`filter`、`activity`、`check`、`code`、`file`、`refresh`、`chevronDown`、`chevronUp`、`sliders`。 |
+| `<Icon>` | `K_SVG` | 零外部包体积的内置 24×24 工作台图标组件。内置 20 个强类型图标名：`search`、`play`、`pause`、`plus`、`trash`、`sun`、`moon`、`upload`、`download`、`copy`、`filter`、`activity`、`check`、`code`、`file`、`refresh`、`chevronDown`、`chevronUp`、`sliders`、`close`。 |
 | `<VirtualList>` | `K_VLIST` | 插槽型虚拟列表（行内可放任意自定义组件）。属性：`items: readonly T[]`、`rowHeight: number`、`overscan?: number`（默认 `8`）。 |
 | `<VirtualTable>` | `K_VLIST` + `OP_VDATA` | **C 主线程托管零白屏万行级数据表**。支持内置同步表头（`Column.title`）、首尾冻结列（`pinned: 'left' \| 'right'`，自带 `1px` 分隔竖线与 0 行重传横向平移 `v-model:column-offset`）、三态列排序（`sortable` / `@sort-change`）、120Hz 零行重传拖拽调列宽（`resizable` / `@column-resize`）、桌面级多行框选（`multi-select` / `v-model:selected-rows` / `@selection-change`，支持 `Click`、`Shift+Click` 连续区间与 `Mod+Click` 增删切换，排序时自动保持选中对象身份）以及 RFC 4180 CSV / TSV 格式化与剪贴板一键导出。 |
 
@@ -279,18 +282,18 @@ if (saveTo) {
 
 C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility`）、Windows UI Automation（`WM_GETOBJECT` / `IAccessible`）、iOS VoiceOver（`UIAccessibility`）、Android TalkBack（`AccessibilityNodeProvider`）以及 `kuaw-headless` 暴露同一棵语义树：
 
-- `aria-label="..."`：为图标、输入框、分栏器或容器指定明确读屏标签（未加标签的纯装饰 `<Svg>` / `<Icon>` 自动静默）。
+- `aria-label="..."` / `alt="..."`：为图标、`<Image>` 位图、输入框、分栏器或容器指定明确读屏标签（未加 `aria-label` / `alt` 的纯装饰 `<Svg>` / `<Icon>` / `<Image>` 自动静默；`<Dialog>` 打开期间微内核自动屏蔽背景主界面读屏节点，仅暴露当前模态框及模态内点开的顶层浮层）。
 - `aria-hidden`：对读屏器隐藏当前节点及整棵子树。
 - `role`：显式覆盖角色，可选 `'none' | 'text' | 'button' | 'input' | 'image' | 'splitter'`。
 
 ### 7.2 `kuaw-headless` JSON-line REPL 常用指令速查
 
-`kuaw-headless` 不链接任何桌面 GUI 库，可在无显示服务器的 Linux/macOS/Windows CI 中以 `~9 ms` 首帧冷启动驱动完整微内核与嵌入式 QuickJS（或 `--child node`）：
+`kuaw-headless` 不链接任何桌面 GUI 库，可在无显示服务器的 Linux/macOS/Windows CI 中以 `~14 ms` 首帧冷启动驱动完整微内核与嵌入式 QuickJS（或 `--child node`）：
 
 | 指令 | 说明 |
 | --- | --- |
 | `start` / `wait <ms>` / `frame <sec>` | 等待首帧完成并输出耗时、等待指定毫秒排空帧队列、等待下一帧提交 |
-| `dump` / `node <文本>` / `kindbox <kind> <idx>` | 导出可见文本数组（密码框自动圆点脱敏）、当前窗口 `title` 与活跃节点统计；查询节点包围盒、颜色与水平对齐 `align` |
+| `dump` / `node <文本>` / `kindbox <kind> <idx>` / `imginfo [idx]` | 导出可见文本数组（密码框自动圆点脱敏）、当前窗口 `title`、当前模态锁定根 `modal` 与活跃节点统计；查询节点包围盒、颜色、水平对齐 `align` 以及 `<Image>` 嗅探格式、固有尺寸与 `fit` 绘制矩形 |
 | `click <文本>` / `clickmod <Shift\|Mod> <文本>` / `clickasync <文本>` / `rclick <文本>` | 鼠标左键点击（普通 / 携带修饰键区间或多选切换 / 异步不等帧）、右键触发上下文菜单 |
 | `hover <文本>` / `move <x> <y>` / `leave` / `drag <x0> <y0> <x1> <y1>` | 悬停样式与光标检测、鼠标按住拖拽 `<Split>` 分栏条、表头列宽手柄或滚动条 |
 | `focus [idx]` / `blur` / `type <文本>` / `mark <拼音>` / `clear` / `field` | 聚焦/收起输入框、输入文本、模拟输入法未上屏拼音预编辑、清空与读取当前编辑器状态 |

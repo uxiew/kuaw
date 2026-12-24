@@ -2,6 +2,7 @@
 // 输入框用共享系统 NSTextField（单行/多行共用窗口 FieldEditor）与按需惰性创建的 NSSecureTextField，输入法、光标、撤销都归它管。
 #import "mac.h"
 #import <CoreText/CoreText.h>
+#import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #include <string.h>
 
@@ -200,6 +201,53 @@ static void draw_svg(CGContextRef c, Node *n) {
   CGContextRestoreGState(c);
   CGPathRelease(path);
 }
+typedef struct {
+  CGImageRef cg;
+  uint32_t rev;
+} MacImgCache;
+static CGImageRef mac_decode_image(Node *n) {
+  Img *im = n->img;
+  if (!im || !im->data || !im->size) return NULL;
+  MacImgCache *c = (MacImgCache *)n->view;
+  if (c && c->rev == im->rev) return c->cg;
+  if (!c) n->view = c = calloc(1, sizeof *c);
+  if (c->cg) { CGImageRelease(c->cg); c->cg = NULL; }
+  c->rev = im->rev;
+  CFDataRef df = CFDataCreateWithBytesNoCopy(NULL, im->data, (CFIndex)im->size, kCFAllocatorNull);
+  if (!df) return NULL;
+  CGImageSourceRef src = CGImageSourceCreateWithData(df, NULL);
+  if (src) {
+    c->cg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+  }
+  CFRelease(df);
+  return c->cg;
+}
+static void draw_image(CGContextRef c, Node *n, float rad) {
+  CGImageRef cg = mac_decode_image(n);
+  if (!cg) return;
+  float x, y, w, h;
+  core_inner(n, &x, &y, &w, &h);
+  if (w <= 0 || h <= 0) return;
+  float iw = (float)CGImageGetWidth(cg), ih = (float)CGImageGetHeight(cg);
+  if (iw <= 0 || ih <= 0) return;
+  float bw = border_of(style_of(n)), ir = fmaxf(0.f, rad - bw), dst[4];
+  core_image_fit_rect(n->img->fit, w, h, iw, ih, dst);
+  CGContextSaveGState(c);
+  if (ir > 0 || n->img->fit == IMG_FIT_COVER) {
+    float cr = fminf(ir, fminf(w, h) * 0.5f);
+    CGPathRef cp = cr > 0 ? CGPathCreateWithRoundedRect(CGRectMake(x, y, w, h), cr, cr, NULL)
+                          : CGPathCreateWithRect(CGRectMake(x, y, w, h), NULL);
+    CGContextAddPath(c, cp);
+    CGContextClip(c);
+    CGPathRelease(cp);
+  }
+  CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+  CGContextTranslateCTM(c, x + dst[0], y + dst[1] + dst[3]);
+  CGContextScaleCTM(c, 1, -1);
+  CGContextDrawImage(c, CGRectMake(0, 0, dst[2], dst[3]), cg);
+  CGContextRestoreGState(c);
+}
 static void paint(CGContextRef c, uint32_t id, NSRect r) {
   Node *n = &g_nodes[id];
   NSRect f = NSMakeRect(n->x, n->y, n->w, n->h);
@@ -213,6 +261,7 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
   }
   draw_node_text(c, id, n);
   if (n->kind == K_SVG) draw_svg(c, n);
+  if (n->kind == K_IMAGE) draw_image(c, n, rad);
   bool scrollable = n->vl || n->sc;
   if (scrollable) {
     float sc = n->vl ? n->vl->scroll : n->sc->scroll;
@@ -574,7 +623,13 @@ void plat_edit_hide(void) {
   if (mac_editor()) [g_win makeFirstResponder:g_doc];
   g_clip.hidden = YES;
 }
-void plat_destroy(uint32_t id) { (void)id; }
+void plat_destroy(uint32_t id) {
+  MacImgCache *c = (MacImgCache *)g_nodes[id].view;
+  if (!c) return;
+  if (c->cg) CGImageRelease(c->cg);
+  free(c);
+  g_nodes[id].view = NULL;
+}
 void plat_damage(uint32_t id) {
   float b[4], c[4];
   if (!g_doc || !core_box(id, b, c)) return;

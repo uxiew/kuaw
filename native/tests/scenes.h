@@ -268,6 +268,12 @@ static void sc_svg(Fb *f, uint32_t id, uint32_t mode, float vw, float vh, float 
   FB_OP(f, OP_SVG, id, mode, sc_f(vw), sc_f(vh), sc_f(sw));
   fb_s(f, src);
 }
+static void sc_img(Fb *f, uint32_t id, uint32_t fit, float fbw, float fbh, const char *src) {
+  FB_OP(f, OP_IMAGE, id, fit, sc_f(fbw), sc_f(fbh));
+  fb_s(f, src);
+}
+// 4x2 纯蓝 (#2563eb) 标准 RGBA PNG（75 字节，CRC32 与 zlib Adler32 均严格合法，供全平台解码器零二进制入库自检）
+#define SC_TINY_PNG_URI "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAEklEQVR42mNQTX79HxkzoAsAAEBpE5FA8lD+AAAAAElFTkSuQmCC"
 static void sc_cmd(Fb *f, uint32_t req, uint32_t cmd, uint32_t a, uint32_t b, const char *s) {
   FB_OP(f, OP_CMD, req, cmd, a, b);
   fb_s(f, s);

@@ -236,6 +236,11 @@ int main(void) {
     sc_svg(&f, 13, SVG_STROKE | SVG_FILL, 24.f, 24.f, 2.f, "M4 12L10 18L20 6");
     FB_OP(&f, OP_ARIA, 13, AX_IMAGE);
     fb_s(&f, "校验通过图标");
+    FB_OP(&f, OP_CREATE, 15, K_IMAGE, 4);
+    FB_OP(&f, OP_INSERT, 10, 15, 0);
+    sc_img(&f, 15, IMG_FIT_COVER, 0.f, 0.f, SC_TINY_PNG_URI);
+    FB_OP(&f, OP_ARIA, 15, AX_AUTO);
+    fb_s(&f, "状态徽章图");
     FB_OP(&f, OP_CREATE, 14, K_VLIST, 5);
     FB_OP(&f, OP_INSERT, 10, 14, 0);
     FB_OP(&f, OP_VLIST, 14, 300, 32);

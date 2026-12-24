@@ -41,6 +41,9 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['VirtualTable 列的 pinned 冻结方向枚举值写错', 'App.vue', "pinned: 'left'", "pinned: 'middle'"],
     ['VirtualTable 的 multiSelect 布尔属性类型写错', 'App.vue', 'multi-select', ':multi-select="123"'],
     ['VirtualTable 的 columnOffset 数值属性类型写错', 'App.vue', ':row-height="26"', ':row-height="26" :column-offset="\'bad\'"'],
+    ['Image 的 fit 缩放裁剪枚举值写错', 'App.vue', 'fit="contain"', 'fit="stretch"'],
+    ['Tooltip 的 placement 方位枚举值写错', 'App.vue', 'placement="bottom-end"', 'placement="left-center"'],
+    ['Dialog 的 width 数值属性类型写错', 'App.vue', ':width="420"', ':width="\'wide\'"'],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });

@@ -19,7 +19,7 @@ KStyle *g_styles;
 uint32_t g_cap, g_live, g_measured, g_nstyle;
 static YGNodeRef *protos; // 每个样式编号留一个样板 Yoga 节点，建节点时整份拷样式
 static bool *redo, redo_any; // 这一帧里被重新定义、还没同步到节点的样式
-static uint32_t style_cap;
+static uint32_t style_cap, g_modal_id;
 static YGConfigRef cfg;
 static float last_w, last_h, cur_scale = 2.f, safe_pad[4], vp_w = -1.f, vp_h = -1.f, vp_scale = -1.f, vp_pad[4];
 typedef struct {
@@ -67,6 +67,31 @@ static bool boxy(uint32_t id) {
   return k == K_BOX || k == K_VLIST || k == K_SCROLL || k == K_SPLIT;
 }
 static YGNodeRef parent_yg(const Node *p) { return p->sc ? (YGNodeRef)p->sc->yg : (YGNodeRef)p->yg; }
+
+uint32_t core_modal_root(void) {
+  if (!core_alive(g_modal_id)) return 0;
+  for (uint32_t k = g_modal_id;; k = g_nodes[k].parent) {
+    if (g_nodes[k].flags & NF_HIDE) return 0;
+    if (!g_nodes[k].parent) return k == 1 ? g_modal_id : 0;
+  }
+}
+static uint32_t root_child_of(uint32_t id) {
+  while (id && g_nodes[id].parent && g_nodes[id].parent != 1) id = g_nodes[id].parent;
+  return (id && g_nodes[id].parent == 1) ? id : 0;
+}
+bool core_in_modal_scope(uint32_t id) {
+  uint32_t m = core_modal_root();
+  if (!m) return true;
+  if (!core_alive(id)) return false;
+  for (uint32_t k = id; k; k = g_nodes[k].parent)
+    if (k == m) return true;
+  uint32_t m_top = root_child_of(m), id_top = root_child_of(id);
+  if (m_top && id_top && (g_nodes[id_top].flags & NF_FLOAT)) {
+    for (uint32_t c = g_nodes[m_top].next; c; c = g_nodes[c].next)
+      if (c == id_top) return true;
+  }
+  return false;
+}
 
 // ---------- 文字尺寸 ----------
 static float line_h(const KStyle *s) {
@@ -144,6 +169,26 @@ static void restyle(uint32_t id) {
     YGNodeStyleSetFlexShrink(y, 0);
     if (!s->w) YGNodeStyleSetWidth(y, 16);
     if (!s->h) YGNodeStyleSetHeight(y, 16);
+  }
+  if (n->kind == K_IMAGE) {
+    float iw = n->img ? (float)n->img->nat_w : 0.f, ih = n->img ? (float)n->img->nat_h : 0.f;
+    YGNodeStyleSetFlexShrink(y, (s->flags & S_GROW) ? 1.f : 0.f);
+    if (s->w > 0.f && !s->h) {
+      float ew = (s->max_w > 0.f && s->max_w < s->w) ? s->max_w : s->w;
+      YGNodeStyleSetHeight(y, (iw > 0.f && ih > 0.f) ? ew * (ih / iw) : 0.f);
+    } else if (!s->w && s->h > 0.f) {
+      float dw = (iw > 0.f && ih > 0.f) ? s->h * (iw / ih) : 0.f;
+      if (s->max_w > 0.f && dw > s->max_w) dw = s->max_w;
+      YGNodeStyleSetWidth(y, dw);
+    } else if (!s->w && !s->h && !(s->flags & S_GROW)) {
+      float dw = iw, dh = ih;
+      if (s->max_w > 0.f && dw > s->max_w && iw > 0.f) {
+        dh = ih * (s->max_w / iw);
+        dw = s->max_w;
+      }
+      YGNodeStyleSetWidth(y, dw);
+      YGNodeStyleSetHeight(y, dh);
+    }
   }
   if ((n->kind == K_VLIST || n->kind == K_SCROLL) && !s->h) {
     YGNodeStyleSetFlexGrow(y, 1);
@@ -323,7 +368,7 @@ static void set_aria(uint32_t id, uint32_t role, const char *s, uint32_t len) {
   n->alen = len;
 }
 static bool create(uint32_t id, uint32_t kind, uint32_t sf) {
-  if (!id || id >= MAX_ID || kind > K_SVG || !defined(sf & 0xffff)) return false;
+  if (!id || id >= MAX_ID || kind > K_IMAGE || !defined(sf & 0xffff)) return false;
   if (id >= g_cap) {
     uint32_t c = g_cap ? g_cap : 256;
     while (c <= id) c *= 2;
@@ -403,6 +448,7 @@ static void drop(uint32_t id) {
     drop(c);
   }
   if (id == g_field) field_leave(false);
+  if (id == g_modal_id) g_modal_id = 0;
   core_forget_interaction(id);
   plat_destroy(id);
   free(n->text);
@@ -421,6 +467,7 @@ static void drop(uint32_t id) {
   }
   if (n->sp) free(n->sp);
   if (n->svg) svg_free(n->svg);
+  if (n->img) image_free(n->img);
   if (n->yg) YGNodeFree(n->yg);
   *n = (Node){0};
   g_live--;
@@ -452,6 +499,7 @@ void core_reset(void) {
   }
   redo_any = false;
   g_nstyle = 0;
+  g_modal_id = 0;
   core_reset_interaction();
   cur_scale = 2.f;
   YGConfigSetPointScaleFactor(cfg, cur_scale);
@@ -931,7 +979,10 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
         if (!p[2]) {
           field_leave(true);
           ok = true;
-        } else if (core_alive(p[2]) && g_nodes[p[2]].kind == K_INPUT && !(g_nodes[p[2]].flags & NF_HIDE)) {
+        } else if (core_alive(p[2]) && g_nodes[p[2]].kind == K_INPUT && !(g_nodes[p[2]].flags & NF_HIDE) && core_in_modal_scope(p[2])) {
+          if ((g_nodes[p[2]].w <= 0.f || g_nodes[p[2]].h <= 0.f) && last_w > 0.f && last_h > 0.f) {
+            core_layout(last_w, last_h);
+          }
           field_enter(p[2]);
           ok = g_field == p[2];
         }
@@ -939,7 +990,24 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
         p += 6;
         break;
       }
+      if (p[1] == CMD_MODAL) {
+        bool ok = false;
+        if (!p[2]) {
+          g_modal_id = 0;
+          ok = true;
+        } else if (core_alive(p[2]) && p[2] != 1) {
+          g_modal_id = p[2];
+          if (g_field && !core_in_modal_scope(g_field)) field_leave(true);
+          ok = true;
+        }
+        host_emit(EV_REPLY, p[0], ok ? 1u : 0u, "", 0);
+        p += 6;
+        break;
+      }
       if (p[1] == CMD_RECT) {
+        if (core_alive(p[2]) && (g_nodes[p[2]].w <= 0.f || g_nodes[p[2]].h <= 0.f) && last_w > 0.f && last_h > 0.f) {
+          core_layout(last_w, last_h);
+        }
         float b[4] = {0}, cl[4] = {0};
         char rect[80];
         bool ok = core_alive(p[2]) && core_box(p[2], b, cl);
@@ -958,6 +1026,25 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       STR(p[2], p[3]);
       set_aria(p[0], p[1], pool + p[2], p[3]);
       p += 4;
+      break;
+    }
+    case OP_IMAGE: {
+      NEED(6);
+      if (!core_alive(p[0]) || g_nodes[p[0]].kind != K_IMAGE || p[1] > IMG_FIT_FILL || !size_ok(p[2]) || !size_ok(p[3])) return "图像参数不对";
+      STR(p[4], p[5]);
+      float fbw = 0.f, fbh = 0.f;
+      memcpy(&fbw, p + 2, 4);
+      memcpy(&fbh, p + 3, 4);
+      Node *n = &g_nodes[p[0]];
+      uint16_t old_w = n->img ? n->img->nat_w : 0, old_h = n->img ? n->img->nat_h : 0;
+      uint32_t old_rev = n->img ? n->img->rev : 0;
+      plat_destroy(p[0]);
+      image_free(n->img);
+      n->img = image_load(pool + p[4], p[5], (uint8_t)p[1], fbw, fbh, old_rev);
+      uint16_t new_w = n->img ? n->img->nat_w : 0, new_h = n->img ? n->img->nat_h : 0;
+      if (new_w != old_w || new_h != old_h || (!old_rev && n->img)) restyle(p[0]);
+      plat_damage(p[0]);
+      p += 6;
       break;
     }
     default:

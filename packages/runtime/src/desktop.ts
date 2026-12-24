@@ -90,7 +90,6 @@ function sendCmd(cmd: number, a: number, b: number, payload: string): Promise<{ 
   return new Promise(resolve => {
     pending.set(id, resolve);
     batch.words(OP.CMD, [id, cmd, a, b, payload]);
-    batch.commit();
   });
 }
 
@@ -201,6 +200,13 @@ export async function measureNode(nodeId: number): Promise<NodeRect | null> {
   const [x, y, width, height] = r.text.split(',').map(Number);
   if (![x, y, width, height].every(Number.isFinite)) return null;
   return { x: x!, y: y!, width: width!, height: height! };
+}
+
+/** 设定或解除微内核模态焦点陷阱与读屏隔离根节点（nodeId = 0 时解除模态锁定） */
+export async function setModalRoot(nodeId: number): Promise<boolean> {
+  const id = Math.max(0, nodeId | 0) >>> 0;
+  const r = await sendCmd(CMD.MODAL, id, 0, '');
+  return r.ok;
 }
 
 export interface HttpRequestOptions {

@@ -1,32 +1,32 @@
 # kuaw
 
-轻量级全平台（桌面 + 移动）原生 UI 框架。底层采用纯 **C11 / C++20 微内核 + `facebook/yoga` 布局引擎 + 无 JIT `quickjs-ng` + 各平台系统原生硬件矢量与文本渲染（macOS AppKit / CoreText、Windows Win32 / Direct2D / DirectWrite、Linux Wayland / GTK4 / PangoCairo、iOS UIKit / CoreText、Android Kotlin / StaticLayout 单缓冲 JNI）**，上层完整接入官方 **Vue 3（`@vue/runtime-core`）与零 Babel `.tsx`**。桌面三端打包产物均为**零外部依赖的 `~1 MB` 级单文件可执行程序**，内置跨平台异步 `fetch` 与系统原生桌面/移动服务，同一套 `.vue` / `.tsx` 代码在移动端无 JIT 模式下冷启动 `< 25 ms`、通过 `useViewport()` 自动适配窄屏竖向分栏零横向溢出、2 万行列表 120Hz 触屏惯性满帧滚动 **0 白屏**。
+轻量级全平台（桌面 + 移动）原生 UI 框架。底层采用纯 **C11 / C++20 微内核 + `facebook/yoga` 布局引擎 + 无 JIT `quickjs-ng` + 各平台系统原生硬件矢量/位图与文本渲染（macOS AppKit / CoreText / ImageIO、Windows Win32 / Direct2D / DirectWrite / WIC、Linux Wayland / GTK4 / PangoCairo / GdkPixbuf、iOS UIKit / CoreText / ImageIO、Android Kotlin / StaticLayout / BitmapFactory 单缓冲 JNI）**，上层完整接入官方 **Vue 3（`@vue/runtime-core`）与零 Babel `.tsx`**。桌面三端打包产物均为**零外部依赖的 `~1 MB` 级单文件可执行程序**，内置跨平台流式 `fetch` 与系统原生桌面/移动服务，同一套 `.vue` / `.tsx` 代码在移动端无 JIT 模式下冷启动 `< 40 ms`、通过 `useViewport()` 自动适配窄屏竖向分栏零横向溢出、2 万行列表 120Hz 触屏惯性满帧滚动 **0 白屏**。
 
-## 多端实测指标（v1.1 M6 完整交付基线）
+## 多端实测指标（v1.2 M7 Phase 1 基线）
 
-所有数据均基于同一套 **20,000+ 行 50 条/秒实时抓包流 + 顶层浮动 `<Select>` 筛选 + `<VirtualTable>` 首尾冻结列/三态排序/零泄漏拖拽列宽/多行框选 CSV&TSV 导出 + `@kuaw/charts` 实时耗时 `<Sparkline>` + `<Split>` 自适应双栏 + 原生菜单/文件批量导入导出 + 跨平台统一无障碍树 + `.vue` / `.tsx` 混写界面** 示例应用 `examples/inspector` 实测：
+所有数据均基于同一套 **20,000+ 行 50 条/秒实时抓包流 + `<Dialog>` 微内核模态焦点陷阱 + `<Tooltip>` 悬停提示 + OS 原生 `<Image>` 固有纵横比位图 + 顶层浮动 `<Select>` 筛选 + `<VirtualTable>` 首尾冻结列/三态排序/零泄漏拖拽列宽/多行框选 CSV&TSV 导出 + `@kuaw/charts` 实时耗时 `<Sparkline>` + `<Split>` 自适应双栏 + 原生菜单/文件批量导入导出 + 跨平台统一无障碍树 + `.vue` / `.tsx` 混写界面** 示例应用 `examples/inspector` 实测：
 
 | 指标 | macOS arm64 | Windows 11 x64 | Linux x64 / arm64 | iOS / Android 移动端（无 JIT） |
 | --- | --- | --- | --- | --- |
-| **单文件发布体积** | **`1.05 MB`** (`1,103,552 B`) | **`1.29 MB`** (`1,356,800 B`) | **`1.18 MB`** (x64) / **`1.13 MB`** (`1,183,160 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
-| **系统库依赖** | 仅系统 AppKit / CoreText | 仅 Win10+ 系统自带 DLL | 仅 `glibc 2.28`（GTK4 运行时 `dlopen`） | 仅系统 UIKit / Android NDK `liblog` |
-| **零 C 编译器秒级封包（`kuaw pack`）** | **`0.27～0.33 秒`**（纯 JS SHA-256 重签） | **`0.27～0.42 秒`**（PE Overlay） | **`0.35～0.56 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
-| **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`12.7 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`36.9 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |
-| **2 万+ 行滚动 / 120Hz 触屏惯性** | 平均 **`0.56 ms`/步**，**0 白屏** | C 主线程槽位直绑，**0 白屏** | C 主线程槽位直绑，**0 白屏** | 120Hz 惯性平均 **`0.004 ms`/帧**，**0 白屏** |
+| **单文件发布体积** | **`1.07 MB`** (`1,120,880 B`) | **`1.31 MB`** (`1,374,208 B`) | **`1.19 MB`** (x64) / **`1.14 MB`** (`1,199,288 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
+| **系统库依赖** | 仅系统 AppKit / CoreText / ImageIO | 仅 Win10+ 系统自带 DLL（WIC 经 `ole32` COM 按需创建） | 仅 `glibc 2.28`（GTK4 / GdkPixbuf 运行时 `dlopen`） | 仅系统 UIKit / ImageIO / Android NDK `liblog` |
+| **零 C 编译器秒级封包（`kuaw pack`）** | **`0.27～0.35 秒`**（纯 JS SHA-256 重签） | **`0.27～0.42 秒`**（PE Overlay） | **`0.30～0.61 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
+| **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`14.2 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`34.4 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |
+| **2 万+ 行滚动 / 120Hz 触屏惯性** | 平均 **`0.67 ms`/步**，**0 白屏** | C 主线程槽位直绑，**0 白屏** | C 主线程槽位直绑，**0 白屏** | 120Hz 惯性平均 **`0.004 ms`/帧**，**0 白屏** |
 | **状态保持热更新（HMR）与断点** | `.vue` **`51 ms`** / `.tsx` **`44 ms`** | `--child` 双管道同构 | `--child` 双管道同构 | JS 断点期间 C 主线程滚动/分栏照常 120Hz 跟手 |
 | **读屏无障碍、响应式视口与原生网络** | `NSAccessibility` / `NSURLSession` | `WM_GETOBJECT`→UIA / `WinHTTP` | Wayland `preedit` / Portal / `libcurl`+POSIX | VoiceOver / TalkBack / 灵动岛避让与竖屏分栏自适应 |
 
 ## 核心架构与内置能力
 
 - **`.vue` SFC 与 `.tsx` 同树一等公民 + 一键脚手架（`kuaw init`）**：同一个 `createApp()` 实例内无缝混写 `<script setup lang="ts">` 单文件组件与强类型 `.tsx` 函数组件，完整支持 `v-model`、`KeepAlive`、`Suspense`、插槽、`Pinia`、`VueUse` 与 `vue-tsc`（含 `.tsx` JSX 组件属性）严格类型校验；`kuaw init <目录>` 一键生成开箱即用的纯 ESM 跨端项目与 VS Code `9229` 源码断点配置。
-- **M1–M6 全平台原生组件、顶层浮层、零膨胀矢量微图表、触屏物理、读屏无障碍与系统/网络服务矩阵**：
-  - **布局、顶层浮动平面（`<Overlay>` / `<Popover>` / `<Select>`）、文本对齐与工作台键盘引擎（`useHotkey()`）**：`<View>`（支持 `floating` 顶层绝对定位平面与 `@drag` 跨端拖拽手柄）、`<Overlay>` / `<Popover>` / 泛型 `<Select>`（基于 `NF_FLOAT` 与 `measureNode` 视口几何测量彻底逃逸 `<ScrollView>` / `<Split>` 裁剪区，内置视口边界自动翻转夹紧、透明空白区点击穿透与 LIFO 键盘导航）、`<Text>`（`text-left` / `text-center` / `text-right` 零重排对齐）、`<Button>`、`<Input>`（`placeholder`、`multiline`、`password` UTF-8 码点脱敏、拼音安全 `@enter` 与 `focus()/blur()`），在 `100%..300%` 缩放下全树严格对齐物理整像素。
-  - **硬件加速矢量图形（`<Svg>` / `<Icon>`）与零 C 膨胀微图表包（`@kuaw/charts`）**：C11 零依赖 W3C SVG Path（含椭圆弧 `A/a`、二次曲线 `Q/T` 升阶）与 `<svg viewBox>` 编译器直驱系统硬件矢量管线，内置 19 枚强类型工作台图标；`@kuaw/charts` 提供内置 LTTB（Largest-Triangle-Three-Buckets）保峰降采样的 `<Sparkline>` 与 `<BarChart>`，直接编译为 `K_SVG` 指令流（C 微内核 `0` 字节膨胀，颜色天然跟随亮/暗主题零延迟热切）。
+- **M1–M7 Phase 1 全平台原生组件、顶层浮层/模态焦点陷阱、OS 原生位图、零膨胀矢量微图表、触屏物理、读屏无障碍与系统/网络服务矩阵**：
+  - **布局、顶层浮动平面（`<Overlay>` / `<Popover>` / `<Select>` / `<Tooltip>` / `<Dialog>`）、文本对齐与工作台键盘引擎（`useHotkey()`）**：`<View>`（支持 `floating` 顶层绝对定位平面与 `@drag` 跨端拖拽手柄）、`<Overlay>` / `<Popover>` / 泛型 `<Select>` / `<Tooltip>`（可配置悬停延迟、自动翻转钳制与 `backdrop=false` 全点击穿透）/ `<Dialog>`（基于 LIFO 模态栈与微内核 `CMD_MODAL = 12` 锁定 `Tab` / `Shift+Tab` 键盘焦点陷阱、自动聚焦首个 `<Input>`、关闭自动归还 `returnFocus`，并将读屏树严格隔离至当前模态框及模态内打开的顶层 `<Select>` / `<Popover>` 浮层）、`<Text>`（`text-left` / `text-center` / `text-right` 零重排对齐）、`<Button>`、`<Input>`（`placeholder`、`multiline`、`password` UTF-8 码点脱敏、拼音安全 `@enter` 与 `focus()/blur()`），在 `100%..300%` 缩放下全树严格对齐物理整像素。
+  - **零 `libpng`/`libjpeg` 体积膨胀的 OS 原生位图原语（`<Image>`，`K_IMAGE = 8` / `OP_IMAGE = 21`）与硬件矢量图形（`<Svg>` / `<Icon>` / `@kuaw/charts`）**：`native/core/image.c` 在纯 C11 内支持本地文件路径（含 `file://`）、`data:image/...;base64,...` 内联 URI 与内存 `Uint8Array` / `ArrayBuffer`，O(1) 嗅探 PNG / JPEG / GIF / WebP / BMP / ICO 头部固有尺寸驱动 Yoga 等比自动推导宽/高（支持 `max-w-*` 等比缩放、`contain` / `cover` / `fill` 三种模式与 `rounded-*` 圆角硬件裁剪），像素解码 100% 复用各系统内置图形栈（Apple `ImageIO`、Windows `WIC` COM 按需加载零新增 DLL 导入、Linux `GdkPixbuf` `dlopen`、Android `KDL_IMAGE` 版本号门控零重传 + `BitmapFactory` LRU 缓存）；`<Svg>` / `<Icon>` 内置 20 枚强类型工作台图标，`@kuaw/charts` 提供 LTTB 保峰降采样的 `<Sparkline>` 与 `<BarChart>`。
   - **分栏、滚动容器、专业级 `<VirtualTable>` 与 120Hz 触屏惯性物理**：`<Split>`（双向夹紧、横纵动态热切归位、桌面 `±4 DIP` / 触屏 `±12 DIP` 热区）、`<ScrollView>`（双 Yoga 根纵轴不压扁子项、嵌套触底冒泡）、`<VirtualList>` 与 C 托管零白屏 `<VirtualTable>`（内置与数据列宽同步的表头栏、首尾冻结列 `pinned: 'left' | 'right'` 与 `1px` 分隔线、0 行重传横向列平移 `setColumnOffset`、点击列头 `asc ↑ → desc ↓ → null` 三态排序、基于可变样式槽位 `allocMutableSid` 的 **120Hz 零行重传拖拽调列宽**，以及 `Click` / `Shift+Click` / `Mod+Click` 多行框选与 RFC 4180 CSV / TSV 一键剪贴板导出）。
-  - **跨平台统一无障碍树（`OP_ARIA` / `core_ax_collect`）**：C 微内核统一为 macOS `NSAccessibility`、Windows `WM_GETOBJECT` COM `IAccessible`→UIA、iOS `UIAccessibility`（VoiceOver）、Android `AccessibilityNodeProvider`（TalkBack）与 `kuaw-headless` 投影同一棵语义树，自动合成 `<View @click>` 胶囊按钮并严格掩码密码框。
-  - **系统原生服务、实时流式 `fetch`（SSE / NDJSON）与本地数据目录持久化（`OP_CMD` / `EV_REPLY` / `EV_HTTP_STREAM` 统一通道）**：单文件发布态内置与 Node 24 开发态 100% 同构的流式 `fetch`（响应头到达即兑现 `Response.body` `ReadableStream<Uint8Array>`，支持 `getReader()` / `tee()` / `for await`、跨 TCP 分片多字节 UTF-8 无损拼接、`parseSse` 与 `parseNdjson<T>` 流式解析，以及 `AbortController.abort()` / `break` 即时关闭底层系统套接字 / `WinHTTP` 句柄 / `libcurl` 会话），完整配备 `Headers`、`URL` / `URLSearchParams`、`TextEncoder` / `TextDecoder`（`{ stream: true }`）、`btoa` / `atob`、`structuredClone`、`performance.now()`、`setWindowTitle`、`clipboard.readText/writeText`、`showMenu`、`openFileDialog`、`openFilesDialog`、`saveFileDialog`、`focusNode`/`blurField` 以及 `fs.{readText, writeText, exists, mkdir, remove, dataDir}`。
-  - **零 sysroot Linux 双架构交叉编译、Android 单缓冲 JNI 与零编译器秒级封包**：Linux 宿主通过类型化 `dlopen` 绑定系统 GTK4 / PangoCairo，在 macOS 或 Windows 上仅用 `zig 0.17` 即可直接交叉编译出 `< 1.2 MB` 的 `linux-x64` 与 `linux-arm64` 单文件 ELF64 程序；Android 宿主将整帧绘制指令一次性编码进单块 `DirectByteBuffer`（**每帧仅 1 次 JNI 调用** + C 侧 512 槽位文字测量缓存 + Android 15–17 `16 KB` 页对齐）；`kuaw pack`（省略 `--target` 时默认当前宿主系统）支持在无任何 C 编译器的机器上 `< 0.6 秒` 生成 macOS / Windows / Linux 单文件应用（支持 `KUAW_STUB_URL` 镜像自动拉取与 `KUAW_STUB_SHA256` 校验）。
-- **双线程二进制帧协议（`KUAW` v1，20 条指令）**：40 万帧 `ASan + UBSan` 畸形帧（覆盖全部 20 条指令与 11 类系统服务/流式网络/焦点/几何测量命令、触屏手势、惯性步进、安全区与无障碍树遍历）模糊测试 **0 崩溃、0 越界、0 泄漏**。
+  - **跨平台统一无障碍树（`OP_ARIA` / `CMD_MODAL` / `core_ax_collect`）**：C 微内核统一为 macOS `NSAccessibility`、Windows `WM_GETOBJECT` COM `IAccessible`→UIA、iOS `UIAccessibility`（VoiceOver）、Android `AccessibilityNodeProvider`（TalkBack）与 `kuaw-headless` 投影同一棵语义树，自动合成 `<View @click>` 胶囊按钮、将带 `alt` 的 `<Image>` 映射为 `AX_IMAGE`（纯装饰图自动静默）、在 `<Dialog>` 打开期间屏蔽背景控件，并严格掩码密码框。
+  - **系统原生服务、实时流式 `fetch`（SSE / NDJSON）与本地数据目录持久化（`OP_CMD` / `EV_REPLY` / `EV_HTTP_STREAM` 统一通道）**：单文件发布态内置与 Node 24 开发态 100% 同构的流式 `fetch`（响应头到达即兑现 `Response.body` `ReadableStream<Uint8Array>`，支持 `getReader()` / `tee()` / `for await`、跨 TCP 分片多字节 UTF-8 无损拼接、`parseSse` 与 `parseNdjson<T>` 流式解析，以及 `AbortController.abort()` / `break` 即时关闭底层系统套接字 / `WinHTTP` 句柄 / `libcurl` 会话），完整配备 `Headers`、`URL` / `URLSearchParams`、`TextEncoder` / `TextDecoder`（`{ stream: true }`）、`btoa` / `atob`、`base64ToBytes` / `bytesToBase64`、`structuredClone`、`performance.now()`、`setWindowTitle`、`setModalRoot`、`clipboard.readText/writeText`、`showMenu`、`openFileDialog`、`openFilesDialog`、`saveFileDialog`、`focusNode`/`blurField` 以及 `fs.{readText, writeText, exists, mkdir, remove, dataDir}`。
+  - **零 sysroot Linux 双架构交叉编译、Android 单缓冲 JNI 与零编译器秒级封包**：Linux 宿主通过类型化 `dlopen` 绑定系统 GTK4 / PangoCairo / GdkPixbuf，在 macOS 或 Windows 上仅用 `zig 0.17` 即可直接交叉编译出 `< 1.2 MB` 的 `linux-x64` 与 `linux-arm64` 单文件 ELF64 程序；Android 宿主将整帧绘制指令一次性编码进单块 `DirectByteBuffer`（**每帧仅 1 次 JNI 调用** + `KDL_IMAGE` 按 `rev` 门控仅首帧传字节 + C 侧 512 槽位文字测量缓存 + Android 15–17 `16 KB` 页对齐）；`kuaw pack` 支持在无任何 C 编译器的机器上 `< 0.65 秒` 生成 macOS / Windows / Linux 单文件应用（支持 `KUAW_STUB_URL` 镜像自动拉取与 `KUAW_STUB_SHA256` 校验）。
+- **双线程二进制帧协议（`KUAW` v1，21 条指令 + 12 类系统命令）**：40 万帧 `ASan + UBSan` 畸形帧（覆盖全部 21 条指令与 12 类系统服务/流式网络/模态焦点陷阱/几何测量命令、触屏手势、惯性步进、安全区与无障碍树遍历）模糊测试 **0 崩溃、0 越界、0 泄漏**。
 - **构建缓存与产物 100% 仓外隔离**：第三方源码（`Yoga`、`QuickJS-NG`）、`.o` 目标文件、Zig 交叉编译缓存与打包产物统一放置在 `${KUAW_BUILD_DIR:-/tmp/kuaw-build}`；仓库保持 **零 Rust/Cargo、零 CommonJS、零二进制构建残留**。
 
 ## 快速上手
@@ -52,7 +52,7 @@ node packages/cli/bin/kuaw.mjs init ./my-workbench --title "跨端工作台"
 # 1. 开发模式：自动增量编译原生宿主、拉起窗口、开启 <60ms HMR 与 9229 调试端口
 pnpm dev
 
-# 2. 零 C 编译器秒级单文件封包（< 0.35 秒注入 JS 包并完成纯 JS Mach-O SHA-256 重签 / PE / ELF64 封包）
+# 2. 零 C 编译器秒级单文件封包（< 0.4 秒注入 JS 包并完成纯 JS Mach-O SHA-256 重签 / PE / ELF64 封包）
 pnpm pack:macos
 pnpm pack:windows
 pnpm pack:linux
@@ -62,8 +62,8 @@ pnpm build:macos
 pnpm build:windows
 pnpm build:linux
 
-# 4. 运行全套自动化验收门禁（14 步 235 项断言：121 项单测、40 万帧 ASan+UBSan Fuzz、24 项类型反查、三大桌面单文件构建审计、
-#    无头宿主 23 项回归（含流式 fetch/SSE/NDJSON 实时断连、Select 顶层浮层、VirtualTable 首尾冻结列/多行框选 CSV&TSV 导出/三态排序/拖拽列宽与 @kuaw/charts）、零编译器封包、kuaw init 脚手架闭环、Linux/iOS/Android 三端宿主 ASan 检验、移动端 120Hz 惯性压测、9 项洁癖检查）
+# 4. 运行全套自动化验收门禁（14 步 249 项断言：128 项单测、40 万帧 ASan+UBSan Fuzz、27 项类型反查、三大桌面单文件构建审计、
+#    无头宿主 25 项回归（含 OS 原生 Image、Tooltip/Dialog 模态焦点陷阱与读屏隔离、流式 fetch/SSE/NDJSON 实时断连、Select 顶层浮层、VirtualTable 首尾冻结列/多行框选 CSV&TSV 导出/三态排序/拖拽列宽与 @kuaw/charts）、零编译器封包、kuaw init 脚手架闭环、Linux/iOS/Android 三端宿主 ASan 检验、移动端 120Hz 惯性压测、9 项洁癖检查）
 pnpm test
 ```
 
@@ -111,22 +111,22 @@ export function EndpointCard(props: { method: string; endpoint: string }) {
 kuaw/
 ├── .github/workflows/       # CI 多平台自动化门禁与五端预编译 kuaw-stub-* 构建发布流水线
 ├── native/                  # C11 / C++20 原生微内核与六大宿主（100% 仓外构建隔离）
-│   ├── include/kuaw.h       # 跨平台微内核公共 ABI、KUAW v1 二进制协议契约与平台层钩子
-│   ├── core/                # 正交解耦微内核：core.c(布局/协议)、input.c(指针/120Hz 触屏/键盘)、a11y.c(读屏/脱敏)、field.c、svg.c、http.c、pack.c
+│   ├── include/kuaw.h       # 跨平台微内核公共 ABI、KUAW v1 二进制协议契约（21 条指令 / 12 类命令）与平台层钩子
+│   ├── core/                # 正交解耦微内核：core.c(布局/协议/模态域)、input.c(指针/120Hz 触屏/焦点环)、a11y.c(读屏/模态隔离)、field.c、svg.c、image.c、http.c、pack.c
 │   ├── js/js.c              # 嵌入式无 JIT QuickJS-NG 工作线程与 UTF-8/Win32 宽路径文件系统桥
 │   ├── headless/headless.c  # 零 GUI 依赖纯 C11 跨平台无头测试宿主（JSON-line REPL）
 │   └── platform/            # 五端原生渲染与输入宿主（macos / windows / linux / ios / android）
 ├── packages/
-│   ├── runtime/             # @kuaw/runtime：帧编码器、16 位可变/驻留样式表、系统服务与流式 HTTP（desktop.ts）、同构 SSE/NDJSON（sse.ts）、分层 Web 标准前奏（prelude/*）
+│   ├── runtime/             # @kuaw/runtime：帧编码器、16 位可变/驻留样式表、系统服务/模态控制/流式 HTTP（desktop.ts）、同构 SSE/NDJSON（sse.ts）、分层 Web 标准前奏（prelude/*）
 │   ├── vue/                 # @kuaw/vue：Vue 3 createRenderer、分层组件（primitives/icons/split/overlay/virtual）、useViewport/useHotkey、HMR 与严格 jsx-runtime
 │   ├── charts/              # @kuaw/charts：零 C 体积膨胀的 LTTB 保峰降采样硬件矢量微图表包（Sparkline / BarChart）
 │   └── cli/                 # @kuaw/cli：项目脚手架（init）、增量开发服务（dev-server）、SFC/TSX 编译器、秒级封包（packer）与二进制审计（binary-audit）
 ├── examples/
-│   └── inspector/           # 跨桌面与移动端自适应报文检视工作台（50/s 实时流、顶层 Select 筛选、冻结列/多选导出/排序/调列宽 VirtualTable、Sparkline 趋势、横/纵自适应 Split）
-├── tests/                   # 端到端自动化门禁套件（14 步 235 项断言：121 项单测、40 万帧 Fuzz、24 项类型反查、23 项无头门禁、封包、脚手架、M5 移动端与 9 项洁癖门禁）
+│   └── inspector/           # 跨桌面与移动端自适应报文检视工作台（50/s 实时流、Dialog 模态新建、Tooltip 轻提示、Image 原生位图、顶层 Select、冻结列/多选导出/排序/调列宽 VirtualTable、Sparkline 趋势、横/纵自适应 Split）
+├── tests/                   # 端到端自动化门禁套件（14 步 249 项断言：128 项单测、40 万帧 Fuzz、27 项类型反查、25 项无头门禁、封包、脚手架、M5 移动端与 9 项洁癖门禁）
 └── docs/
     ├── guide.md             # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport/useHotkey、fetch/系统服务、无障碍与无头 REPL）
-    ├── architecture.md      # 微内核 v1 工程化分层设计、模块边界与 M2–M5 全平台架构规范
+    ├── architecture.md      # 微内核 v1 工程化分层设计、模块边界与 M2–M7 全平台架构规范
     ├── m1-report.md         # M1 正式建仓与 macOS / Windows 11 双端真机实测报告
     └── roadmap.md           # Vue 接入路线辨析、社区轮子复用边界、M0–M5 演进与 M6–M9（v1.1→v2.0）后续规划
 ```
@@ -134,6 +134,6 @@ kuaw/
 ## 深入文档
 
 - [开发者手册与全量 API 参考（组件 / 样式 / 主题 / `useViewport` / `fetch` / CLI / 无头测试）](./docs/guide.md)
-- [微内核 v1 架构规范与 M2–M5 全平台能力契约](./docs/architecture.md)
+- [微内核 v1 架构规范与 M2–M7 全平台能力契约](./docs/architecture.md)
 - [M1 双端（macOS arm64 & Windows 11 真机）工程化实测报告](./docs/m1-report.md)
-- [Vue 接入路线辨析、社区轮子查重与 M0–M5 路线图](./docs/roadmap.md)
+- [Vue 接入路线辨析、社区轮子查重与 M0–M9 路线图](./docs/roadmap.md)
