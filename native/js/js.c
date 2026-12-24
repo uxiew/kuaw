@@ -66,8 +66,15 @@ static bool remove_utf8(const char *p) {
 }
 static void datadir_utf8(const char *app, char *out, size_t cap) {
   wchar_t w[768];
-  DWORD n = GetEnvironmentVariableW(L"APPDATA", w, 768);
   char base[768] = ".";
+  DWORD kd = GetEnvironmentVariableW(L"KUAW_DATA_DIR", w, 768);
+  if (kd > 0 && kd < 768) {
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, base, (int)sizeof base, NULL, NULL);
+    if (app && app[0]) snprintf(out, cap, "%s\\%s", base, app);
+    else snprintf(out, cap, "%s", base);
+    return;
+  }
+  DWORD n = GetEnvironmentVariableW(L"APPDATA", w, 768);
   if (n > 0 && n < 768) {
     WideCharToMultiByte(CP_UTF8, 0, w, -1, base, (int)sizeof base, NULL, NULL);
   } else if ((n = GetEnvironmentVariableW(L"USERPROFILE", w, 768)) > 0 && n < 768) {
@@ -161,6 +168,12 @@ static bool remove_utf8(const char *p) {
   return S_ISDIR(st.st_mode) ? rmdir(p) == 0 : unlink(p) == 0;
 }
 static void datadir_utf8(const char *app, char *out, size_t cap) {
+  const char *kd = getenv("KUAW_DATA_DIR");
+  if (kd && kd[0]) {
+    if (app && app[0]) snprintf(out, cap, "%s/%s", kd, app);
+    else snprintf(out, cap, "%s", kd);
+    return;
+  }
 #ifdef __APPLE__
   const char *home = getenv("HOME");
   if (home && home[0]) {

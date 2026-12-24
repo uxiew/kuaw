@@ -1002,6 +1002,29 @@ static void m7_image_and_modal(void) {
   bool auto_unlock = core_modal_root() == 0 && core_key("Tab", 0) && g_field == 101;
   ok("CMD_MODAL 模态键盘 Tab 焦点陷阱、背景焦点拦截、读屏隔离（兼容内部浮层）与卸载自动解锁全准确",
      lock_ok && bg_focus_blocked && t1 && t2 && t3 && t4 && ax_isolated && auto_unlock);
+
+  // 5. CMD_TRAY / CMD_GLOBAL_KEY / CMD_WINDOW 协议边界拦截与参数透传校验
+  Fb bad_m7p2 = {0};
+  sc_cmd(&bad_m7p2, 401, CMD_TRAY, 4u, 0, "kuaw\t状态栏");
+  ok("带未知标记位的 CMD_TRAY 被微内核严密拒收", fb_apply(&bad_m7p2) != NULL);
+  sc_cmd(&bad_m7p2, 402, CMD_GLOBAL_KEY, GKEY_MAX_SLOTS + 1, GKEY_REG_BIT | KMOD_PRIMARY, "k");
+  ok("槽位超过 GKEY_MAX_SLOTS(64) 的 CMD_GLOBAL_KEY 被拒收", fb_apply(&bad_m7p2) != NULL);
+  sc_cmd(&bad_m7p2, 403, CMD_WINDOW, WIN_OP_MAX, 0, "");
+  ok("动作号 >= WIN_OP_MAX 的 CMD_WINDOW 被拒收", fb_apply(&bad_m7p2) != NULL);
+
+  Fb ok_m7p2 = {0};
+  sc_cmd(&ok_m7p2, 411, CMD_TRAY, TRAY_ENABLE | TRAY_CLOSE_HIDE, 0, "kuaw\t后台常驻\nshow\t0\t显示主窗口");
+  bool tray_ok = !fb_apply(&ok_m7p2) && cmd_last[0] == 411 && cmd_last[1] == CMD_TRAY &&
+                 cmd_last[2] == (TRAY_ENABLE | TRAY_CLOSE_HIDE) && strstr(cmd_text, "显示主窗口") != NULL;
+  Fb gk_f = {0};
+  sc_cmd(&gk_f, 412, CMD_GLOBAL_KEY, GKEY_MAX_SLOTS, GKEY_REG_BIT | KMOD_PRIMARY | KMOD_SHIFT, "k");
+  bool gk_ok = !fb_apply(&gk_f) && cmd_last[0] == 412 && cmd_last[1] == CMD_GLOBAL_KEY &&
+               cmd_last[2] == GKEY_MAX_SLOTS && cmd_last[3] == (GKEY_REG_BIT | KMOD_PRIMARY | KMOD_SHIFT) && !strcmp(cmd_text, "k");
+  Fb win_f = {0};
+  sc_cmd(&win_f, 413, CMD_WINDOW, WIN_OP_SET_BOUNDS, 0, "160,120,1080,720");
+  bool win_ok = !fb_apply(&win_f) && cmd_last[0] == 413 && cmd_last[1] == CMD_WINDOW &&
+                cmd_last[2] == WIN_OP_SET_BOUNDS && !strcmp(cmd_text, "160,120,1080,720");
+  ok("CMD_TRAY / CMD_GLOBAL_KEY / CMD_WINDOW 合法帧校验与平台层透传全准确", tray_ok && gk_ok && win_ok);
   core_reset();
 }
 

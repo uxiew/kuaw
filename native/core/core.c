@@ -973,6 +973,9 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       NEED(6);
       if (!p[0] || !p[1] || p[1] >= CMD_MAX) return "系统桌面命令不合法";
       if (p[1] == CMD_MENU && ((p[2] != 0xffffffffu && !size_ok(p[2])) || (p[3] != 0xffffffffu && !size_ok(p[3])))) return "菜单坐标不合法";
+      if (p[1] == CMD_TRAY && (p[2] & ~(uint32_t)(TRAY_ENABLE | TRAY_CLOSE_HIDE))) return "托盘标记不合法";
+      if (p[1] == CMD_GLOBAL_KEY && p[2] > GKEY_MAX_SLOTS) return "全局热键槽位越界";
+      if (p[1] == CMD_WINDOW && p[2] >= WIN_OP_MAX) return "窗口控制动作不合法";
       STR(p[4], p[5]);
       if (p[1] == CMD_FOCUS) {
         bool ok = false;

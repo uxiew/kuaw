@@ -8,7 +8,7 @@ export const OP = {
 export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4, SCROLL: 5, SPLIT: 6, SVG: 7, IMAGE: 8 } as const;
 export const EV = {
   PRESS: 1, INPUT: 2, RANGE: 3, ROW: 4, ENTER: 5, LEAVE: 6, CONTEXT: 7, SPLIT: 8, SCROLL: 9, ROW_CTX: 10,
-  REPLY: 11, VIEWPORT: 12, KEY: 13, DRAG: 14, HTTP_STREAM: 15,
+  REPLY: 11, VIEWPORT: 12, KEY: 13, DRAG: 14, HTTP_STREAM: 15, TRAY: 16, GLOBAL_KEY: 17,
   BLOCK: 91, MEM: 92, TEST: 93,
 } as const;
 export const KMOD = { CTRL: 1, META: 2, ALT: 4, SHIFT: 8, PRIMARY: 16 } as const;
@@ -21,8 +21,15 @@ export const IMG_FIT = { CONTAIN: 0, COVER: 1, FILL: 2 } as const;
 export const CMD = {
   CLIP_GET: 1, CLIP_SET: 2, MENU: 3, OPEN_FILE: 4, SAVE_FILE: 5, HTTP: 6,
   FOCUS: 7, TITLE: 8, RECT: 9, HTTP_STREAM: 10, HTTP_ABORT: 11, MODAL: 12,
+  TRAY: 13, GLOBAL_KEY: 14, WINDOW: 15,
 } as const;
 export const MENU_FLAG = { DISABLED: 1, CHECKED: 2, SEP: 4 } as const;
+export const TRAY_FLAG = { ENABLE: 1, CLOSE_HIDE: 2 } as const;
+export const TRAY_EV = { ACTIVATE: 0, MENU: 1, CLOSE_HIDE: 2 } as const;
+export const GKEY = { MAX_SLOTS: 64, REG_BIT: 0x8000 } as const;
+export const WIN_OP = {
+  GET: 0, SET_BOUNDS: 1, SHOW: 2, HIDE: 3, MINIMIZE: 4, MAXIMIZE: 5, RESTORE: 6, QUIT: 7,
+} as const;
 export const AX_ROLE = { AUTO: 0, NONE: 1, TEXT: 2, BUTTON: 3, INPUT: 4, IMAGE: 5, SPLITTER: 6 } as const;
 export const SLOT = { TEXT: 1, STYLE: 2, STATIC: 4 } as const;
 export const ACK_FORCE = 0xffffffff, ROOT = 1;

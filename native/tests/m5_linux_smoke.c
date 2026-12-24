@@ -382,6 +382,28 @@ int main(void) {
   flush_idle();
   if (g_last_ev[0] != EV_REPLY || g_last_ev[1] != 704 || g_last_ev[2] != 1 || strcmp(g_last_payload, g_portal_pick_path) != 0) return 8;
 
+  // 4. M7 Phase 2：状态栏托盘 + close-request 拦截隐藏 + 全局唤醒热键 + CMD_WINDOW 几何与显隐恢复
+  const char *tray_spec = "kuaw\t后台常驻\nwake\t0\t显示主窗口\ndisabled_it\t1\t禁用项";
+  plat_cmd(705, CMD_TRAY, TRAY_ENABLE | TRAY_CLOSE_HIDE, 0, tray_spec, (uint32_t)strlen(tray_spec));
+  flush_idle();
+  if (g_last_ev[0] != EV_REPLY || g_last_ev[1] != 705 || g_last_ev[2] != 1) return 9;
+  if (!kuaw_linux_sim_close() || g_last_ev[0] != EV_TRAY || g_last_ev[2] != TRAY_EV_CLOSE_HIDE) return 10;
+  plat_cmd(706, CMD_WINDOW, WIN_OP_GET, 0, "", 0);
+  flush_idle();
+  if (g_last_ev[0] != EV_REPLY || g_last_ev[1] != 706 || strstr(g_last_payload, ",0,0") == NULL) return 11;
+  if (kuaw_linux_sim_tray_click("disabled_it")) return 12;
+  if (!kuaw_linux_sim_tray_click("wake") || g_last_ev[0] != EV_TRAY || g_last_ev[2] != TRAY_EV_MENU || strcmp(g_last_payload, "wake") != 0) return 13;
+  plat_cmd(707, CMD_GLOBAL_KEY, 3, GKEY_REG_BIT | KMOD_PRIMARY | KMOD_SHIFT, "k", 1);
+  flush_idle();
+  if (kuaw_linux_sim_global_key(3) != 3 || g_last_ev[0] != EV_GLOBAL_KEY || g_last_ev[1] != 3 || strcmp(g_last_payload, "k") != 0) return 14;
+  plat_cmd(708, CMD_WINDOW, WIN_OP_SET_BOUNDS, 0, "210,140,1080,700", 16);
+  flush_idle();
+  plat_cmd(709, CMD_WINDOW, WIN_OP_SHOW, 0, "", 0);
+  flush_idle();
+  plat_cmd(710, CMD_WINDOW, WIN_OP_GET, 0, "", 0);
+  flush_idle();
+  if (g_last_ev[0] != EV_REPLY || g_last_ev[1] != 710 || strcmp(g_last_payload, "210,140,1080,700,1,0") != 0) return 15;
+
   kuaw_linux_shutdown();
   for (int i = 0; i < g_nalloc; i++) free(g_allocated[i]);
   printf("Linux GTK4 宿主 ASan+UBSan 全路径自检通过（Cairo fills=%d, curves=%d, Pango layouts=%d）\n",

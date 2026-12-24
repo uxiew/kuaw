@@ -97,8 +97,14 @@ int main(int ac, char **av) {
     case OP_SVG: w[p++] = v(live(K_SVG)), w[p++] = v(rnd(8)), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(64))), w[p++] = v(F(rnd(6))), STR_(); break;
     case OP_CMD: {
       uint32_t ck = 1 + rnd(CMD_MAX - 1);
-      uint32_t ca = ck == CMD_FOCUS ? (rnd(3) ? live(K_INPUT) : 0) : (ck == CMD_RECT || ck == CMD_MODAL) ? (rnd(4) ? live(-1) : 0) : (rnd(2) ? 0xffffffffu : F(rnd(400)));
-      w[p++] = v(1 + rnd(1000)), w[p++] = v(ck), w[p++] = v(ca), w[p++] = v(rnd(2) ? 0xffffffffu : F(rnd(400))), STR_();
+      uint32_t ca = ck == CMD_FOCUS ? (rnd(3) ? live(K_INPUT) : 0)
+                  : (ck == CMD_RECT || ck == CMD_MODAL) ? (rnd(4) ? live(-1) : 0)
+                  : ck == CMD_TRAY ? rnd(4)
+                  : ck == CMD_GLOBAL_KEY ? rnd(GKEY_MAX_SLOTS + 1)
+                  : ck == CMD_WINDOW ? rnd(WIN_OP_MAX)
+                  : (rnd(2) ? 0xffffffffu : F(rnd(400)));
+      uint32_t cb = ck == CMD_GLOBAL_KEY ? ((rnd(3) ? GKEY_REG_BIT : 0u) | rnd(32)) : (rnd(2) ? 0xffffffffu : F(rnd(400)));
+      w[p++] = v(1 + rnd(1000)), w[p++] = v(ck), w[p++] = v(ca), w[p++] = v(cb), STR_();
       break;
     }
     case OP_ARIA: w[p++] = v(live(-1)), w[p++] = v(rnd(AX_MAX)), STR_(); break;

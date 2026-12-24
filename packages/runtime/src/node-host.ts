@@ -45,6 +45,8 @@ globalThis.kuaw = {
   },
   dataDir(appName) {
     const app = appName ?? 'kuaw';
+    const override = process.env.KUAW_DATA_DIR;
+    if (override) return app ? join(override, app) : override;
     if (process.platform === 'darwin') {
       const base = join(process.env.HOME || homedir(), 'Library', 'Application Support');
       return app ? join(base, app) : base;

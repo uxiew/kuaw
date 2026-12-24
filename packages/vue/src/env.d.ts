@@ -1,5 +1,7 @@
 // 给编辑器（Volar）和 vue-tsc 看的类型：模板里不 import 也能直接写的组件、小写原生标签。
-import type { Button, Icon, Input, ScrollView, Split, Svg, Text, View, VirtualList, VirtualTable } from './components.ts';
+import type {
+  Button, Dialog, Icon, Image, Input, Overlay, Popover, ScrollView, Select, Split, Svg, Text, Tooltip, View, VirtualList, VirtualTable,
+} from './components.ts';
 import type { JSX } from './jsx-runtime.ts';
 
 declare module 'vue' {
@@ -11,7 +13,13 @@ declare module 'vue' {
     ScrollView: typeof ScrollView;
     Split: typeof Split;
     Svg: typeof Svg;
+    Image: typeof Image;
     Icon: typeof Icon;
+    Overlay: typeof Overlay;
+    Popover: typeof Popover;
+    Select: typeof Select;
+    Tooltip: typeof Tooltip;
+    Dialog: typeof Dialog;
     VirtualList: typeof VirtualList;
     VirtualTable: typeof VirtualTable;
   }

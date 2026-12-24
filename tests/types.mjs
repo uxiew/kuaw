@@ -44,6 +44,10 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['Image 的 fit 缩放裁剪枚举值写错', 'App.vue', 'fit="contain"', 'fit="stretch"'],
     ['Tooltip 的 placement 方位枚举值写错', 'App.vue', 'placement="bottom-end"', 'placement="left-center"'],
     ['Dialog 的 width 数值属性类型写错', 'App.vue', ':width="420"', ':width="\'wide\'"'],
+    ['useWindowPersist 的 restorePosition 布尔选项类型写错', 'App.vue', "useWindowPersist({ appName: 'kuaw-inspector' })", "useWindowPersist({ appName: 'kuaw-inspector', restorePosition: 'yes' })"],
+    ['useTray 的 closeToTray 布尔选项类型写错', 'App.vue', 'closeToTray: true', "closeToTray: 'always'"],
+    ['useGlobalHotkey 的 enabled 选项类型写错', 'App.vue', "useGlobalHotkey('Mod+Shift+K', () => { void toggleWindow() }, { enabled: true })", "useGlobalHotkey('Mod+Shift+K', () => { void toggleWindow() }, { enabled: 123 })"],
+    ['Split 的 persistKey 字符串属性类型写错', 'App.vue', 'persist-key="inspector-main"', ':persist-key="123"'],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });

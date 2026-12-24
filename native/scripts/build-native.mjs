@@ -142,6 +142,7 @@ export async function buildNative(o) {
           ? ['-isysroot', iosSdk, opt, '-arch', arch === 'x64' ? 'x86_64' : 'arm64', o.simulator ? '-mios-simulator-version-min=15.0' : '-miphoneos-version-min=15.0', '-ffunction-sections', '-fdata-sections']
           : [...sdkOf(cc), opt, '-arch', arch === 'x64' ? 'x86_64' : 'arm64', '-mmacosx-version-min=13.0', ...(sanitize ? ['-g', '-fno-omit-frame-pointer', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined'] : [])];
   if (!lib) base.push('-DNDEBUG');
+  if (!sanitize) base.push('-fno-unwind-tables', '-fno-asynchronous-unwind-tables');
 
   const inc = [`-I${join(NATIVE, 'include')}`, `-I${S('yoga')}`, `-I${S('quickjs')}`];
   const CXX = ['-std=c++20', '-fno-exceptions', '-fno-rtti'];

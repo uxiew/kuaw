@@ -5,7 +5,7 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchHttpStream, drop, EV, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type NodeRect, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, EV, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type NodeRect, type StyleProps } from '@kuaw/runtime';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import type { PointerModifiers } from './primitives.ts';
 import { updateViewportFromNative } from './viewport.ts';
@@ -472,6 +472,8 @@ kuaw.onevent = (kind, id, seq, text) => {
       }
       case EV.REPLY: return resolveCmdReply(id, seq, text);
       case EV.HTTP_STREAM: return dispatchHttpStream(id, seq, text);
+      case EV.TRAY: return dispatchTrayEvent(seq, text);
+      case EV.GLOBAL_KEY: return dispatchSystemGlobalKey(id, seq, text);
       case EV.VIEWPORT: return updateViewportFromNative(text);
       case EV.KEY: {
         let stop = false;

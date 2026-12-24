@@ -248,6 +248,31 @@ static NSDictionary *run(NSString *line) {
   }
   if ([c isEqual:@"lastmenu"]) return @{@"ok" : @YES, @"menu" : @(mac_last_menu())};
   if ([c isEqual:@"clip"]) return @{@"ok" : @YES, @"text" : @(mac_clip_peek())};
+  if ([c isEqual:@"trayinfo"]) {
+    uint32_t fl = mac_tray_flags();
+    return @{
+      @"ok" : @YES,
+      @"enabled" : @((fl & TRAY_ENABLE) != 0),
+      @"closeToTray" : @((fl & (TRAY_ENABLE | TRAY_CLOSE_HIDE)) == (TRAY_ENABLE | TRAY_CLOSE_HIDE)),
+      @"hotkeys" : @(mac_global_key_count()),
+      @"menu" : @(mac_tray_spec())
+    };
+  }
+  if ([c isEqual:@"trayclick"]) {
+    BOOL ok = mac_sim_tray_click(a.length ? a.UTF8String : NULL);
+    st_pump(35);
+    return @{@"ok" : @(ok), @"visible" : @(mac_win_logical_visible())};
+  }
+  if ([c isEqual:@"winclose"]) {
+    BOOL intercepted = mac_sim_win_close();
+    st_pump(35);
+    return @{@"ok" : @YES, @"intercepted" : @(intercepted), @"visible" : @(mac_win_logical_visible())};
+  }
+  if ([c isEqual:@"globalkey"]) {
+    uint32_t hit = mac_sim_global_key(a.UTF8String);
+    if (hit) st_pump(35);
+    return hit ? @{@"ok" : @YES, @"id" : @(hit), @"visible" : @(mac_win_logical_visible())} : NO_;
+  }
   if ([c isEqual:@"svginfo"]) { // svginfo [index]：查询第 N 个可见 K_SVG 节点的编译后命令数与尺寸
     int want = a.length ? a.intValue : 0, seen = 0;
     for (uint32_t i = 1; i < g_cap; i++) {

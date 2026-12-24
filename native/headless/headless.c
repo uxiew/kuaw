@@ -76,10 +76,11 @@ static void hl_sleep_ms(int ms) {
 }
 #endif
 
-static float g_win_w = KUAW_W, g_win_h = KUAW_H, g_scale = 2.0f;
+static float g_win_x = 120.f, g_win_y = 80.f, g_win_w = KUAW_W, g_win_h = KUAW_H, g_scale = 2.0f;
+static bool g_win_visible = true, g_win_minimized, g_win_maximized;
 static char g_title[128] = KUAW_TITLE;
 static FrameInfo g_fi;
-static uint32_t g_frames, g_rejects, g_draws;
+static uint32_t g_frames, g_rejects, g_draws, g_tray_flags;
 static uint64_t g_t0_boot, g_t_done;
 
 // ---------- 确定性跨平台 UTF-8 文字度量（中英文折行与省略号与桌面引擎对齐）----------
@@ -230,9 +231,13 @@ void plat_destroy(uint32_t id) { (void)id; }
 void plat_damage(uint32_t id) { (void)id; }
 
 // ---------- 桌面能力模拟与真实无头异步 HTTP（剪贴板 / 菜单 / 文件对话框完全隔离在进程内）----------
-static char *g_mock_menu, *g_mock_dialog, *g_mock_http, *g_last_menu, *g_last_http, *g_mem_clip;
+static char *g_mock_menu, *g_mock_dialog, *g_mock_http, *g_last_menu, *g_last_http, *g_mem_clip, *g_last_tray;
+static char g_tray_title[128], g_tray_tip[256];
 static uint32_t g_mock_http_code, g_mock_hang_req;
 static bool g_mock_http_hang;
+typedef struct { bool active; uint32_t mods; char key[24]; } HlGlobalKey;
+static HlGlobalKey g_gkeys[GKEY_MAX_SLOTS + 1];
+static void hl_render(void);
 static void set_str_slot(char **slot, const char *s, uint32_t n) {
   free(*slot);
   *slot = NULL;
@@ -241,9 +246,69 @@ static void set_str_slot(char **slot, const char *s, uint32_t n) {
   if (n) memcpy(*slot, s, n);
   (*slot)[n] = 0;
 }
+static bool hl_ieq(const char *a, const char *b) {
+  if (!a || !b) return false;
+  while (*a && *b && tolower((uint8_t)*a) == tolower((uint8_t)*b)) { a++; b++; }
+  return *a == 0 && *b == 0;
+}
+static void hl_parse_chord(const char *arg, uint32_t *out_mods, char out_key[32]) {
+  uint32_t mods = 0;
+  const char *p = arg ? arg : "";
+  while (*p == ' ') p++;
+  for (;;) {
+    const char *plus = strchr(p, '+');
+    if (!plus || plus == p) break;
+    size_t ml = (size_t)(plus - p);
+    char mbuf[16] = {0};
+    if (ml >= sizeof mbuf) break;
+    for (size_t k = 0; k < ml; k++) mbuf[k] = (char)tolower((uint8_t)p[k]);
+    if (!strcmp(mbuf, "mod") || !strcmp(mbuf, "primary")) {
+#ifdef __APPLE__
+      mods |= KMOD_META | KMOD_PRIMARY;
+#else
+      mods |= KMOD_CTRL | KMOD_PRIMARY;
+#endif
+    } else if (!strcmp(mbuf, "ctrl") || !strcmp(mbuf, "control")) {
+      mods |= KMOD_CTRL;
+#ifndef __APPLE__
+      mods |= KMOD_PRIMARY;
+#endif
+    } else if (!strcmp(mbuf, "cmd") || !strcmp(mbuf, "meta")) {
+      mods |= KMOD_META;
+#ifdef __APPLE__
+      mods |= KMOD_PRIMARY;
+#endif
+    } else if (!strcmp(mbuf, "alt") || !strcmp(mbuf, "opt")) {
+      mods |= KMOD_ALT;
+    } else if (!strcmp(mbuf, "shift")) {
+      mods |= KMOD_SHIFT;
+    } else break;
+    p = plus + 1;
+  }
+  snprintf(out_key, 32, "%s", p);
+  if (out_key[0] >= 'A' && out_key[0] <= 'Z' && out_key[1] == 0) out_key[0] = (char)(out_key[0] - 'A' + 'a');
+  *out_mods = mods;
+}
+static bool hl_tray_item_ok(const char *spec, const char *want_id) {
+  if (!spec || !want_id || !want_id[0]) return false;
+  const char *nl0 = strchr(spec, '\n');
+  if (!nl0) return false;
+  const char *p = nl0 + 1;
+  size_t wl = strlen(want_id);
+  while (*p) {
+    const char *nl = strchr(p, '\n');
+    const char *le = nl ? nl : p + strlen(p);
+    const char *t1 = memchr(p, '\t', (size_t)(le - p));
+    const char *t2 = t1 ? memchr(t1 + 1, '\t', (size_t)(le - (t1 + 1))) : NULL;
+    if (t1 && t2 && (size_t)(t1 - p) == wl && !memcmp(p, want_id, wl)) {
+      int fl = atoi(t1 + 1);
+      return !(fl & (MENU_DISABLED | MENU_SEP));
+    }
+    p = nl ? nl + 1 : le;
+  }
+  return false;
+}
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
-  (void)a;
-  (void)b;
   if (cmd == CMD_TITLE) {
     snprintf(g_title, sizeof g_title, "%.*s", (int)len, s ? s : "");
     host_emit(EV_REPLY, req_id, 1, "", 0);
@@ -332,7 +397,80 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     } else {
       kuaw_http_async(req_id, a, s, len);
     }
+    return;
   }
+  if (cmd == CMD_TRAY) {
+    g_tray_title[0] = 0;
+    g_tray_tip[0] = 0;
+    if (a & TRAY_ENABLE) {
+      g_tray_flags = a & (TRAY_ENABLE | TRAY_CLOSE_HIDE);
+      set_str_slot(&g_last_tray, s ? s : "", len);
+      const char *p0 = g_last_tray ? g_last_tray : "";
+      const char *nl0 = strchr(p0, '\n');
+      const char *le0 = nl0 ? nl0 : p0 + strlen(p0);
+      const char *tb = memchr(p0, '\t', (size_t)(le0 - p0));
+      if (tb) {
+        snprintf(g_tray_title, sizeof g_tray_title, "%.*s", (int)(tb - p0), p0);
+        snprintf(g_tray_tip, sizeof g_tray_tip, "%.*s", (int)(le0 - (tb + 1)), tb + 1);
+      } else {
+        snprintf(g_tray_title, sizeof g_tray_title, "%.*s", (int)(le0 - p0), p0);
+      }
+    } else {
+      g_tray_flags = 0;
+      set_str_slot(&g_last_tray, NULL, 0);
+    }
+    host_emit(EV_REPLY, req_id, 1, "", 0);
+    return;
+  }
+  if (cmd == CMD_GLOBAL_KEY) {
+    if (a == 0) {
+      memset(g_gkeys, 0, sizeof g_gkeys);
+      host_emit(EV_REPLY, req_id, 1, "", 0);
+    } else if (a <= GKEY_MAX_SLOTS) {
+      if ((b & GKEY_REG_BIT) && len > 0 && s) {
+        g_gkeys[a].active = true;
+        g_gkeys[a].mods = b & ~GKEY_REG_BIT;
+        snprintf(g_gkeys[a].key, sizeof g_gkeys[a].key, "%.*s", (int)len, s);
+      } else {
+        memset(&g_gkeys[a], 0, sizeof g_gkeys[a]);
+      }
+      host_emit(EV_REPLY, req_id, 1, "", 0);
+    } else {
+      host_emit(EV_REPLY, req_id, 0, "", 0);
+    }
+    return;
+  }
+  if (cmd == CMD_WINDOW) {
+    char wbuf[96];
+    if (a == WIN_OP_GET) {
+      int n = snprintf(wbuf, sizeof wbuf, "%.0f,%.0f,%.0f,%.0f,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, g_win_maximized ? 1 : 0);
+      host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
+      return;
+    }
+    if (a == WIN_OP_SET_BOUNDS) {
+      char tmp[128] = {0};
+      snprintf(tmp, sizeof tmp, "%.*s", (int)len, s ? s : "");
+      float fx = NAN, fy = NAN, fw = g_win_w, fh = g_win_h;
+      sscanf(tmp, "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
+      if (isfinite(fx) && fx > -1e8f) g_win_x = fx;
+      if (isfinite(fy) && fy > -1e8f) g_win_y = fy;
+      if (isfinite(fw) && fw >= 100.f) g_win_w = fw;
+      if (isfinite(fh) && fh >= 100.f) g_win_h = fh;
+      hl_render();
+      int n = snprintf(wbuf, sizeof wbuf, "%.0f,%.0f,%.0f,%.0f,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, g_win_maximized ? 1 : 0);
+      host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
+      return;
+    }
+    if (a == WIN_OP_SHOW) { g_win_visible = true; g_win_minimized = false; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_HIDE) { g_win_visible = false; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_MINIMIZE) { g_win_minimized = true; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_MAXIMIZE) { g_win_maximized = true; g_win_minimized = false; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_RESTORE) { g_win_maximized = false; g_win_minimized = false; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_QUIT) { g_tray_flags = 0; g_win_visible = false; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  host_emit(EV_REPLY, req_id, 0, "", 0);
 }
 
 // ---------- 帧队列与子进程管道 ----------
@@ -1105,6 +1243,99 @@ static void run_cmd(const char *line) {
     fputs("{\"ok\":true}\n", stdout);
     goto done;
   }
+  if (!strcmp(cmd, "movewin")) {
+    if (nw >= 2) {
+      g_win_x = (float)atof(w[0]);
+      g_win_y = (float)atof(w[1]);
+    }
+    if (nw >= 4) {
+      g_win_w = fmaxf(100.f, (float)atof(w[2]));
+      g_win_h = fmaxf(100.f, (float)atof(w[3]));
+      hl_render();
+    }
+    hl_pump(15);
+    fprintf(stdout, "{\"ok\":true,\"x\":%.0f,\"y\":%.0f,\"w\":%.0f,\"h\":%.0f,\"visible\":%s}\n",
+            g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "wininfo")) {
+    fprintf(stdout, "{\"ok\":true,\"x\":%.0f,\"y\":%.0f,\"w\":%.0f,\"h\":%.0f,\"visible\":%s,\"minimized\":%s,\"maximized\":%s,\"title\":",
+            g_win_x, g_win_y, g_win_w, g_win_h,
+            g_win_visible ? "true" : "false",
+            g_win_minimized ? "true" : "false",
+            g_win_maximized ? "true" : "false");
+    jstr(g_title);
+    fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "trayinfo")) {
+    uint32_t hk = 0;
+    for (uint32_t k = 1; k <= GKEY_MAX_SLOTS; k++) if (g_gkeys[k].active) hk++;
+    fprintf(stdout, "{\"ok\":true,\"enabled\":%s,\"closeToTray\":%s,\"hotkeys\":%u,\"title\":",
+            (g_tray_flags & TRAY_ENABLE) ? "true" : "false",
+            ((g_tray_flags & (TRAY_ENABLE | TRAY_CLOSE_HIDE)) == (TRAY_ENABLE | TRAY_CLOSE_HIDE)) ? "true" : "false",
+            hk);
+    jstr(g_tray_title);
+    fputs(",\"tooltip\":", stdout);
+    jstr(g_tray_tip);
+    fputs(",\"menu\":", stdout);
+    jstr(g_last_tray ? g_last_tray : "");
+    fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "trayclick")) {
+    if (!(g_tray_flags & TRAY_ENABLE)) { fputs("{\"ok\":false}\n", stdout); goto done; }
+    const char *id = arg;
+    while (*id == ' ') id++;
+    if (!*id) {
+      host_emit(EV_TRAY, 0, TRAY_EV_ACTIVATE, "", 0);
+    } else {
+      if (!hl_tray_item_ok(g_last_tray, id)) { fputs("{\"ok\":false}\n", stdout); goto done; }
+      host_emit(EV_TRAY, 0, TRAY_EV_MENU, id, (uint32_t)strlen(id));
+    }
+    hl_pump(35);
+    fprintf(stdout, "{\"ok\":true,\"visible\":%s}\n", g_win_visible ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "winclose")) {
+    bool intercepted = ((g_tray_flags & (TRAY_ENABLE | TRAY_CLOSE_HIDE)) == (TRAY_ENABLE | TRAY_CLOSE_HIDE));
+    g_win_visible = false;
+    if (intercepted) {
+      host_emit(EV_TRAY, 0, TRAY_EV_CLOSE_HIDE, "", 0);
+      hl_pump(35);
+    }
+    fprintf(stdout, "{\"ok\":true,\"intercepted\":%s,\"visible\":%s}\n",
+            intercepted ? "true" : "false", g_win_visible ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "globalkey")) {
+    uint32_t hit_slot = 0;
+    const char *q = arg;
+    while (*q == ' ') q++;
+    bool all_digits = *q != 0;
+    for (const char *d = q; *d; d++) if (!isdigit((uint8_t)*d)) all_digits = false;
+    if (all_digits) {
+      uint32_t sl = (uint32_t)atoi(q);
+      if (sl >= 1 && sl <= GKEY_MAX_SLOTS && g_gkeys[sl].active) hit_slot = sl;
+    } else {
+      uint32_t want_mods = 0;
+      char want_key[32] = {0};
+      hl_parse_chord(q, &want_mods, want_key);
+      for (uint32_t sl = 1; sl <= GKEY_MAX_SLOTS; sl++) {
+        if (!g_gkeys[sl].active || !hl_ieq(g_gkeys[sl].key, want_key)) continue;
+        uint32_t sm = g_gkeys[sl].mods;
+        bool mod_match = (sm == want_mods) ||
+                         ((sm & KMOD_PRIMARY) && (want_mods & KMOD_PRIMARY) &&
+                          ((sm & (KMOD_ALT | KMOD_SHIFT)) == (want_mods & (KMOD_ALT | KMOD_SHIFT))));
+        if (mod_match) { hit_slot = sl; break; }
+      }
+    }
+    if (!hit_slot) { fputs("{\"ok\":false}\n", stdout); goto done; }
+    host_emit(EV_GLOBAL_KEY, hit_slot, g_gkeys[hit_slot].mods, g_gkeys[hit_slot].key, (uint32_t)strlen(g_gkeys[hit_slot].key));
+    hl_pump(35);
+    fprintf(stdout, "{\"ok\":true,\"id\":%u,\"visible\":%s}\n", hit_slot, g_win_visible ? "true" : "false");
+    goto done;
+  }
   if (!strcmp(cmd, "scale")) {
     if (nw >= 1 && atof(w[0]) > 0) {
       g_scale = (float)atof(w[0]);
@@ -1366,5 +1597,14 @@ int main(int ac, char **av) {
     run_cmd(line);
   }
   free(line);
+  free(ed_buf);
+  free(ed_mark);
+  free(g_mock_menu);
+  free(g_mock_dialog);
+  free(g_mock_http);
+  free(g_last_menu);
+  free(g_last_http);
+  free(g_mem_clip);
+  free(g_last_tray);
   return 0;
 }

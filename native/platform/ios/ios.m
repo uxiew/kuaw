@@ -415,6 +415,23 @@ void host_emit(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32
 }
 
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  if (cmd == CMD_TRAY || cmd == CMD_GLOBAL_KEY) {
+    host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  if (cmd == CMD_WINDOW) {
+    if (a == WIN_OP_GET) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        CGRect bnd = g_ios_view ? g_ios_view.bounds : UIScreen.mainScreen.bounds;
+        char buf[80];
+        int n = snprintf(buf, sizeof buf, "0,0,%.0f,%.0f,1,0", (float)bnd.size.width, (float)bnd.size.height);
+        host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? buf : "", n > 0 ? (uint32_t)n : 0u);
+      });
+    } else {
+      host_emit(EV_REPLY, req_id, 0, "", 0);
+    }
+    return;
+  }
   NSString *payload = ios_str(s ?: "", len);
   if (cmd == CMD_TITLE) {
     dispatch_async(dispatch_get_main_queue(), ^{

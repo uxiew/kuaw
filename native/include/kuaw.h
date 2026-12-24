@@ -67,6 +67,8 @@ enum {
   EV_KEY,         // 键盘快捷键与工作台导航：node 为当前输入框 ID（无则 0），seq 为 KMOD_* 掩码，payload 为标准键名
   EV_DRAG,        // 拖拽手柄（NF_DRAG）：node 为手柄 ID，seq 为阶段（0=按下，1=移动，2=松开），payload 为 "dx,dy,x,y"
   EV_HTTP_STREAM, // 流式 HTTP 事件：node 为 req_id，seq >= 100 为响应头到达(status)，1=Base64 数据块，2=EOF，0=错误/中止
+  EV_TRAY,        // 系统状态栏托盘事件：seq 为动作（0=激活主图标，1=点选托盘菜单项 payload 为 id，2=拦截关闭隐藏至托盘）
+  EV_GLOBAL_KEY,  // 系统级全局唤醒热键：node 为 hotkey_id，seq 为 KMOD_* 掩码，payload 为标准键名
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
@@ -97,9 +99,26 @@ enum {
   CMD_HTTP_STREAM = 10, // 跨平台流式 HTTP/HTTPS 请求（ReadableStream / SSE / NDJSON，经 EV_HTTP_STREAM 实时推送分块）
   CMD_HTTP_ABORT = 11,  // 立即中止正在传输的 CMD_HTTP / CMD_HTTP_STREAM 底层连接：arg_a 为目标 req_id
   CMD_MODAL = 12,       // 设定当前模态焦点陷阱与读屏隔离根节点：arg_a 为模态容器节点 ID（0 = 解除模态锁定）
+  CMD_TRAY = 13,        // 系统状态栏托盘图标与菜单：arg_a 为 TRAY_* 标记（0=移除），payload 首行 "title\ttooltip"，后续行菜单项
+  CMD_GLOBAL_KEY = 14,  // 系统级全局唤醒热键：arg_a 为槽位 0..64（0=清空全部），arg_b 为 GKEY_REG_BIT | KMOD_*，payload 为标准键名
+  CMD_WINDOW = 15,      // 原生窗口几何与显隐控制：arg_a 为 WIN_OP_*，payload 为 "x,y,w,h"（WIN_OP_SET_BOUNDS），EV_REPLY 回传状态
   CMD_MAX
 };
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
+enum { TRAY_ENABLE = 1, TRAY_CLOSE_HIDE = 2 };
+enum { TRAY_EV_ACTIVATE = 0, TRAY_EV_MENU = 1, TRAY_EV_CLOSE_HIDE = 2 };
+enum { GKEY_MAX_SLOTS = 64, GKEY_REG_BIT = 0x8000u };
+enum {
+  WIN_OP_GET = 0,        // 查询当前窗口几何与显隐："x,y,w,h,visible,maximized"（w,h 为内容区 DIP 逻辑尺寸）
+  WIN_OP_SET_BOUNDS = 1, // 设置窗口位置与内容区逻辑尺寸：payload 为 "x,y,w,h"（x 或 y 为 nan 表示不移动仅改尺寸）
+  WIN_OP_SHOW = 2,       // 显示并激活主窗口（从托盘隐藏或最小化态唤醒）
+  WIN_OP_HIDE = 3,       // 隐藏主窗口至后台/托盘（不退出进程）
+  WIN_OP_MINIMIZE = 4,   // 最小化主窗口
+  WIN_OP_MAXIMIZE = 5,   // 最大化/缩放主窗口
+  WIN_OP_RESTORE = 6,    // 从最大化或最小化恢复常规窗口
+  WIN_OP_QUIT = 7,       // 忽略 closeToTray 拦截，立即退出宿主进程
+  WIN_OP_MAX
+};
 enum {
   AX_AUTO = 0,
   AX_NONE = 1,     // aria-hidden / role="none"：从读屏树中隐藏

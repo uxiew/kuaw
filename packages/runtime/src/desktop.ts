@@ -1,7 +1,7 @@
-// 跨平台原生系统服务：剪贴板、原生弹出菜单、单/多文件及目录选择框、本地 UTF-8 文件读写、异步整包与实时流式 HTTP/HTTPS 请求（含即时套接字中止）。
+// 跨平台原生系统服务：剪贴板、原生弹出菜单、状态栏托盘与菜单、全局唤醒热键、窗口几何与显隐控制、单/多文件及目录选择框、本地 UTF-8 文件读写、异步整包与实时流式 HTTP/HTTPS 请求。
 // 所有调用经 OP.CMD 走宿主，在 QuickJS 单文件发布态、kuaw-headless 与 kuaw dev（Node --inspect 子进程）下 100% 同构。
 import { base64ToBytes } from './prelude/encoding.ts';
-import { batch, CMD, EV, f, MENU_FLAG, OP } from './protocol.ts';
+import { batch, CMD, EV, f, GKEY, KMOD, MENU_FLAG, OP, TRAY_EV, TRAY_FLAG, WIN_OP } from './protocol.ts';
 
 let nextReq = 1;
 const pending = new Map<number, (res: { ok: boolean; code: number; text: string }) => void>();
@@ -28,6 +28,8 @@ function ensureFallbackEventHook() {
     kuaw.onevent = (kind, id, seq, text) => {
       if (kind === EV.REPLY) resolveCmdReply(id, seq, text);
       else if (kind === EV.HTTP_STREAM) dispatchHttpStream(id, seq, text);
+      else if (kind === EV.TRAY) dispatchTrayEvent(seq, text);
+      else if (kind === EV.GLOBAL_KEY) dispatchSystemGlobalKey(id, seq, text);
     };
   }
 }
@@ -93,6 +95,8 @@ function sendCmd(cmd: number, a: number, b: number, payload: string): Promise<{ 
   });
 }
 
+const cleanMenuCell = (s: string) => s.replace(/[\r\n\t]/g, ' ');
+
 /** 跨平台系统剪贴板（UTF-8 纯文本） */
 export const clipboard = {
   async readText(): Promise<string> {
@@ -109,19 +113,286 @@ export type MenuItem =
   | { separator: true; id?: never; label?: never; disabled?: never; checked?: never; shortcut?: never }
   | { id: string; label: string; disabled?: boolean; checked?: boolean; shortcut?: string; separator?: false };
 
-/** 在指定布局坐标（缺省为当前鼠标指针处）弹出系统原生菜单，返回点中项的 id；取消返回 null */
-export async function showMenu(items: readonly MenuItem[], pos?: { x: number; y: number }): Promise<string | null> {
-  const lines = items.map(it => {
+function encodeMenuLines(items: readonly MenuItem[]): string[] {
+  return items.map(it => {
     if (it.separator) return `-\t${MENU_FLAG.SEP}\t-`;
     const fl = (it.disabled ? MENU_FLAG.DISABLED : 0) | (it.checked ? MENU_FLAG.CHECKED : 0);
-    const clean = (s: string) => s.replace(/[\r\n\t]/g, ' ');
-    return `${clean(it.id)}\t${fl}\t${clean(it.label)}${it.shortcut ? `\t${clean(it.shortcut)}` : ''}`;
+    return `${cleanMenuCell(it.id)}\t${fl}\t${cleanMenuCell(it.label)}${it.shortcut ? `\t${cleanMenuCell(it.shortcut)}` : ''}`;
   });
+}
+
+/** 在指定布局坐标（缺省为当前鼠标指针处）弹出系统原生菜单，返回点中项的 id；取消返回 null */
+export async function showMenu(items: readonly MenuItem[], pos?: { x: number; y: number }): Promise<string | null> {
   const ax = pos && pos.x >= 0 ? f(pos.x) : 0xffffffff;
   const ay = pos && pos.y >= 0 ? f(pos.y) : 0xffffffff;
-  const r = await sendCmd(CMD.MENU, ax, ay, lines.join('\n'));
+  const r = await sendCmd(CMD.MENU, ax, ay, encodeMenuLines(items).join('\n'));
   return r.ok && r.text ? r.text : null;
 }
+
+// ---------- 系统状态栏托盘图标与菜单（CMD_TRAY / EV_TRAY） ----------
+export type TrayAction = 'activate' | 'menu' | 'close-hidden';
+
+export interface TrayEvent {
+  readonly action: TrayAction;
+  /** 当 action === 'menu' 时为被点击的菜单项 id，其余为空字符串 */
+  readonly itemId: string;
+}
+
+export interface TrayOptions {
+  /** 状态栏标题（macOS NSStatusItem 文本；Windows/Linux 作为默认回退提示） */
+  title?: string;
+  /** 鼠标悬停提示语（Tooltip） */
+  tooltip?: string;
+  /** 点击主窗口关闭按钮 [X] 时是否拦截并隐藏至托盘常驻而非退出进程（默认 false） */
+  closeToTray?: boolean;
+  /** 托盘菜单项列表（支持勾选态 checked、禁用态 disabled、分隔线 separator 与快捷键提示 shortcut） */
+  items?: readonly MenuItem[];
+}
+
+const trayListeners = new Set<(ev: TrayEvent) => void>();
+
+export function dispatchTrayEvent(seq: number, text: string): void {
+  const action: TrayAction = seq === TRAY_EV.MENU ? 'menu' : seq === TRAY_EV.CLOSE_HIDE ? 'close-hidden' : 'activate';
+  const ev: TrayEvent = { action, itemId: action === 'menu' ? text : '' };
+  for (const fn of [...trayListeners]) fn(ev);
+}
+
+/** 订阅系统状态栏托盘点击、菜单项点选与关闭隐藏事件，返回取消订阅函数 */
+export function onTrayEvent(listener: (ev: TrayEvent) => void): () => void {
+  trayListeners.add(listener);
+  return () => { trayListeners.delete(listener); };
+}
+
+/** 创建或实时热更新系统状态栏托盘图标、Tooltip、菜单与关闭隐藏策略（移动端优雅返回 false） */
+export async function setTray(options: TrayOptions): Promise<boolean> {
+  const flags = TRAY_FLAG.ENABLE | (options.closeToTray ? TRAY_FLAG.CLOSE_HIDE : 0);
+  const head = `${cleanMenuCell(options.title ?? 'kuaw')}\t${cleanMenuCell(options.tooltip ?? '')}`;
+  const lines = [head, ...encodeMenuLines(options.items ?? [])];
+  const r = await sendCmd(CMD.TRAY, flags, 0, lines.join('\n'));
+  return r.ok;
+}
+
+/** 移除系统状态栏托盘图标并恢复常规窗口关闭退出行为 */
+export async function removeTray(): Promise<boolean> {
+  const r = await sendCmd(CMD.TRAY, 0, 0, '');
+  return r.ok;
+}
+
+// ---------- 系统级全局唤醒热键（CMD_GLOBAL_KEY / EV_GLOBAL_KEY） ----------
+export interface GlobalKeyEvent {
+  readonly slot: number;
+  readonly combo: string;
+  readonly key: string;
+  readonly mods: number;
+}
+
+export interface GlobalHotkeyHandle {
+  readonly slot: number;
+  readonly combo: string;
+  readonly ready: Promise<boolean>;
+  unregister(): Promise<boolean>;
+}
+
+const GLOBAL_KEY_ALIASES: Record<string, string> = {
+  esc: 'Escape',
+  escape: 'Escape',
+  return: 'Enter',
+  enter: 'Enter',
+  tab: 'Tab',
+  space: 'Space',
+  ' ': 'Space',
+  up: 'ArrowUp',
+  arrowup: 'ArrowUp',
+  down: 'ArrowDown',
+  arrowdown: 'ArrowDown',
+  left: 'ArrowLeft',
+  arrowleft: 'ArrowLeft',
+  right: 'ArrowRight',
+  arrowright: 'ArrowRight',
+  pgup: 'PageUp',
+  pageup: 'PageUp',
+  pgdn: 'PageDown',
+  pagedown: 'PageDown',
+  home: 'Home',
+  end: 'End',
+  backspace: 'Backspace',
+  del: 'Delete',
+  delete: 'Delete',
+  plus: '=',
+  '+': '=',
+};
+
+export function parseHotkeyChord(spec: string): { mods: number; key: string } | null {
+  const trimmed = String(spec ?? '').trim();
+  if (!trimmed) return null;
+  const parts = trimmed === '+' ? ['+'] : trimmed.split('+').map(s => s.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  let mods = 0;
+  let rawKey = '';
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]!, low = p.toLowerCase();
+    const isLast = i === parts.length - 1;
+    if (!isLast && (low === 'mod' || low === 'primary' || low === 'cmdorctrl')) mods |= KMOD.PRIMARY;
+    else if (!isLast && (low === 'ctrl' || low === 'control')) mods |= KMOD.CTRL;
+    else if (!isLast && (low === 'cmd' || low === 'command' || low === 'meta' || low === 'super')) mods |= KMOD.META;
+    else if (!isLast && (low === 'alt' || low === 'opt' || low === 'option')) mods |= KMOD.ALT;
+    else if (!isLast && low === 'shift') mods |= KMOD.SHIFT;
+    else rawKey = p;
+  }
+  if (!rawKey) return null;
+  const lowKey = rawKey.toLowerCase();
+  const alias = GLOBAL_KEY_ALIASES[lowKey];
+  if (alias) return { mods, key: alias };
+  if (/^f(?:[1-9]|1[0-2])$/i.test(rawKey)) return { mods, key: `F${rawKey.slice(1)}` };
+  if (rawKey.length === 1 && /^[a-z0-9/.,-=]$/i.test(rawKey)) return { mods, key: lowKey };
+  return null;
+}
+
+interface GlobalKeyEntry {
+  readonly token: symbol;
+  readonly combo: string;
+  readonly handler: (ev: GlobalKeyEvent) => void;
+}
+const globalKeySlots = new Map<number, GlobalKeyEntry>();
+
+export function dispatchSystemGlobalKey(slot: number, mods: number, key: string): void {
+  const entry = globalKeySlots.get(slot);
+  if (entry) entry.handler({ slot, combo: entry.combo, key, mods });
+}
+
+/** 注册操作系统级全局唤醒热键（1..64 槽位，窗口隐藏在托盘或失焦后台时仍可触发） */
+export function registerGlobalHotkey(combo: string, handler: (ev: GlobalKeyEvent) => void): GlobalHotkeyHandle {
+  const parsed = parseHotkeyChord(combo);
+  let slot = 0;
+  if (parsed) {
+    for (let i = 1; i <= GKEY.MAX_SLOTS; i++) {
+      if (!globalKeySlots.has(i)) { slot = i; break; }
+    }
+  }
+  if (!parsed || !slot) {
+    return { slot: 0, combo, ready: Promise.resolve(false), unregister: () => Promise.resolve(false) };
+  }
+  const token = Symbol(combo);
+  globalKeySlots.set(slot, { token, combo, handler });
+  const ready = sendCmd(CMD.GLOBAL_KEY, slot, GKEY.REG_BIT | parsed.mods, parsed.key).then(r => {
+    if (!r.ok && globalKeySlots.get(slot)?.token === token) globalKeySlots.delete(slot);
+    return r.ok;
+  });
+  return {
+    slot,
+    combo,
+    ready,
+    async unregister(): Promise<boolean> {
+      if (globalKeySlots.get(slot)?.token !== token) return false;
+      globalKeySlots.delete(slot);
+      const r = await sendCmd(CMD.GLOBAL_KEY, slot, 0, '');
+      return r.ok;
+    },
+  };
+}
+
+/** 清空当前进程已注册的全部系统级全局热键 */
+export async function unregisterAllGlobalHotkeys(): Promise<boolean> {
+  globalKeySlots.clear();
+  const r = await sendCmd(CMD.GLOBAL_KEY, 0, 0, '');
+  return r.ok;
+}
+
+// ---------- 原生窗口几何与显隐控制（CMD_WINDOW） ----------
+export interface WindowBounds {
+  readonly x: number;
+  readonly y: number;
+  /** 内容区逻辑宽度（DIP） */
+  readonly width: number;
+  /** 内容区逻辑高度（DIP） */
+  readonly height: number;
+  readonly visible: boolean;
+  readonly maximized: boolean;
+}
+
+export interface WindowBoundsPatch {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+function parseWindowBounds(raw: string): WindowBounds | null {
+  if (!raw) return null;
+  const [x, y, width, height, vis, max] = raw.split(',').map(Number);
+  if (![x, y, width, height].every(Number.isFinite)) return null;
+  return { x: x!, y: y!, width: width!, height: height!, visible: vis !== 0, maximized: max === 1 };
+}
+
+/** 查询当前主窗口屏幕坐标、内容区逻辑尺寸（DIP）、可见态与最大化状态 */
+export async function getWindowBounds(): Promise<WindowBounds | null> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.GET, 0, '');
+  return r.ok ? parseWindowBounds(r.text) : null;
+}
+
+/** 设置主窗口屏幕位置与内容区逻辑尺寸（x/y 缺省保持原位置；各桌面端自动执行离屏显示器边界钳制） */
+export async function setWindowBounds(patch: WindowBoundsPatch): Promise<WindowBounds | null> {
+  const fmt = (v: number | undefined) => (typeof v === 'number' && Number.isFinite(v) ? String(Math.round(v)) : 'nan');
+  const payload = `${fmt(patch.x)},${fmt(patch.y)},${fmt(patch.width)},${fmt(patch.height)}`;
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.SET_BOUNDS, 0, payload);
+  return r.ok ? parseWindowBounds(r.text) : null;
+}
+
+/** 显示并激活主窗口（从后台托盘隐藏或最小化态拉回前台） */
+export async function showWindow(): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.SHOW, 0, '');
+  return r.ok;
+}
+
+/** 隐藏主窗口至后台/托盘（不退出宿主进程） */
+export async function hideWindow(): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.HIDE, 0, '');
+  return r.ok;
+}
+
+/** 切换主窗口前台显示/后台隐藏状态（常用于全局热键一键唤起或收起工作台），返回切换后的可见态 */
+export async function toggleWindow(): Promise<boolean> {
+  const b = await getWindowBounds();
+  if (b?.visible) {
+    await hideWindow();
+    return false;
+  }
+  await showWindow();
+  return true;
+}
+
+export async function minimizeWindow(): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.MINIMIZE, 0, '');
+  return r.ok;
+}
+
+export async function maximizeWindow(): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.MAXIMIZE, 0, '');
+  return r.ok;
+}
+
+export async function restoreWindow(): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.RESTORE, 0, '');
+  return r.ok;
+}
+
+/** 忽略 closeToTray 关闭拦截，立即干净退出宿主进程 */
+export async function quitApp(): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.QUIT, 0, '');
+  return r.ok;
+}
+
+export const windowControl = {
+  getBounds: getWindowBounds,
+  setBounds: setWindowBounds,
+  show: showWindow,
+  hide: hideWindow,
+  toggle: toggleWindow,
+  minimize: minimizeWindow,
+  maximize: maximizeWindow,
+  restore: restoreWindow,
+  quit: quitApp,
+} as const;
 
 export interface OpenFileOptions {
   title?: string;

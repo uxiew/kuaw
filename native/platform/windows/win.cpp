@@ -44,6 +44,10 @@ static_assert(sizeof(TRACKMOUSEEVENT) == 24 && sizeof(D2D1_HWND_RENDER_TARGET_PR
 #define WM_FRAMES (WM_APP + 1)
 #define WM_CHILD_GONE (WM_APP + 2)
 #define WM_RUN_CMD (WM_APP + 3)
+#define WM_TRAY (WM_APP + 4)
+#ifndef MOD_NOREPEAT
+#define MOD_NOREPEAT 0x4000
+#endif
 #define FACE L"Microsoft YaHei UI" // 中英文都有，自绘和 RichEdit 用同一套，切换焦点时字形不跳
 template <class T> static void drop(T *&p) {
   if (p) p->Release();
@@ -1292,6 +1296,109 @@ struct CmdMsg {
   uint32_t req, cmd, a, b, len;
   char s[1];
 };
+struct WinGlobalKey {
+  bool active;
+  uint32_t mods;
+  char key[24];
+};
+static WinGlobalKey g_win_gkeys[GKEY_MAX_SLOTS + 1];
+static NOTIFYICONDATAW g_nid;
+static bool g_tray_added, g_force_quit;
+static uint32_t g_tray_flags;
+static char *g_tray_menu_spec;
+
+static int str_ieq(const char *a, const char *b) {
+  for (; *a && *b; a++, b++) {
+    char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
+    char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b - 'A' + 'a') : *b;
+    if (ca != cb) return 0;
+  }
+  return *a == *b;
+}
+static bool win_vk_for_name(const char *k, UINT *vk) {
+  if (!k || !k[0]) return false;
+  if (k[1] == 0) {
+    char c = k[0];
+    if (c >= 'a' && c <= 'z') { *vk = (UINT)(c - 'a' + 'A'); return true; }
+    if (c >= 'A' && c <= 'Z') { *vk = (UINT)c; return true; }
+    if (c >= '0' && c <= '9') { *vk = (UINT)c; return true; }
+    if (c == '/') { *vk = VK_OEM_2; return true; }
+    if (c == '.') { *vk = VK_OEM_PERIOD; return true; }
+    if (c == ',') { *vk = VK_OEM_COMMA; return true; }
+    if (c == '-') { *vk = VK_OEM_MINUS; return true; }
+    if (c == '=') { *vk = VK_OEM_PLUS; return true; }
+  }
+  if (str_ieq(k, "Space")) { *vk = VK_SPACE; return true; }
+  if (str_ieq(k, "Enter")) { *vk = VK_RETURN; return true; }
+  if (str_ieq(k, "Tab")) { *vk = VK_TAB; return true; }
+  if (str_ieq(k, "Escape")) { *vk = VK_ESCAPE; return true; }
+  if (str_ieq(k, "Backspace")) { *vk = VK_BACK; return true; }
+  if (str_ieq(k, "Delete")) { *vk = VK_DELETE; return true; }
+  if (str_ieq(k, "ArrowUp")) { *vk = VK_UP; return true; }
+  if (str_ieq(k, "ArrowDown")) { *vk = VK_DOWN; return true; }
+  if (str_ieq(k, "ArrowLeft")) { *vk = VK_LEFT; return true; }
+  if (str_ieq(k, "ArrowRight")) { *vk = VK_RIGHT; return true; }
+  if (str_ieq(k, "PageUp")) { *vk = VK_PRIOR; return true; }
+  if (str_ieq(k, "PageDown")) { *vk = VK_NEXT; return true; }
+  if (str_ieq(k, "Home")) { *vk = VK_HOME; return true; }
+  if (str_ieq(k, "End")) { *vk = VK_END; return true; }
+  if ((k[0] == 'F' || k[0] == 'f') && k[1] >= '1' && k[1] <= '9') {
+    int fn = atoi(k + 1);
+    if (fn >= 1 && fn <= 12) { *vk = (UINT)(VK_F1 + fn - 1); return true; }
+  }
+  return false;
+}
+static HMENU build_win_menu(const char *p, const char *end, char ***out_ids, int *out_cnt) {
+  HMENU m = CreatePopupMenu();
+  int cap = 32, cnt = 0;
+  char **ids = (char **)malloc(cap * sizeof(char *));
+  while (p < end) {
+    const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+    const char *le = nl ? nl : end;
+    const char *t1 = (const char *)memchr(p, '\t', (size_t)(le - p));
+    const char *t2 = t1 ? (const char *)memchr(t1 + 1, '\t', (size_t)(le - (t1 + 1))) : nullptr;
+    if (t1 && t2) {
+      int fl = atoi(t1 + 1);
+      if (fl & MENU_SEP) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+      else {
+        const char *t3 = (const char *)memchr(t2 + 1, '\t', (size_t)(le - (t2 + 1)));
+        uint32_t ll = (uint32_t)((t3 ? t3 : le) - (t2 + 1));
+        uint32_t sl = t3 ? (uint32_t)(le - (t3 + 1)) : 0;
+        char *disp = (char *)malloc(ll + sl + 2);
+        memcpy(disp, t2 + 1, ll);
+        if (sl) {
+          disp[ll] = '\t';
+          memcpy(disp + ll + 1, t3 + 1, sl);
+          disp[ll + 1 + sl] = 0;
+        } else disp[ll] = 0;
+        Wide wl(disp, (uint32_t)strlen(disp));
+        free(disp);
+        if (cnt == cap) ids = (char **)realloc(ids, (cap *= 2) * sizeof(char *));
+        uint32_t il = (uint32_t)(t1 - p);
+        ids[cnt] = (char *)malloc(il + 1);
+        memcpy(ids[cnt], p, il);
+        ids[cnt][il] = 0;
+        UINT mf = MF_STRING | ((fl & MENU_DISABLED) ? MF_GRAYED : 0) | ((fl & MENU_CHECKED) ? MF_CHECKED : 0);
+        AppendMenuW(m, mf, (UINT_PTR)(cnt + 1), wl.s);
+        cnt++;
+      }
+    }
+    p = nl ? nl + 1 : end;
+  }
+  *out_ids = ids;
+  *out_cnt = cnt;
+  return m;
+}
+static int win_format_bounds(char buf[96]) {
+  RECT wr = {0, 0, 0, 0};
+  if (g_win) GetWindowRect(g_win, &wr);
+  float cw = 960.f, ch = 640.f;
+  if (g_win) client(&cw, &ch);
+  float tx = wr.left / g_scale, ty = wr.top / g_scale;
+  int vis = (g_win && IsWindowVisible(g_win)) ? 1 : 0;
+  int mx = (g_win && IsZoomed(g_win)) ? 1 : 0;
+  return snprintf(buf, 96, "%.0f,%.0f,%.0f,%.0f,%d,%d", tx, ty, cw, ch, vis, mx);
+}
 static void exec_async_cmd(CmdMsg *cm) {
   if (cm->cmd == CMD_MENU) {
     HMENU m = CreatePopupMenu();
@@ -1433,6 +1540,132 @@ static void exec_async_cmd(CmdMsg *cm) {
       SetWindowTextW(g_win, wt.s);
     }
     host_emit(EV_REPLY, cm->req, 1, "", 0);
+  } else if (cm->cmd == CMD_TRAY) {
+    free(g_tray_menu_spec);
+    g_tray_menu_spec = nullptr;
+    if (!(cm->a & TRAY_ENABLE)) {
+      g_tray_flags = 0;
+      if (g_tray_added) {
+        Shell_NotifyIconW(NIM_DELETE, &g_nid);
+        g_tray_added = false;
+      }
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+      return;
+    }
+    g_tray_flags = cm->a & (TRAY_ENABLE | TRAY_CLOSE_HIDE);
+    const char *p0 = cm->s, *end = cm->s + cm->len;
+    const char *nl0 = (const char *)memchr(p0, '\n', (size_t)(end - p0));
+    const char *le0 = nl0 ? nl0 : end;
+    const char *tb = (const char *)memchr(p0, '\t', (size_t)(le0 - p0));
+    const char *tip_s = tb ? tb + 1 : p0;
+    uint32_t tip_n = (uint32_t)(tb ? (le0 - (tb + 1)) : (le0 - p0));
+    if (nl0 && nl0 + 1 < end) {
+      size_t ml = (size_t)(end - (nl0 + 1));
+      g_tray_menu_spec = (char *)malloc(ml + 1);
+      memcpy(g_tray_menu_spec, nl0 + 1, ml);
+      g_tray_menu_spec[ml] = 0;
+    }
+    memset(&g_nid, 0, sizeof g_nid);
+    g_nid.cbSize = sizeof g_nid;
+    g_nid.hWnd = g_win;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    g_nid.uCallbackMessage = WM_TRAY;
+    g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    Wide wtip(tip_s, tip_n);
+    wcsncpy(g_nid.szTip, wtip.s, (sizeof g_nid.szTip / sizeof(wchar_t)) - 1);
+    BOOL ok = Shell_NotifyIconW(g_tray_added ? NIM_MODIFY : NIM_ADD, &g_nid);
+    if (ok) g_tray_added = true;
+    host_emit(EV_REPLY, cm->req, ok ? 1u : 0u, "", 0);
+  } else if (cm->cmd == CMD_GLOBAL_KEY) {
+    if (cm->a == 0) {
+      for (uint32_t i = 1; i <= GKEY_MAX_SLOTS; i++) {
+        if (g_win_gkeys[i].active) UnregisterHotKey(g_win, (int)i);
+        memset(&g_win_gkeys[i], 0, sizeof g_win_gkeys[i]);
+      }
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+      return;
+    }
+    if (cm->a > GKEY_MAX_SLOTS) {
+      host_emit(EV_REPLY, cm->req, 0, "", 0);
+      return;
+    }
+    if (g_win_gkeys[cm->a].active) UnregisterHotKey(g_win, (int)cm->a);
+    memset(&g_win_gkeys[cm->a], 0, sizeof g_win_gkeys[cm->a]);
+    if (!(cm->b & GKEY_REG_BIT) || !cm->len) {
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+      return;
+    }
+    UINT vk = 0, wm = MOD_NOREPEAT;
+    uint32_t km = cm->b & ~GKEY_REG_BIT;
+    if (km & (KMOD_CTRL | KMOD_PRIMARY)) wm |= MOD_CONTROL;
+    if (km & KMOD_META) wm |= MOD_WIN;
+    if (km & KMOD_ALT) wm |= MOD_ALT;
+    if (km & KMOD_SHIFT) wm |= MOD_SHIFT;
+    BOOL ok = win_vk_for_name(cm->s, &vk) && RegisterHotKey(g_win, (int)cm->a, wm, vk);
+    if (ok) {
+      g_win_gkeys[cm->a].active = true;
+      g_win_gkeys[cm->a].mods = km;
+      snprintf(g_win_gkeys[cm->a].key, sizeof g_win_gkeys[cm->a].key, "%.*s", (int)cm->len, cm->s);
+    }
+    host_emit(EV_REPLY, cm->req, ok ? 1u : 0u, "", 0);
+  } else if (cm->cmd == CMD_WINDOW) {
+    char wbuf[96];
+    if (cm->a == WIN_OP_GET) {
+      int n = win_format_bounds(wbuf);
+      host_emit(EV_REPLY, cm->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
+    } else if (cm->a == WIN_OP_SET_BOUNDS) {
+      float fx = NAN, fy = NAN, fw = 960.f, fh = 640.f;
+      if (g_win) client(&fw, &fh);
+      sscanf(cm->s, "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
+      fw = isfinite(fw) ? hi(320.f, fw) : 960.f;
+      fh = isfinite(fh) ? hi(200.f, fh) : 640.f;
+      UINT dpi = g_win ? GetDpiForWindow(g_win) : 96;
+      RECT r = {0, 0, (LONG)lroundf(fw * g_scale), (LONG)lroundf(fh * g_scale)};
+      AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi ? dpi : 96);
+      int ow = r.right - r.left, oh = r.bottom - r.top;
+      if (isfinite(fx) && isfinite(fy) && fx > -1e8f && fy > -1e8f) {
+        int px = (int)lroundf(fx * g_scale), py = (int)lroundf(fy * g_scale);
+        RECT tr = {px, py, px + ow, py + oh};
+        HMONITOR mon = MonitorFromRect(&tr, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi;
+        memset(&mi, 0, sizeof mi);
+        mi.cbSize = sizeof mi;
+        if (mon && GetMonitorInfoW(mon, &mi)) {
+          px = hi((int)mi.rcWork.left, lo(px, (int)mi.rcWork.right - lo(ow, 120)));
+          py = hi((int)mi.rcWork.top, lo(py, (int)mi.rcWork.bottom - 36));
+        }
+        SetWindowPos(g_win, nullptr, px, py, ow, oh, SWP_NOZORDER | SWP_NOACTIVATE);
+      } else {
+        SetWindowPos(g_win, nullptr, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+      relayout();
+      int n = win_format_bounds(wbuf);
+      host_emit(EV_REPLY, cm->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
+    } else if (cm->a == WIN_OP_SHOW) {
+      ShowWindow(g_win, IsIconic(g_win) ? SW_RESTORE : SW_SHOW);
+      SetForegroundWindow(g_win);
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == WIN_OP_HIDE) {
+      ShowWindow(g_win, SW_HIDE);
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == WIN_OP_MINIMIZE) {
+      ShowWindow(g_win, SW_MINIMIZE);
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == WIN_OP_MAXIMIZE) {
+      ShowWindow(g_win, SW_MAXIMIZE);
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == WIN_OP_RESTORE) {
+      ShowWindow(g_win, SW_RESTORE);
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == WIN_OP_QUIT) {
+      g_force_quit = true;
+      if (g_tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray_added = false; }
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+      DestroyWindow(g_win);
+    } else {
+      host_emit(EV_REPLY, cm->req, 0, "", 0);
+    }
   }
 }
 static char *g_win_clip;
@@ -1641,7 +1874,58 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     break;
   }
-  case WM_DESTROY: PostQuitMessage(0); return 0;
+  case WM_HOTKEY:
+    if (w >= 1 && w <= GKEY_MAX_SLOTS && g_win_gkeys[w].active) {
+      host_emit(EV_GLOBAL_KEY, (uint32_t)w, g_win_gkeys[w].mods, g_win_gkeys[w].key, (uint32_t)strlen(g_win_gkeys[w].key));
+      return 0;
+    }
+    break;
+  case WM_TRAY: {
+    UINT ev = LOWORD(l);
+    if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) {
+      host_emit(EV_TRAY, 0, TRAY_EV_ACTIVATE, "", 0);
+      return 0;
+    }
+    if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
+      if (g_tray_menu_spec && g_tray_menu_spec[0]) {
+        char **ids = nullptr;
+        int cnt = 0;
+        HMENU m2 = build_win_menu(g_tray_menu_spec, g_tray_menu_spec + strlen(g_tray_menu_spec), &ids, &cnt);
+        POINT pt;
+        GetCursorPos(&pt);
+        SetForegroundWindow(h);
+        int pick = (int)TrackPopupMenuEx(m2, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, h, nullptr);
+        PostMessageW(h, WM_NULL, 0, 0);
+        DestroyMenu(m2);
+        if (pick >= 1 && pick <= cnt) {
+          const char *res = ids[pick - 1];
+          host_emit(EV_TRAY, 0, TRAY_EV_MENU, res, (uint32_t)strlen(res));
+        }
+        for (int i = 0; i < cnt; i++) free(ids[i]);
+        free(ids);
+      } else {
+        host_emit(EV_TRAY, 0, TRAY_EV_ACTIVATE, "", 0);
+      }
+      return 0;
+    }
+    return 0;
+  }
+  case WM_CLOSE:
+    if (!g_force_quit && (g_tray_flags & (TRAY_ENABLE | TRAY_CLOSE_HIDE)) == (TRAY_ENABLE | TRAY_CLOSE_HIDE)) {
+      ShowWindow(h, SW_HIDE);
+      host_emit(EV_TRAY, 0, TRAY_EV_CLOSE_HIDE, "", 0);
+      return 0;
+    }
+    break;
+  case WM_DESTROY:
+    if (g_tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray_added = false; }
+    for (uint32_t i = 1; i <= GKEY_MAX_SLOTS; i++) {
+      if (g_win_gkeys[i].active) { UnregisterHotKey(h, (int)i); g_win_gkeys[i].active = false; }
+    }
+    free(g_tray_menu_spec);
+    g_tray_menu_spec = nullptr;
+    PostQuitMessage(0);
+    return 0;
   }
   return DefWindowProcW(h, m, w, l);
 }

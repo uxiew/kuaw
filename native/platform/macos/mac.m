@@ -4,7 +4,10 @@
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
+#include <ctype.h>
+#include <dlfcn.h>
 #include <string.h>
+static bool mac_should_close(NSWindow *sender);
 
 NSWindow *g_win;
 NSView *g_doc;
@@ -519,6 +522,7 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   core_scale(g_win.backingScaleFactor);
   mac_render();
 }
+- (BOOL)windowShouldClose:(NSWindow *)sender { return mac_should_close(sender) ? YES : NO; }
 - (void)windowWillClose:(NSNotification *)n { [NSApp terminate:nil]; }
 @end
 
@@ -637,9 +641,157 @@ void plat_damage(uint32_t id) {
   if (!NSIsEmptyRect(r)) [g_doc setNeedsDisplayInRect:r];
 }
 
-// ---------- 原生桌面能力（剪贴板 / 弹出菜单 / 文件选择框）----------
+// ---------- 原生桌面能力（剪贴板 / 弹出菜单 / 文件选择框 / 状态栏托盘 / 全局热键 / 窗口控制）----------
 extern bool st_spy;
-static NSString *g_mock_menu, *g_mock_dialog, *g_last_menu, *g_mem_clip;
+static NSString *g_mock_menu, *g_mock_dialog, *g_last_menu, *g_mem_clip, *g_last_tray;
+static NSStatusItem *g_status_item;
+static uint32_t g_tray_flags;
+static bool g_force_quit, g_logical_vis = true, g_logical_max, g_has_logical_pos;
+static float g_logical_x = 120.f, g_logical_y = 80.f;
+static bool headless_mode(void) { return st_spy || getenv("KUAW_REPL") != NULL || getenv("KUAW_HIDDEN") != NULL; }
+
+@interface KMenuTarget : NSObject
+@property(copy) NSString *picked;
+- (void)pick:(NSMenuItem *)sender;
+@end
+@implementation KMenuTarget
+- (void)pick:(NSMenuItem *)sender { _picked = sender.representedObject; }
+@end
+
+@interface KTrayTarget : NSObject
+- (void)activateTray:(id)sender;
+- (void)pickTray:(NSMenuItem *)sender;
+@end
+@implementation KTrayTarget
+- (void)activateTray:(id)sender {
+  (void)sender;
+  host_emit(EV_TRAY, 0, TRAY_EV_ACTIVATE, "", 0);
+}
+- (void)pickTray:(NSMenuItem *)sender {
+  NSString *itemId = sender.representedObject ?: @"";
+  const char *u = itemId.UTF8String ?: "";
+  host_emit(EV_TRAY, 0, TRAY_EV_MENU, u, (uint32_t)strlen(u));
+}
+@end
+static KTrayTarget *g_tray_target;
+
+typedef struct { uint32_t eventClass, eventKind; } MacEventTypeSpec;
+typedef struct { uint32_t signature, id; } MacEventHotKeyID;
+typedef void *(*FnGetDisp)(void);
+typedef int32_t (*FnInstHdr)(void *, int32_t (*)(void *, void *, void *), uint32_t, const MacEventTypeSpec *, void *, void **);
+typedef int32_t (*FnRegHK)(uint32_t, uint32_t, MacEventHotKeyID, void *, uint32_t, void **);
+typedef int32_t (*FnUnregHK)(void *);
+typedef int32_t (*FnGetEvParam)(void *, uint32_t, uint32_t, uint32_t *, uint32_t, uint32_t *, void *);
+typedef struct { bool active; uint32_t mods; char key[24]; void *ref; } MacGlobalKey;
+static MacGlobalKey g_mac_gkeys[GKEY_MAX_SLOTS + 1];
+static FnGetDisp fn_get_disp;
+static FnInstHdr fn_inst_hdr;
+static FnRegHK fn_reg_hk;
+static FnUnregHK fn_unreg_hk;
+static FnGetEvParam fn_get_ev_param;
+static bool g_carbon_inited, g_carbon_ok;
+
+static int32_t on_carbon_hotkey(void *next, void *ev, void *ud) {
+  (void)next; (void)ud;
+  if (!fn_get_ev_param) return -9874;
+  MacEventHotKeyID hkid = {0, 0};
+  if (fn_get_ev_param(ev, 0x2d2d2d2du, 0x686b6964u, NULL, (uint32_t)sizeof hkid, NULL, &hkid) == 0 &&
+      hkid.signature == 0x4b554157u && hkid.id >= 1 && hkid.id <= GKEY_MAX_SLOTS && g_mac_gkeys[hkid.id].active) {
+    const MacGlobalKey *gk = &g_mac_gkeys[hkid.id];
+    host_emit(EV_GLOBAL_KEY, hkid.id, gk->mods, gk->key, (uint32_t)strlen(gk->key));
+    return 0;
+  }
+  return -9874;
+}
+static bool ensure_carbon_hotkey(void) {
+  if (g_carbon_inited) return g_carbon_ok;
+  g_carbon_inited = true;
+  void *lib = dlopen("/System/Library/Frameworks/Carbon.framework/Carbon", RTLD_LAZY | RTLD_LOCAL);
+  if (!lib) return false;
+  fn_get_disp = (FnGetDisp)dlsym(lib, "GetEventDispatcherTarget");
+  fn_inst_hdr = (FnInstHdr)dlsym(lib, "InstallEventHandler");
+  fn_reg_hk = (FnRegHK)dlsym(lib, "RegisterEventHotKey");
+  fn_unreg_hk = (FnUnregHK)dlsym(lib, "UnregisterEventHotKey");
+  fn_get_ev_param = (FnGetEvParam)dlsym(lib, "GetEventParameter");
+  if (!fn_get_disp || !fn_inst_hdr || !fn_reg_hk || !fn_unreg_hk || !fn_get_ev_param) return false;
+  void *disp = fn_get_disp();
+  if (!disp) return false;
+  MacEventTypeSpec spec = {0x6b657962u, 5u};
+  void *hdr_ref = NULL;
+  g_carbon_ok = fn_inst_hdr(disp, on_carbon_hotkey, 1u, &spec, NULL, &hdr_ref) == 0;
+  return g_carbon_ok;
+}
+static bool mac_vk_for_name(const char *k, uint32_t *vk) {
+  if (!k || !k[0]) return false;
+  static const uint8_t alpha_vk[26] = {
+    0x00, 0x0B, 0x08, 0x02, 0x0E, 0x03, 0x05, 0x04, 0x22, 0x26, 0x28, 0x25, 0x2E,
+    0x2D, 0x1F, 0x23, 0x0C, 0x0F, 0x01, 0x11, 0x20, 0x09, 0x0D, 0x07, 0x10, 0x06
+  };
+  static const uint8_t digit_vk[10] = {0x1D, 0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19};
+  if (k[1] == 0) {
+    char c = (char)tolower((uint8_t)k[0]);
+    if (c >= 'a' && c <= 'z') { *vk = alpha_vk[c - 'a']; return true; }
+    if (c >= '0' && c <= '9') { *vk = digit_vk[c - '0']; return true; }
+    if (c == '/') { *vk = 0x2C; return true; }
+    if (c == '.') { *vk = 0x2F; return true; }
+    if (c == ',') { *vk = 0x2B; return true; }
+    if (c == '-') { *vk = 0x1B; return true; }
+    if (c == '=') { *vk = 0x18; return true; }
+  }
+  if (!strcasecmp(k, "Space")) { *vk = 0x31; return true; }
+  if (!strcasecmp(k, "Enter")) { *vk = 0x24; return true; }
+  if (!strcasecmp(k, "Tab")) { *vk = 0x30; return true; }
+  if (!strcasecmp(k, "Escape")) { *vk = 0x35; return true; }
+  if (!strcasecmp(k, "Backspace")) { *vk = 0x33; return true; }
+  if (!strcasecmp(k, "Delete")) { *vk = 0x75; return true; }
+  if (!strcasecmp(k, "ArrowUp")) { *vk = 0x7E; return true; }
+  if (!strcasecmp(k, "ArrowDown")) { *vk = 0x7D; return true; }
+  if (!strcasecmp(k, "ArrowLeft")) { *vk = 0x7B; return true; }
+  if (!strcasecmp(k, "ArrowRight")) { *vk = 0x7C; return true; }
+  if (!strcasecmp(k, "PageUp")) { *vk = 0x74; return true; }
+  if (!strcasecmp(k, "PageDown")) { *vk = 0x79; return true; }
+  if (!strcasecmp(k, "Home")) { *vk = 0x73; return true; }
+  if (!strcasecmp(k, "End")) { *vk = 0x77; return true; }
+  if ((k[0] == 'F' || k[0] == 'f') && isdigit((uint8_t)k[1])) {
+    static const uint8_t f_vk[12] = {122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111};
+    int fn = atoi(k + 1);
+    if (fn >= 1 && fn <= 12) { *vk = f_vk[fn - 1]; return true; }
+  }
+  return false;
+}
+static uint32_t mac_carbon_mods(uint32_t m) {
+  uint32_t cm = 0;
+  if (m & (KMOD_META | KMOD_PRIMARY)) cm |= (1u << 8);
+  if (m & KMOD_SHIFT) cm |= (1u << 9);
+  if (m & KMOD_ALT) cm |= (1u << 11);
+  if (m & KMOD_CTRL) cm |= (1u << 12);
+  return cm;
+}
+static bool mac_should_close(NSWindow *sender) {
+  if (!g_force_quit && (g_tray_flags & (TRAY_ENABLE | TRAY_CLOSE_HIDE)) == (TRAY_ENABLE | TRAY_CLOSE_HIDE)) {
+    g_logical_vis = false;
+    if (!headless_mode()) [sender orderOut:nil];
+    host_emit(EV_TRAY, 0, TRAY_EV_CLOSE_HIDE, "", 0);
+    return false;
+  }
+  return true;
+}
+static int mac_format_bounds(char buf[96]) {
+  NSSize cs = g_win ? ((NSScrollView *)g_win.contentView).contentSize : NSMakeSize(960, 640);
+  float tx = g_logical_x, ty = g_logical_y;
+  bool is_max = g_logical_max;
+  if (g_win && (!headless_mode() || !g_has_logical_pos)) {
+    NSRect wf = g_win.frame;
+    NSScreen *sc = g_win.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    CGFloat sh = sc ? NSMaxY(sc.frame) : 900.0;
+    tx = (float)wf.origin.x;
+    ty = (float)(sh - NSMaxY(wf));
+    if (!headless_mode()) is_max = g_win.isZoomed;
+  }
+  bool vis = headless_mode() ? g_logical_vis : (g_win ? g_win.isVisible : false);
+  return snprintf(buf, 96, "%.0f,%.0f,%.0f,%.0f,%d,%d", tx, ty, (float)cs.width, (float)cs.height, vis ? 1 : 0, is_max ? 1 : 0);
+}
+
 void mac_mock_menu(const char *pick) { g_mock_menu = pick ? @(pick) : nil; }
 void mac_mock_dialog(const char *path) { g_mock_dialog = path ? @(path) : nil; }
 const char *mac_last_menu(void) { return (g_last_menu ?: @"").UTF8String; }
@@ -648,14 +800,79 @@ const char *mac_clip_peek(void) {
   NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
   return (s ?: @"").UTF8String;
 }
-@interface KMenuTarget : NSObject
-@property(copy) NSString *picked;
-- (void)pick:(NSMenuItem *)sender;
-@end
-@implementation KMenuTarget
-- (void)pick:(NSMenuItem *)sender { _picked = sender.representedObject; }
-@end
-static bool headless_mode(void) { return st_spy || getenv("KUAW_REPL") != NULL || getenv("KUAW_HIDDEN") != NULL; }
+uint32_t mac_tray_flags(void) { return g_tray_flags; }
+const char *mac_tray_spec(void) { return (g_last_tray ?: @"").UTF8String; }
+uint32_t mac_global_key_count(void) {
+  uint32_t n = 0;
+  for (uint32_t i = 1; i <= GKEY_MAX_SLOTS; i++) if (g_mac_gkeys[i].active) n++;
+  return n;
+}
+bool mac_win_logical_visible(void) { return headless_mode() ? g_logical_vis : (g_win ? g_win.isVisible : false); }
+bool mac_sim_tray_click(const char *id) {
+  if (!(g_tray_flags & TRAY_ENABLE)) return false;
+  if (!id || !id[0]) {
+    host_emit(EV_TRAY, 0, TRAY_EV_ACTIVATE, "", 0);
+    return true;
+  }
+  NSString *want = @(id);
+  NSArray<NSString *> *lines = [(g_last_tray ?: @"") componentsSeparatedByString:@"\n"];
+  for (NSUInteger i = 1; i < lines.count; i++) {
+    NSArray<NSString *> *parts = [lines[i] componentsSeparatedByString:@"\t"];
+    if (parts.count >= 3 && [parts[0] isEqualToString:want]) {
+      int fl = parts[1].intValue;
+      if (fl & (MENU_DISABLED | MENU_SEP)) return false;
+      host_emit(EV_TRAY, 0, TRAY_EV_MENU, id, (uint32_t)strlen(id));
+      return true;
+    }
+  }
+  return false;
+}
+bool mac_sim_win_close(void) {
+  if (!mac_should_close(g_win)) return true;
+  g_logical_vis = false;
+  return false;
+}
+uint32_t mac_sim_global_key(const char *q) {
+  if (!q) return 0;
+  while (*q == ' ') q++;
+  if (!*q) return 0;
+  bool digits = true;
+  for (const char *p = q; *p; p++) if (!isdigit((uint8_t)*p)) digits = false;
+  if (digits) {
+    uint32_t sl = (uint32_t)atoi(q);
+    if (sl >= 1 && sl <= GKEY_MAX_SLOTS && g_mac_gkeys[sl].active) {
+      host_emit(EV_GLOBAL_KEY, sl, g_mac_gkeys[sl].mods, g_mac_gkeys[sl].key, (uint32_t)strlen(g_mac_gkeys[sl].key));
+      return sl;
+    }
+    return 0;
+  }
+  uint32_t mods = 0;
+  const char *p = q;
+  for (;;) {
+    const char *plus = strchr(p, '+');
+    if (!plus || plus == p) break;
+    size_t ml = (size_t)(plus - p);
+    char mb[16] = {0};
+    if (ml >= sizeof mb) break;
+    for (size_t k = 0; k < ml; k++) mb[k] = (char)tolower((uint8_t)p[k]);
+    if (!strcmp(mb, "mod") || !strcmp(mb, "primary") || !strcmp(mb, "cmd") || !strcmp(mb, "meta")) mods |= KMOD_META | KMOD_PRIMARY;
+    else if (!strcmp(mb, "ctrl") || !strcmp(mb, "control")) mods |= KMOD_CTRL;
+    else if (!strcmp(mb, "alt") || !strcmp(mb, "opt")) mods |= KMOD_ALT;
+    else if (!strcmp(mb, "shift")) mods |= KMOD_SHIFT;
+    else break;
+    p = plus + 1;
+  }
+  for (uint32_t sl = 1; sl <= GKEY_MAX_SLOTS; sl++) {
+    if (!g_mac_gkeys[sl].active || strcasecmp(g_mac_gkeys[sl].key, p) != 0) continue;
+    uint32_t sm = g_mac_gkeys[sl].mods;
+    bool ok = (sm == mods) || ((sm & KMOD_PRIMARY) && (mods & KMOD_PRIMARY) && ((sm & (KMOD_ALT | KMOD_SHIFT | KMOD_CTRL)) == (mods & (KMOD_ALT | KMOD_SHIFT | KMOD_CTRL))));
+    if (ok) {
+      host_emit(EV_GLOBAL_KEY, sl, sm, g_mac_gkeys[sl].key, (uint32_t)strlen(g_mac_gkeys[sl].key));
+      return sl;
+    }
+  }
+  return 0;
+}
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
   NSString *payload = str(s ?: "", len);
   if (cmd == CMD_TITLE) {
@@ -852,7 +1069,209 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       if (data.length) [env appendData:data];
       host_emit(EV_REPLY, req_id, code, (const char *)env.bytes, (uint32_t)env.length);
     }] resume];
+    return;
   }
+  if (cmd == CMD_TRAY) {
+    if (a & TRAY_ENABLE) {
+      g_tray_flags = a & (TRAY_ENABLE | TRAY_CLOSE_HIDE);
+      g_last_tray = payload;
+    } else {
+      g_tray_flags = 0;
+      g_last_tray = @"";
+    }
+    if (headless_mode()) {
+      host_emit(EV_REPLY, req_id, 1, "", 0);
+      return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!(a & TRAY_ENABLE)) {
+        if (g_status_item) {
+          [NSStatusBar.systemStatusBar removeStatusItem:g_status_item];
+          g_status_item = nil;
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (!g_tray_target) g_tray_target = [KTrayTarget new];
+      if (!g_status_item) g_status_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+      NSArray<NSString *> *lines = [payload componentsSeparatedByString:@"\n"];
+      NSString *hdr = lines.count ? lines[0] : @"";
+      NSArray<NSString *> *hp = [hdr componentsSeparatedByString:@"\t"];
+      NSString *tt = hp.count ? hp[0] : @"";
+      g_status_item.button.title = tt.length ? tt : @"kuaw";
+      g_status_item.button.toolTip = hp.count > 1 ? hp[1] : @"";
+      NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
+      m.autoenablesItems = NO;
+      NSUInteger added = 0;
+      for (NSUInteger li = 1; li < lines.count; li++) {
+        NSString *ln = lines[li];
+        if (!ln.length) continue;
+        NSArray<NSString *> *parts = [ln componentsSeparatedByString:@"\t"];
+        if (parts.count < 3) continue;
+        int fl = parts[1].intValue;
+        if (fl & MENU_SEP) {
+          [m addItem:[NSMenuItem separatorItem]];
+          added++;
+          continue;
+        }
+        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:parts[2] action:@selector(pickTray:) keyEquivalent:@""];
+        it.representedObject = parts[0];
+        it.enabled = !(fl & MENU_DISABLED);
+        if (it.enabled) it.target = g_tray_target;
+        if (fl & MENU_CHECKED) it.state = NSControlStateValueOn;
+        [m addItem:it];
+        added++;
+      }
+      if (added > 0) {
+        g_status_item.menu = m;
+        g_status_item.button.target = nil;
+        g_status_item.button.action = nil;
+      } else {
+        g_status_item.menu = nil;
+        g_status_item.button.target = g_tray_target;
+        g_status_item.button.action = @selector(activateTray:);
+      }
+      host_emit(EV_REPLY, req_id, 1, "", 0);
+    });
+    return;
+  }
+  if (cmd == CMD_GLOBAL_KEY) {
+    uint32_t vk = 0;
+    char kbuf[24] = {0};
+    snprintf(kbuf, sizeof kbuf, "%.*s", (int)len, s ? s : "");
+    bool want_reg = (b & GKEY_REG_BIT) != 0 && len > 0;
+    if (a > GKEY_MAX_SLOTS || (a > 0 && want_reg && !mac_vk_for_name(kbuf, &vk))) {
+      host_emit(EV_REPLY, req_id, 0, "", 0);
+      return;
+    }
+    void (^applyHk)(void) = ^{
+      if (a == 0) {
+        for (uint32_t i = 1; i <= GKEY_MAX_SLOTS; i++) {
+          if (g_mac_gkeys[i].ref && fn_unreg_hk) fn_unreg_hk(g_mac_gkeys[i].ref);
+          memset(&g_mac_gkeys[i], 0, sizeof g_mac_gkeys[i]);
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (g_mac_gkeys[a].ref && fn_unreg_hk) fn_unreg_hk(g_mac_gkeys[a].ref);
+      memset(&g_mac_gkeys[a], 0, sizeof g_mac_gkeys[a]);
+      if (!want_reg) {
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      g_mac_gkeys[a].mods = b & ~GKEY_REG_BIT;
+      snprintf(g_mac_gkeys[a].key, sizeof g_mac_gkeys[a].key, "%s", payload.UTF8String ?: "");
+      if (headless_mode()) {
+        g_mac_gkeys[a].active = true;
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      bool ok = ensure_carbon_hotkey();
+      if (ok) {
+        MacEventHotKeyID hkid = {0x4b554157u, a};
+        void *ref = NULL;
+        ok = fn_reg_hk(vk, mac_carbon_mods(g_mac_gkeys[a].mods), hkid, fn_get_disp(), 0u, &ref) == 0 && ref != NULL;
+        g_mac_gkeys[a].ref = ref;
+        g_mac_gkeys[a].active = ok;
+      }
+      host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+    };
+    if (NSThread.isMainThread) applyHk();
+    else dispatch_async(dispatch_get_main_queue(), applyHk);
+    return;
+  }
+  if (cmd == CMD_WINDOW) {
+    void (^applyWin)(void) = ^{
+      char wbuf[96];
+      if (a == WIN_OP_GET) {
+        int n = mac_format_bounds(wbuf);
+        host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
+        return;
+      }
+      if (a == WIN_OP_SET_BOUNDS) {
+        float fx = NAN, fy = NAN, fw = 960.f, fh = 640.f;
+        if (g_win) {
+          NSSize cs0 = ((NSScrollView *)g_win.contentView).contentSize;
+          fw = (float)cs0.width;
+          fh = (float)cs0.height;
+        }
+        sscanf(payload.UTF8String ?: "", "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
+        if (!isfinite(fw) || fw < 320.f) fw = 320.f;
+        if (!isfinite(fh) || fh < 200.f) fh = 200.f;
+        if (g_win) [g_win setContentSize:NSMakeSize(fw, fh)];
+        if (isfinite(fx) && isfinite(fy) && fx > -1e8f && fy > -1e8f) {
+          g_logical_x = fx;
+          g_logical_y = fy;
+          g_has_logical_pos = true;
+          if (g_win && !headless_mode()) {
+            NSScreen *sc = g_win.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+            NSRect sf = sc ? sc.visibleFrame : NSMakeRect(0, 0, 1440, 900);
+            CGFloat sh = sc ? NSMaxY(sc.frame) : 900.0;
+            NSRect wf = g_win.frame;
+            CGFloat ox = MAX(NSMinX(sf), MIN((CGFloat)fx, NSMaxX(sf) - MIN(wf.size.width, 120.0)));
+            CGFloat oy = sh - (CGFloat)fy - wf.size.height;
+            oy = MAX(NSMinY(sf) - wf.size.height + 60.0, MIN(oy, NSMaxY(sf) - 28.0));
+            [g_win setFrameOrigin:NSMakePoint(ox, oy)];
+          }
+        }
+        if (g_win) mac_render();
+        int n = mac_format_bounds(wbuf);
+        host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
+        return;
+      }
+      if (a == WIN_OP_SHOW) {
+        g_logical_vis = true;
+        if (g_win && !headless_mode()) {
+          if (g_win.isMiniaturized) [g_win deminiaturize:nil];
+          [g_win makeKeyAndOrderFront:nil];
+          [NSApp activateIgnoringOtherApps:YES];
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == WIN_OP_HIDE) {
+        g_logical_vis = false;
+        if (g_win && !headless_mode()) [g_win orderOut:nil];
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == WIN_OP_MINIMIZE) {
+        if (g_win && !headless_mode()) [g_win miniaturize:nil];
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == WIN_OP_MAXIMIZE) {
+        g_logical_max = true;
+        if (g_win && !headless_mode() && !g_win.isZoomed) [g_win zoom:nil];
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == WIN_OP_RESTORE) {
+        g_logical_max = false;
+        if (g_win && !headless_mode()) {
+          if (g_win.isMiniaturized) [g_win deminiaturize:nil];
+          else if (g_win.isZoomed) [g_win zoom:nil];
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == WIN_OP_QUIT) {
+        g_force_quit = true;
+        if (g_status_item) {
+          [NSStatusBar.systemStatusBar removeStatusItem:g_status_item];
+          g_status_item = nil;
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        if (!headless_mode()) [NSApp terminate:nil];
+        return;
+      }
+      host_emit(EV_REPLY, req_id, 0, "", 0);
+    };
+    if (NSThread.isMainThread) applyWin();
+    else dispatch_async(dispatch_get_main_queue(), applyWin);
+    return;
+  }
+  host_emit(EV_REPLY, req_id, 0, "", 0);
 }
 
 // ---------- 窗口 ----------

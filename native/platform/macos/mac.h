@@ -15,3 +15,10 @@ void mac_mock_menu(const char *pick);       // 自动化测试预设下一次原
 void mac_mock_dialog(const char *path);     // 自动化测试预设下一次原生文件框返回路径（NULL = 清除）
 const char *mac_last_menu(void);            // 最近一次请求弹出的菜单序列化内容
 const char *mac_clip_peek(void);            // 读取宿主剪贴板当前文本（测试观测用）
+uint32_t mac_tray_flags(void);              // 当前系统托盘标记（TRAY_*）
+const char *mac_tray_spec(void);            // 当前系统托盘序列化定义（测试观测用）
+uint32_t mac_global_key_count(void);        // 当前激活的系统级全局唤醒热键数
+bool mac_win_logical_visible(void);         // 当前窗口逻辑可见态（兼容 KUAW_HIDDEN）
+bool mac_sim_tray_click(const char *id);    // 模拟点击托盘图标（NULL/""）或菜单项（id）
+bool mac_sim_win_close(void);               // 模拟点击窗口关闭按钮（返回 true 表示被 closeToTray 拦截隐藏）
+uint32_t mac_sim_global_key(const char *q); // 模拟触发全局热键（传槽位号或组合键如 Mod+Shift+K，返回命中的槽位号）

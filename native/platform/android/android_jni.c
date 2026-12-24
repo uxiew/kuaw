@@ -230,6 +230,20 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
     return;
   }
+  if (cmd == CMD_TRAY || cmd == CMD_GLOBAL_KEY) {
+    host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  if (cmd == CMD_WINDOW) {
+    if (a == WIN_OP_GET) {
+      char buf[80];
+      int n = snprintf(buf, sizeof buf, "0,0,%.0f,%.0f,1,0", g_win_w, g_win_h);
+      host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? buf : "", n > 0 ? (uint32_t)n : 0u);
+    } else {
+      host_emit(EV_REPLY, req_id, 0, "", 0);
+    }
+    return;
+  }
   if (cmd == CMD_CLIP_SET) {
     free(g_and_clip);
     g_and_clip = malloc(len + 1);

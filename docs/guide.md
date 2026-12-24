@@ -55,6 +55,7 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
 | `KUAW_STUB_URL` | 未设置 | 无编译器机器首次 `kuaw pack` 时的预编译基底拉取镜像地址（支持本地镜像目录、`file:` 或远程地址） |
 | `KUAW_STUB_SHA256` | 未设置 | 配合 `KUAW_STUB_URL` 对拉取的预编译基底执行严格 SHA-256 摘要校验（篡改立即拒收不落盘） |
 | `ANDROID_NDK_HOME` | 未设置 | 执行 `kuaw build --target android` 时定位 Android NDK Clang 工具链 |
+| `KUAW_DATA_DIR` | 系统标准应用配置根目录 | 显式覆盖 `fs.dataDir(appName)` 根路径（便携绿色版或自动化跨重启测试隔离） |
 | `KUAW_HIDDEN` | 未设置 | 设为 `1` 时以隐藏窗口模式运行 GUI 自检（`--self-test`） |
 
 ## 2. `.vue` SFC 与 `.tsx` 同树混写
@@ -75,7 +76,7 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
 | `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中（可用 `text-left` / `text-right` 显式覆盖）。 |
 | `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`@enter="(v: string) => void"`、`placeholder`、`multiline`、`password`；模板 `ref`（`InputHandle`）提供 `focus()`、`blur()` 与 `measure()`。 |
 | `<ScrollView>` | `K_SCROLL` | 双 Yoga 根通用滚动容器（内部纵向子项绝不被压缩，内置自绘可拖拽滚动条，支持桌面滚轮与移动端触屏嵌套触底冒泡）。属性：`scrollTop?: number`、`@scroll="(top: number) => void"`。 |
-| `<Split>` | `K_SPLIT` | C 主线程 120Hz 可拖拽双栏容器。属性：`direction?: 'horizontal' \| 'vertical'`、`v-model:size`、`defaultSize`、`min`、`minSecond`、`barSize`。 |
+| `<Split>` | `K_SPLIT` | C 主线程 120Hz 可拖拽双栏容器。属性：`direction?: 'horizontal' \| 'vertical'`、`v-model:size`、`defaultSize`、`min`、`minSecond`、`barSize`、`persistKey?: string`（按 `horizontal` / `vertical` 独立记忆分栏比例并在重启首帧零闪烁恢复）、`persistApp?: string`。 |
 | `<Overlay>` | `Teleport` + `NF_FLOAT` | 顶层浮动承载层（自动挂载至窗口根顶层，逃逸一切滚动/分栏裁剪并阻断下层 `<Split>` 误抢）。属性：`v-model:open`、`x`、`y`、`backdrop`（设为 `false` 时空白区点击穿透）、`backdropClass`、`closeOnBackdrop`、`closeOnEscape`。 |
 | `<Popover>` | `<Overlay>` + `CMD_RECT` | 锚定气泡浮层（自动测量触发器坐标并在靠近屏幕或移动端安全区边缘时自动翻转/夹紧）。属性：`v-model:open`、`placement`（`'bottom-start' \| 'bottom-end' \| 'top-start' \| 'top-end'`）、`offset`、`width`、`matchTriggerWidth`，含 `#trigger` 与默认插槽。 |
 | `<Tooltip>` | `<Overlay>` + `CMD_RECT` | 悬停轻提示气泡（默认 `180 ms` 延迟，渲染于 `backdrop=false` 穿透层，绝不阻断底层按钮点击，靠近边缘或安全区自动翻转钳制）。属性：`content`、`#content` 插槽、`placement`（`'top' \| 'bottom' \| PopoverPlacement`）、`delay`、`offset`、`disabled`、`v-model:open`。 |
@@ -276,6 +277,48 @@ if (saveTo) {
 }
 ```
 
+### 6.3 系统状态栏托盘常驻、全局唤醒热键与跨重启窗口/`<Split>` 布局持久化
+
+```ts
+import {
+  flushPersistedState, quitApp, showWindow, toggleWindow,
+  useGlobalHotkey, usePersistedState, useTray, useWindowPersist, windowControl,
+} from '@kuaw/vue';
+
+// 1. 自动持久化并跨进程重启恢复主窗口坐标、内容区逻辑尺寸与最大化状态（带多显示器防离屏钳制，移动端视口自动跳过）
+useWindowPersist({ appName: 'my-workbench' });
+
+// 2. 任意业务偏好跨重启响应式持久化（20 ms 防抖合并写入 fs.dataDir('my-workbench')/ui-state.json）
+const dark = usePersistedState('theme:dark', false, { appName: 'my-workbench' });
+
+// 3. 系统级全局唤醒热键（1..64 槽位，主窗口隐藏在系统托盘或失焦后台时仍可触发；组件卸载自动注销）
+useGlobalHotkey('Mod+Shift+K', () => { void toggleWindow(); });
+
+// 4. 响应式系统状态栏托盘图标、勾选菜单与关闭按钮隐藏至托盘拦截（closeToTray: true）
+useTray(() => ({
+  title: 'kuaw',
+  tooltip: dark.value ? '工作台（深色模式）' : '工作台（后台常驻）',
+  closeToTray: true,
+  items: [
+    { id: 'show', label: '显示主窗口', shortcut: 'Mod+Shift+K' },
+    { separator: true },
+    { id: 'dark', label: '深色主题', checked: dark.value },
+    { separator: true },
+    { id: 'quit', label: '彻底退出' },
+  ],
+  onActivate: () => { void showWindow(); },
+  onMenu: id => {
+    if (id === 'show') void showWindow();
+    else if (id === 'dark') dark.value = !dark.value;
+    else if (id === 'quit') { flushPersistedState('my-workbench'); void quitApp(); }
+  },
+}));
+
+// 5. 编程式窗口几何与显隐控制（getBounds / setBounds / show / hide / toggle / minimize / maximize / restore / quit）
+const bounds = await windowControl.getBounds();
+if (bounds) await windowControl.setBounds({ width: Math.max(960, bounds.width), height: bounds.height });
+```
+
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
 
 ### 7.1 跨平台统一无障碍属性
@@ -297,9 +340,11 @@ C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility
 | `click <文本>` / `clickmod <Shift\|Mod> <文本>` / `clickasync <文本>` / `rclick <文本>` | 鼠标左键点击（普通 / 携带修饰键区间或多选切换 / 异步不等帧）、右键触发上下文菜单 |
 | `hover <文本>` / `move <x> <y>` / `leave` / `drag <x0> <y0> <x1> <y1>` | 悬停样式与光标检测、鼠标按住拖拽 `<Split>` 分栏条、表头列宽手柄或滚动条 |
 | `focus [idx]` / `blur` / `type <文本>` / `mark <拼音>` / `clear` / `field` | 聚焦/收起输入框、输入文本、模拟输入法未上屏拼音预编辑、清空与读取当前编辑器状态 |
-| `key <combo>` | 触发跨平台按键与组合快捷键（如 `key Mod+k`、`key Enter`、`key Escape`、`key ArrowDown`、`key Mod+a`、`key Mod+c`） |
+| `key <combo>` / `globalkey <combo或槽位>` | 触发窗口内快捷键（`EV_KEY`）或系统级后台全局唤醒热键（`EV_GLOBAL_KEY`，窗口隐藏态仍可触发） |
+| `trayinfo` / `trayclick [id]` / `winclose` | 查询系统托盘标题/Tooltip/菜单与热键槽位数、点击托盘主图标或指定菜单项（自动拒收禁用项）、模拟点击窗口关闭按钮检验 `closeToTray` 拦截 |
 | `wheel <x> <y> <dy>` / `scroll <step> <n>` | 滚轮滚动（支持嵌套冒泡）、高速连续滚动并统计每步耗时与白屏行数（`worstBlank`） |
-| `size <w> <h>` / `scale <dpi>` / `insets <t> <r> <b> <l>` | 动态改变窗口宽高、DPI 缩放或移动端安全区（实时触发 `EV_VIEWPORT` 与 `useViewport()`） |
+| `size <w> <h>` / `movewin <x> <y> [w h]` / `wininfo` | 动态改变窗口宽高或屏幕坐标、查询窗口当前坐标/宽高/可见态/最小化与最大化状态 |
+| `scale <dpi>` / `insets <t> <r> <b> <l>` | 动态改变 DPI 缩放或移动端安全区（实时触发 `EV_VIEWPORT` 与 `useViewport()`） |
 | `touchtap <文本或坐标>` / `touchpan ...` / `touchfling <x> <y> <vy> <frames>` | 移动端触屏轻点、跟手滑动与 120Hz 帧率无关指数衰减惯性飞滚基准压测 |
 | `ax` / `axtree` / `axpress <标签>` | 统计读屏节点分类数量、导出完整无障碍树 JSON、通过读屏标签直接触发控件默认动作 |
 | `mockmenu <id>` / `mockdialog <path1\npath2>` / `mockhttp[hang] <code> <body>` | 进程内隔离模拟原生菜单点选、单/多文件对话框返回路径、细粒度 Base64 分块流式或长挂起 HTTP 响应（配合 `lastmenu` / `lasthttp` / `clip` 断言） |

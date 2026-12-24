@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import {
-  Button, clipboard, defineTheme, Dialog, fs, Icon, Image, Input, openFilesDialog,
-  saveFileDialog, Select, setTheme, setWindowTitle, showMenu, Split, Text, Tooltip, useHotkey, useViewport, View, VirtualTable,
+  Button, clipboard, defineTheme, Dialog, flushPersistedState, fs, Icon, Image, Input, openFilesDialog,
+  quitApp, saveFileDialog, Select, setTheme, setWindowTitle, showMenu, showWindow, Split, Text, toggleWindow, Tooltip,
+  useGlobalHotkey, useHotkey, useTray, useViewport, useWindowPersist, View, VirtualTable,
   type Column, type InputHandle, type PointerModifiers, type SelectOption, type VirtualTableHandle,
 } from '@kuaw/vue'
 import { append, clear, formatCurl, formatPayload, packets, parseCaptureJson, replacePackets, type Packet } from './packets'
@@ -236,6 +237,35 @@ useHotkey('Escape', () => {
   else if (selectedRows.value.length > 1) tableRef.value?.clearSelection()
   else if (picked.value >= 0) { picked.value = -1; tableRef.value?.clearSelection() }
 }, { allowInInput: true })
+
+// 系统状态栏托盘常驻、关闭隐藏拦截、系统级全局热键唤醒（Mod+Shift+K）与跨重启窗口几何持久化
+useWindowPersist({ appName: 'kuaw-inspector' })
+useGlobalHotkey('Mod+Shift+K', () => { void toggleWindow() }, { enabled: true })
+useTray(() => ({
+  title: 'kuaw',
+  tooltip: paused.value ? '报文工作台（已暂停抓包）' : live.value ? '报文工作台（实时流运行中）' : '报文工作台（后台常驻）',
+  closeToTray: true,
+  items: [
+    { id: 'show', label: '显示主工作台', shortcut: 'Mod+Shift+K' },
+    { id: 'compose', label: '新建探测报文…', shortcut: 'Mod+N' },
+    { separator: true },
+    { id: 'toggle-pause', label: paused.value ? '继续抓包' : '暂停抓包', checked: paused.value },
+    { id: 'toggle-errors', label: '仅看 4xx/5xx 异常', checked: onlyErr.value },
+    { id: 'toggle-theme', label: '深色主题', checked: dark.value },
+    { separator: true },
+    { id: 'quit', label: '退出报文工作台' },
+  ],
+  onActivate: () => { void showWindow() },
+  onCloseToTray: () => { ctxNote.value = '窗口已最小化至系统托盘（Mod+Shift+K 一键唤醒）' },
+  onMenu: id => {
+    if (id === 'show') void showWindow()
+    else if (id === 'compose') { void showWindow(); openCompose() }
+    else if (id === 'toggle-pause') toggle()
+    else if (id === 'toggle-errors') onlyErr.value = !onlyErr.value
+    else if (id === 'toggle-theme') flip()
+    else if (id === 'quit') { flushPersistedState('kuaw-inspector'); void quitApp() }
+  },
+}))
 </script>
 
 <template>
@@ -299,6 +329,8 @@ useHotkey('Escape', () => {
     </View>
     <Split
       v-model:size="splitSize"
+      persist-key="inspector-main"
+      persist-app="kuaw-inspector"
       :direction="vp.compact ? 'vertical' : 'horizontal'"
       :min="vp.compact ? 180 : 320"
       :min-second="vp.compact ? 150 : 240"

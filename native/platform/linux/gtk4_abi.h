@@ -203,12 +203,20 @@ typedef struct Gtk4Api {
   void (*gtk_native_dialog_show)(void *dlg);
   void *(*gtk_file_chooser_get_file)(void *chooser);
   int (*gtk_file_chooser_set_current_name)(void *chooser, const char *name);
+  void (*gtk_window_minimize)(void *win);
+  void (*gtk_window_unminimize)(void *win);
+  void (*gtk_window_maximize)(void *win);
+  void (*gtk_window_unmaximize)(void *win);
+  int (*gtk_window_is_maximized)(void *win);
 } Gtk4Api;
 
 #ifdef KUAW_TEST
 void kuaw_linux_inject_gtk(const Gtk4Api *mock);
 bool kuaw_linux_open(const char *title, int w, int h);
 void kuaw_linux_shutdown(void);
+bool kuaw_linux_sim_close(void);
+bool kuaw_linux_sim_tray_click(const char *id);
+uint32_t kuaw_linux_sim_global_key(uint32_t slot);
 #endif
 
 #ifdef __cplusplus

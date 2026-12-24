@@ -32,9 +32,16 @@ export function drive(p) {
   p.on('exit', c => { h.exited = c ?? -1; while (wait.length) wait.shift()({ ok: false, why: `宿主退出 ${c}\n${err}` }); });
   return h;
 }
-const ENV = extra => ({ ...process.env, KUAW_REPL: '1', KUAW_HIDDEN: '1', ...extra });
+let launchSeq = 0;
+const ENV = extra => ({
+  ...process.env,
+  KUAW_REPL: '1',
+  KUAW_HIDDEN: '1',
+  KUAW_DATA_DIR: join(TMP, `data-${++launchSeq}-${process.pid}`),
+  ...extra,
+});
 export const launch = (bin, args = [], env = {}) => drive(spawn(bin, args, { env: ENV(env), stdio: 'pipe' }));
-export const devApp = async (dir, bin, args = []) => drive(spawn(process.execPath, [join(ROOT, 'packages/cli/bin/kuaw.mjs'), 'dev', dir, '--host', bin, '--port', '0', ...args], { env: ENV(), stdio: 'pipe' }));
+export const devApp = async (dir, bin, args = [], env = {}) => drive(spawn(process.execPath, [join(ROOT, 'packages/cli/bin/kuaw.mjs'), 'dev', dir, '--host', bin, '--port', '0', ...args], { env: ENV(env), stdio: 'pipe' }));
 /** 复制一份应用来改，别动仓库里的 */
 export function copyApp(name) {
   const dir = join(TMP, `${name}-${process.pid}`);

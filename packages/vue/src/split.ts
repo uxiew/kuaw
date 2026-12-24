@@ -1,9 +1,15 @@
-// C 主线程 120Hz 托管的可拖拽双栏容器 <Split>（支持桌面 ±4 DIP 指针热区、触屏 ±12 DIP 手指热区与横纵自适应热切）。
+// C 主线程 120Hz 托管的可拖拽双栏容器 <Split>（支持桌面 ±4 DIP 指针热区、触屏 ±12 DIP 手指热区、横纵自适应热切与 persistKey 跨重启零闪烁比例恢复）。
 import {
   Comment, defineComponent, Fragment, h, isVNode, shallowRef, watch,
   type FunctionalComponent, type PropType, type SlotsType, type VNode, type VNodeChild, type VNodeRef,
 } from '@vue/runtime-core';
 import type { StyleProps } from '@kuaw/runtime';
+import { readPersistedValue, writePersistedValue } from './persist.ts';
+
+interface PersistedSplitSizes {
+  horizontal?: number;
+  vertical?: number;
+}
 
 export interface SplitProps {
   key?: string | number | symbol;
@@ -21,6 +27,10 @@ export interface SplitProps {
   /** 分隔条视觉厚度（默认 4，C 端自动附带加宽抓取热区与原生缩放鼠标指针） */
   barSize?: number;
   barClass?: string;
+  /** 持久化存储键名（设置后按 horizontal / vertical 方向自动记忆分栏尺寸至 fs.dataDir()/ui-state.json，首帧同步水合 0 px 闪烁） */
+  persistKey?: string;
+  /** 持久化应用目录名（默认 'kuaw'，对应 fs.dataDir(persistApp)） */
+  persistApp?: string;
   ariaLabel?: string;
   'aria-label'?: string;
   'onUpdate:size'?: (size: number) => void;
@@ -50,22 +60,64 @@ export const Split = defineComponent({
     minSecond: { type: Number, default: 80 },
     barSize: { type: Number, default: 4 },
     barClass: { type: String, default: undefined },
+    persistKey: { type: String, default: undefined },
+    persistApp: { type: String, default: 'kuaw' },
     onChange: { type: Function as PropType<(size: number) => void>, default: undefined },
   },
   emits: ['update:size'],
   slots: Object as SlotsType<{ default?: () => VNodeChild; first?: () => VNodeChild; second?: () => VNodeChild }>,
   setup(p, { slots, emit, attrs }) {
-    const own = shallowRef(p.size ?? p.defaultSize ?? 0);
-    let fromNative = -1;
+    const normDir = (d: string | undefined): 'horizontal' | 'vertical' => (d === 'vertical' ? 'vertical' : 'horizontal');
+    const readSaved = (dir: 'horizontal' | 'vertical'): number | undefined => {
+      if (!p.persistKey) return undefined;
+      const rec = readPersistedValue<PersistedSplitSizes>(`split:${p.persistKey}`, p.persistApp);
+      const val = rec?.[dir];
+      return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : undefined;
+    };
+    const saveSize = (dir: 'horizontal' | 'vertical', sz: number) => {
+      if (!p.persistKey || !Number.isFinite(sz) || sz <= 0) return;
+      const storageKey = `split:${p.persistKey}`;
+      const prev = readPersistedValue<PersistedSplitSizes>(storageKey, p.persistApp) ?? {};
+      const rounded = Math.round(sz * 100) / 100;
+      if (prev[dir] === rounded) return;
+      writePersistedValue<PersistedSplitSizes>(storageKey, { ...prev, [dir]: rounded }, p.persistApp);
+    };
+
+    const initSaved = readSaved(normDir(p.direction));
+    const own = shallowRef(initSaved ?? p.size ?? p.defaultSize ?? 0);
+    let fromNative = initSaved ?? -1;
+    let hydratedOverride = initSaved;
+
+    if (initSaved !== undefined && p.size !== undefined && Math.abs(initSaved - p.size) > 0.25) {
+      emit('update:size', initSaved);
+    }
+
+    watch(() => p.direction, dir => {
+      const saved = readSaved(normDir(dir));
+      if (saved !== undefined) {
+        own.value = saved;
+        fromNative = saved;
+        hydratedOverride = saved;
+        if (p.size !== undefined && Math.abs(saved - p.size) > 0.25) emit('update:size', saved);
+      } else {
+        hydratedOverride = undefined;
+      }
+    });
+
     watch(() => p.size, v => {
+      hydratedOverride = undefined;
       if (v !== undefined && Math.abs(v - fromNative) > 0.25) own.value = v;
     });
+
     const onSplit = (sz: number) => {
+      hydratedOverride = undefined;
       fromNative = sz;
       if (p.size === undefined) own.value = sz;
+      saveSize(normDir(p.direction), sz);
       emit('update:size', sz);
       p.onChange?.(sz);
     };
+
     return () => {
       const row = p.direction !== 'vertical';
       const bs = Math.max(1, Math.round(p.barSize));
@@ -78,7 +130,9 @@ export const Split = defineComponent({
         first = kids[0] ? [kids[0]] : [];
         second = kids.slice(1);
       }
-      const sz = p.size !== undefined && Math.abs(p.size - fromNative) > 0.25 ? p.size : (p.size !== undefined ? fromNative : own.value);
+      const sz = hydratedOverride !== undefined
+        ? hydratedOverride
+        : (p.size !== undefined && Math.abs(p.size - fromNative) > 0.25 ? p.size : (p.size !== undefined ? fromNative : own.value));
       return h(
         'split',
         {

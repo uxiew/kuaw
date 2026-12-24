@@ -1095,6 +1095,98 @@ createApp(App).mount();
     { tipShown, tipHidden, modalOpen: dOpen.modal, dlgImg, trapOk, noBgLeak, hasModalItems, selectExposedInModal, modalAfterEsc: dAfterEsc.modal, fReturned, modalDone: dDone.modal, insertedOk, rejects: dDone.rejects, err: h.err });
 }
 
+// 12. M7 Phase 2：系统状态栏托盘菜单响应式同步（CMD_TRAY / EV_TRAY）、关闭按钮隐藏至托盘拦截（closeToTray）、
+//     系统级全局热键后台唤醒/切换（CMD_GLOBAL_KEY / EV_GLOBAL_KEY）与跨进程重启窗口几何 + <Split> 分栏比例零闪烁恢复
+{
+  const persistDir = join(TMP, `hl-m7p2-persist-${process.pid}`);
+  rmSync(persistDir, { recursive: true, force: true });
+
+  const h1 = launch(macBuild.out, ['--size', '960x600', inspBundle], { KUAW_DATA_DIR: persistDir }), c1 = h1.cmd;
+  const has1 = async s => (await h1.text()).some(x => x.includes(s));
+  await c1('start');
+  await c1(`wait ${80 * slow}`);
+
+  const tr0 = await c1('trayinfo');
+  const initTrayOk =
+    tr0.ok && tr0.enabled === true && tr0.closeToTray === true && tr0.hotkeys === 1 &&
+    tr0.title === 'kuaw' && tr0.tooltip === '报文工作台（后台常驻）' &&
+    tr0.menu.includes('toggle-pause\t0\t暂停抓包');
+
+  // 点击托盘菜单项「toggle-pause」：业务状态与托盘勾选态/Tooltip 实时双向联动
+  const tcPause = await c1('trayclick toggle-pause');
+  await c1(`wait ${50 * slow}`);
+  const trPaused = await c1('trayinfo');
+  const trayMenuSyncOk =
+    tcPause.ok &&
+    await has1('已暂停抓包') &&
+    trPaused.tooltip === '报文工作台（已暂停抓包）' &&
+    trPaused.menu.includes('toggle-pause\t2\t继续抓包');
+
+  // 模拟点击主窗口关闭按钮 [X]：被 closeToTray 拦截隐藏至后台托盘而不退出进程，随后通过全局热键 Mod+Shift+K 一键唤醒
+  const wc = await c1('winclose');
+  const wiHidden = await c1('wininfo');
+  const gkWake = await c1('globalkey Mod+Shift+K');
+  await c1(`wait ${40 * slow}`);
+  const wiWoken = await c1('wininfo');
+  const gkHideAgain = await c1('globalkey Mod+Shift+K');
+  await c1(`wait ${40 * slow}`);
+  const wiToggledOff = await c1('wininfo');
+  const tcShow = await c1('trayclick show');
+  await c1(`wait ${40 * slow}`);
+  const wiShownByTray = await c1('wininfo');
+
+  const trayAndHotkeyOk =
+    wc.ok && wc.intercepted === true && wc.visible === false && wiHidden.visible === false &&
+    await has1('窗口已最小化至系统托盘（Mod+Shift+K 一键唤醒）') &&
+    gkWake.ok && gkWake.id === 1 && wiWoken.visible === true &&
+    gkHideAgain.ok && wiToggledOff.visible === false &&
+    tcShow.ok && wiShownByTray.visible === true;
+
+  // 在进程 #1 中移动并缩放主窗口至 (180, 120, 1120×720)，并将 <Split> 主栏从 600 拖拽调整至 460
+  await c1('movewin 180 120 1120 720');
+  await c1(`wait ${50 * slow}`);
+  const spBefore = await c1('kindbox 6 0');
+  await c1(`drag ${spBefore.x + spBefore.split + 2} ${spBefore.y + 60} ${spBefore.x + 460} ${spBefore.y + 60} 6`);
+  await c1(`wait ${80 * slow}`);
+  const spDragged = await c1('kindbox 6 0');
+  const d1 = await c1('dump');
+  await h1.quit();
+
+  const stateFile = join(persistDir, 'kuaw-inspector', 'ui-state.json');
+  const diskJson = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : null;
+
+  // 启动全新进程 #2（故意传入不同的默认 --size 800x500），验证首帧零闪烁恢复 <Split> 比例 460 与主窗口几何 (180, 120, 1120×720)
+  const h2 = launch(macBuild.out, ['--size', '800x500', inspBundle], { KUAW_DATA_DIR: persistDir }), c2 = h2.cmd;
+  await c2('start');
+  await c2(`wait ${80 * slow}`);
+  const wiRestored = await c2('wininfo');
+  const spRestored = await c2('kindbox 6 0');
+  const axRestored = await c2('axtree');
+  const axSplitter = axRestored.items.find(x => x.role === 'splitter');
+  const tcQuit = await c2('trayclick quit');
+  await c2(`wait ${40 * slow}`);
+  const trAfterQuit = await c2('trayinfo');
+  const wiAfterQuit = await c2('wininfo');
+  const d2 = await c2('dump');
+  await h2.quit();
+  rmSync(persistDir, { recursive: true, force: true });
+
+  const persistRestoredOk =
+    !!diskJson &&
+    diskJson['window:main']?.x === 180 && diskJson['window:main']?.y === 120 &&
+    diskJson['window:main']?.width === 1120 && diskJson['window:main']?.height === 720 &&
+    Math.abs((diskJson['split:inspector-main']?.horizontal ?? 0) - spDragged.split) <= 1 &&
+    wiRestored.x === 180 && wiRestored.y === 120 && wiRestored.w === 1120 && wiRestored.h === 720 &&
+    Math.abs(spRestored.split - 460) <= 3 &&
+    !!axSplitter && Math.abs(+axSplitter.value - 460) <= 3 &&
+    tcQuit.ok && trAfterQuit.enabled === false && wiAfterQuit.visible === false;
+
+  check('M7 Phase 2 系统托盘响应式菜单、关闭隐藏至托盘拦截、Mod+Shift+K 全局热键唤醒与跨重启窗口/<Split> 比例恢复全通过',
+    initTrayOk && trayMenuSyncOk && trayAndHotkeyOk && persistRestoredOk &&
+    d1.rejects === 0 && h1.err === '' && d2.rejects === 0 && h2.err === '',
+    { initTrayOk, trayMenuSyncOk, trayAndHotkeyOk, persistRestoredOk, diskJson, wiRestored, spRestored, axSplitter, trAfterQuit, rejects: [d1.rejects, d2.rejects], err: [h1.err, h2.err] });
+}
+
 rmSync(inspBundle, { force: true });
 rmSync(mixBundle, { force: true });
 finish();
