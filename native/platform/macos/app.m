@@ -49,6 +49,7 @@ static void drain(void *x) {
   }
   if (any) { // 攒着的几帧一起收完再画一次。被拒收的帧可能已经执行了一半，也要画，否则界面和内核对不上
     mac_render();
+    mac_anim_clock();
     t_done = kuaw_now();
   }
   if (child_gone) { // 业务进程没了，窗口留着也是死的

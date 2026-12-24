@@ -46,11 +46,13 @@ struct JNINativeInterface {
 };
 struct JNIInvokeInterface {
   jint (*GetEnv)(JavaVM *vm, void **env, jint version);
+  jint (*AttachCurrentThread)(JavaVM *vm, JNIEnv **env, void *args);
 };
 #endif
 
 enum {
   KDL_MAGIC = 0x4C44574Bu, // 'KWDL'
+  KDL_VERSION = 2,         // 指令格式变了就加一。KuawView.kt 是拷进业务工程里的，和 .so 不是一个版本时要当场说清楚，而不是画花屏
   KDL_END = 0,
   KDL_CLEAR = 1,     // rgba(u32)
   KDL_RRECT = 2,     // x, y, w, h, rad, bw (6×f32), bg(u32), border(u32)
@@ -59,7 +61,9 @@ enum {
   KDL_CLIP_PUSH = 5, // x, y, w, h, scrollY (5×f32)
   KDL_CLIP_POP = 6,  // 无附加字
   KDL_EDIT_SYNC = 7, // visible(u32), nodeId(u32), mode(u32: 0=plain,1=pass,2=multi), dirtyText(u32), x,y,w,h,fontSize(5×f32), fg(u32), textLen(u32), hintLen(u32), text+hint+pad
-  KDL_IMAGE = 8      // nodeId(u32), rev(u32), clipX,clipY,clipW,clipH,rad,dstX,dstY,dstW,dstH(9×f32), hasPayload(u32), [if hasPayload: byteLen(u32)+rawBytes+4B pad]
+  KDL_IMAGE = 8,     // nodeId(u32), rev(u32), clipX,clipY,clipW,clipH,rad,dstX,dstY,dstW,dstH,alpha(10×f32), hasPayload(u32), [if hasPayload: byteLen(u32)+rawBytes+4B pad]
+  KDL_XFORM_PUSH = 9, // cx, cy, tx, ty, scale (5×f32)：以 (cx,cy) 为中心缩放，再平移 (tx,ty)。不透明度已经乘进各条指令的颜色里
+  KDL_XFORM_POP = 10  // 无附加字
 };
 
 enum {

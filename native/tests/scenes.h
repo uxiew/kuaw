@@ -85,6 +85,21 @@ static void sc_node(Fb *f, uint32_t id, uint32_t kind, uint32_t sf, uint32_t par
   }
   if (parent) FB_OP(f, OP_INSERT, parent, id, 0);
 }
+// 一段动画。v 按通道从低位到高位各一对 {from, to}；底色那对直接放 RGBA，其余用 sc_f 转
+static void sc_anim(Fb *f, uint32_t id, uint32_t seq, uint32_t dur, uint32_t ease, uint32_t mask_flags, uint32_t delay, int n, const uint32_t *v) {
+  f->ops++;
+  fb_w(f, OP_ANIM);
+  fb_w(f, id);
+  fb_w(f, seq);
+  fb_w(f, dur | ease << 16 | (mask_flags & KANIM_ALL) << 20 | (mask_flags & 0xf0000000u));
+  fb_w(f, delay);
+  for (int i = 0; i < n; i++) fb_w(f, v[i]);
+}
+#define SC_ANIM(f, id, seq, dur, ease, mask, delay, ...)                                                               \
+  do {                                                                                                                 \
+    const uint32_t v_[] = {__VA_ARGS__};                                                                               \
+    sc_anim(f, id, seq, dur, ease, mask, delay, (int)(sizeof v_ / 4), v_);                                             \
+  } while (0)
 static void sc_hint(Fb *f, uint32_t id, const char *t) {
   FB_OP(f, OP_HINT, id);
   fb_s(f, t);

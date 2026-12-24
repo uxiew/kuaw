@@ -1,6 +1,6 @@
 import type { Component } from '@vue/runtime-core';
 import {
-  Button, Dialog, Icon, ICONS, Image, Input, Overlay, overlayRoot, Popover, ScrollView, Select, Split, Svg, Text, Tooltip, View, VirtualList, VirtualTable,
+  Button, Dialog, Icon, ICONS, Image, Input, KuawTransition, Overlay, overlayRoot, Popover, ScrollView, Select, Split, Svg, Text, Tooltip, Transition, useAnimate, View, VirtualList, VirtualTable,
 } from './components.ts';
 import { useHotkey, type HotkeyOptions, type KeyEvent } from './hotkeys.ts';
 import {
@@ -22,6 +22,7 @@ export const createApp = (root: Component, props?: Record<string, unknown> | nul
       Select: Select as unknown as Component,
       Tooltip: Tooltip as unknown as Component,
       Dialog: Dialog as unknown as Component,
+      KuawTransition: KuawTransition as unknown as Component,
       VirtualList,
       VirtualTable: VirtualTable as unknown as Component,
     },
@@ -29,16 +30,16 @@ export const createApp = (root: Component, props?: Record<string, unknown> | nul
     props,
   );
 export {
-  Button, Dialog, flushPersistedState, Icon, ICONS, Image, Input, Overlay, overlayRoot, Popover,
-  readPersistedValue, ScrollView, Select, Split, Svg, Text, Tooltip,
-  useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
+  Button, Dialog, flushPersistedState, Icon, ICONS, Image, Input, KuawTransition, Overlay, overlayRoot, Popover,
+  readPersistedValue, ScrollView, Select, Split, Svg, Text, Tooltip, Transition,
+  useAnimate, useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
   View, VirtualList, VirtualTable, writePersistedValue,
 };
 export type {
-  AriaRole, BaseProps, ButtonProps, ClickEvent, Column, ColumnPin, ContextEvent, DelimitedExportOptions, DelimitedFormat,
-  DialogProps, DragEvent, IconName, IconProps, ImageFit, ImageProps, ImageSource, InputHandle, InputProps, NodeHandle,
+  Animate, AnimateTarget, AriaRole, BaseProps, ButtonProps, ClickEvent, Column, ColumnPin, ContextEvent, DelimitedExportOptions, DelimitedFormat,
+  DialogProps, DragEvent, IconName, IconProps, ImageFit, ImageProps, ImageSource, InputHandle, InputProps, KuawTransitionProps, NodeHandle,
   OverlayProps, PointerModifiers, PopoverPlacement, PopoverProps, ScrollViewProps, SelectOption, SelectProps, SortOrder,
-  SortState, SplitProps, SvgProps, TextProps, TooltipPlacement, TooltipProps, ViewProps, VirtualTableHandle, VirtualTableProps,
+  SortState, SplitProps, SvgProps, TextProps, TooltipPlacement, TooltipProps, TransitionPreset, ViewProps, VirtualTableHandle, VirtualTableProps,
 } from './components.ts';
 export type {
   GlobalHotkeyOptions, HotkeyOptions, KeyEvent, PersistedStateOptions, PersistedWindowState,
@@ -50,12 +51,12 @@ export {
   keychain, listExtensions, listExtensionsAsync, maximizeWindow, measureNode, minimizeWindow, onExtensionEvent,
   onTrayEvent, openDatabase, openFileDialog, openFilesDialog, parseHotkeyChord, parseNdjson, parseSse, quitApp,
   registerGlobalHotkey, removeTray, restoreWindow, saveFileDialog, setModalRoot, setTheme, setTray, setWindowBounds,
-  setWindowTitle, showMenu, showWindow, SqliteBinaryTable, sqliteVersion, toggleWindow, unregisterAllGlobalHotkeys,
+  setWindowBackdrop, setWindowTitle, showMenu, showWindow, SqliteBinaryTable, sqliteVersion, toggleWindow, unregisterAllGlobalHotkeys,
   windowControl,
-  type ByteStreamSource, type Color, type ExtensionCallOptions, type ExtensionInfo, type ExtensionResult,
+  type AnimSpec, type AnimValues, type ByteStreamSource, type Color, type Easing, type ExtensionCallOptions, type ExtensionInfo, type ExtensionResult,
   type GlobalHotkeyHandle, type GlobalKeyEvent, type HttpRequestOptions, type HttpResponse, type HttpStreamCallbacks,
   type HttpStreamController, type KeychainBackend, type KeychainBackendInfo, type MenuItem, type NodeRect,
   type OpenFileOptions, type SaveFileOptions, type SqliteBatchResult, type SqliteDatabase, type SqliteOpenOptions,
   type SqliteRunResult, type SqlValue, type SseMessage, type StyleProps, type Theme, type TrayAction,
-  type TrayEvent, type TrayOptions, type WindowBounds, type WindowBoundsPatch,
+  type TrayEvent, type TrayOptions, type WindowBackdrop, type WindowBounds, type WindowBoundsPatch,
 } from '@kuaw/runtime';

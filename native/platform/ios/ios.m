@@ -145,7 +145,7 @@ static void ios_draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_
   CFRelease(a);
   CGContextRestoreGState(c);
 }
-static void ios_draw_svg(CGContextRef c, Node *n) {
+static void ios_draw_svg(CGContextRef c, Node *n, float al) {
   Svg *sv = n->svg;
   const KStyle *s = style_of(n);
   if (!sv || !sv->ncmd || sv->vw <= 0 || sv->vh <= 0 || !(s->fg & 255)) return;
@@ -164,7 +164,7 @@ static void ios_draw_svg(CGContextRef c, Node *n) {
     else if (m->op == SVG_Z) CGPathCloseSubpath(path);
   }
   CGContextSaveGState(c);
-  CGColorRef col = ios_uicolor(s->fg).CGColor;
+  CGColorRef col = ios_uicolor(fade(s->fg, al)).CGColor;
   if (sv->mode & SVG_FILL) {
     CGContextSetFillColorWithColor(c, col);
     CGContextAddPath(c, path);
@@ -204,7 +204,7 @@ static CGImageRef ios_decode_image(Node *n) {
   CFRelease(df);
   return c->cg;
 }
-static void ios_draw_image(CGContextRef c, Node *n, float rad) {
+static void ios_draw_image(CGContextRef c, Node *n, float rad, float al) {
   CGImageRef cg = ios_decode_image(n);
   if (!cg) return;
   float x, y, w, h;
@@ -224,36 +224,59 @@ static void ios_draw_image(CGContextRef c, Node *n, float rad) {
     CGPathRelease(cp);
   }
   CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+  if (al < 1.f) CGContextSetAlpha(c, al);
   CGContextTranslateCTM(c, x + dst[0], y + dst[1] + dst[3]);
   CGContextScaleCTM(c, 1, -1);
   CGContextDrawImage(c, CGRectMake(0, 0, dst[2], dst[3]), cg);
   CGContextRestoreGState(c);
 }
-static void ios_paint(CGContextRef c, uint32_t id, CGRect r) {
+static void ios_paint_in(CGContextRef c, uint32_t id, CGRect r, float al);
+// al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
+static void ios_paint(CGContextRef c, uint32_t id, CGRect r, float al) {
+  Node *n = &g_nodes[id];
+  if ((n->flags & NF_HIDE) || (al *= alpha_of(n)) < .002f) return;
+  float m[5];
+  if (!core_anim_xform(n, m)) {
+    ios_paint_in(c, id, r, al);
+    return;
+  }
+  if (m[4] < 1e-3f) return;
+  CGContextSaveGState(c);
+  CGContextTranslateCTM(c, m[0] + m[2], m[1] + m[3]);
+  CGContextScaleCTM(c, m[4], m[4]);
+  CGContextTranslateCTM(c, -m[0], -m[1]);
+  ios_paint_in(c, id, CGRectMake(m[0] + (r.origin.x - m[0] - m[2]) / m[4], m[1] + (r.origin.y - m[1] - m[3]) / m[4], r.size.width / m[4], r.size.height / m[4]), al); // 可见区域换到变形前的坐标，里面照常比
+  CGContextRestoreGState(c);
+}
+static void ios_paint_in(CGContextRef c, uint32_t id, CGRect r, float al) {
   Node *n = &g_nodes[id];
   CGRect f = CGRectMake(n->x, n->y, n->w, n->h);
-  if ((n->flags & NF_HIDE) || !CGRectIntersectsRect(f, r)) return;
+  if (!CGRectIntersectsRect(f, r)) return;
   const KStyle *s = style_of(n);
   float bw = border_of(s), rad = radius_of(s);
-  ios_fill(c, f, rad, s->bg, bw, n->kind == K_INPUT && id == g_field ? 0x0067c0ffu : s->border);
-  if (n->kind == K_BUTTON && id == g_down_node) ios_fill(c, f, rad, 0x00000020u, 0, 0);
+  ios_fill(c, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == g_field ? 0x0067c0ffu : s->border, al));
+  if (n->kind == K_BUTTON && id == g_down_node) ios_fill(c, f, rad, fade(0x00000020u, al), 0, 0);
+  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
+  if (clip) {
+    CGContextSaveGState(c);
+    CGContextClipToRect(c, f);
+  }
   if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    ios_draw_str(c, n, n->text, n->len, s->fg, text_align_of(n, s));
-  } else if (n->kind == K_INPUT && id != g_field) {
+    ios_draw_str(c, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s));
+  } else if (n->kind == K_INPUT && !field_native(id)) {
     if (n->len > 0) {
       if (is_pass_input(n)) {
         uint32_t ml = 0;
         char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-        ios_draw_str(c, n, m, ml, s->fg, KTA_LEFT);
+        ios_draw_str(c, n, m, ml, fade(s->fg, al), KTA_LEFT);
         free(m);
-      } else ios_draw_str(c, n, n->text, n->len, s->fg, KTA_LEFT);
+      } else ios_draw_str(c, n, n->text, n->len, fade(s->fg, al), KTA_LEFT);
     } else if (n->hlen > 0) {
-      ios_draw_str(c, n, n->hint, n->hlen, hint_color_of(s), KTA_LEFT);
+      ios_draw_str(c, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT);
     }
   }
-  if (n->kind == K_SVG) ios_draw_svg(c, n);
-  if (n->kind == K_IMAGE) ios_draw_image(c, n, rad);
-  bool scrollable = n->vl || n->sc;
+  if (n->kind == K_SVG) ios_draw_svg(c, n, al);
+  if (n->kind == K_IMAGE) ios_draw_image(c, n, rad, al);
   if (scrollable) {
     float sc = n->vl ? n->vl->scroll : n->sc->scroll;
     float inset = n->sc ? bw : 0.f;
@@ -263,13 +286,14 @@ static void ios_paint(CGContextRef c, uint32_t id, CGRect r) {
     CGContextTranslateCTM(c, 0, -sc);
     r = CGRectOffset(CGRectIntersection(r, cf), 0, sc);
   }
-  for (uint32_t k = n->first; k; k = g_nodes[k].next) ios_paint(c, k, r);
+  for (uint32_t k = n->first; k; k = g_nodes[k].next) ios_paint(c, k, r, al);
+  if (clip) CGContextRestoreGState(c);
   if (!scrollable) return;
   CGContextRestoreGState(c);
   float th[4];
   bool act = false;
   if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
-    ios_fill(c, CGRectMake(th[0], th[1], th[2], th[3]), th[2] * 0.5f, 0x80808090u, 0, 0);
+    ios_fill(c, CGRectMake(th[0], th[1], th[2], th[3]), th[2] * 0.5f, fade(0x80808090u, al), 0, 0);
   }
 }
 
@@ -342,10 +366,15 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   UIView *ed = multi ? (UIView *)g_tv_multi : (UIView *)(pass ? g_tf_pass : g_tf_plain);
   ed.frame = f;
   g_ios_clip.hidden = NO;
+  g_ios_clip.alpha = 1;
   if (!ed.isFirstResponder) [ed becomeFirstResponder];
   return true;
 }
 void plat_edit_hide(void) {
+  if (g_field) { // 只是遮一下：键盘不收、焦点不丢
+    g_ios_clip.alpha = 0;
+    return;
+  }
   if (g_ios_clip && !g_ios_clip.hidden) {
     [g_ios_view endEditing:YES];
     g_ios_clip.hidden = YES;
@@ -618,8 +647,14 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
 }
 - (void)onDisplayLink:(CADisplayLink *)link {
   uint64_t ts = (uint64_t)(link.timestamp * 1e9);
-  if (!core_fling_tick(ts ? ts : kuaw_now())) [self ensureDisplayLink:NO];
-  [self renderNow];
+  if (!ts) ts = kuaw_now();
+  bool nl = false, anim = core_anim_tick(ts, &nl), was = core_flinging(), fling = was && core_fling_tick(ts);
+  if (!anim && !fling) [self ensureDisplayLink:NO];
+  if (nl || was || !anim) [self renderNow];
+  else { // 只有合成通道在动：不用重排
+    field_sync();
+    [self setNeedsDisplay];
+  }
 }
 - (void)safeAreaInsetsDidChange {
   [super safeAreaInsetsDidChange];
@@ -649,6 +684,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   g_fi.layout_ms = (kuaw_now() - t) / 1e6;
   _axCache = nil;
   [self setNeedsDisplay];
+  if (core_animating()) [self ensureDisplayLink:YES];
 }
 - (void)drawRect:(CGRect)rect {
   if (!g_cap) return;
@@ -657,7 +693,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   uint32_t bg = 0;
   for (uint32_t k = g_nodes[1].first; k && !(bg & 255); k = g_nodes[k].next) bg = style_of(&g_nodes[k])->bg;
   ios_fill(c, rect, 0, (bg & 255) ? (bg | 255u) : 0xffffffffu, 0, 0);
-  ios_paint(c, 1, rect);
+  ios_paint(c, 1, rect, 1.f);
   g_fi.draw_ms = (kuaw_now() - t) / 1e6;
   g_draws++;
 }
@@ -667,7 +703,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   (void)event;
   UITouch *t = touches.anyObject;
   if (!t) return;
-  [self ensureDisplayLink:NO];
+  if (!core_animating()) [self ensureDisplayLink:NO]; // 手指按下只叫停惯性，动画接着播
   CGPoint p = [t locationInView:self];
   uint64_t ts = t.timestamp > 0 ? (uint64_t)(t.timestamp * 1e9) : kuaw_now();
   core_touch_down((float)p.x, (float)p.y, ts, NULL);
@@ -695,7 +731,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
   (void)touches; (void)event;
   core_touch_cancel();
-  [self ensureDisplayLink:NO];
+  if (!core_animating()) [self ensureDisplayLink:NO];
   [self setNeedsDisplay];
 }
 - (void)onLongPress:(UILongPressGestureRecognizer *)gr {
@@ -779,6 +815,11 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
 
 KuawIOSViewController *kuaw_ios_make_root_controller(const char *title, const char *js_path) {
   core_reset();
+  core_set_reduce_motion(UIAccessibilityIsReduceMotionEnabled());
+  [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
+    (void)x;
+    core_set_reduce_motion(UIAccessibilityIsReduceMotionEnabled());
+  }];
   CGFloat sc = UIScreen.mainScreen.scale;
   core_scale(sc > 0 ? (float)sc : 3.0f);
   KuawIOSViewController *vc = [KuawIOSViewController new];

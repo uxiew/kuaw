@@ -32,7 +32,7 @@ static double rss(pid_t p) {
 }
 static void dump(uint32_t id, NSMutableArray *a) {
   Node *n = &g_nodes[id];
-  if (n->flags & NF_HIDE) return;
+  if (node_gone(n)) return;
   if (n->kind == K_INPUT) {
     if (is_pass_input(n)) {
       uint32_t ml = 0;
@@ -52,7 +52,7 @@ static void dump(uint32_t id, NSMutableArray *a) {
 }
 static uint32_t find_nth_input(uint32_t id, int *rem) {
   Node *n = &g_nodes[id];
-  if (n->flags & NF_HIDE) return 0;
+  if (node_gone(n)) return 0;
   if (n->kind == K_INPUT && (*rem)-- == 0) return id;
   for (uint32_t c = n->first; c; c = g_nodes[c].next) {
     uint32_t got = find_nth_input(c, rem);
@@ -158,6 +158,15 @@ static NSDictionary *run(NSString *line) {
     st_pump(a.intValue);
     return @{@"ok" : @YES, @"frames" : @(g_frames - f)};
   }
+  if ([c isEqual:@"anim"]) {
+    bool run_ = false, vs = false;
+    double tot = 0, mx = 0;
+    uint32_t steps = mac_anim_steps(&run_, &vs, &tot, &mx);
+    NSMutableArray *t = [NSMutableArray array];
+    for (uint32_t i = 1; i < g_cap; i++)
+      if (g_nodes[i].used && g_nodes[i].anim) [t addObject:@{@"id" : @(i), @"active" : @((bool)g_nodes[i].anim->active), @"opacity" : @(alpha_of(&g_nodes[i])), @"inert" : @((bool)g_nodes[i].anim->inert)}];
+    return @{@"ok" : @YES, @"animating" : @(core_animating()), @"steps" : @(steps), @"totalMs" : @(tot), @"maxMs" : @(mx), @"clock" : @(run_), @"vsync" : @(vs), @"glass" : @(mac_glass()), @"draws" : @(g_draws), @"items" : t};
+  }
   if ([c isEqual:@"dump"]) {
     NSMutableArray *t = [NSMutableArray array];
     dump(1, t);
@@ -210,7 +219,7 @@ static NSDictionary *run(NSString *line) {
     float tw, th, fw, fh, b[4] = {0}, cl[4] = {0};
     plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, 0, &tw, &th);
     plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, n->w, &fw, &fh);
-    core_box(i, b, cl);
+    core_rest_box(i, b, cl);
     return @{
       @"ok" : @YES, @"id" : @(i), @"kind" : @(n->kind), @"sid" : @(n->sid), @"hsid" : @(n->hsid), @"hot" : @(n->hot),
       @"x" : @(n->x), @"y" : @(n->y), @"w" : @(n->w), @"h" : @(n->h), @"bx" : @(b[0]), @"by" : @(b[1]),
@@ -226,7 +235,7 @@ static NSDictionary *run(NSString *line) {
       Node *n = &g_nodes[i];
       float b[4] = {0}, cl[4] = {0}, th[4] = {0}, all = 0, vh = 0, sc = 0;
       bool act = false;
-      core_box(i, b, cl);
+      core_rest_box(i, b, cl);
       bool bar = core_bar_geom(i, &all, &vh, &sc, th, &act);
       return @{
         @"ok" : @YES, @"id" : @(i), @"x" : @(b[0]), @"y" : @(b[1]), @"w" : @(b[2]), @"h" : @(b[3]),
@@ -277,7 +286,7 @@ static NSDictionary *run(NSString *line) {
     int want = a.length ? a.intValue : 0, seen = 0;
     for (uint32_t i = 1; i < g_cap; i++) {
       float b[4], cl[4];
-      if (!st_live(i) || g_nodes[i].kind != K_SVG || !core_box(i, b, cl)) continue;
+      if (!st_live(i) || g_nodes[i].kind != K_SVG || !core_rest_box(i, b, cl)) continue;
       if (seen++ != want) continue;
       Svg *sv = g_nodes[i].svg;
       return @{@"ok" : @YES, @"id" : @(i), @"w" : @(b[2]), @"h" : @(b[3]), @"cmds" : @(sv ? sv->ncmd : 0), @"mode" : @(sv ? sv->mode : 0), @"fg" : hex(style_of(&g_nodes[i])->fg)};

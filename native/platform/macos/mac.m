@@ -6,6 +6,7 @@
 #import <QuartzCore/QuartzCore.h>
 #include <ctype.h>
 #include <dlfcn.h>
+#include <objc/message.h>
 #include <string.h>
 static bool mac_should_close(NSWindow *sender);
 
@@ -16,12 +17,14 @@ FrameInfo g_fi;
 uint32_t g_frames, g_rejects, g_draws;
 static NSSecureTextField *g_secure;
 static NSView *g_clip; // 只露一半时把输入框裁掉
+static NSScrollView *g_scroll;
+static NSVisualEffectView *g_glass; // 毛玻璃，垫在 g_scroll 后面。没开就是 nil
 static bool g_active_secure, g_switching;
 
 static NSTextField *active_tf(void) { return g_active_secure && g_secure ? g_secure : g_edit; }
 NSTextView *mac_editor(void) { return (NSTextView *)active_tf().currentEditor; }
 NSView *mac_edit_box_view(void) { return active_tf(); }
-bool mac_edit_visible(void) { return g_clip && !g_clip.hidden; }
+bool mac_edit_visible(void) { return g_clip && !g_clip.hidden && g_clip.alphaValue > 0; }
 
 // ---------- 文字 ----------
 static CTFontRef font(float size, bool bold) {
@@ -144,25 +147,25 @@ static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len,
   CFRelease(a);
   CGContextRestoreGState(c);
 }
-static void draw_node_text(CGContextRef c, uint32_t id, Node *n) {
+static void draw_node_text(CGContextRef c, uint32_t id, Node *n, float al) {
   const KStyle *s = style_of(n);
   if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    draw_str(c, n, n->text, n->len, s->fg, text_align_of(n, s));
+    draw_str(c, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s));
     return;
   }
-  if (n->kind != K_INPUT || id == g_field) return;
+  if (n->kind != K_INPUT || field_native(id)) return;
   if (n->len > 0) {
     if (is_pass_input(n)) {
       uint32_t ml = 0;
       char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-      draw_str(c, n, m, ml, s->fg, KTA_LEFT);
+      draw_str(c, n, m, ml, fade(s->fg, al), KTA_LEFT);
       free(m);
-    } else draw_str(c, n, n->text, n->len, s->fg, KTA_LEFT);
+    } else draw_str(c, n, n->text, n->len, fade(s->fg, al), KTA_LEFT);
   } else if (n->hlen > 0) {
-    draw_str(c, n, n->hint, n->hlen, hint_color_of(s), KTA_LEFT);
+    draw_str(c, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT);
   }
 }
-static void draw_svg(CGContextRef c, Node *n) {
+static void draw_svg(CGContextRef c, Node *n, float al) {
   Svg *sv = n->svg;
   const KStyle *s = style_of(n);
   if (!sv || !sv->ncmd || sv->vw <= 0 || sv->vh <= 0 || !(s->fg & 255)) return;
@@ -186,7 +189,7 @@ static void draw_svg(CGContextRef c, Node *n) {
     }
   }
   CGContextSaveGState(c);
-  CGColorRef col = color(s->fg);
+  CGColorRef col = color(fade(s->fg, al));
   if (sv->mode & SVG_FILL) {
     CGContextSetFillColorWithColor(c, col);
     CGContextAddPath(c, path);
@@ -226,7 +229,7 @@ static CGImageRef mac_decode_image(Node *n) {
   CFRelease(df);
   return c->cg;
 }
-static void draw_image(CGContextRef c, Node *n, float rad) {
+static void draw_image(CGContextRef c, Node *n, float rad, float al) {
   CGImageRef cg = mac_decode_image(n);
   if (!cg) return;
   float x, y, w, h;
@@ -246,26 +249,49 @@ static void draw_image(CGContextRef c, Node *n, float rad) {
     CGPathRelease(cp);
   }
   CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+  if (al < 1) CGContextSetAlpha(c, al);
   CGContextTranslateCTM(c, x + dst[0], y + dst[1] + dst[3]);
   CGContextScaleCTM(c, 1, -1);
   CGContextDrawImage(c, CGRectMake(0, 0, dst[2], dst[3]), cg);
   CGContextRestoreGState(c);
 }
-static void paint(CGContextRef c, uint32_t id, NSRect r) {
+static void paint_in(CGContextRef c, uint32_t id, NSRect r, float al);
+// al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
+static void paint(CGContextRef c, uint32_t id, NSRect r, float al) {
+  Node *n = &g_nodes[id];
+  if (n->flags & NF_HIDE || (al *= alpha_of(n)) < .002f) return;
+  float m[5];
+  bool moved = core_anim_xform(n, m);
+  if (moved) {
+    if (m[4] < 1e-3f) return;
+    CGContextSaveGState(c);
+    CGContextTranslateCTM(c, m[0] + m[2], m[1] + m[3]);
+    CGContextScaleCTM(c, m[4], m[4]);
+    CGContextTranslateCTM(c, -m[0], -m[1]);
+    r = NSMakeRect(m[0] + (r.origin.x - m[0] - m[2]) / m[4], m[1] + (r.origin.y - m[1] - m[3]) / m[4], r.size.width / m[4], r.size.height / m[4]); // 可见区域换到变形前的坐标，下面照常比
+  }
+  paint_in(c, id, r, al);
+  if (moved) CGContextRestoreGState(c);
+}
+static void paint_in(CGContextRef c, uint32_t id, NSRect r, float al) {
   Node *n = &g_nodes[id];
   NSRect f = NSMakeRect(n->x, n->y, n->w, n->h);
-  if (n->flags & NF_HIDE || !NSIntersectsRect(f, r)) return; // 看不见的整棵跳过
+  if (!NSIntersectsRect(f, r)) return; // 看不见的整棵跳过
   const KStyle *s = style_of(n);
   float bw = border_of(s), rad = radius_of(s);
-  fill(c, f, rad, s->bg, bw, n->kind == K_INPUT && id == g_field ? 0x0067c0ff : s->border);
+  fill(c, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == g_field ? 0x0067c0ff : s->border, al));
   if (n->kind == K_BUTTON && n->hot) {
-    if (id == g_down_node) fill(c, f, rad, 0x00000024, 0, 0);
-    else if (!n->hsid) fill(c, f, rad, 0x00000010, 0, 0);
+    if (id == g_down_node) fill(c, f, rad, fade(0x00000024, al), 0, 0);
+    else if (!n->hsid) fill(c, f, rad, fade(0x00000010, al), 0, 0);
   }
-  draw_node_text(c, id, n);
-  if (n->kind == K_SVG) draw_svg(c, n);
-  if (n->kind == K_IMAGE) draw_image(c, n, rad);
-  bool scrollable = n->vl || n->sc;
+  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
+  if (clip) {
+    CGContextSaveGState(c);
+    CGContextClipToRect(c, f);
+  }
+  draw_node_text(c, id, n, al);
+  if (n->kind == K_SVG) draw_svg(c, n, al);
+  if (n->kind == K_IMAGE) draw_image(c, n, rad, al);
   if (scrollable) {
     float sc = n->vl ? n->vl->scroll : n->sc->scroll;
     float inset = n->sc ? bw : 0;
@@ -275,13 +301,14 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
     CGContextTranslateCTM(c, 0, -sc);
     r = NSOffsetRect(NSIntersectionRect(r, cf), 0, sc);
   }
-  for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(c, k, r);
+  for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(c, k, r, al);
+  if (clip) CGContextRestoreGState(c);
   if (!scrollable) return;
   CGContextRestoreGState(c);
   float th[4];
   bool act = false;
   if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
-    fill(c, NSMakeRect(th[0], th[1], th[2], th[3]), th[2] / 2, act ? 0x808080c8 : 0x80808080, 0, 0);
+    fill(c, NSMakeRect(th[0], th[1], th[2], th[3]), th[2] / 2, fade(act ? 0x808080c8 : 0x80808080, al), 0, 0);
   }
 }
 
@@ -309,7 +336,7 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (void)drawRect:(NSRect)r {
   if (!g_cap) return;
-  paint(NSGraphicsContext.currentContext.CGContext, 1, r);
+  paint(NSGraphicsContext.currentContext.CGContext, 1, r, 1);
   g_draws++;
 }
 - (void)stale { _ax = nil; }
@@ -615,6 +642,7 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   f = NSOffsetRect(f, -c.origin.x, -c.origin.y);
   if (!NSEqualRects(tf.frame, f)) tf.frame = f;
   g_clip.hidden = NO;
+  if (g_clip.alphaValue < 1) g_clip.alphaValue = 1;
   if (!tf.currentEditor) {
     tf.stringValue = str(n->text ?: "", n->len);
     [g_win makeFirstResponder:tf];
@@ -624,6 +652,10 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   return true;
 }
 void plat_edit_hide(void) {
+  if (g_field) { // 只是遮一下。设 hidden 会让 AppKit 把焦点收走，半截拼音就没了
+    g_clip.alphaValue = 0;
+    return;
+  }
   if (mac_editor()) [g_win makeFirstResponder:g_doc];
   g_clip.hidden = YES;
 }
@@ -636,8 +668,10 @@ void plat_destroy(uint32_t id) {
 }
 void plat_damage(uint32_t id) {
   float b[4], c[4];
-  if (!g_doc || !core_box(id, b, c)) return;
+  bool moving = g_nodes[id].anim != NULL;
+  if (!g_doc || !(moving ? core_paint_box : core_box)(id, b, c)) return;
   NSRect r = NSIntersectionRect(NSMakeRect(b[0], b[1], b[2], b[3]), NSMakeRect(c[0], c[1], c[2], c[3]));
+  if (moving && !NSIsEmptyRect(r)) r = NSInsetRect(r, -1, -1); // 缩放后边缘落在半个像素上，多擦一圈
   if (!NSIsEmptyRect(r)) [g_doc setNeedsDisplayInRect:r];
 }
 
@@ -777,7 +811,7 @@ static bool mac_should_close(NSWindow *sender) {
   return true;
 }
 static int mac_format_bounds(char buf[96]) {
-  NSSize cs = g_win ? ((NSScrollView *)g_win.contentView).contentSize : NSMakeSize(960, 640);
+  NSSize cs = g_win ? g_scroll.contentSize : NSMakeSize(960, 640);
   float tx = g_logical_x, ty = g_logical_y;
   bool is_max = g_logical_max;
   if (g_win && (!headless_mode() || !g_has_logical_pos)) {
@@ -872,6 +906,30 @@ uint32_t mac_sim_global_key(const char *q) {
     }
   }
   return 0;
+}
+static int g_dark = -1; // 上一次按页面底色判断出来的深浅；-1 = 还没判断过，或者要重新刷一遍
+static void match_theme(void);
+static void mac_backdrop(uint32_t kind) {
+  static const NSVisualEffectMaterial M[WIN_BACKDROP_MAX] = {0, NSVisualEffectMaterialUnderWindowBackground, NSVisualEffectMaterialHUDWindow, NSVisualEffectMaterialHeaderView};
+  if (!g_win) return;
+  if (kind && !g_glass) {
+    NSView *box = g_win.contentView;
+    g_glass = [[NSVisualEffectView alloc] initWithFrame:box.bounds];
+    g_glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    g_glass.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    g_glass.state = NSVisualEffectStateFollowsWindowActiveState;
+    [box addSubview:g_glass positioned:NSWindowBelow relativeTo:g_scroll]; // 垫在后面，不动滚动视图的父子关系：重新挂一次会丢输入焦点
+  }
+  if (kind) g_glass.material = M[kind];
+  else {
+    [g_glass removeFromSuperview];
+    g_glass = nil;
+  }
+  g_win.opaque = !kind;
+  g_win.backgroundColor = kind ? NSColor.clearColor : NSColor.windowBackgroundColor;
+  g_dark = -1;
+  match_theme();
+  g_doc.needsDisplay = YES;
 }
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
   NSString *payload = str(s ?: "", len);
@@ -1191,7 +1249,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       if (a == WIN_OP_SET_BOUNDS) {
         float fx = NAN, fy = NAN, fw = 960.f, fh = 640.f;
         if (g_win) {
-          NSSize cs0 = ((NSScrollView *)g_win.contentView).contentSize;
+          NSSize cs0 = g_scroll.contentSize;
           fw = (float)cs0.width;
           fh = (float)cs0.height;
         }
@@ -1253,6 +1311,11 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
           else if (g_win.isZoomed) [g_win zoom:nil];
         }
         host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == WIN_OP_SET_BACKDROP) {
+        mac_backdrop(b);
+        host_emit(EV_REPLY, req_id, g_win != nil, "", 0);
         return;
       }
       if (a == WIN_OP_QUIT) {
@@ -1323,7 +1386,11 @@ void mac_open(const char *title, int w, int h, bool visible) {
   KView *doc = [[KView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
   g_doc = doc;
   s.documentView = doc;
-  g_win.contentView = s;
+  s.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  g_scroll = s;
+  NSView *box = [[NSView alloc] initWithFrame:s.frame]; // 多垫一层，毛玻璃才有地方插到滚动视图后面
+  [box addSubview:s];
+  g_win.contentView = box;
   [g_win setContentSize:NSMakeSize(w, h)];
   g_win.delegate = doc;
   g_clip = [KClip new];
@@ -1334,6 +1401,10 @@ void mac_open(const char *title, int w, int h, bool visible) {
   [doc addSubview:g_clip];
   core_reset();
   core_scale(g_win.backingScaleFactor);
+  core_set_reduce_motion(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
+  [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
+    core_set_reduce_motion(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
+  }];
   [g_win makeFirstResponder:doc];
   if (visible) {
     [g_win makeKeyAndOrderFront:nil];
@@ -1341,19 +1412,18 @@ void mac_open(const char *title, int w, int h, bool visible) {
   } else [g_win orderFrontRegardless];
 }
 static void match_theme(void) {
-  static int was = -1;
   uint32_t c = 0;
   for (uint32_t k = g_nodes[1].first; k && !(c & 255); k = g_nodes[k].next) c = style_of(&g_nodes[k])->bg;
   if (!(c & 255)) return;
   int dark = (c >> 24) * 3 + (c >> 16 & 255) * 6 + (c >> 8 & 255) < 1280;
-  if (dark == was) return;
-  was = dark;
+  if (dark == g_dark) return;
+  g_dark = dark;
   g_win.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
-  g_win.backgroundColor = [NSColor colorWithCGColor:color(c)];
+  if (!g_glass) g_win.backgroundColor = [NSColor colorWithCGColor:color(c)]; // 开着毛玻璃时窗口要一直透明，深浅由 appearance 带着材质一起变
 }
 static double ms(uint64_t a) { return (kuaw_now() - a) / 1e6; }
 void mac_render(void) {
-  NSSize v = ((NSScrollView *)g_win.contentView).contentSize;
+  NSSize v = g_scroll.contentSize;
   uint64_t t = kuaw_now();
   g_measured = 0;
   g_fi.laid = core_layout(v.width, v.height);
@@ -1370,6 +1440,62 @@ void mac_render(void) {
   [g_win displayIfNeeded];
   [CATransaction flush];
   g_fi.draw_ms = ms(t);
+}
+// ---------- 动画时钟：有动画才走，播完就停，平时一次都不唤醒 ----------
+static id g_link; // CADisplayLink，macOS 14 起窗口才给
+static CFRunLoopTimerRef g_link_timer;
+static uint32_t g_anim_steps;
+static double g_anim_ms, g_anim_max;
+uint32_t mac_anim_steps(bool *running, bool *vsync, double *total_ms, double *max_ms) {
+  *total_ms = g_anim_ms;
+  *max_ms = g_anim_max;
+  *running = g_link_timer != NULL;
+  *vsync = g_link != nil;
+  return g_anim_steps;
+}
+uint32_t mac_glass(void) { return !g_glass ? 0 : !g_win.opaque && g_win.backgroundColor.alphaComponent == 0 ? 1 : 2; }
+static void anim_step(void) {
+  uint64_t t = kuaw_now();
+  bool nl = false, on = core_anim_tick(t, &nl);
+  g_anim_steps++;
+  if (nl || !on) mac_render();
+  else { // 只有合成通道在动：不用重排，挪一下输入框、重画动过的地方就行
+    field_sync();
+    [g_win displayIfNeeded];
+  }
+  g_anim_ms += ms(t);
+  g_anim_max = MAX(g_anim_max, ms(t));
+  if (!on) mac_anim_clock();
+}
+@interface KTicker : NSObject
+@end
+@implementation KTicker
+- (void)tick:(id)link {
+  if (g_link_timer) CFRunLoopTimerSetNextFireDate(g_link_timer, CFAbsoluteTimeGetCurrent() + .04);
+  anim_step();
+}
+@end
+static void on_link_timer(CFRunLoopTimerRef t, void *x) { anim_step(); }
+void mac_anim_clock(void) {
+  bool want = core_animating();
+  if (want == (g_link_timer != NULL)) return;
+  if (!want) {
+    CFRunLoopTimerInvalidate(g_link_timer);
+    CFRelease(g_link_timer);
+    g_link_timer = NULL;
+    ((void (*)(id, SEL))objc_msgSend)(g_link, NSSelectorFromString(@"invalidate"));
+    g_link = nil;
+    return;
+  }
+  SEL make = NSSelectorFromString(@"displayLinkWithTarget:selector:");
+  if ([g_win respondsToSelector:make]) {
+    g_link = ((id (*)(id, SEL, id, SEL))objc_msgSend)(g_win, make, [KTicker new], @selector(tick:));
+    ((void (*)(id, SEL, id, id))objc_msgSend)(g_link, NSSelectorFromString(@"addToRunLoop:forMode:"), NSRunLoop.mainRunLoop, NSRunLoopCommonModes);
+  }
+  // 显示器时钟正常走时每次都会把定时器往后推 40 ms，不会重踩；窗口隐藏、被完全挡住或息屏停摆时以 60Hz 接管把动画播完
+  double every = g_link ? 1 / 60. : 1 / 120., first = g_link ? .04 : every;
+  g_link_timer = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + first, every, 0, 0, on_link_timer, NULL);
+  CFRunLoopAddTimer(CFRunLoopGetMain(), g_link_timer, kCFRunLoopCommonModes);
 }
 void mac_apply(const uint8_t *b, size_t n) {
   FrameInfo f = {0};

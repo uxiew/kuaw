@@ -3,12 +3,12 @@ export const MAGIC = 0x5741554b, VERSION = 1;
 export const OP = {
   CREATE: 1, STYLE: 2, INSERT: 3, TEXT: 4, REMOVE: 5, DEFSTYLE: 6, DEFBP: 7, INST: 8,
   STAMP: 9, VLIST: 10, INDEX: 11, VDATA: 12, ROWS: 13, SCROLL: 14, HINT: 15, HOVER: 16, SPLIT: 17,
-  SVG: 18, CMD: 19, ARIA: 20, IMAGE: 21,
+  SVG: 18, CMD: 19, ARIA: 20, IMAGE: 21, ANIM: 22,
 } as const;
 export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4, SCROLL: 5, SPLIT: 6, SVG: 7, IMAGE: 8 } as const;
 export const EV = {
   PRESS: 1, INPUT: 2, RANGE: 3, ROW: 4, ENTER: 5, LEAVE: 6, CONTEXT: 7, SPLIT: 8, SCROLL: 9, ROW_CTX: 10,
-  REPLY: 11, VIEWPORT: 12, KEY: 13, DRAG: 14, HTTP_STREAM: 15, TRAY: 16, GLOBAL_KEY: 17, EXT: 18,
+  REPLY: 11, VIEWPORT: 12, KEY: 13, DRAG: 14, HTTP_STREAM: 15, TRAY: 16, GLOBAL_KEY: 17, EXT: 18, ANIM_DONE: 19,
   BLOCK: 91, MEM: 92, TEST: 93,
 } as const;
 export const KMOD = { CTRL: 1, META: 2, ALT: 4, SHIFT: 8, PRIMARY: 16 } as const;
@@ -28,7 +28,13 @@ export const TRAY_FLAG = { ENABLE: 1, CLOSE_HIDE: 2 } as const;
 export const TRAY_EV = { ACTIVATE: 0, MENU: 1, CLOSE_HIDE: 2 } as const;
 export const GKEY = { MAX_SLOTS: 64, REG_BIT: 0x8000 } as const;
 export const WIN_OP = {
-  GET: 0, SET_BOUNDS: 1, SHOW: 2, HIDE: 3, MINIMIZE: 4, MAXIMIZE: 5, RESTORE: 6, QUIT: 7,
+  GET: 0, SET_BOUNDS: 1, SHOW: 2, HIDE: 3, MINIMIZE: 4, MAXIMIZE: 5, RESTORE: 6, QUIT: 7, SET_BACKDROP: 8,
+} as const;
+export const KEASE = { LINEAR: 0, EASE_OUT: 1, EASE_IN: 2, EASE_IN_OUT: 3, SPRING: 4 } as const;
+/** OP.ANIM 的通道（要左移 20 位）和标记（已经在位） */
+export const KANIM = {
+  OPACITY: 1, TX: 2, TY: 4, SCALE: 8, BG: 16, W: 32, H: 64,
+  HOLD_END: 0x10000000, FROM_CUR: 0x20000000, FORCE: 0x40000000, INERT: 0x80000000,
 } as const;
 export const AX_ROLE = { AUTO: 0, NONE: 1, TEXT: 2, BUTTON: 3, INPUT: 4, IMAGE: 5, SPLITTER: 6 } as const;
 export const SLOT = { TEXT: 1, STYLE: 2, STATIC: 4 } as const;
@@ -155,10 +161,12 @@ export class FrameBatch {
     }
     this.p = p;
   }
+  /** 把攒着的文字、图标这些马上写进指令流，但不提交。后面紧跟的指令要用到它们时调，比如在同一帧里量自然高度 */
+  settle() { for (const fn of this.beforeCommit) fn(); }
   /** 处理一个事件之前调，提交时把业务耗时写进帧里，只用于测量 */
   begin() { this.cpu0 = kuaw.cpu(); this.wall0 = kuaw.now(); }
   commit() {
-    for (const fn of this.beforeCommit) fn();
+    this.settle();
     this.pending = false;
     if (!this.ops) return;
     this.open(5);

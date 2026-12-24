@@ -36,6 +36,7 @@ enum {
   OP_CMD,        // req_id, cmd_kind, arg_a, arg_b, off, len（剪贴板 / 原生弹出菜单 / 原生文件对话框 / 异步与流式 HTTP / 模态根）
   OP_ARIA,       // id, role, off, len（显式无障碍角色与读屏标签 aria-label）
   OP_IMAGE,      // id, fit_mode, fallback_w_f32, fallback_h_f32, off, len（系统原生解码位图：本地路径或 data:image/...;base64,...）
+  OP_ANIM,       // id, seq（0 = 播完不用通知）, cfg（见 KANIM_*）, 延迟毫秒, 按通道从低位到高位各一对 {from, to}。同一节点再发一条就整个换掉上一段
   OP_MAX
 };
 enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG, K_IMAGE };
@@ -70,6 +71,7 @@ enum {
   EV_TRAY,        // 系统状态栏托盘事件：seq 为动作（0=激活主图标，1=点选托盘菜单项 payload 为 id，2=拦截关闭隐藏至托盘）
   EV_GLOBAL_KEY,  // 系统级全局唤醒热键：node 为 hotkey_id，seq 为 KMOD_* 掩码，payload 为标准键名
   EV_EXT,         // 原生 C 扩展插件异步推送事件：payload 为 "ext\tevent\njson"
+  EV_ANIM_DONE,   // 动画自然播完：seq 是 OP_ANIM 给的序号。中途被换掉、取消、节点被删都不发，所以收到的一定不是过期的
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
@@ -121,8 +123,10 @@ enum {
   WIN_OP_MAXIMIZE = 5,   // 最大化/缩放主窗口
   WIN_OP_RESTORE = 6,    // 从最大化或最小化恢复常规窗口
   WIN_OP_QUIT = 7,       // 忽略 closeToTray 拦截，立即退出宿主进程
+  WIN_OP_SET_BACKDROP = 8, // 窗口背后的系统毛玻璃材质：arg_b 为 WIN_BACKDROP_*。这个系统没有就回 0，不报错
   WIN_OP_MAX
 };
+enum { WIN_BACKDROP_NONE = 0, WIN_BACKDROP_MICA = 1, WIN_BACKDROP_ACRYLIC = 2, WIN_BACKDROP_TABBED = 3, WIN_BACKDROP_MAX };
 enum {
   AX_AUTO = 0,
   AX_NONE = 1,     // aria-hidden / role="none"：从读屏树中隐藏
@@ -134,6 +138,27 @@ enum {
   AX_MAX
 };
 #define ACK_FORCE 0xFFFFFFFFu
+
+// ---------- 动画 ----------
+// OP_ANIM 的 cfg：0～15 位时长毫秒（最多 60000），16～19 位缓动，20～26 位通道，28～31 位标记。
+// 时长和通道都是 0 = 取消，立刻回到样式本来的样子
+enum { KEASE_LINEAR = 0, KEASE_EASE_OUT = 1, KEASE_EASE_IN = 2, KEASE_EASE_IN_OUT = 3, KEASE_SPRING = 4, KEASE_MAX };
+enum {
+  KANIM_OPACITY = 1 << 0, // 0～1，连同子树一起变淡
+  KANIM_TX = 1 << 1,      // 水平位移
+  KANIM_TY = 1 << 2,      // 垂直位移
+  KANIM_SCALE = 1 << 3,   // 以节点中心为准等比缩放，0～100
+  KANIM_BG = 1 << 4,      // RGBA，盖过样式里的底色
+  KANIM_W = 1 << 5,       // 宽，会触发重排
+  KANIM_H = 1 << 6,       // 高，会触发重排
+  KANIM_ALL = 0x7f,
+  KANIM_GEO = KANIM_W | KANIM_H,
+  KANIM_CHANNELS = 7
+};
+#define KANIM_HOLD_END (1u << 28) // 播完停在终点，直到节点被删或再来一条。离场要用：从播完到业务把节点删掉隔着一次线程往返，不停住会闪回原样
+#define KANIM_FROM_CUR (1u << 29) // 起点取此刻的值，忽略帧里的 from。中途反向时接得上，不跳
+#define KANIM_FORCE (1u << 30)    // 系统开了"减弱动态效果"也照播
+#define KANIM_INERT (1u << 31)    // 节点和子树算已经退场：点击穿过去，读屏、Tab 都跳过
 
 // 样式固定 12 个字（48 字节）。前 9 个字管布局，后 3 个只管颜色。
 typedef struct {
@@ -176,6 +201,19 @@ typedef struct Img {
   uint8_t fmt, fit;
 } Img;
 
+typedef union {
+  float f;
+  uint32_t u;
+} KAnimVal;
+typedef struct KAnim {
+  uint64_t t0; // 0 = 还没走过第一步
+  uint32_t seq, delay_ms, at;
+  uint16_t dur_ms;
+  uint8_t ease, mask;
+  bool active, hold, inert; // active = 还在动；播完停在终点的不算
+  KAnimVal from[KANIM_CHANNELS], to[KANIM_CHANNELS], cur[KANIM_CHANNELS];
+} KAnim;
+
 typedef struct VList VList;
 typedef struct Scroll Scroll;
 typedef struct Split Split;
@@ -192,6 +230,7 @@ typedef struct {
   Split *sp;
   Svg *svg;
   Img *img;
+  KAnim *anim; // 没有动画的节点是 NULL，不占内存
 } Node;
 struct VList {
   uint32_t total;
@@ -276,7 +315,9 @@ uint32_t core_hit(float x, float y, uint32_t *list);                          //
 void core_press(uint32_t id);                                                 // 点中了 id：告诉业务
 uint32_t core_row(uint32_t id, uint32_t *row);                                // id 在数据表的某一行里：返回表，row 是行号
 int core_blank(uint32_t list);                                                // 视口里有几行还没有内容（白屏行数）
-bool core_box(uint32_t id, float box[4], float clip[4]);                      // 滚动后的实际位置 {x,y,w,h}；false = 不在树上或被隐藏
+bool core_box(uint32_t id, float box[4], float clip[4]);                      // 此刻画在哪 {x,y,w,h}，算上滚动和动画；false = 不在树上或被隐藏
+bool core_rest_box(uint32_t id, float box[4], float clip[4]);                 // 同上，但不算动画：动画落定之后在哪
+bool core_paint_box(uint32_t id, float box[4], float clip[4]);                // 同 core_box，再包上伸到节点外面的子节点。重画区域要用它，否则会留下残影
 bool core_single(const Node *n);                                              // 这段文字是不是只排一行
 void core_inner(const Node *n, float *x, float *y, float *w, float *h);       // 去掉边框和内边距后的内容区
 uint32_t core_next_field(uint32_t from, bool back);                           // Tab 顺序 = 树的顺序
@@ -289,6 +330,15 @@ bool kuaw_base64_decode(const char *src, size_t len, uint8_t **out_buf, uint32_t
 Img *image_load(const char *src, uint32_t len, uint8_t fit, float fb_w, float fb_h, uint32_t prev_rev); // 加载本地路径或 data: 图像字节
 void image_free(Img *im);
 void core_image_fit_rect(uint8_t fit, float box_w, float box_h, float nat_w, float nat_h, float dst[4]); // 计算 contain/cover/fill 绘制矩形
+bool core_anim_tick(uint64_t now_ns, bool *need_layout);  // 所有动画走一步。返回 false = 全播完了，宿主该停掉帧时钟；need_layout 只会被置 true
+bool core_animating(void);                                // 有没有还在动的
+void core_set_reduce_motion(bool on);                     // 系统的"减弱动态效果"。开着时动画直接到终点，照样通知播完
+bool core_reduce_motion(void);
+float core_ease(uint32_t kind, float u);                  // 缓动曲线。packages/runtime/src/anim.ts 里有一份同样的，要一起改
+bool core_node_visual_state(uint32_t id, float *alpha, float *tx, float *ty, float *scale); // 自己和祖先的动画叠在一起；false = 都没有动画
+bool core_anim_xform(const Node *n, float m[5]);          // 画这个节点之前要套的变形 {中心x, 中心y, 位移x, 位移y, 缩放}；false = 不用
+bool core_anim_unmap(const Node *n, float *x, float *y);  // 把画面上的点换回这个节点排版时的坐标；false = 缩没了，点不到
+bool core_inert(uint32_t id);                             // 自己或祖先正在退场
 uint32_t core_modal_root(void);                    // 当前生效的模态焦点陷阱与无障碍隔离根节点 ID（无则 0）
 bool core_in_modal_scope(uint32_t id);             // 节点是否处于当前活跃模态层（或其上方浮层）作用域内
 uint32_t core_ax_collect(AxItem **out);            // 按可见树序生成统一读屏节点数组（调用方 core_ax_free）
@@ -307,6 +357,12 @@ bool kuaw_http_abort(uint32_t target_req_id);      // 立即关闭/中断指定 
 
 static inline uint16_t active_sid(const Node *n) { return n->hot && n->hsid ? n->hsid : n->sid; }
 static inline const KStyle *style_of(const Node *n) { return &g_styles[active_sid(n)]; }
+static inline bool node_inert(const Node *n) { return n->anim && n->anim->inert; }
+static inline bool node_gone(const Node *n) { return (n->flags & NF_HIDE) || node_inert(n); } // 藏起来了，或者正在退场
+static inline float alpha_of(const Node *n) { return n->anim && (n->anim->mask & KANIM_OPACITY) ? n->anim->cur[0].f : 1.f; }
+static inline uint32_t bg_of(const Node *n) { return n->anim && (n->anim->mask & KANIM_BG) ? n->anim->cur[4].u : style_of(n)->bg; }
+static inline bool anim_clips(const Node *n) { return n->anim && (n->anim->mask & KANIM_GEO); } // 正在收拢的面板比内容小，子节点要裁掉，不然会画到下面的内容上
+static inline uint32_t fade(uint32_t c, float a) { return a >= 1.f ? c : (c & 0xffffff00u) | (uint32_t)((float)(c & 255u) * a + .5f); }
 static inline int text_align_of(const Node *n, const KStyle *s) {
   if (n->kind == K_INPUT) return KTA_LEFT;
   int a = (int)((s->flags >> S_TEXT_ALIGN) & 3u);
@@ -322,6 +378,9 @@ static inline bool is_pass_input(const Node *n) { return n->kind == K_INPUT && (
 // ---------- 共享原生输入框状态机（core/field.c）----------
 // 全窗口按模式（单行 / 多行 / 密码）共享常数个系统输入控件，谁被点中就归谁。版本号、预编辑、收起时机都在公共代码里。
 extern uint32_t g_field; // 正在编辑的输入框，0 = 没有
+// 系统输入控件不能半透明、不能缩放。所在的弹窗正在淡入或缩放时先把它遮住，文字由各端自己画，跟着弹窗一起变；动画落定再露出来
+extern bool g_field_veiled;
+static inline bool field_native(uint32_t id) { return id == g_field && !g_field_veiled; } // 这个输入框的文字现在由系统控件显示，不用自己画
 void field_text(uint32_t id, const char *s, uint32_t n, uint32_t ack); // 业务写入输入框
 void field_hint(uint32_t id);                                          // 占位提示语或输入模式改变时刷新活跃控件
 void field_enter(uint32_t id);
@@ -334,7 +393,7 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
 void plat_destroy(uint32_t id); // 节点要没了或几何缓存失效：释放 view，忘掉记着的编号
 void plat_damage(uint32_t id);  // 这个节点的内容或样式变了，要重画
 bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle); // 摆到这里；false = 一点都看不见
-void plat_edit_hide(void);
+void plat_edit_hide(void); // 调的时候 g_field 还在 = 只是遮一下：控件要看不见，但焦点和半截拼音都得留着
 void plat_edit_set(const char *s, uint32_t n);  // 程序改内容，不能当成用户输入
 char *plat_edit_get(uint32_t *n);               // 返回的内存由调用方 free（换行统一规范化为 '\n'）
 bool plat_edit_composing(void);                 // 有没有半截拼音

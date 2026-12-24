@@ -107,6 +107,7 @@ enum {
 @property(nonatomic, assign) CGRect bounds;
 @property(nonatomic, assign) BOOL opaque;
 @property(nonatomic, assign) BOOL hidden;
+@property(nonatomic, assign) CGFloat alpha;
 @property(nonatomic, assign) BOOL clipsToBounds;
 @property(nonatomic, assign) BOOL multipleTouchEnabled;
 @property(nonatomic, assign) BOOL isFirstResponder;
@@ -222,4 +223,7 @@ enum {
 @end
 
 CGContextRef UIGraphicsGetCurrentContext(void);
+static NSNotificationName const UIAccessibilityReduceMotionStatusDidChangeNotification = @"KuawStubReduceMotion";
+static BOOL g_stub_reduce;
+static inline BOOL UIAccessibilityIsReduceMotionEnabled(void) { return g_stub_reduce; }
 void KuawIOSSetTestContext(CGContextRef ctx);

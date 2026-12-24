@@ -71,6 +71,7 @@ static ID2D1SolidColorBrush *g_brush;
 static ID2D1StrokeStyle *g_svg_stroke;
 static IWICImagingFactory *g_wic;
 static bool g_comp; // 正在拼音预编辑
+static uint32_t g_backdrop; // 开着的毛玻璃材质 WIN_BACKDROP_*
 
 // ---------- 文字 ----------
 struct Wide {
@@ -346,12 +347,28 @@ void plat_edit_set(const char *s, uint32_t n) { // 光标尽量留在原位
   InvalidateRect(g_edit, nullptr, FALSE);
 }
 static COLORREF rgb(uint32_t c) { return RGB(c >> 24, c >> 16 & 255, c >> 8 & 255); }
-// RichEdit 自己不能透明：往上找第一个不透明的底色给它
-static uint32_t backdrop(uint32_t id) {
-  for (; id; id = g_nodes[id].parent)
-    if ((style_of(&g_nodes[id])->bg & 255) == 255) return style_of(&g_nodes[id])->bg;
-  return 0xffffffff;
+// RichEdit 自己不能透明：以页面底色打底，把从根到当前输入框沿途的半透明底色顺次叠算成实色
+static uint32_t page_color(void);
+static uint32_t edit_bg(uint32_t id) {
+  uint32_t path[132];
+  int m = 0;
+  for (uint32_t k = id; k && m < 132; k = g_nodes[k].parent) path[m++] = k;
+  uint32_t base = page_color();
+  uint32_t r = base >> 24, g = (base >> 16) & 255u, b = (base >> 8) & 255u;
+  float al = 1.f;
+  for (int i = m - 1; i >= 0; i--) {
+    const Node *n = &g_nodes[path[i]];
+    al *= alpha_of(n);
+    uint32_t c = fade(bg_of(n), al), a = c & 255u;
+    if (!a) continue;
+    uint32_t ia = 255u - a;
+    r = ((c >> 24) * a + r * ia + 127u) / 255u;
+    g = (((c >> 16) & 255u) * a + g * ia + 127u) / 255u;
+    b = (((c >> 8) & 255u) * a + b * ia + 127u) / 255u;
+  }
+  return (r << 24) | (g << 16) | (b << 8) | 255u;
 }
+static uint32_t g_edit_bg;
 static int g_edit_h; // RichEdit 一行多高（物理像素）
 static void dress_edit(uint32_t id) { // 字号用像素给，避开 RichEdit 自己按哪个 DPI 换算的问题
   const KStyle *s = style_of(&g_nodes[id]);
@@ -365,7 +382,7 @@ static void dress_edit(uint32_t id) { // 字号用像素给，避开 RichEdit �
   f.crTextColor = rgb(s->fg);
   SendMessageW(g_edit, EM_SETCHARFORMAT, SCF_DEFAULT, (LPARAM)&f);
   SendMessageW(g_edit, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&f);
-  SendMessageW(g_edit, EM_SETBKGNDCOLOR, 0, rgb(backdrop(id)));
+  SendMessageW(g_edit, EM_SETBKGNDCOLOR, 0, rgb(g_edit_bg = edit_bg(id)));
   if (old) DeleteObject(old);
   HDC dc = GetDC(g_edit);
   HGDIOBJ was = SelectObject(dc, g_edit_font);
@@ -394,6 +411,7 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
     if (had_focus) SetFocus(g_edit);
   }
   if (restyle || scale != g_scale) dress_edit(id);
+  else if (edit_bg(id) != g_edit_bg) SendMessageW(g_edit, EM_SETBKGNDCOLOR, 0, rgb(g_edit_bg = edit_bg(id))); // 后面的底色正在渐变：跟着换，不然输入框是一块旧颜色
   scale = g_scale;
   float x, y, w, h, cw, ch, dy = box[1] - n->y - g_scroll;
   core_inner(n, &x, &y, &w, &h);
@@ -414,6 +432,10 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   return true;
 }
 void plat_edit_hide(void) {
+  if (g_field) { // 只是遮一下：挪到窗口外面。真的隐藏会丢焦点，动画途中敲的字就没了
+    SetWindowPos(g_edit, nullptr, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return;
+  }
   g_comp = false;
   if (GetFocus() == g_edit) SetFocus(g_win);
   if (g_edit) ShowWindow(g_edit, SW_HIDE);
@@ -508,7 +530,7 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (g_field && h == g_edit && g_nodes[g_field].hlen && !GetWindowTextLengthW(h) && !plat_edit_composing()) {
       Node *fn = &g_nodes[g_field];
       const KStyle *s = style_of(fn);
-      uint32_t bg = backdrop(g_field), fg = s->fg, a = ((fg & 255u) * 115u) / 255u;
+      uint32_t bg = edit_bg(g_field), fg = s->fg, a = ((fg & 255u) * 115u) / 255u;
       uint32_t mr = ((fg >> 24) * a + (bg >> 24) * (255u - a)) / 255u;
       uint32_t mg = (((fg >> 16) & 255u) * a + ((bg >> 16) & 255u) * (255u - a)) / 255u;
       uint32_t mb = (((fg >> 8) & 255u) * a + ((bg >> 8) & 255u) * (255u - a)) / 255u;
@@ -552,23 +574,40 @@ static void fill(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, D2D1_RECT_F r, 
   }
   if (bw > 0 && line & 255) rt->DrawRoundedRectangle(&rr, ink(b, line), bw);
 }
-static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float top, float bot, uint32_t editing) { // top/bot：当前坐标系里看得见的上下边界
+static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float top, float bot, uint32_t editing, float al);
+// top/bot：当前坐标系里看得见的上下边界。al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
+static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float top, float bot, uint32_t editing, float al) {
   Node *n = &g_nodes[id];
-  if (n->flags & NF_HIDE || n->y >= bot || n->y + n->h <= top) return; // 看不见的整棵跳过
+  if (n->flags & NF_HIDE || (al *= alpha_of(n)) < .002f) return;
+  float m[5];
+  if (!core_anim_xform(n, m)) return paint_in(rt, b, id, top, bot, editing, al);
+  if (m[4] < 1e-3f) return;
+  D2D1_MATRIX_3X2_F was;
+  rt->GetTransform(&was);
+  D2D1_MATRIX_3X2_F now = D2D1::Matrix3x2F::Translation(-m[0], -m[1]) * D2D1::Matrix3x2F::Scale(m[4], m[4]) * D2D1::Matrix3x2F::Translation(m[0] + m[2], m[1] + m[3]) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
+  rt->SetTransform(&now);
+  paint_in(rt, b, id, m[1] + (top - m[1] - m[3]) / m[4], m[1] + (bot - m[1] - m[3]) / m[4], editing, al); // 可见范围换到变形前的坐标，里面照常比
+  rt->SetTransform(&was);
+}
+static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float top, float bot, uint32_t editing, float al) {
+  Node *n = &g_nodes[id];
+  if (n->y >= bot || n->y + n->h <= top) return; // 看不见的整棵跳过
   const KStyle *s = style_of(n);
   D2D1_RECT_F f = D2D1::RectF(n->x, n->y, n->x + n->w, n->y + n->h);
   float rad = radius_of(s), bw = border_of(s);
-  fill(rt, b, f, rad, s->bg, bw, n->kind == K_INPUT && id == editing ? 0x0067c0ff : s->border);
+  fill(rt, b, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == editing ? 0x0067c0ff : s->border, al));
   if (n->kind == K_BUTTON && n->hot) {
-    if (id == g_down_node) fill(rt, b, f, rad, 0x00000024, 0, 0);
-    else if (!n->hsid) fill(rt, b, f, rad, 0x00000010, 0, 0);
+    if (id == g_down_node) fill(rt, b, f, rad, fade(0x00000024, al), 0, 0);
+    else if (!n->hsid) fill(rt, b, f, rad, fade(0x00000010, al), 0, 0);
   }
-  if (id != editing && ((n->text && n->len) || (n->kind == K_INPUT && n->hlen))) { // 正在编辑的由 RichEdit 显示
+  bool clip = !n->vl && !n->sc && anim_clips(n);
+  if (clip) rt->PushAxisAlignedClip(&f, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  if ((id != editing || g_field_veiled) && ((n->text && n->len) || (n->kind == K_INPUT && n->hlen))) { // 正在编辑的由 RichEdit 显示
     float x, y, w, h;
     bool is_hint = false;
     core_inner(n, &x, &y, &w, &h);
     IDWriteTextLayout *l = w > 0 && h > 0 ? cached(n, w, h, &is_hint) : nullptr;
-    if (l) rt->DrawTextLayout(D2D1::Point2F(x, y), l, ink(b, is_hint ? hint_color_of(s) : s->fg), (D2D1_DRAW_TEXT_OPTIONS)(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT));
+    if (l) rt->DrawTextLayout(D2D1::Point2F(x, y), l, ink(b, fade(is_hint ? hint_color_of(s) : s->fg, al)), (D2D1_DRAW_TEXT_OPTIONS)(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT));
   }
   if (n->kind == K_SVG && n->svg && (s->fg & 255)) {
     Svg *sv = n->svg;
@@ -582,8 +621,8 @@ static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, f
       rt->GetTransform(&was);
       D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(ox, oy) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
       rt->SetTransform(&m);
-      if (sv->mode & SVG_FILL) rt->FillGeometry(g, ink(b, s->fg));
-      if (sv->mode & SVG_STROKE) rt->DrawGeometry(g, ink(b, s->fg), hi(0.75f / hi(sc, 0.01f), sv->sw), g_svg_stroke);
+      if (sv->mode & SVG_FILL) rt->FillGeometry(g, ink(b, fade(s->fg, al)));
+      if (sv->mode & SVG_STROKE) rt->DrawGeometry(g, ink(b, fade(s->fg, al)), hi(0.75f / hi(sc, 0.01f), sv->sw), g_svg_stroke);
       rt->SetTransform(&was);
     }
   }
@@ -604,22 +643,23 @@ static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, f
         if (SUCCEEDED(g_d2d->CreateRoundedRectangleGeometry(&rr, &rg)) && rg && SUCCEEDED(rt->CreateLayer(nullptr, &ly)) && ly) {
           D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(cr, rg);
           rt->PushLayer(&lp, ly);
-          rt->DrawBitmap(bmp, &dr, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+          rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
           rt->PopLayer();
         }
         drop(ly);
         drop(rg);
       } else if (n->img->fit == IMG_FIT_COVER) {
         rt->PushAxisAlignedClip(&cr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        rt->DrawBitmap(bmp, &dr, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+        rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
         rt->PopAxisAlignedClip();
       } else {
-        rt->DrawBitmap(bmp, &dr, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+        rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
       }
     }
   }
   if (!n->vl && !n->sc) {
-    for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, top, bot, editing);
+    for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, top, bot, editing, al);
+    if (clip) rt->PopAxisAlignedClip();
     return;
   }
   float raw_sc = n->vl ? n->vl->scroll : n->sc->scroll;
@@ -631,13 +671,13 @@ static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, f
   D2D1_MATRIX_3X2_F now = D2D1::Matrix3x2F::Translation(0, -sc) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
   rt->PushAxisAlignedClip(&cf, D2D1_ANTIALIAS_MODE_ALIASED);
   rt->SetTransform(&now);
-  for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, hi(top, cf.top) + sc, lo(bot, cf.bottom) + sc, editing);
+  for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, hi(top, cf.top) + sc, lo(bot, cf.bottom) + sc, editing, al);
   rt->SetTransform(&was);
   rt->PopAxisAlignedClip();
   float th[4];
   bool act = false;
   if (core_bar_geom(id, nullptr, nullptr, nullptr, th, &act)) {
-    fill(rt, b, D2D1::RectF(th[0], th[1], th[0] + th[2], th[1] + th[3]), th[2] / 2, act ? 0x808080c8 : 0x80808080, 0, 0);
+    fill(rt, b, D2D1::RectF(th[0], th[1], th[0] + th[2], th[1] + th[3]), th[2] / 2, fade(act ? 0x808080c8 : 0x80808080, al), 0, 0);
   }
 }
 static uint32_t page_color(void) { // 标题栏、窗口底色跟着页面走
@@ -645,15 +685,16 @@ static uint32_t page_color(void) { // 标题栏、窗口底色跟着页面走
   for (uint32_t k = g_nodes[1].first; k && !(c & 255); k = g_nodes[k].next) c = style_of(&g_nodes[k])->bg;
   return c & 255 ? c | 255 : 0xffffffff;
 }
-static void paint_all(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t editing) {
+static void paint_all(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t editing, bool glass) { // glass：清成全透明，让系统材质从页面底色的透明部分透出来
   float w, h;
   client(&w, &h);
   float sc = roundf(g_scroll * g_scale) / g_scale, all = g_nodes[1].h;
-  D2D1_COLOR_F back = color(page_color());
+  D2D1_COLOR_F back = color(glass ? 0 : page_color());
+  rt->SetTextAntialiasMode(glass ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT); // ClearType 要求底下不透明，否则字边缘是花的
   rt->Clear(&back);
   D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Translation(0, -sc);
   rt->SetTransform(&m);
-  paint(rt, b, 1, sc, sc + h, editing);
+  paint(rt, b, 1, sc, sc + h, editing, 1.f);
   m = D2D1::Matrix3x2F::Identity();
   rt->SetTransform(&m);
   if (all <= h + 1) return;
@@ -671,7 +712,7 @@ static bool paint_dc(HDC dc, uint32_t editing) {
   if (ok) {
     rt->SetDpi(96 * g_scale, 96 * g_scale);
     rt->BeginDraw();
-    paint_all(rt, b, editing);
+    paint_all(rt, b, editing, false); // 自检截图：没有系统合成器在后面，一律按不透明画
     ok = SUCCEEDED(rt->EndDraw());
   }
   for (uint32_t i = 1; i < g_cap; i++) {
@@ -702,6 +743,7 @@ static void render_failed(HRESULT hr) { // Direct2D 用不了时说清楚，不�
   TextOutW(dc, 16, r.bottom / 2, t, n);
   ReleaseDC(g_win, dc);
 }
+static bool g_rt_glass; // 画布真的带透明通道
 static void render() {
   RECT r;
   GetClientRect(g_win, &r);
@@ -713,7 +755,14 @@ static void render() {
     D2D1_RENDER_TARGET_PROPERTIES p = D2D1::RenderTargetProperties();
     D2D1_HWND_RENDER_TARGET_PROPERTIES q = D2D1::HwndRenderTargetProperties(g_win, px, D2D1_PRESENT_OPTIONS_IMMEDIATELY);
     D2D1_COLOR_F c = color(255);
+    g_rt_glass = g_backdrop != WIN_BACKDROP_NONE;
+    if (g_rt_glass) p.pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
     HRESULT hr = g_d2d->CreateHwndRenderTarget(&p, &q, &g_rt);
+    if (FAILED(hr) && g_rt_glass) { // 显卡不给带透明的画布：退回不透明，界面照常能用
+      g_rt_glass = false;
+      p = D2D1::RenderTargetProperties();
+      hr = g_d2d->CreateHwndRenderTarget(&p, &q, &g_rt);
+    }
     if (SUCCEEDED(hr)) hr = g_rt->CreateSolidColorBrush(&c, nullptr, &g_brush);
     else g_rt = nullptr;
     if (FAILED(hr)) {
@@ -727,7 +776,7 @@ static void render() {
   was = px;
   g_rt->SetDpi(96 * g_scale, 96 * g_scale);
   g_rt->BeginDraw();
-  paint_all(g_rt, g_brush, g_field);
+  paint_all(g_rt, g_brush, g_field, g_rt_glass);
   HRESULT hr = g_rt->EndDraw();
   if (SUCCEEDED(hr)) {
     g_hr = hr;
@@ -739,17 +788,38 @@ static void render() {
   }
   g_fi.draw_ms = (kuaw_now() - t) / 1e6;
 }
-static void match_theme() { // 深色页面配深色标题栏。dwmapi 按需加载，老系统没有这些属性，设置会失败，不影响别的
+static void *dwm(const char *name) { return (void *)GetProcAddress(LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), name); } // 按需加载：老系统没有的函数和属性会失败，不影响别的
+static bool dwm_set(DWORD attr, const void *v, DWORD n) {
+  static auto set = (HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD))dwm("DwmSetWindowAttribute");
+  return set && SUCCEEDED(set(g_win, attr, v, n));
+}
+static void match_theme() { // 深色页面配深色标题栏
   static COLORREF was = 0xFFFFFFFF; // DWMWA_COLOR_DEFAULT：交给系统定，新窗口就是这样
+  static BOOL was_dark = FALSE;
   uint32_t c = page_color();
   BOOL dark = (c >> 24) * 3 + (c >> 16 & 255) * 6 + (c >> 8 & 255) < 1280;
-  COLORREF bar = dark ? rgb(c) : 0xFFFFFFFF;
-  if (bar == was) return;
+  COLORREF bar = dark && !g_backdrop ? rgb(c) : 0xFFFFFFFF; // 开着毛玻璃时标题栏不能自己上色，会把材质盖住
+  if (bar == was && dark == was_dark) return;
   was = bar;
-  static auto set = (HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD))(void *)GetProcAddress(LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), "DwmSetWindowAttribute");
-  if (!set) return;
-  set(g_win, 20, &dark, sizeof dark); // DWMWA_USE_IMMERSIVE_DARK_MODE：标题文字和按钮变浅色
-  set(g_win, 35, &bar, sizeof bar);   // DWMWA_CAPTION_COLOR，Win11 起有
+  was_dark = dark;
+  dwm_set(20, &dark, sizeof dark); // DWMWA_USE_IMMERSIVE_DARK_MODE：标题文字和按钮变浅色，材质也跟着变深
+  dwm_set(35, &bar, sizeof bar);   // DWMWA_CAPTION_COLOR，Win11 起有
+}
+static bool set_backdrop(uint32_t kind) { // 返回 false = 这个系统没有（要 Windows 11 22H2）
+  DWORD v = kind + 1; // DWMWA_SYSTEMBACKDROP_TYPE：1 无，2 云母，3 亚克力，4 标签页
+  bool ok = dwm_set(38, &v, sizeof v);
+  if (!ok) kind = WIN_BACKDROP_NONE;
+  if (kind != g_backdrop) {
+    static auto extend = (HRESULT(WINAPI *)(HWND, const int *))dwm("DwmExtendFrameIntoClientArea");
+    int m[4] = {0, 0, 0, 0}; // MARGINS。全是 -1：材质铺满整个客户区，不只是标题栏
+    if (kind) m[0] = m[1] = m[2] = m[3] = -1;
+    if (extend) extend(g_win, m);
+    if (!kind != !g_backdrop) drop_target(); // 画布要不要透明通道变了，下次画的时候重建
+    g_backdrop = kind;
+  }
+  match_theme();
+  InvalidateRect(g_win, nullptr, FALSE);
+  return ok;
 }
 static void relayout() {
   float w, h;
@@ -764,6 +834,26 @@ static void relayout() {
   field_sync();
   match_theme();
   InvalidateRect(g_win, nullptr, FALSE);
+}
+// 有动画才开定时器，播完就关，平时一次都不唤醒。系统最快约 15.6 毫秒给一次，走到哪按实际时间算，慢了也不会变形
+static void anim_clock() {
+  static bool on;
+  bool want = core_animating() || core_flinging();
+  if (want == on) return;
+  on = want;
+  if (on) SetTimer(g_win, 1, 8, nullptr);
+  else KillTimer(g_win, 1);
+}
+static void anim_step() {
+  bool nl = false, more = core_anim_tick(kuaw_now(), &nl);
+  nl |= core_flinging() && core_fling_tick(kuaw_now());
+  if (nl || !more) relayout();
+  else { // 只有合成通道在动：不用重排
+    field_sync();
+    InvalidateRect(g_win, nullptr, FALSE);
+  }
+  UpdateWindow(g_win);
+  anim_clock();
 }
 static void set_scale(UINT dpi) {
   g_scale = dpi / 96.f;
@@ -1079,6 +1169,7 @@ static void drain() {
     free(q);
   }
   relayout();
+  anim_clock();
   UpdateWindow(g_win); // 直接画，不等空闲：业务连着发帧时 WM_PAINT 会一直排不上
 }
 // 子进程：每个方向一个线程。写事件也放到线程里，对方停在断点上时主线程不能等
@@ -1674,6 +1765,8 @@ static void exec_async_cmd(CmdMsg *cm) {
     } else if (cm->a == WIN_OP_RESTORE) {
       ShowWindow(g_win, SW_RESTORE);
       host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == WIN_OP_SET_BACKDROP) {
+      host_emit(EV_REPLY, cm->req, set_backdrop(cm->b) ? 1u : 0u, "", 0);
     } else if (cm->a == WIN_OP_QUIT) {
       g_force_quit = true;
       if (g_tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray_added = false; }
@@ -1752,6 +1845,10 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   cm->s[len] = 0;
   PostMessageW(g_win, WM_RUN_CMD, 0, (LPARAM)cm);
 }
+static void read_reduce_motion() { // 设置 → 辅助功能 → 视觉效果 → 动画效果
+  BOOL on = TRUE;
+  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) core_set_reduce_motion(!on);
+}
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
   case WM_GETOBJECT:
@@ -1777,6 +1874,11 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   }
   case WM_PRINTCLIENT: paint_dc((HDC)w, g_field); return 0;
+  case WM_TIMER:
+    if (w != 1) break;
+    anim_step();
+    return 0;
+  case WM_SETTINGCHANGE: read_reduce_motion(); break;
   case WM_ERASEBKGND: return 1;
   case WM_SIZE:
     if (g_cap && w != SIZE_MINIMIZED) {
@@ -1980,6 +2082,7 @@ static bool open_window(const wchar_t *title, int width, int height) {
   g_win = CreateWindowExW(0, L"kuaw", title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr, c.hInstance, nullptr);
   if (!g_win) return false;
   core_reset();
+  read_reduce_motion();
   UINT dpi = GetDpiForWindow(g_win);
   if (!dpi) dpi = 96;
   set_scale(dpi);

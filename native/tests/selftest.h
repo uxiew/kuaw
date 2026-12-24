@@ -75,7 +75,7 @@ static void st_finish(const char *state) {
 }
 #define ST_UNTIL(cond, ms) ({ uint64_t end_ = kuaw_now() + (ms) * 1000000ull; bool ok_; while (!(ok_ = (cond)) && kuaw_now() < end_) st_pump(5); ok_; })
 static bool st_live(uint32_t i) {
-  if (!g_nodes[i].used) return false;
+  if (!g_nodes[i].used || core_inert(i)) return false; // 正在退场的不算
   while (g_nodes[i].parent) i = g_nodes[i].parent;
   return i == 1;
 }

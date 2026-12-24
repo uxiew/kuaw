@@ -5,9 +5,10 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchExtEventFromNative, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, ensureBlueprint, EV, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, staticBlueprint, SVG_MODE, TAG_STYLE, type NodeRect, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchExtEventFromNative, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, dropAnimation, ensureBlueprint, EV, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, staticBlueprint, SVG_MODE, TAG_STYLE, type NodeRect, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import type { PointerModifiers } from './primitives.ts';
+import type { Motion } from './transition.ts';
 import { updateViewportFromNative } from './viewport.ts';
 
 type Handler = ((...a: any[]) => void) | ((...a: any[]) => void)[];
@@ -69,6 +70,9 @@ export interface HostNode {
   bp?: StaticBlueprint;
   /** 蓝图各动态文字槽当前的内容 */
   bpSlots?: readonly string[];
+  /** 正在播的动画，和动画开始前的大小 */
+  motion?: Motion;
+  size?: { width: number; height: number };
   focus(): Promise<boolean>;
   blur(): Promise<boolean>;
   measure(): Promise<NodeRect | null>;
@@ -118,6 +122,7 @@ function shelf(): HostNode {
 }
 function forget(n: HostNode) { // 原生节点没了：编号、样式引用都还回去
   if (!n.id || n.id === attic) return;
+  dropAnimation(n.id);
   release(n.id, n.span);
   byId[n.id] = undefined;
   drop(n.sid);
@@ -431,8 +436,17 @@ export const vModelText: ObjectDirective<HostNode> = {
   created(n, { value }, vnode) { (n.on ??= {})['onUpdate:modelValue'] = vnode.props!['onUpdate:modelValue']; setValue(n, value); },
   beforeUpdate(n, { value }, vnode) { (n.on ??= {})['onUpdate:modelValue'] = vnode.props!['onUpdate:modelValue']; setValue(n, value); },
 };
-const show = (n: HostNode, { value }: { value: unknown }) => reflag(n, FLAG.HIDE, !value);
-export const vShow: ObjectDirective<HostNode> = { beforeMount: show, updated: show };
+const show = (n: HostNode, value: unknown) => reflag(n, FLAG.HIDE, !value);
+export const vShow: ObjectDirective<HostNode> = {
+  // persisted：编译器看到 <Transition> 里是 v-show 就会加上，表示挂载时由指令来触发进场；没有它的话渲染器自己会触发，不能重复
+  beforeMount(n, { value }, { transition: t }) { if (value && t?.persisted) t.beforeEnter(n as any); show(n, value); },
+  mounted(n, { value }, { transition: t }) { if (value && t?.persisted) t.enter(n as any); },
+  updated(n, { value, oldValue }, { transition: t }) {
+    if (!t) return show(n, value);
+    if (!value === !oldValue) return; // 正在退场，父组件又渲染了一遍：不能提前藏起来
+    if (value) { t.beforeEnter(n as any); show(n, true); t.enter(n as any); } else t.leave(n as any, () => show(n, false));
+  },
+};
 
 // ---------- 事件 ----------
 let onError: (e: unknown) => void = e => { throw e; }, dev = false;
@@ -512,6 +526,7 @@ kuaw.onevent = (kind, id, seq, text) => {
       case EV.TRAY: return dispatchTrayEvent(seq, text);
       case EV.GLOBAL_KEY: return dispatchSystemGlobalKey(id, seq, text);
       case EV.EXT: return dispatchExtEventFromNative(text);
+      case EV.ANIM_DONE: return dispatchAnimDone(id, seq);
       case EV.VIEWPORT: return updateViewportFromNative(text);
       case EV.KEY: {
         let stop = false;

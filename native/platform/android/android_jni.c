@@ -15,7 +15,7 @@
 static JavaVM *g_jvm;
 static JNIEnv *g_ui_env;
 static jobject g_view_ref;
-static jmethodID g_mid_measure;
+static jmethodID g_mid_measure, g_mid_frame;
 static float g_win_w = 390.f, g_win_h = 844.f, g_scale = 3.f;
 static FrameInfo g_fi;
 static uint32_t g_frames, g_rejects, g_draws;
@@ -123,7 +123,7 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
 }
 
 // ---------- 三态共享 EditText 同步状态机 ----------
-static bool g_ed_shown, g_ed_composing, g_ed_dirty_set;
+static bool g_ed_shown, g_ed_composing, g_ed_dirty_set, g_ed_veiled;
 static uint32_t g_ed_node, g_ed_mode, g_ed_fg;
 static float g_ed_box[4], g_ed_font = 13.f;
 static char *g_ed_buf;
@@ -167,6 +167,7 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
     g_ed_dirty_set = true;
   }
   g_ed_shown = true;
+  g_ed_veiled = false;
   g_ed_node = id;
   g_ed_mode = is_pass_input(n) ? 1u : is_multi_input(n) ? 2u : 0u;
   g_ed_box[0] = ix;
@@ -178,6 +179,8 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   return true;
 }
 void plat_edit_hide(void) {
+  g_ed_veiled = g_field != 0; // 只是遮一下：控件挪到屏幕外面，键盘不收、焦点不丢
+  if (g_ed_veiled) return;
   g_ed_shown = false;
   g_ed_composing = false;
 }
@@ -201,14 +204,23 @@ typedef struct CmdItem {
 static CmdItem *ch, **ct = &ch;
 static char *g_and_clip;
 
+// 告诉视图有新帧要画。业务线程自己发起的更新（定时器、网络回包、退场播完后删节点）没有触摸事件陪着，不通知就要等到下一次触摸才显示出来
+static void request_frame(void) {
+  JNIEnv *env = NULL;
+  if (!g_jvm || !g_view_ref || !g_mid_frame) return;
+  if ((*g_jvm)->GetEnv(g_jvm, (void **)&env, JNI_VERSION_1_6) != JNI_OK && (*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) != JNI_OK) return; // 业务线程和进程同寿命，挂上就不摘了
+  (*env)->CallVoidMethod(env, g_view_ref, g_mid_frame);
+}
 void host_submit(const uint8_t *b, size_t n) {
   Q *q = malloc(sizeof *q + n);
   q->next = NULL;
   q->n = n;
   if (n) memcpy(q->b, b, n);
   pthread_mutex_lock(&q_mu);
+  bool first = !qh;
   *qt = q;
   qt = &q->next;
+  if (first) request_frame(); // 在锁里调：nativeDestroy 会在同一把锁里把视图引用清掉
   pthread_mutex_unlock(&q_mu);
 }
 
@@ -348,7 +360,7 @@ static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, ui
   dl_u32(d, fg); dl_u32(d, flags);
   dl_bytes(d, s_ptr, s_len);
 }
-static void dl_emit_svg(DlBuf *d, Node *n) {
+static void dl_emit_svg(DlBuf *d, Node *n, float al) {
   Svg *sv = n->svg;
   const KStyle *s = style_of(n);
   if (!sv || !sv->ncmd || sv->vw <= 0.f || sv->vh <= 0.f || !(s->fg & 255u)) return;
@@ -360,37 +372,57 @@ static void dl_emit_svg(DlBuf *d, Node *n) {
   float oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
   dl_u32(d, KDL_SVG);
   dl_f32(d, ox); dl_f32(d, oy); dl_f32(d, sc); dl_f32(d, fmaxf(0.75f, sv->sw * sc));
-  dl_u32(d, s->fg); dl_u32(d, sv->mode); dl_u32(d, sv->ncmd);
+  dl_u32(d, fade(s->fg, al)); dl_u32(d, sv->mode); dl_u32(d, sv->ncmd);
   for (uint32_t i = 0; i < sv->ncmd; i++) {
     const SvgCmd *m = &sv->cmds[i];
     dl_u32(d, m->op);
     for (int k = 0; k < 6; k++) dl_f32(d, m->p[k]);
   }
 }
-static void dl_walk(DlBuf *d, uint32_t id, float top, float bot) {
+static void dl_walk_in(DlBuf *d, uint32_t id, float top, float bot, float al);
+static void dl_walk(DlBuf *d, uint32_t id, float top, float bot, float al) {
   Node *n = &g_nodes[id];
-  if ((n->flags & NF_HIDE) || n->y >= bot || n->y + n->h <= top) return;
+  if ((n->flags & NF_HIDE) || (al *= alpha_of(n)) < .002f) return;
+  float m[5];
+  if (!core_anim_xform(n, m)) {
+    dl_walk_in(d, id, top, bot, al);
+    return;
+  }
+  if (m[4] < 1e-3f) return;
+  dl_u32(d, KDL_XFORM_PUSH);
+  for (int i = 0; i < 5; i++) dl_f32(d, m[i]);
+  dl_walk_in(d, id, m[1] + (top - m[1] - m[3]) / m[4], m[1] + (bot - m[1] - m[3]) / m[4], al); // 可见范围换到变形前的坐标，里面照常比
+  dl_u32(d, KDL_XFORM_POP);
+}
+static void dl_walk_in(DlBuf *d, uint32_t id, float top, float bot, float al) {
+  Node *n = &g_nodes[id];
+  if (n->y >= bot || n->y + n->h <= top) return;
   const KStyle *s = style_of(n);
   float bw = border_of(s), rad = radius_of(s);
-  dl_emit_rrect(d, n->x, n->y, n->w, n->h, rad, bw, s->bg, (n->kind == K_INPUT && id == g_field) ? 0x0067c0ffu : s->border);
+  dl_emit_rrect(d, n->x, n->y, n->w, n->h, rad, bw, fade(bg_of(n), al), fade((n->kind == K_INPUT && id == g_field) ? 0x0067c0ffu : s->border, al));
   if (n->kind == K_BUTTON && id == g_down_node) {
-    dl_emit_rrect(d, n->x, n->y, n->w, n->h, rad, 0.f, 0x00000022u, 0u);
+    dl_emit_rrect(d, n->x, n->y, n->w, n->h, rad, 0.f, fade(0x00000022u, al), 0u);
+  }
+  bool clip = !n->vl && !n->sc && anim_clips(n);
+  if (clip) {
+    dl_u32(d, KDL_CLIP_PUSH);
+    dl_f32(d, n->x); dl_f32(d, n->y); dl_f32(d, n->w); dl_f32(d, n->h); dl_f32(d, 0.f);
   }
   if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    dl_emit_str(d, n, n->text, n->len, s->fg, text_align_of(n, s));
-  } else if (n->kind == K_INPUT && id != g_field) {
+    dl_emit_str(d, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s));
+  } else if (n->kind == K_INPUT && !field_native(id)) {
     if (n->len > 0) {
       if (is_pass_input(n)) {
         uint32_t ml = 0;
         char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-        dl_emit_str(d, n, m, ml, s->fg, KTA_LEFT);
+        dl_emit_str(d, n, m, ml, fade(s->fg, al), KTA_LEFT);
         free(m);
-      } else dl_emit_str(d, n, n->text, n->len, s->fg, KTA_LEFT);
+      } else dl_emit_str(d, n, n->text, n->len, fade(s->fg, al), KTA_LEFT);
     } else if (n->hlen > 0) {
-      dl_emit_str(d, n, n->hint, n->hlen, hint_color_of(s), KTA_LEFT);
+      dl_emit_str(d, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT);
     }
   }
-  if (n->kind == K_SVG) dl_emit_svg(d, n);
+  if (n->kind == K_SVG) dl_emit_svg(d, n, al);
   if (n->kind == K_IMAGE && n->img && n->img->data && n->img->size) {
     Img *im = n->img;
     float ix, iy, iw, ih;
@@ -404,6 +436,7 @@ static void dl_walk(DlBuf *d, uint32_t id, float top, float bot) {
       dl_u32(d, im->rev);
       dl_f32(d, ix); dl_f32(d, iy); dl_f32(d, iw); dl_f32(d, ih); dl_f32(d, fminf(ir, fminf(iw, ih) * 0.5f));
       dl_f32(d, ix + dst[0]); dl_f32(d, iy + dst[1]); dl_f32(d, dst[2]); dl_f32(d, dst[3]);
+      dl_f32(d, al);
       dl_u32(d, need_payload ? 1u : 0u);
       if (need_payload) {
         dl_bytes(d, (const char *)im->data, im->size);
@@ -416,7 +449,8 @@ static void dl_walk(DlBuf *d, uint32_t id, float top, float bot) {
     }
   }
   if (!n->vl && !n->sc) {
-    for (uint32_t c = n->first; c; c = g_nodes[c].next) dl_walk(d, c, top, bot);
+    for (uint32_t c = n->first; c; c = g_nodes[c].next) dl_walk(d, c, top, bot, al);
+    if (clip) dl_u32(d, KDL_CLIP_POP);
     return;
   }
   float sc = n->vl ? n->vl->scroll : n->sc->scroll;
@@ -428,12 +462,12 @@ static void dl_walk(DlBuf *d, uint32_t id, float top, float bot) {
   dl_f32(d, fmaxf(0.f, n->h - 2.f * inset));
   dl_f32(d, sc);
   float ctop = fmaxf(top, n->y + inset) + sc, cbot = fminf(bot, n->y + n->h - inset) + sc;
-  for (uint32_t c = n->first; c; c = g_nodes[c].next) dl_walk(d, c, ctop, cbot);
+  for (uint32_t c = n->first; c; c = g_nodes[c].next) dl_walk(d, c, ctop, cbot, al);
   dl_u32(d, KDL_CLIP_POP);
   float th[4];
   bool act = false;
   if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
-    dl_emit_rrect(d, th[0], th[1], th[2], th[3], th[2] * 0.5f, 0.f, act ? 0x808080c8u : 0x80808088u, 0u);
+    dl_emit_rrect(d, th[0], th[1], th[2], th[3], th[2] * 0.5f, 0.f, fade(act ? 0x808080c8u : 0x80808088u, al), 0u);
   }
 }
 
@@ -441,19 +475,19 @@ size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap) {
   if (!buf || cap < 32 || !g_cap) return 0;
   DlBuf d = {.b = buf, .len = 0, .cap = cap, .oom = false, .sent_n = 0};
   dl_u32(&d, KDL_MAGIC);
-  dl_u32(&d, 1u);
+  dl_u32(&d, KDL_VERSION);
   uint32_t bg = 0;
   for (uint32_t k = g_nodes[1].first; k && !(bg & 255u); k = g_nodes[k].next) bg = style_of(&g_nodes[k])->bg;
   dl_u32(&d, KDL_CLEAR);
   dl_u32(&d, (bg & 255u) ? (bg | 255u) : 0xffffffffu);
-  dl_walk(&d, 1, 0.f, g_win_h);
+  dl_walk(&d, 1, 0.f, g_win_h, 1.f);
 
   dl_u32(&d, KDL_EDIT_SYNC);
   dl_u32(&d, g_ed_shown ? 1u : 0u);
   dl_u32(&d, g_ed_shown ? g_ed_node : 0u);
   dl_u32(&d, g_ed_mode);
   dl_u32(&d, g_ed_dirty_set ? 1u : 0u);
-  dl_f32(&d, g_ed_box[0]); dl_f32(&d, g_ed_box[1]); dl_f32(&d, g_ed_box[2]); dl_f32(&d, g_ed_box[3]);
+  dl_f32(&d, g_ed_veiled ? -32000.f : g_ed_box[0]); dl_f32(&d, g_ed_box[1]); dl_f32(&d, g_ed_box[2]); dl_f32(&d, g_ed_box[3]);
   dl_f32(&d, g_ed_font);
   dl_u32(&d, g_ed_fg);
   const char *txt = (g_ed_shown && g_ed_buf) ? g_ed_buf : "";
@@ -510,6 +544,7 @@ static void bind_view(JNIEnv *env, jobject thiz) {
     g_view_ref = (*env)->NewGlobalRef(env, thiz);
     jclass cls = (*env)->GetObjectClass(env, thiz);
     g_mid_measure = cls ? (*env)->GetMethodID(env, cls, "measureText", "(Ljava/lang/String;FZF[F)V") : NULL;
+    g_mid_frame = cls ? (*env)->GetMethodID(env, cls, "requestFrame", "()V") : NULL;
     if (cls) (*env)->DeleteLocalRef(env, cls);
   }
 }
@@ -530,13 +565,20 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeInit(JNIEnv *env, jobject th
   if (jsPath && path) (*env)->ReleaseStringUTFChars(env, jsPath, path);
 }
 
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeReduceMotion(JNIEnv *env, jobject thiz, jboolean on) {
+  bind_view(env, thiz);
+  core_set_reduce_motion(on != JNI_FALSE);
+}
+
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject thiz) {
   (void)thiz;
+  pthread_mutex_lock(&q_mu);
   if (g_view_ref && env) {
     (*env)->DeleteGlobalRef(env, g_view_ref);
     g_view_ref = NULL;
-    g_mid_measure = NULL;
+    g_mid_measure = g_mid_frame = NULL;
   }
+  pthread_mutex_unlock(&q_mu);
   g_ui_env = NULL;
   free(g_ed_buf);
   g_ed_buf = NULL;
@@ -562,7 +604,8 @@ JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject th
   bind_view(env, thiz);
   drain_frames_android();
   uint64_t ts = nowNs > 0 ? (uint64_t)nowNs : kuaw_now();
-  bool flinging = core_flinging() ? core_fling_tick(ts) : false;
+  bool moving = core_flinging() ? core_fling_tick(ts) : false;
+  moving |= core_anim_tick(ts, NULL); // 下面反正要重排，不用管它要不要
   uint64_t t0 = kuaw_now();
   g_measured = 0;
   g_fi.laid = core_layout(g_win_w, g_win_h);
@@ -577,7 +620,7 @@ JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject th
   g_fi.draw_ms = (double)(kuaw_now() - td) / 1e6;
   g_draws++;
   if (!n) return 0;
-  return (jint)((n & 0x3fffffffu) | (flinging ? (1u << 30) : 0u));
+  return (jint)((n & 0x3fffffffu) | (moving ? (1u << 30) : 0u));
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeTouch(JNIEnv *env, jobject thiz, jint action, jfloat x, jfloat y, jlong timeNs) {

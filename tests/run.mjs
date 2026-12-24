@@ -16,7 +16,7 @@ const groups = [
   [['asan-func', '功能回归（ASan + UBSan）', [[N, t('func.mjs'), 'inspector', 'mix', 'table']], san], ['asan-features', 'Vue 特性矩阵（ASan + UBSan）', [[N, t('features.mjs')]], san], ['asan-headless', '无头测试器（ASan + UBSan）', [[N, t('headless.mjs')]], san]],
   [['input', '受控输入防吞字', [[N, t('func.mjs'), 'input']]], ['asan-input', '受控输入防吞字（ASan + UBSan）', [[N, t('func.mjs'), 'input']], san]],
   [['selftest', '发布版自检', [[dist(`kuaw-inspector-macos-${process.arch}`), '--self-test']], { KUAW_HIDDEN: '1' }, st]],
-  [['table', '2 万行滚动、内存', [[N, t('func.mjs'), 'table']]]], [['m8', '原生 C 扩展 ABI 与 SQLite/Keychain 百万行门禁', [[N, t('m8.mjs')]]]], [['m9', '静态蓝图下沉、npm 包与五端发布包', [[N, t('m9.mjs')]]]], [['hmr', '热更新', [[N, t('hmr.mjs')]]]], [['debug', '源码断点', [[N, t('debug.mjs')]]]], [['hygiene', '仓库洁癖', [[N, t('hygiene.mjs')]], { KUAW_ZIG_BASE: base }]],
+  [['table', '2 万行滚动、内存', [[N, t('func.mjs'), 'table']]]], [['m8', '原生 C 扩展 ABI 与 SQLite/Keychain 百万行门禁', [[N, t('m8.mjs')]]]], [['m9', '静态蓝图下沉、npm 包与五端发布包', [[N, t('m9.mjs')]]]], [['m10', '动画引擎、进出场过渡与窗口毛玻璃', [[N, t('m10.mjs')]]]], [['hmr', '热更新', [[N, t('hmr.mjs')]]]], [['debug', '源码断点', [[N, t('debug.mjs')]]]], [['hygiene', '仓库洁癖', [[N, t('hygiene.mjs')]], { KUAW_ZIG_BASE: base }]],
 ];
 const only = process.argv.slice(2), sum = [];
 const run = ([cmd, ...args], env, cwd) => new Promise(ok => { let out = ''; const p = spawn(cmd, args, { cwd: cwd ?? ROOT, env: { ...process.env, ...env } }), kill = setTimeout(() => { out += '\n超过 3 分钟，强制结束'; p.kill('SIGKILL'); }, 180000); for (const s of [p.stdout, p.stderr]) s.on('data', d => (out += d)); p.on('error', e => { clearTimeout(kill); ok([1, String(e)]); }); p.on('exit', c => { clearTimeout(kill); ok([c ?? 1, out]); }); });

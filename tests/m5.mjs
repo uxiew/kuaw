@@ -106,7 +106,7 @@ function buildAndRunAsanHost(name, extraArgs) {
   }
   const run = spawnSync(binOut, [], { encoding: 'utf8', timeout: 20000 });
   rmSync(binOut, { force: true });
-  return { ok: run.status === 0, out: `${run.stdout}${run.stderr}`.trim() };
+  return { ok: run.status === 0, out: `${run.status ? `退出码 ${run.status}（对应冒烟程序里的 return ${run.status}）\n` : ''}${run.stdout}${run.stderr}`.trim() };
 }
 
 const rLinuxAsan = buildAndRunAsanHost('linux-gtk4', [

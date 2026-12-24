@@ -58,7 +58,7 @@ static bool node_captures_point(const Node *n) {
 static bool float_subtree_hits(uint32_t id, float x, float y, int depth) {
   if (depth > MAX_DEPTH) return false;
   const Node *n = &g_nodes[id];
-  if ((n->flags & NF_HIDE) || x < n->x || x >= n->x + n->w || y < n->y || y >= n->y + n->h) return false;
+  if (node_gone(n) || !core_anim_unmap(n, &x, &y) || x < n->x || x >= n->x + n->w || y < n->y || y >= n->y + n->h) return false;
   if (node_captures_point(n)) return true;
   float s = 0.f;
   if (core_has_scroll(n, &s)) y += s;
@@ -88,7 +88,7 @@ static void emit_drag(uint32_t id, uint32_t phase, float dx, float dy, float x, 
 // 单次下钻：同时找出最深可见节点 deep、最内层可点节点 click_out、最内层滚动容器 scroll_out
 static uint32_t walk_at(float x, float y, uint32_t *click_out, uint32_t *scroll_out) {
   uint32_t click = 0, scr = 0, deep = 0, id = 1;
-  if (g_nodes[1].flags & NF_HIDE) {
+  if (node_gone(&g_nodes[1]) || !core_anim_unmap(&g_nodes[1], &x, &y)) {
     if (click_out) *click_out = 0;
     if (scroll_out) *scroll_out = 0;
     return 0;
@@ -105,8 +105,10 @@ static uint32_t walk_at(float x, float y, uint32_t *click_out, uint32_t *scroll_
     uint32_t k = n->last;
     for (; k; k = g_nodes[k].prev) {
       Node *c = &g_nodes[k];
-      if ((c->flags & NF_HIDE) || x < c->x || x >= c->x + c->w || y < c->y || y >= c->y + c->h) continue;
+      float cx = x, cy = y;
+      if (node_gone(c) || !core_anim_unmap(c, &cx, &cy) || cx < c->x || cx >= c->x + c->w || cy < c->y || cy >= c->y + c->h) continue;
       if ((c->flags & NF_FLOAT) && !node_captures_point(c) && !float_subtree_hits(k, x, y, 0)) continue;
+      x = cx, y = cy;
       break;
     }
     id = k;
@@ -154,7 +156,7 @@ static uint32_t find_bar_at(float x, float y, uint32_t deep, bool *on_thumb, flo
 // 检查 (x,y) 是否落在某个 K_SPLIT 分隔条 ±pad 抓取热区（桌面鼠标 ±4px，触屏手指 ±12px）
 static uint32_t find_split_pad(uint32_t id, float x, float y, float pad, uint32_t *bar_out) {
   Node *n = &g_nodes[id];
-  if (n->flags & NF_HIDE) return 0;
+  if (node_gone(n)) return 0;
   for (uint32_t c = n->last; c; c = g_nodes[c].prev) {
     uint32_t sub = find_split_pad(c, x, y, pad, bar_out);
     if (sub) return sub;
@@ -634,7 +636,7 @@ uint32_t core_next_field(uint32_t from, bool back) {
   bool seen = false;
   while (id) {
     Node *n = &g_nodes[id];
-    bool hide = (n->flags & NF_HIDE) != 0;
+    bool hide = node_gone(n);
     if (n->kind == K_INPUT && !hide && core_in_modal_scope(id)) {
       if (!first) first = id;
       if (id == from) seen = true;

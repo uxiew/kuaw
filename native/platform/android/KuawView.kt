@@ -5,6 +5,7 @@
 // - 自动监听 WindowInsets（状态栏挖孔 / 底部手势条）下发给 core_safe_insets，松手惯性由 postInvalidateOnAnimation 120Hz 驱动。
 package dev.kuaw
 
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -57,6 +58,7 @@ class KuawView(
     }
 
     private const val KDL_MAGIC = 0x4C44574B
+    private const val KDL_VERSION = 2
     private const val KDL_END = 0
     private const val KDL_CLEAR = 1
     private const val KDL_RRECT = 2
@@ -66,6 +68,8 @@ class KuawView(
     private const val KDL_CLIP_POP = 6
     private const val KDL_EDIT_SYNC = 7
     private const val KDL_IMAGE = 8
+    private const val KDL_XFORM_PUSH = 9
+    private const val KDL_XFORM_POP = 10
     private const val KAX_MAGIC = 0x5841574B
   }
 
@@ -136,6 +140,7 @@ class KuawView(
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
     addView(sharedEdit, LayoutParams(0, 0))
     nativeInit(jsAssetOrPath, density)
+    syncReduceMotion()
   }
 
   override fun onDetachedFromWindow() {
@@ -173,6 +178,20 @@ class KuawView(
     if (w > 0 && h > 0) {
       nativeResize(w / density, h / density, density, safeTop, safeRight, safeBottom, safeLeft)
     }
+  }
+
+  /** 业务线程交来新帧时由 C 侧调，可能在任意线程 */
+  @Suppress("unused")
+  fun requestFrame() = postInvalidateOnAnimation()
+
+  /** 设置 → 无障碍 → 移除动画。回到前台时重读一遍，用户可能刚改过 */
+  private fun syncReduceMotion() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) nativeReduceMotion(!ValueAnimator.areAnimatorsEnabled())
+  }
+
+  override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+    super.onWindowFocusChanged(hasWindowFocus)
+    if (hasWindowFocus) syncReduceMotion()
   }
 
   @Suppress("unused")
@@ -226,18 +245,19 @@ class KuawView(
       packed = nativeStep(System.nanoTime(), dlBuffer)
     }
     val byteLen = packed and 0x3fffffff
-    val flinging = (packed and (1 shl 30)) != 0
+    val moving = (packed and (1 shl 30)) != 0 // 有动画或惯性滑行：还要下一帧
     if (byteLen >= 12) {
       dlBuffer.position(0)
       dlBuffer.limit(byteLen)
       if (dlBuffer.int == KDL_MAGIC) {
-        dlBuffer.int
+        val ver = dlBuffer.int
+        check(ver == KDL_VERSION) { "KuawView.kt 和 libkuaw.so 不是同一个版本（$KDL_VERSION / $ver）：两个文件要一起换" }
         renderDisplayList(canvas, dlBuffer)
       }
       dlBuffer.clear()
     }
     drainPendingCmds()
-    if (flinging) postInvalidateOnAnimation()
+    if (moving) postInvalidateOnAnimation()
   }
 
   private fun renderDisplayList(canvas: Canvas, b: ByteBuffer) {
@@ -337,6 +357,14 @@ class KuawView(
           canvas.translate(0f, -scrollY)
         }
         KDL_CLIP_POP -> canvas.restore()
+        KDL_XFORM_PUSH -> {
+          val cx = b.float; val cy = b.float; val tx = b.float; val ty = b.float; val sc = b.float
+          canvas.save()
+          canvas.translate(cx + tx, cy + ty)
+          canvas.scale(sc, sc)
+          canvas.translate(-cx, -cy)
+        }
+        KDL_XFORM_POP -> canvas.restore()
         KDL_EDIT_SYNC -> {
           val vis = b.int != 0
           b.int
@@ -353,6 +381,7 @@ class KuawView(
           val rev = b.int
           val cx = b.float; val cy = b.float; val cw = b.float; val ch = b.float; val rad = b.float
           val dx = b.float; val dy = b.float; val dw = b.float; val dh = b.float
+          val alpha = b.float
           val hasPayload = b.int != 0
           val key = (nodeId.toLong() shl 32) or (rev.toLong() and 0xffffffffL)
           if (hasPayload) {
@@ -380,6 +409,7 @@ class KuawView(
             }
             tmpRect.set(dx, dy, dx + dw, dy + dh)
             boxPaint.isFilterBitmap = true
+            boxPaint.alpha = (alpha * 255f + 0.5f).toInt().coerceIn(0, 255)
             canvas.drawBitmap(bmp, null, tmpRect, boxPaint)
             canvas.restore()
           }
@@ -725,6 +755,7 @@ class KuawView(
   override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = axProvider
 
   private external fun nativeInit(jsPath: String, scale: Float)
+  private external fun nativeReduceMotion(on: Boolean)
   private external fun nativeDestroy()
   private external fun nativeResize(w: Float, h: Float, scale: Float, top: Float, right: Float, bottom: Float, left: Float)
   private external fun nativeStep(nowNs: Long, directBuf: ByteBuffer): Int

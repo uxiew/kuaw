@@ -11,6 +11,7 @@
 jint JNI_OnLoad(JavaVM *vm, void *reserved);
 void Java_dev_kuaw_KuawView_nativeInit(JNIEnv *env, jobject thiz, jstring jsPath, jfloat scale);
 void Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject thiz);
+void Java_dev_kuaw_KuawView_nativeReduceMotion(JNIEnv *env, jobject thiz, jboolean on);
 void Java_dev_kuaw_KuawView_nativeResize(JNIEnv *env, jobject thiz, jfloat w, jfloat h, jfloat scale, jfloat top, jfloat right, jfloat bottom, jfloat left);
 jint Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject thiz, jlong nowNs, jobject directBuf);
 jboolean Java_dev_kuaw_KuawView_nativeTouch(JNIEnv *env, jobject thiz, jint action, jfloat x, jfloat y, jlong timeNs);
@@ -24,10 +25,12 @@ void Java_dev_kuaw_KuawView_nativeReplyCmd(JNIEnv *env, jobject thiz, jint reqId
 
 static uint32_t g_and_ev[4];
 static char g_and_payload[256];
-static int g_and_ev_n, g_kotlin_meas_calls;
+static int g_and_ev_n, g_kotlin_meas_calls, g_frame_reqs;
+static uint32_t g_anim_done[2];
 
 void js_start(const char *path) { (void)path; }
 void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+  if (kind == EV_ANIM_DONE) g_anim_done[0] = node, g_anim_done[1] = seq;
   g_and_ev[0] = kind; g_and_ev[1] = node; g_and_ev[2] = seq; g_and_ev[3] = n;
   uint32_t c = n < sizeof g_and_payload - 1 ? n : (uint32_t)sizeof g_and_payload - 1;
   if (c && s) memcpy(g_and_payload, s, c);
@@ -47,7 +50,7 @@ typedef struct {
 static jclass jni_get_cls(JNIEnv *e, jobject o) { (void)e; (void)o; return calloc(1, 4); }
 static jmethodID jni_get_mid(JNIEnv *e, jclass c, const char *n, const char *s) {
   (void)e; (void)c; (void)s;
-  return !strcmp(n, "measureText") ? (jmethodID)(uintptr_t)0x1234 : NULL;
+  return !strcmp(n, "measureText") ? (jmethodID)(uintptr_t)0x1234 : !strcmp(n, "requestFrame") ? (jmethodID)(uintptr_t)0x5678 : NULL;
 }
 static jobject jni_new_gref(JNIEnv *e, jobject o) { (void)e; return o; }
 static void jni_del_ref(JNIEnv *e, jobject o) { (void)e; (void)o; }
@@ -63,6 +66,7 @@ static void jni_get_farr(JNIEnv *e, jfloatArray arr, jint st, jint len, jfloat *
 static void jni_del_local(JNIEnv *e, jobject ref) { (void)e; free(ref); }
 static void jni_call_void(JNIEnv *e, jobject obj, jmethodID mid, ...) {
   (void)e; (void)obj;
+  if (mid == (jmethodID)(uintptr_t)0x5678) g_frame_reqs++;
   if (mid != (jmethodID)(uintptr_t)0x1234) return;
   va_list ap;
   va_start(ap, mid);
@@ -85,6 +89,9 @@ static void jni_call_void(JNIEnv *e, jobject obj, jmethodID mid, ...) {
     out->v[1] = lh;
   }
 }
+static JNIEnv *g_mock_env;
+static jint jvm_get_env(JavaVM *vm, void **env, jint ver) { (void)vm; (void)env; (void)ver; return -2; } // 业务线程还没挂到虚拟机上
+static jint jvm_attach(JavaVM *vm, JNIEnv **env, void *args) { (void)vm; (void)args; *env = g_mock_env; return JNI_OK; }
 static void *jni_buf_addr(JNIEnv *e, jobject b) { (void)e; return ((MockDirectBuf *)b)->data; }
 static jlong jni_buf_cap(JNIEnv *e, jobject b) { (void)e; return ((MockDirectBuf *)b)->cap; }
 
@@ -106,7 +113,10 @@ int main(void) {
   };
   JNIEnv env = &tbl;
   int dummy_view = 1;
-  if (JNI_OnLoad(NULL, NULL) != JNI_VERSION_1_6) return 1;
+  g_mock_env = &env;
+  const struct JNIInvokeInterface vm_tbl = {jvm_get_env, jvm_attach};
+  JavaVM vm = &vm_tbl;
+  if (JNI_OnLoad(&vm, NULL) != JNI_VERSION_1_6) return 1;
 
   Java_dev_kuaw_KuawView_nativeInit(&env, &dummy_view, NULL, 3.0f);
   // Pixel 9 Pro (Android 17) 视口 + 挖孔状态栏 48dp / 手势导航条 24dp
@@ -157,7 +167,7 @@ int main(void) {
   uint32_t magic = 0, ver = 0;
   memcpy(&magic, dl_mem + p, 4); p += 4;
   memcpy(&ver, dl_mem + p, 4); p += 4;
-  if (magic != KDL_MAGIC || ver != 1u) return 3;
+  if (magic != KDL_MAGIC || ver != KDL_VERSION || g_frame_reqs != 1) return 3;
   int n_clear = 0, n_rrect = 0, n_text = 0, n_svg = 0, n_img = 0, n_img_payload = 0, n_clip = 0, n_edit = 0, saw_end = 0;
   while (p + 4 <= (size_t)bytes1) {
     uint32_t op = 0;
@@ -178,8 +188,8 @@ int main(void) {
       n_svg++;
     } else if (op == KDL_IMAGE) {
       uint32_t has_pl = 0;
-      memcpy(&has_pl, dl_mem + p + 44, 4);
-      p += 48;
+      memcpy(&has_pl, dl_mem + p + 48, 4);
+      p += 52;
       if (has_pl) {
         uint32_t sl = 0;
         memcpy(&sl, dl_mem + p, 4); p += 4;
@@ -234,6 +244,47 @@ int main(void) {
   Java_dev_kuaw_KuawView_nativeTouch(&env, &dummy_view, 1, 200.f, 355.f, t0 + 6 * 8333333ll);
   jint step_fling = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, t0 + 7 * 8333333ll, &db);
   if ((step_fling & (1 << 30)) == 0 || core_scroll_pos(14) < 100.f) return 10;
+
+  // 3.5 动画：给按钮、图片、列表各来一段，解码出变形和乘过不透明度的颜色；播完后 bit30 要灭掉
+  core_touch_cancel();
+  SC_ANIM(&f, 11, 0, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_TX | KANIM_SCALE, 0, sc_f(0), sc_f(1), sc_f(-40), sc_f(0), sc_f(.5f), sc_f(1));
+  SC_ANIM(&f, 15, 0, 100, KEASE_LINEAR, KANIM_OPACITY, 0, sc_f(0), sc_f(1));
+  SC_ANIM(&f, 14, 77, 100, KEASE_LINEAR, KANIM_H, 0, sc_f(0), sc_f(420));
+  raw_len = fb_raw(&f, &raw);
+  host_submit(raw, raw_len);
+  free(raw);
+  if (g_frame_reqs != 2) return 15;
+  jint a0 = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 5000000000ll, &db), a1 = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 5050000000ll, &db);
+  if (!(a0 & (1 << 30)) || !(a1 & (1 << 30))) return 16;
+  int n_push = 0, n_pop = 0;
+  bool xf = false, faded = false, img = false;
+  for (p = 8; p + 4 <= (size_t)(a1 & 0x3fffffff);) {
+    uint32_t op, sl, u[12] = {0};
+    memcpy(&op, dl_mem + p, 4), p += 4;
+    memcpy(u, dl_mem + p, sizeof u);
+    float *v = (float *)u;
+    if (op == KDL_END) break;
+    else if (op == KDL_CLEAR) p += 4;
+    else if (op == KDL_RRECT) faded |= u[6] == 0x2563eb80u, p += 32; // 按钮底色 #2563eb 的不透明度减半
+    else if (op == KDL_TEXT) memcpy(&sl, dl_mem + p + 28, 4), p += 32 + sl + ((4u - (sl & 3u)) & 3u);
+    else if (op == KDL_SVG) p += 28 + (size_t)u[6] * 28;
+    else if (op == KDL_IMAGE) img |= fabsf(v[11] - .5f) < .01f, p += 52;
+    else if (op == KDL_CLIP_PUSH) p += 20;
+    else if (op == KDL_CLIP_POP) {}
+    else if (op == KDL_XFORM_PUSH) xf |= fabsf(v[2] + 20.f) < .01f && v[3] == 0.f && fabsf(v[4] - .75f) < .01f && fabsf(v[0] - (g_nodes[11].x + g_nodes[11].w / 2)) < .01f, n_push++, p += 20;
+    else if (op == KDL_XFORM_POP) n_pop++;
+    else if (op == KDL_EDIT_SYNC) break;
+    else return 17;
+  }
+  if (!xf || !faded || !img || n_push != 1 || n_pop != 1 || fabsf(g_nodes[14].h - 210.f) > 1.f) {
+    fprintf(stderr, "Android 动画指令不对：变形=%d 淡色=%d 图片=%d push=%d pop=%d 列表高=%.1f\n", xf, faded, img, n_push, n_pop, g_nodes[14].h);
+    return 18;
+  }
+  jint a2 = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 5200000000ll, &db);
+  if ((a2 & (1 << 30)) || core_animating() || g_anim_done[0] != 14 || g_anim_done[1] != 77 || g_nodes[14].h != 420.f) return 19;
+  Java_dev_kuaw_KuawView_nativeReduceMotion(&env, &dummy_view, JNI_TRUE);
+  if (!core_reduce_motion()) return 20;
+  core_set_reduce_motion(false);
 
   // 4. OP_CMD 异步队列取出与回执 + TalkBack 无障碍序列化与激活
   plat_cmd(901, CMD_CLIP_SET, 0, 0, "Android剪贴板", (uint32_t)strlen("Android剪贴板"));

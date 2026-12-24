@@ -1,5 +1,6 @@
 // 跨平台原生系统服务：剪贴板、原生弹出菜单、状态栏托盘与菜单、全局唤醒热键、窗口几何与显隐控制、单/多文件及目录选择框、本地 UTF-8 文件读写、异步整包与实时流式 HTTP/HTTPS 请求。
 // 所有调用经 OP.CMD 走宿主，在 QuickJS 单文件发布态、kuaw-headless 与 kuaw dev（Node --inspect 子进程）下 100% 同构。
+import { dispatchAnimDone } from './anim.ts';
 import { base64ToBytes } from './prelude/encoding.ts';
 import { batch, CMD, EV, f, GKEY, KMOD, MENU_FLAG, OP, TRAY_EV, TRAY_FLAG, WIN_OP } from './protocol.ts';
 
@@ -35,6 +36,7 @@ function ensureFallbackEventHook() {
       else if (kind === EV.TRAY) dispatchTrayEvent(seq, text);
       else if (kind === EV.GLOBAL_KEY) dispatchSystemGlobalKey(id, seq, text);
       else if (kind === EV.EXT) extEventHook?.(text);
+      else if (kind === EV.ANIM_DONE) dispatchAnimDone(id, seq);
     };
   }
 }
@@ -382,6 +384,15 @@ export async function restoreWindow(): Promise<boolean> {
   return r.ok;
 }
 
+export type WindowBackdrop = 'none' | 'mica' | 'acrylic' | 'tabbed';
+const BACKDROPS: Record<WindowBackdrop, number> = { none: 0, mica: 1, acrylic: 2, tabbed: 3 };
+/** 窗口背后的系统毛玻璃材质（macOS、Windows 11 22H2 起）。页面底色要带透明度才透得出来，比如 bg-#ffffffb0。
+ *  返回 false = 这个系统没有，界面照常显示，底色别只靠它撑着 */
+export async function setWindowBackdrop(backdrop: WindowBackdrop): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.SET_BACKDROP, BACKDROPS[backdrop] ?? 0, '');
+  return r.ok;
+}
+
 /** 忽略 closeToTray 关闭拦截，立即干净退出宿主进程 */
 export async function quitApp(): Promise<boolean> {
   const r = await sendCmd(CMD.WINDOW, WIN_OP.QUIT, 0, '');
@@ -397,6 +408,7 @@ export const windowControl = {
   minimize: minimizeWindow,
   maximize: maximizeWindow,
   restore: restoreWindow,
+  setBackdrop: setWindowBackdrop,
   quit: quitApp,
 } as const;
 

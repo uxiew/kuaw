@@ -320,6 +320,39 @@ int main(void) {
     }
     if (core_scroll_pos(14) <= 300.f) return 6;
 
+    // 3.5 动画：真像素。按钮底色 #2563eb 半透明叠在浅底上、整体右移 100，播完停在原位
+    core_scroll(14, 0);
+    float *bb = (float[]){g_nodes[11].x, g_nodes[11].y, g_nodes[11].w, g_nodes[11].h};
+    SC_ANIM(&f, 11, 88, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_TX, 0, sc_f(0), sc_f(1), sc_f(200), sc_f(0));
+    raw_len = fb_raw(&f, &raw);
+    host_submit(raw, raw_len);
+    free(raw);
+    pump_main_queue();
+    if (!core_animating()) return 10;
+    CADisplayLink *lk = [CADisplayLink new];
+    uint32_t px3[3];
+    for (int k = 0; k < 3; k++) {
+      lk.timestamp = 100.0 + k * .05;
+      [view performSelector:@selector(onDisplayLink:) withObject:lk];
+      uint8_t *px = calloc((size_t)(pw * ph * 4), 1);
+      CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+      CGContextRef g = CGBitmapContextCreate(px, (size_t)pw, (size_t)ph, 8, (size_t)(pw * 4), sp, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+      CGColorSpaceRelease(sp);
+      CGContextTranslateCTM(g, 0, ph);
+      CGContextScaleCTM(g, 1, -1);
+      KuawIOSSetTestContext(g);
+      [view drawRect:CGRectMake(0, 0, 390, 844)];
+      KuawIOSSetTestContext(NULL);
+      int X = (int)(bb[0] + bb[2] - 6) + (k == 1 ? 100 : 0), Y = (int)(bb[1] + bb[3] / 2); // 右边缘内侧，避开文字
+      px3[k] = px[(Y * pw + X) * 4]; // 红色分量：按钮 0x25，底 0xf8
+      CGContextRelease(g);
+      free(px);
+    }
+    if (px3[0] < 0xf0 || px3[1] < 0x80 || px3[1] > 0x9c || px3[2] > 0x30 || core_animating() || g_ios_ev[0] != EV_ANIM_DONE || g_ios_ev[2] != 88) {
+      fprintf(stderr, "iOS 动画像素不对：起点 %02x 中途 %02x 终点 %02x\n", px3[0], px3[1], px3[2]);
+      return 11;
+    }
+
     // 4. VoiceOver UIAccessibility 元素树与默认激活
     NSArray *ax = [view accessibilityElements];
     if (ax.count < 3) return 7;

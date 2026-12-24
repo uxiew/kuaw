@@ -9,6 +9,6 @@ type Fn = (...a: any[]) => any;
 /** 只有 .stop 有意义，其余修饰符是浏览器概念 */
 export const withModifiers = (fn: Fn, mods: string[]): Fn => (mods.includes('stop') ? (e: any, ...a: any[]) => { e?.stopPropagation?.(); return fn(e, ...a); } : fn);
 export const withKeys = (fn: Fn): Fn => fn;
-/** 没有动画，只保证内容能显示 */
-export const Transition: FunctionalComponent = (_, { slots }) => slots.default?.();
-export const TransitionGroup = Transition;
+export { Transition } from './transition.ts';
+/** 列表的进出场和换位没有做，只保证内容能显示 */
+export const TransitionGroup: FunctionalComponent = (_, { slots }) => slots.default?.();

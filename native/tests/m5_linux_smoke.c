@@ -3,9 +3,11 @@
 // Wayland preedit-changed 输入法预编辑防吞字、鼠标悬停/点击/滚轮、GdkClipboard、GtkPopoverMenu 与 xdg-desktop-portal GtkFileDialog。
 #include "../platform/linux/gtk4_abi.h"
 #include "scenes.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static uint32_t g_last_ev[4];
 static char g_last_payload[256];
@@ -64,6 +66,14 @@ static void *track_obj(int kind) {
   return o;
 }
 
+static int g_mock_anims;
+static void *m_settings(void) { return &g_mock_anims; }
+static void m_obj_get(void *o, const char *first, ...) {
+  va_list ap;
+  va_start(ap, first);
+  if (!strcmp(first, "gtk-enable-animations")) *va_arg(ap, int *) = *(int *)o;
+  va_end(ap);
+}
 static void m_g_free(void *m) { free(m); }
 static void m_g_unref(void *o) { (void)o; }
 static unsigned long m_sig_connect(void *inst, const char *sig, GCallback cb, void *ud, void *destroy, int flags) {
@@ -129,12 +139,15 @@ static void m_cr_curve(void *c, double x1, double y1, double x2, double y2, doub
   g_cairo_curves++;
 }
 static void m_cr_arc(void *c, double x, double y, double r, double a1, double a2) { (void)c; (void)x; (void)y; (void)r; (void)a1; (void)a2; }
-static void m_cr_rgba(void *c, double r, double g, double b, double a) { (void)c; (void)r; (void)g; (void)b; (void)a; }
+static double g_min_alpha = 1, g_img_alpha = 1, g_last_scale = 1;
+static void m_cr_rgba(void *c, double r, double g, double b, double a) { (void)c; (void)r; (void)g; (void)b; if (a < g_min_alpha) g_min_alpha = a; }
+static void m_cr_scale(void *c, double x, double y) { (void)c; if (x == y && x < g_last_scale) g_last_scale = x; } // 图标、图片自己也会放大，只看最小的
 static void m_cr_lw(void *c, double w) { (void)c; (void)w; }
 static void m_cr_int(void *c, int v) { (void)c; (void)v; }
 static void m_cr_fill(void *c) { (void)c; g_cairo_fills++; }
 static void m_cr_stroke(void *c) { (void)c; g_cairo_strokes++; }
 static void m_cr_paint(void *c) { (void)c; g_pixbuf_paints++; }
+static void m_cr_paint_al(void *c, double a) { (void)c; g_img_alpha = a; }
 static void *m_pb_new(void) { MockObj *o = track_obj(40); o->w = 4; o->h = 2; return o; }
 static int m_pb_write(void *l, const uint8_t *b, size_t n, void **e) {
   (void)e;
@@ -195,7 +208,10 @@ static void m_cursor(void *w, const char *n) { snprintf(((MockObj *)w)->cursor, 
 static void m_add_ctrl(void *w, void *c) { (void)w; (void)c; }
 static void m_ins_grp(void *w, const char *n, void *g) { (void)w; (void)n; (void)g; }
 static void m_set_parent(void *w, void *p) { (void)w; (void)p; }
-static unsigned int m_add_tick(void *w, GtkTickCallback cb, void *d, void *n) { (void)w; (void)cb; (void)d; (void)n; return 1; }
+static GtkTickCallback g_tick_cb;
+static int (*g_timeout_cb)(void *);
+static unsigned int m_add_tick(void *w, GtkTickCallback cb, void *d, void *n) { (void)w; (void)d; (void)n; g_tick_cb = cb; return 1; }
+static unsigned int m_add_timeout(unsigned int ms, int (*fn)(void *), void *d) { (void)ms; (void)d; g_timeout_cb = fn; return 1; }
 static void *m_fixed_new(void) { return track_obj(2); }
 static void m_fixed_xy(void *f, void *w, double x, double y) { (void)f; (void)w; (void)x; (void)y; }
 static void *m_area_new(void) { g_draw_area = track_obj(3); return g_draw_area; }
@@ -263,12 +279,12 @@ int main(void) {
   api.g_file_get_path = m_gfile_path; api.g_list_model_get_n_items = m_list_n; api.g_list_model_get_item = m_list_item;
   api.cairo_image_surface_create = m_surf_create; api.cairo_surface_destroy = m_surf_destroy;
   api.cairo_create = m_cr_create; api.cairo_destroy = m_cr_destroy;
-  api.cairo_save = m_cr_noop; api.cairo_restore = m_cr_noop; api.cairo_translate = m_cr_tr; api.cairo_scale = m_cr_tr;
+  api.cairo_save = m_cr_noop; api.cairo_restore = m_cr_noop; api.cairo_translate = m_cr_tr; api.cairo_scale = m_cr_scale;
   api.cairo_rectangle = m_cr_rect; api.cairo_clip = m_cr_noop; api.cairo_new_path = m_cr_noop; api.cairo_new_sub_path = m_cr_noop;
   api.cairo_move_to = m_cr_pt; api.cairo_line_to = m_cr_pt; api.cairo_curve_to = m_cr_curve; api.cairo_arc = m_cr_arc;
   api.cairo_close_path = m_cr_noop; api.cairo_set_source_rgba = m_cr_rgba; api.cairo_set_line_width = m_cr_lw;
   api.cairo_set_line_cap = m_cr_int; api.cairo_set_line_join = m_cr_int; api.cairo_set_fill_rule = m_cr_int;
-  api.cairo_fill = m_cr_fill; api.cairo_stroke = m_cr_stroke; api.cairo_paint = m_cr_paint;
+  api.cairo_fill = m_cr_fill; api.cairo_stroke = m_cr_stroke; api.cairo_paint = m_cr_paint; api.cairo_paint_with_alpha = m_cr_paint_al; api.g_timeout_add = m_add_timeout;
   api.gdk_pixbuf_loader_new = m_pb_new; api.gdk_pixbuf_loader_write = m_pb_write; api.gdk_pixbuf_loader_close = m_pb_close;
   api.gdk_pixbuf_loader_get_pixbuf = m_pb_get; api.gdk_pixbuf_get_width = m_pb_w; api.gdk_pixbuf_get_height = m_pb_h;
   api.gdk_cairo_set_source_pixbuf = m_gdk_cr_pb;
@@ -307,8 +323,15 @@ int main(void) {
   api.gtk_file_dialog_select_folder = m_fd_async; api.gtk_file_dialog_select_folder_finish = m_fd_fin;
   api.gtk_file_dialog_save = m_fd_async; api.gtk_file_dialog_save_finish = m_fd_fin;
 
+  api.gtk_settings_get_default = m_settings; api.g_object_get = m_obj_get;
+
   kuaw_linux_inject_gtk(&api);
   if (!kuaw_linux_open("kuaw Linux GTK4 Smoke", 960, 640)) return 1;
+  bool reduced = core_reduce_motion(); // 系统里关了动画：启动时就要读到，中途打开也要跟上
+  g_mock_anims = 1;
+  for (int i = 0; i < g_nsig; i++)
+    if (!strcmp(g_sigs[i].sig, "notify::gtk-enable-animations")) ((void (*)(void *, void *, void *))g_sigs[i].cb)(g_sigs[i].inst, NULL, g_sigs[i].ud);
+  if (!reduced || core_reduce_motion()) return 26;
 
   // 1. 提交含 Split / ScrollView / 三态 Input / SVG 的完整业务帧并触发 Cairo + Pango 光栅化路径
   Fb f = {0};
@@ -335,6 +358,39 @@ int main(void) {
     fprintf(stderr, "Cairo/Pango/Pixbuf 绘制计数异常: fills=%d pango=%d curves=%d pixbuf=%d\n", g_cairo_fills, g_pango_shows, g_cairo_curves, g_pixbuf_paints);
     return 2;
   }
+
+  // 1.5 动画：来了才开帧时钟，画的时候套上变形、颜色乘过不透明度，播完时钟自己停
+  if (g_tick_cb || core_animating()) return 20;
+  SC_ANIM(&f, 10, 55, 1, KEASE_LINEAR, KANIM_OPACITY | KANIM_SCALE | KANIM_HOLD_END, 0, sc_f(.5f), sc_f(.25f), sc_f(.75f), sc_f(.5f));
+  raw_len = fb_raw(&f, &raw);
+  host_submit(raw, raw_len);
+  free(raw);
+  flush_idle();
+  if (!g_tick_cb || !g_timeout_cb) return 21;
+  g_min_alpha = g_last_scale = 1;
+  g_draw_fn(g_draw_area, cr, 960, 640, NULL);
+  if (fabs(g_min_alpha - .5) > .01 || fabs(g_img_alpha - .5) > .01 || fabs(g_last_scale - .75) > .01) {
+    fprintf(stderr, "Linux 动画绘制不对：颜色 %.2f 图片 %.2f 缩放 %.2f\n", g_min_alpha, g_img_alpha, g_last_scale);
+    return 22;
+  }
+  int more = g_tick_cb(g_draw_area, NULL, NULL);
+  for (int i = 0; i < 200 && more; i++) {
+    nanosleep(&(struct timespec){0, 500000}, NULL);
+    more = i & 1 ? g_timeout_cb(NULL) : g_tick_cb(g_draw_area, NULL, NULL); // 两个时钟交替走，结果一样
+  }
+  if (more || core_animating() || g_last_ev[0] != EV_ANIM_DONE || g_last_ev[2] != 55) return 23;
+  g_tick_cb(g_draw_area, NULL, NULL);
+  g_min_alpha = 1;
+  g_draw_fn(g_draw_area, cr, 960, 640, NULL);
+  if (fabs(g_min_alpha - .25) > .01) return 24; // 停在终点
+  sc_anim(&f, 10, 0, 0, 0, 0, 0, 0, NULL);
+  raw_len = fb_raw(&f, &raw);
+  host_submit(raw, raw_len);
+  free(raw);
+  flush_idle();
+  plat_cmd(700, CMD_WINDOW, WIN_OP_SET_BACKDROP, WIN_BACKDROP_MICA, "", 0);
+  flush_idle();
+  if (g_last_ev[0] != EV_REPLY || g_last_ev[1] != 700 || g_last_ev[2] != 0) return 25; // Linux 没有这个材质：回 0，不报错
 
   // 2. Wayland preedit-changed 中文拼音预编辑门控校验
   field_enter(11);

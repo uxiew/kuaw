@@ -1,5 +1,6 @@
 // 微内核单元测试：M1 历史遗留项 + M2 新增原语（Split / ScrollView / 可拖拽滚动条 / Input 三态 / 悬停与右键）、100%~150% 像素对齐。
 #include "stubs.h"
+#include <yoga/Yoga.h>
 #include "kuaw_ext.h"
 #include "../platform/windows/shim.h"
 #include <dirent.h>
@@ -1388,6 +1389,282 @@ static void m9_signed_pe(void) { // 签名后的 PE：载荷要在证书前面�
   ok("PE 头位置离谱、文件头太短、不是 PE：都不越界", pack_pe_end(h, sizeof h, 95000) == 95000 && pack_pe_end(h, 63, 95000) == 95000 && pack_pe_end((const uint8_t *)"\x7f" "ELF", 4, 10) == 10);
 }
 
+static const uint64_t MS = 1000000ull;
+static bool near_(float a, float b) { return fabsf(a - b) < .01f; }
+// 根 > [10 面板 200×100（里面 11 文字、12 输入框、13 按钮）, 20 后面的盒子]
+static const char *m10_scene(void) {
+  core_reset();
+  core_set_reduce_motion(false);
+  Fb f = {0};
+  sc_style(&f, 1, 0, 200, 0, 10, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 100, 20, 0, 0, 0x112233ff, SC_INK);
+  sc_style(&f, 3, 0, 0, 0, 0, 0, 0, SC_INK);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  sc_node(&f, 11, K_TEXT, 2, 10, "文字");
+  sc_node(&f, 12, K_INPUT, 2, 10, "输入");
+  sc_node(&f, 13, K_BUTTON, 2 | NF_CLICK << 16, 10, "按钮");
+  sc_node(&f, 14, K_TEXT, 3, 10, "没写高度的文字");
+  sc_node(&f, 20, K_BOX, 2, 1, NULL);
+  const char *e = fb_apply(&f);
+  core_layout(640, 480);
+  return e;
+}
+static bool m10_step(uint64_t ms, bool *nl) { return core_anim_tick(1000 * MS + ms * MS, nl); }
+static uint32_t m10_ax(uint32_t id) { // 读屏树里有没有这个节点
+  AxItem *v = NULL;
+  uint32_t n = core_ax_collect(&v), hit = 0;
+  for (uint32_t i = 0; i < n; i++) hit |= v[i].id == id;
+  core_ax_free(v, n);
+  return hit;
+}
+static void m10_anim_and_backdrop(void) {
+  static const float half[KEASE_MAX] = {.5f, .875f, .125f, .5f, .98f};
+  bool curve = true;
+  for (uint32_t k = 0; k < KEASE_MAX; k++) {
+    curve &= core_ease(k, 0) == 0.f && core_ease(k, 1) == 1.f && core_ease(k, 2) == 1.f && core_ease(k, -1) == 0.f && fabsf(core_ease(k, .5f) - half[k]) < .01f;
+    for (float u = 0; u < 1; u += .01f) curve &= fabsf(core_ease(k, u + .01f) - core_ease(k, u)) < .06f && core_ease(k, u) < 1.02f;
+  }
+  ok("5 种缓动：起点正好 0、终点正好 1、中点对得上，中间没有跳变，弹簧冲过头不超过 2%", curve);
+
+  Fb f = {0};
+  Node *n;
+  m10_scene();
+  SC_ANIM(&f, 10, 0, 100, KEASE_SPRING, KANIM_OPACITY | KANIM_TX, 0, sc_f(0), sc_f(1), sc_f(-100), sc_f(0));
+  bool sent0 = !fb_apply(&f), nl0 = false;
+  float peak = 0, op = 0;
+  m10_step(0, &nl0);
+  for (uint32_t t = 1; t < 100; t++) m10_step(t, &nl0), peak = fmaxf(peak, g_nodes[10].anim->cur[1].f), op = fmaxf(op, alpha_of(&g_nodes[10]));
+  ok("弹簧落到节点上真的会冲过头：位移过冲约 1%，不透明度不超过 1", sent0 && peak > .5f && peak < 2.f && op == 1.f);
+  ok("动画场景被接受，没有动画的节点不带动画状态", !m10_scene() && !g_nodes[10].anim && !core_animating());
+  SC_ANIM(&f, 10, 7, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_TX | KANIM_SCALE | KANIM_BG, 0, sc_f(0), sc_f(1), sc_f(-40), sc_f(0), sc_f(.5f), sc_f(1), 0x000000ff, 0xc8640a01);
+  bool nl = false, sent = !fb_apply(&f), laid = core_layout(640, 480);
+  n = g_nodes;
+  ok("刚发出去：停在起点，还没开始计时", sent && core_animating() && n[10].anim && alpha_of(&n[10]) == 0.f && bg_of(&n[10]) == 0x000000ff);
+  uint32_t ev0 = ev_n;
+  m10_step(0, &nl);
+  bool on = m10_step(50, &nl);
+  float a, tx, sc, m[5], b[4], c[4], r[4];
+  core_node_visual_state(11, &a, &tx, NULL, &sc);
+  laid |= core_layout(640, 480);
+  ok("走到一半：不透明度、位移、缩放、底色都在中间，子节点跟着算", on && near_(a, .5f) && near_(tx, -20) && near_(sc, .75f) && bg_of(&n[10]) == 0x64320580);
+  ok("合成通道一次重排都没有，节点的位置和尺寸不变", !laid && !nl && n[10].x == 0 && n[10].w == 200);
+  core_box(10, b, c);
+  core_rest_box(10, r, c);
+  ok("core_box 给此刻画在哪，core_rest_box 给落定后在哪", near_(b[0], 5) && near_(b[2], 150) && r[0] == 0 && r[2] == 200 && core_anim_xform(&n[10], m) && !core_anim_xform(&n[11], m));
+  uint32_t list;
+  core_box(13, b, c);
+  ok("动画途中点按钮：按画出来的位置算", core_hit(b[0] + b[2] - 2, b[1] + b[3] - 2, &list) == 13 && core_hit(b[0] + b[2] + 2, b[1] + 5, &list) != 13);
+  on = m10_step(100, &nl);
+  ok("播完：回一条 EV_ANIM_DONE，动画状态整个释放", !on && !core_animating() && !n[10].anim && ev_n == ev0 + 1 && ev_last[0] == EV_ANIM_DONE && ev_last[1] == 10 && ev_last[2] == 7);
+  m10_step(150, &nl);
+  ok("播完之后再走也不会重复通知", ev_n == ev0 + 1);
+
+  SC_ANIM(&f, 10, 0, 100, KEASE_LINEAR, KANIM_BG, 0, 0xfde047ff, 0);
+  fb_apply(&f);
+  m10_step(160, &nl), m10_step(210, &nl);
+  ok("高亮褪到没有底色：中途还是那个颜色，只是变淡", bg_of(&n[10]) == 0xfde04780);
+  m10_step(260, &nl);
+
+  // 折叠面板
+  float full = n[10].h, below = n[20].y, text_h = n[14].h, shrink = YGNodeStyleGetFlexShrink(n[14].yg);
+  SC_ANIM(&f, 10, 8, 100, KEASE_LINEAR, KANIM_H | KANIM_FROM_CUR, 0, sc_f(1), sc_f(0));
+  sent = !fb_apply(&f);
+  ok("高度从当前值开始收，忽略帧里的起点", sent && (core_layout(640, 480), n[10].h == full) && n[20].y == below);
+  nl = false;
+  m10_step(200, &nl), m10_step(250, &nl);
+  ok("收拢时内容不被压扁：没写高度的文字还是原来那么高", core_layout(640, 480) && n[14].h == text_h);
+  ok("收到一半：要求重排，后面的盒子跟着上来", nl && near_(n[10].h, full / 2) && near_(n[20].y, below - full / 2));
+  core_box(13, b, c);
+  ok("收拢时子节点被面板裁掉", c[1] + c[3] <= full / 2 + .01f && !core_hit(50, full - 15, &list));
+  m10_step(298, &nl), core_layout(640, 480);
+  ok("内边距跟着压缩，能一直收到底，不会卡在内边距的高度", n[10].h < 5);
+  m10_step(300, &nl), core_layout(640, 480);
+  ok("没说停住：播完宽高还给样式，里面的内容也恢复能压缩", !n[10].anim && n[10].h == full && n[20].y == below && n[14].h == text_h && shrink > 0 && YGNodeStyleGetFlexShrink(n[14].yg) == shrink);
+
+  // 中途反向
+  SC_ANIM(&f, 10, 9, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_TY, 0, sc_f(1), sc_f(0), sc_f(0), sc_f(80));
+  fb_apply(&f);
+  m10_step(400, &nl), m10_step(430, &nl);
+  float o0 = alpha_of(&n[10]), y0 = n[10].anim->cur[2].f;
+  ev0 = ev_n;
+  SC_ANIM(&f, 10, 10, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_TY | KANIM_FROM_CUR, 0, sc_f(0), sc_f(1), sc_f(80), sc_f(0));
+  fb_apply(&f);
+  ok("中途反向：从此刻的值接着走，一点不跳", near_(o0, .7f) && alpha_of(&n[10]) == o0 && n[10].anim->cur[2].f == y0);
+  m10_step(440, &nl), m10_step(490, &nl);
+  ok("被换掉的那段不会再通知", ev_n == ev0 && near_(alpha_of(&n[10]), .85f));
+  m10_step(540, &nl);
+  ok("只通知新的那段", ev_n == ev0 + 1 && ev_last[2] == 10);
+
+  // 离场
+  field_enter(12);
+  bool editing = g_field == 12;
+  FB_OP(&f, OP_CMD, 501, CMD_MODAL, 10, 0, 0, 0);
+  fb_apply(&f);
+  ev0 = ev_n;
+  SC_ANIM(&f, 10, 11, 100, KEASE_EASE_OUT, KANIM_OPACITY | KANIM_HOLD_END | KANIM_INERT, 0, sc_f(1), sc_f(0));
+  fb_apply(&f);
+  ok("开始退场的那一刻：正在编辑的输入框收起来，不外发事件", editing && !g_field && ev_n == ev0 && !ed_visible);
+  ok("开始退场的那一刻：点击、Tab、读屏、模态全都当它不在了", core_hit(50, 60, &list) != 13 && !core_next_field(0, false) && !m10_ax(11) && !m10_ax(13) && !core_modal_root() && core_inert(13) && !core_ax_press(13));
+  FB_OP(&f, OP_CMD, 502, CMD_FOCUS, 12, 0, 0, 0);
+  fb_apply(&f);
+  ok("业务也不能把焦点放回正在退场的输入框", !g_field && ev_last[1] == 502 && ev_last[2] == 0);
+  m10_step(600, &nl), m10_step(700, &nl);
+  ok("退场播完：停在全透明，不闪回来，帧时钟可以停了", !core_animating() && n[10].anim && alpha_of(&n[10]) == 0.f && ev_last[0] == EV_ANIM_DONE && ev_last[2] == 11 && node_inert(&n[10]));
+  FB_OP(&f, OP_REMOVE, 10);
+  uint32_t live = g_live;
+  ok("业务删掉它：状态一起释放", !fb_apply(&f) && g_live == live - 5 && !core_animating());
+
+  // 减弱动态效果
+  m10_scene();
+  n = g_nodes;
+  core_set_reduce_motion(true);
+  ev0 = ev_n;
+  SC_ANIM(&f, 10, 12, 60000, KEASE_LINEAR, KANIM_OPACITY | KANIM_HOLD_END, 60000, sc_f(1), sc_f(.25f));
+  fb_apply(&f);
+  ok("减弱动态效果：直接到终点，当场通知，不用帧时钟", !core_animating() && alpha_of(&n[10]) == .25f && ev_n == ev0 + 1 && ev_last[2] == 12);
+  SC_ANIM(&f, 10, 13, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_FORCE, 0, sc_f(0), sc_f(1));
+  fb_apply(&f);
+  ok("带 KANIM_FORCE 照播", core_animating() && alpha_of(&n[10]) == 0.f);
+  core_set_reduce_motion(false);
+  sc_anim(&f, 10, 0, 0, 0, 0, 0, 0, NULL);
+  fb_apply(&f);
+  ok("时长和通道都是 0：取消，回到样式本来的样子", !core_animating() && !n[10].anim);
+
+  // 延迟、多段并存、中途删除
+  SC_ANIM(&f, 10, 14, 100, KEASE_LINEAR, KANIM_OPACITY, 50, sc_f(0), sc_f(1));
+  SC_ANIM(&f, 11, 15, 100, KEASE_LINEAR, KANIM_OPACITY, 0, sc_f(0), sc_f(1));
+  SC_ANIM(&f, 20, 16, 100, KEASE_LINEAR, KANIM_W, 0, sc_f(0), sc_f(300));
+  fb_apply(&f);
+  m10_step(800, &nl), m10_step(840, &nl), core_layout(640, 480);
+  core_node_visual_state(11, &a, NULL, NULL, NULL);
+  ok("延迟期间停在起点；三段各走各的，不透明度和祖先的相乘", alpha_of(&n[10]) == 0.f && near_(alpha_of(&n[11]), .4f) && a == 0.f && near_(n[20].w, 120));
+  FB_OP(&f, OP_REMOVE, 10);
+  fb_apply(&f);
+  ev0 = ev_n;
+  m10_step(900, &nl);
+  ok("删掉两段，剩下那段照常播完，只来它自己的通知", !core_animating() && ev_n == ev0 + 1 && ev_last[2] == 16);
+
+  // 乱序取消：在播的那张表靠末尾补位，补过位的再取消时不能删错别人
+  m10_scene();
+  n = g_nodes;
+  static const uint32_t four[4] = {10, 11, 20, 13};
+  for (int i = 0; i < 4; i++) SC_ANIM(&f, four[i], 21 + (uint32_t)i, 100, KEASE_LINEAR, KANIM_OPACITY, 0, sc_f(0), sc_f(1));
+  sc_anim(&f, 11, 0, 0, 0, 0, 0, 0, NULL);
+  sc_anim(&f, 13, 0, 0, 0, 0, 0, 0, NULL);
+  fb_apply(&f);
+  ev0 = ev_n;
+  m10_step(910, &nl), m10_step(960, &nl);
+  bool half2 = near_(alpha_of(&n[10]), .5f) && near_(alpha_of(&n[20]), .5f);
+  m10_step(1010, &nl);
+  ok("四段里先后取消两段：剩下两段照常走完，各通知一次", half2 && ev_n == ev0 + 2 && !core_animating() && !n[10].anim && !n[20].anim);
+
+  // 弹窗的样子：透明的整窗浮层，里面的卡片在动
+  sc_node(&f, 30, K_BOX, 3 | NF_FLOAT << 16, 1, NULL);
+  sc_node(&f, 31, K_BUTTON, 2 | NF_CLICK << 16, 30, "卡片");
+  SC_ANIM(&f, 31, 0, 1, KEASE_LINEAR, KANIM_TX | KANIM_TY | KANIM_HOLD_END, 0, sc_f(0), sc_f(300), sc_f(0), sc_f(200));
+  fb_apply(&f), core_layout(640, 480);
+  m10_step(1020, &nl), m10_step(1030, &nl);
+  core_box(31, b, c);
+  ok("浮层里的卡片挪开了：点它现在的位置算点中，点原来的位置落到底下", core_hit(b[0] + 5, b[1] + 5, &list) == 31 && b[0] == n[31].x + 300 && core_hit(n[31].x + 5, n[31].y + 5, &list) != 31);
+
+  // 动画途中量位置：给落定后的。弹层定位靠它，给画出来的位置会贴歪
+  core_box(31, b, c);
+  core_rest_box(31, r, c);
+  sc_cmd(&f, 601, CMD_RECT, 31, 0, "");
+  fb_apply(&f);
+  float q[2] = {-1, -1};
+  ok("CMD_RECT 量的是落定后的位置，不是画到一半的位置", ev_last[1] == 601 && sscanf(ev_text, "%f,%f", &q[0], &q[1]) == 2 && near_(q[0], r[0]) && near_(q[1], r[1]) && fabsf(b[0] - r[0]) > 200);
+
+  // 一行里只有一段在退场：读屏给这一行拼名字时不念它
+  sc_node(&f, 40, K_BOX, 1 | NF_CLICK << 16, 1, NULL);
+  sc_node(&f, 41, K_TEXT, 3, 40, "留下");
+  sc_node(&f, 42, K_TEXT, 3, 40, "退场");
+  SC_ANIM(&f, 42, 0, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_HOLD_END | KANIM_INERT, 0, sc_f(1), sc_f(0));
+  fb_apply(&f), core_layout(640, 480);
+  AxItem *ax = NULL;
+  uint32_t axn = core_ax_collect(&ax);
+  bool named = false;
+  for (uint32_t i = 0; i < axn; i++) named |= ax[i].id == 40 && ax[i].label && !strcmp(ax[i].label, "留下");
+  core_ax_free(ax, axn);
+  ok("一行里有一段正在退场：读屏念这一行的名字时不带它", named);
+  sc_anim(&f, 42, 0, 0, 0, 0, 0, 0, NULL);
+  fb_apply(&f);
+
+  // 输入框在弹窗里跟着淡入
+  m10_scene();
+  n = g_nodes;
+  SC_ANIM(&f, 10, 0, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_SCALE, 0, sc_f(0), sc_f(1), sc_f(.9f), sc_f(1));
+  fb_apply(&f);
+  field_enter(12);
+  bool veiled = g_field == 12 && g_field_veiled && !ed_visible && !field_native(12);
+  m10_step(1000, &nl), m10_step(1050, &nl), field_sync();
+  type("输入字");
+  ok("弹窗还在淡入：系统输入框遮着，焦点在，敲的字照收", veiled && g_field == 12 && !ed_visible && !strcmp(n[12].text, "输入字"));
+  m10_step(1100, &nl), field_sync();
+  ok("落定那一刻系统输入框露出来", g_field == 12 && !g_field_veiled && ed_visible && field_native(12));
+  SC_ANIM(&f, 10, 0, 100, KEASE_LINEAR, KANIM_TX, 0, sc_f(-900), sc_f(0));
+  fb_apply(&f);
+  m10_step(1200, &nl), m10_step(1201, &nl), field_sync();
+  ok("只有位移：输入框不丢焦点，跟着走", g_field == 12);
+  m10_step(1300, &nl);
+  field_leave(true);
+
+  // 途中换样式
+  float w0 = n[20].w;
+  SC_ANIM(&f, 20, 0, 100, KEASE_LINEAR, KANIM_W | KANIM_HOLD_END, 0, sc_f(10), sc_f(50));
+  fb_apply(&f);
+  m10_step(1400, &nl), m10_step(1450, &nl);
+  FB_OP(&f, OP_STYLE, 20, 1);
+  fb_apply(&f), core_layout(640, 480);
+  ok("动画途中换样式：宽还归动画管", w0 == 100 && near_(n[20].w, 30));
+  SC_ANIM(&f, 20, 0, 100, KEASE_LINEAR, KANIM_OPACITY, 0, sc_f(0), sc_f(1));
+  fb_apply(&f), core_layout(640, 480);
+  ok("新的一段不管宽了：当场还给样式", n[20].w == 200);
+
+  // 坏帧
+  m10_scene();
+  n = g_nodes;
+  struct { uint32_t id, dur, ease, mask, delay, v0, v1; } bad_[] = {
+    {99, 100, 0, KANIM_TX, 0, 0, 0}, {10, 60001, 0, KANIM_TX, 0, 0, 0}, {10, 100, 5, KANIM_TX, 0, 0, 0}, {10, 100, 0, KANIM_TX, 60001, 0, 0},
+    {10, 100, 0, KANIM_TX, 0, 0x7fc00000, 0}, {10, 100, 0, KANIM_OPACITY, 0, 0, 0x7f800000}, {10, 100, 0, KANIM_TY, 0, 0, sc_f(2e5f)},
+    {10, 100, 0, KANIM_SCALE, 0, sc_f(-1), 0}, {10, 100, 0, KANIM_SCALE, 0, 0, sc_f(101)}, {10, 100, 0, KANIM_W, 0, sc_f(-1), 0}, {10, 100, 0, KANIM_H, 0, 0, sc_f(2e6f)},
+  };
+  bool all_bad = true;
+  for (size_t i = 0; i < sizeof bad_ / sizeof *bad_; i++) {
+    SC_ANIM(&f, bad_[i].id, 1, bad_[i].dur, bad_[i].ease, bad_[i].mask, bad_[i].delay, bad_[i].v0, bad_[i].v1);
+    all_bad &= fb_apply(&f) != NULL;
+  }
+  SC_ANIM(&f, 10, 1, 100, 0, KANIM_TX | KANIM_TY, 0, 0, 0); // 少一对
+  all_bad &= fb_apply(&f) != NULL;
+  FB_OP(&f, OP_ANIM, 10, 1, 1u << 27, 0);
+  all_bad &= fb_apply(&f) != NULL;
+  ok("NaN、无穷大、越界、参数不够、没定义的标记位：13 种坏帧全部拒收，节点上什么都没留下", all_bad && !n[10].anim && !core_animating());
+
+  // 一万个静止节点
+  uint64_t cost[2];
+  for (int k = 0; k < 2; k++) {
+    core_reset();
+    sc_style(&f, 1, 0, 10, 0, 0, 0, 0, SC_INK);
+    for (uint32_t i = 0; i < (k ? 10000u : 10u); i++) sc_node(&f, 100 + i, K_BOX, 1, 1, NULL);
+    SC_ANIM(&f, 100, 0, 60000, KEASE_LINEAR, KANIM_OPACITY, 0, sc_f(0), sc_f(1));
+    fb_apply(&f);
+    uint64_t t = kuaw_now();
+    for (int i = 0; i < 20000; i++) m10_step(i, NULL);
+    cost[k] = kuaw_now() - t;
+  }
+  printf("   动画走一步：10 个节点时 %.0f 纳秒，1 万个静止节点时 %.0f 纳秒（ASan 版）\n", (double)cost[0] / 20000, (double)cost[1] / 20000);
+  ok("1 万个静止节点 + 1 个动画：每一步的开销和只有 10 个节点时一样", cost[1] < cost[0] * 6 + 5 * MS);
+  core_reset();
+  ok("重置后没有残留的动画", !core_animating());
+
+  // 毛玻璃
+  FB_OP(&f, OP_CMD, 601, CMD_WINDOW, WIN_OP_SET_BACKDROP, WIN_BACKDROP_TABBED, 0, 0);
+  bool pass = !fb_apply(&f) && cmd_last[1] == CMD_WINDOW && cmd_last[2] == WIN_OP_SET_BACKDROP && cmd_last[3] == WIN_BACKDROP_TABBED;
+  FB_OP(&f, OP_CMD, 602, CMD_WINDOW, WIN_OP_SET_BACKDROP, WIN_BACKDROP_MAX, 0, 0);
+  ok("毛玻璃材质编号原样交给平台，没定义的编号拒收", pass && fb_apply(&f) != NULL);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -1405,6 +1682,7 @@ int main(void) {
   m8_ext_abi_and_plugins();
   m9_blueprints();
   m9_signed_pe();
+  m10_anim_and_backdrop();
   shims();
   free(ed_text);
   free(clip_text);

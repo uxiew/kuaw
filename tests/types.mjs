@@ -16,6 +16,8 @@ function run(name, include, from = ROOT) {
 }
 const good = run('all', [`${ROOT}/packages/*/src`, `${ROOT}/examples/*/src`]);
 check('vue-tsc 严格检查 packages/* 和 examples/*：0 错误', good.ok, `${good.errors.length} 个错误\n${good.out.slice(0, 6000)}`);
+const m10 = run('m10', [`${ROOT}/tests/fixtures/m10`, `${ROOT}/packages/vue/src/env.d.ts`]);
+check('<Transition> / <KuawTransition>、useAnimate、setWindowBackdrop 的正常写法：0 错误', m10.ok, m10.out.slice(0, 3000));
 if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那一行
   const cases = [
     ['.vue 模板里属性类型写错', 'App.vue', ':matched="shown.length"', ':matched="keyword"'],
@@ -50,6 +52,12 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['Split 的 persistKey 字符串属性类型写错', 'App.vue', 'persist-key="inspector-main"', ':persist-key="123"'],
     ['openDatabase 的 readOnly 布尔选项类型写错', 'App.vue', "} from '@kuaw/vue'", "openDatabase } from '@kuaw/vue'; void openDatabase(':memory:', { readOnly: 'yes' })"],
     ['keychain.set 的 secret 参数类型写错', 'App.vue', "} from '@kuaw/vue'", "keychain } from '@kuaw/vue'; void keychain.set('svc', 'acct', 12345)"],
+    ['Transition 的 preset 预设名写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<Transition preset="zoom"><View /></Transition><View class="col grow rounded-6 border-1 border-line bg-panel">'],
+    ['KuawTransition 的 enterFrom 写了不能动的属性', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<KuawTransition :enter-from="{ rotate: 90 }"><View /></KuawTransition><View class="col grow rounded-6 border-1 border-line bg-panel">'],
+    ['Transition 的 mode 枚举值写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<Transition mode="out"><View /></Transition><View class="col grow rounded-6 border-1 border-line bg-panel">'],
+    ['Dialog 的 transition 预设名写错', 'App.vue', ':width="420"', ':width="420" transition="bounce"'],
+    ['useAnimate 的 easing 缓动名写错', 'App.vue', "} from '@kuaw/vue'", "useAnimate } from '@kuaw/vue'; void useAnimate()(null, { to: { x: 1 }, easing: 'bouncy' })"],
+    ['setWindowBackdrop 的材质名写错', 'App.vue', "} from '@kuaw/vue'", "setWindowBackdrop } from '@kuaw/vue'; void setWindowBackdrop('glass')"],
     ['callExtension 的 transfer 布尔选项类型写错', 'App.vue', "} from '@kuaw/vue'", "callExtension } from '@kuaw/vue'; void callExtension('sqlite', 'version', '', { transfer: 'yes' })"],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });

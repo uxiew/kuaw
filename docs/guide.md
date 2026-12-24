@@ -1,7 +1,7 @@
 # `kuaw` 开发者手册与全量 API 参考
 
 核对日期：2026-12-24
-配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M9 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
+配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M10 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
 
@@ -47,7 +47,7 @@ node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
 # 8. 运行全套或单项自动化验收门禁
 node packages/cli/bin/kuaw.mjs test
-node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 hygiene
+node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 hygiene
 ```
 
 `kuaw init` 默认生成放在本仓库里跑的项目；加 `--standalone` 就和 `npm create kuaw` 生成的一样，用 npm 装依赖。
@@ -81,6 +81,7 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 hygiene
 | `KUAW_KEYCHAIN_DIR` | 未设置 | 显式启用 `ext-keychain` 独立目录 `KVLT` v1（256-bit CSPRNG + HMAC-SHA256）认证加密凭据保险库 |
 | `ANDROID_NDK_HOME` | 未设置 | 执行 `kuaw build --target android` 时定位 Android NDK Clang 工具链 |
 | `KUAW_DATA_DIR` | 系统标准应用配置根目录 | 显式覆盖 `fs.dataDir(appName)` 根路径（便携绿色版或自动化跨重启测试隔离） |
+| `KUAW_REDUCE_MOTION` | 跟随系统 | 设为 `1` 时动画全部直接到终点，设为 `0` 时不管系统设置照常播。Linux 上跟随的是 GTK 的 `gtk-enable-animations` |
 | `KUAW_NO_BP` | 未设置 | 设为 `1` 关掉静态子树下沉（见 2.1），怀疑它出错时用来对照 |
 | `KUAW_APPLE_SIGN_IDENTITY` | `-`（临时签名） | `kuaw release` 给 `.app` / `.dmg` 签名用的 Developer ID 证书名 |
 | `KUAW_APPLE_NOTARY_PROFILE` | 未设置 | `xcrun notarytool store-credentials` 存好的配置名；设了就提交公证并把结果钉进 `.dmg` |
@@ -173,11 +174,12 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 | `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`@enter="(v: string) => void"`、`placeholder`、`multiline`、`password`；模板 `ref`（`InputHandle`）提供 `focus()`、`blur()` 与 `measure()`。 |
 | `<ScrollView>` | `K_SCROLL` | 双 Yoga 根通用滚动容器（内部纵向子项绝不被压缩，内置自绘可拖拽滚动条，支持桌面滚轮与移动端触屏嵌套触底冒泡）。属性：`scrollTop?: number`、`@scroll="(top: number) => void"`。 |
 | `<Split>` | `K_SPLIT` | C 主线程 120Hz 可拖拽双栏容器。属性：`direction?: 'horizontal' \| 'vertical'`、`v-model:size`、`defaultSize`、`min`、`minSecond`、`barSize`、`persistKey?: string`（按 `horizontal` / `vertical` 独立记忆分栏比例并在重启首帧零闪烁恢复）、`persistApp?: string`。 |
-| `<Overlay>` | `Teleport` + `NF_FLOAT` | 顶层浮动承载层（自动挂载至窗口根顶层，逃逸一切滚动/分栏裁剪并阻断下层 `<Split>` 误抢）。属性：`v-model:open`、`x`、`y`、`backdrop`（设为 `false` 时空白区点击穿透）、`backdropClass`、`closeOnBackdrop`、`closeOnEscape`。 |
+| `<Overlay>` | `Teleport` + `NF_FLOAT` | 顶层浮动承载层（自动挂载至窗口根顶层，逃逸一切滚动/分栏裁剪并阻断下层 `<Split>` 误抢）。属性：`v-model:open`、`x`、`y`、`backdrop`（设为 `false` 时空白区点击穿透）、`backdropClass`、`closeOnBackdrop`、`closeOnEscape`、`transition`（默认没有，见 [3.3](#33-进出场动画与一次性动画)）、`duration`。 |
 | `<Popover>` | `<Overlay>` + `CMD_RECT` | 锚定气泡浮层（自动测量触发器坐标并在靠近屏幕或移动端安全区边缘时自动翻转/夹紧）。属性：`v-model:open`、`placement`（`'bottom-start' \| 'bottom-end' \| 'top-start' \| 'top-end'`）、`offset`、`width`、`matchTriggerWidth`，含 `#trigger` 与默认插槽。 |
 | `<Tooltip>` | `<Overlay>` + `CMD_RECT` | 悬停轻提示气泡（默认 `180 ms` 延迟，渲染于 `backdrop=false` 穿透层，绝不阻断底层按钮点击，靠近边缘或安全区自动翻转钳制）。属性：`content`、`#content` 插槽、`placement`（`'top' \| 'bottom' \| PopoverPlacement`）、`delay`、`offset`、`disabled`、`v-model:open`。 |
 | `<Dialog>` | `<Overlay>` + `CMD_MODAL` | 微内核模态对话框（维护 LIFO 模态栈联动 `setModalRoot` / `CMD_MODAL = 12`，将 `Tab` / `Shift+Tab` 键盘焦点环严格锁死在对话框内部、自动聚焦首个 `<Input>`、关闭自动归还 `returnFocus`，并将读屏无障碍树隔离至当前模态框及模态内点开的 `<Select>` / `<Popover>` 浮层）。属性：`v-model:open`、`title`、`description`、`width`（默认 `420`，窄屏自动按安全区内缩）、`closeOnBackdrop`、`closeOnEscape`、`autoFocus`、`returnFocus`、`showClose`，含 `#header`、默认与 `#footer` 插槽。 |
 | `<Select>` | `<Overlay>` + `CMD_RECT` | 强类型泛型下拉选择器（支持超长列表自动切换 `<ScrollView>` 与 LIFO 全键盘 `↑`/`↓`/`Enter`/`Escape` 导航）。属性：`v-model`、`options: readonly SelectOption<T>[]`、`placeholder`、`disabled`、`dropdownWidth`、`maxHeight`。 |
+| `<Transition>` | `OP_ANIM` | 给里面那一个元素加进出场动画，也叫 `<KuawTransition>`。见 [3.3](#33-进出场动画与一次性动画)。 |
 | `<Image>` | `K_IMAGE` + `OP_IMAGE` | 零第三方解码库膨胀的 OS 原生硬件位图（Apple `ImageIO` / Win32 `WIC` / Linux `GdkPixbuf` `dlopen` / Android `BitmapFactory`）。支持本地文件路径（含 `file://`）、`data:image/...;base64,...` 与内存 `Uint8Array` / `ArrayBuffer`，O(1) 嗅探 PNG / JPEG / GIF / WebP / BMP / ICO 头部尺寸供 Yoga 按固有纵横比自动推导缺省宽或高（兼容 `max-w-*` 等比缩放与 `rounded-*` 圆角裁剪）。属性：`src`、`fit?: 'contain' \| 'cover' \| 'fill'`（默认 `'contain'`）、`alt`（非空映射为读屏 `AX_IMAGE`，缺省静默）、`intrinsicWidth`、`intrinsicHeight`。 |
 | `<Svg>` | `K_SVG` | 硬件加速三次贝塞尔矢量图（默认 `16×16` 且 `flexShrink=0` 防挤压，颜色自动跟随 `text-*` 与主题热切）。属性：`d`、`content`、`viewBox`、`strokeWidth`、`fill`、`stroke`、`evenOdd`。 |
 | `<Icon>` | `K_SVG` | 零外部包体积的内置 24×24 工作台图标组件。内置 20 个强类型图标名：`search`、`play`、`pause`、`plus`、`trash`、`sun`、`moon`、`upload`、`download`、`copy`、`filter`、`activity`、`check`、`code`、`file`、`refresh`、`chevronDown`、`chevronUp`、`sliders`、`close`。 |
@@ -235,6 +237,57 @@ import { BarChart, lttbDownsample, Sparkline } from '@kuaw/charts';
 <Sparkline data={latencies} width={108} height={20} smooth area={false} class="text-accent" ariaLabel="耗时趋势" />
 <BarChart data={buckets} width={120} height={24} gap={2} class="text-ok" ariaLabel="吞吐分布" />
 ```
+
+### 3.3 进出场动画与一次性动画
+
+套一层 `<Transition>`，里面的 `v-if` / `v-show` 切换就带动画：
+
+```vue
+<Transition preset="slide-up">
+  <View v-if="open" class="p-10 bg-panel"><Text>详情</Text></View>
+</Transition>
+```
+
+| 属性 | 默认 | 说明 |
+| --- | --- | --- |
+| `preset` | `'fade'` | `fade` 淡入淡出、`scale` 放大进来、`slide-up` / `slide-down` / `slide-left` / `slide-right` 往那个方向滑进来、`collapse` 折叠面板（高度从 0 展开，下面的内容跟着让位） |
+| `duration` / `delay` | `160` / `0` | 毫秒。进、退不一样长就写 `:duration="{ enter: 200, leave: 120 }"` |
+| `easing` | `'ease-out'` | 还有 `linear`、`ease-in`、`ease-in-out`、`spring`（冲过头约 1% 再弹回来） |
+| `enterFrom` / `enterTo` / `leaveFrom` / `leaveTo` | 来自 `preset` | 自己定起止值，可写 `opacity`、`x`、`y`、`scale`、`backgroundColor`、`width`、`height`。只写 `enterFrom` 就够了：进场从它回到原样，退场原路退回去 |
+| `appear` | `false` | 第一次渲染就在的内容也播进场 |
+| `mode` | 同时进出 | `out-in` 旧的退完新的再进，`in-out` 反过来 |
+
+还有 `@before-enter`、`@after-enter`、`@enter-cancelled`、`@before-leave`、`@after-leave`、`@leave-cancelled` 六个事件。
+
+用之前要知道的几件事：
+
+- **里面只能有一个元素**，和网页版 Vue 一样。
+- **没有 CSS 类。** `name="fade"`、`enter-active-class`、`@enter` 这些从网页搬过来的写法不起作用，终端会提醒一次。
+- **`x`、`y`、`scale` 不影响别人的位置**，`width`、`height` 会，每一帧都要重排。大面积的内容优先用前者。
+- **退场从开始那一刻起就当它不在了**：点击穿过去，`Tab`、读屏也跳过它，画面播完才真的删。
+- **动到一半又反过来**，会从当前位置接着走，不会跳。
+- `<TransitionGroup>` 还没有动画，只保证内容能显示。
+
+`<Dialog>`、`<Select>`、`<Popover>`、`<Tooltip>` 默认就有过渡（150 / 120 / 120 / 100 毫秒），用 `:transition="false"` 关掉，或者写预设名换一种。`<Dialog>` 关掉的瞬间焦点就还回去了，不等动画播完。
+
+不是进出场，只想让某个东西动一下，用 `useAnimate()`：
+
+```ts
+import { useTemplateRef } from 'vue';
+import { useAnimate, type NodeHandle } from '@kuaw/vue';
+
+const box = useTemplateRef<NodeHandle>('box');
+const animate = useAnimate();
+
+await animate(box, { from: { x: -8 }, duration: 300, easing: 'spring' });      // 提交失败：抖一下
+await animate(box, { from: { backgroundColor: '#fde047' }, duration: 600 });   // 收到新数据：闪一下底色再褪掉
+await animate(box, { to: { scale: 1.1 }, hold: true });                        // 停在终点，不回来
+animate.cancel(box);                                                           // 立刻回到样式本来的样子
+```
+
+等到的是 `true` 表示自然播完；`false` 表示被同一个元素上新的一段换掉了、被取消了，或者元素没了。
+
+系统打开“减弱动态效果”后，上面这些全部直接到终点，事件和 `await` 照常来，不用另外判断。确实要播的加 `force: true`。
 
 ## 4. 原子样式类、`StyleProps` 与零重建主题系统
 
@@ -331,7 +384,7 @@ useHotkey('Escape', () => { clearSelection(); }, { allowInInput: true });
 
 ```ts
 import {
-  clipboard, fs, openFileDialog, openFilesDialog, saveFileDialog, setWindowTitle, showMenu,
+  clipboard, fs, openFileDialog, openFilesDialog, saveFileDialog, setWindowBackdrop, setWindowTitle, showMenu,
 } from '@kuaw/vue';
 
 // 0. 动态更新原生窗口标题（macOS NSWindow / Win32 SetWindowTextW / Linux GtkWindow / Android Activity / 无头宿主）
@@ -371,7 +424,12 @@ if (saveTo) {
   fs.writeText(saveTo, JSON.stringify({ clip, picked, count: batchFiles.length }, null, 2));
   // 需要清理临时快照时可调用 fs.remove(path)
 }
+
+// 6. 窗口毛玻璃：'mica' | 'acrylic' | 'tabbed' | 'none'
+const glass = await setWindowBackdrop('mica');
 ```
+
+毛玻璃要两步：打开材质，再让最外层的底色带透明度（比如 `:class="glass ? 'bg-#ffffffb0' : 'bg-surface'"`）。底色不透明的话打开了也看不见。macOS 和 Windows 11 22H2 以上返回 `true`；老 Windows、Linux、手机上返回 `false`，这时别用透明底色。
 
 ### 6.3 系统状态栏托盘常驻、全局唤醒热键与跨重启窗口/`<Split>` 布局持久化
 
@@ -472,6 +530,7 @@ C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility
 
 | 指令 | 说明 |
 | --- | --- |
+| `tick <ms>` / `anim` | 把动画时钟往前拨这么多毫秒，返回 `done`（播完了几段）和 `animating`（还有没有在动的）；列出每个在动的节点此刻的不透明度、位移、缩放、底色，`box` 是此刻画在哪，`rest` 是停下来以后在哪。动画只在 `tick` 和 `wait` 时前进，所以机器忙不忙结果都一样 |
 | `start` / `wait <ms>` / `frame <sec>` | 等待首帧完成并输出耗时、等待指定毫秒排空帧队列、等待下一帧提交 |
 | `tree` | 逐节点输出整棵树：层级、种类、标记、位置大小、颜色、文字，另带最大节点编号 `top` 和蓝图数 `bps`。不含节点编号和样式编号，两种写法的界面可以直接比 |
 | `dump` / `node <文本>` / `kindbox <kind> <idx>` / `imginfo [idx]` | 导出可见文本数组（密码框自动圆点脱敏）、当前窗口 `title`、当前模态锁定根 `modal` 与活跃节点统计；查询节点包围盒、颜色、水平对齐 `align` 以及 `<Image>` 嗅探格式、固有尺寸与 `fit` 绘制矩形 |

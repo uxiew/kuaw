@@ -105,6 +105,10 @@ typedef struct Gtk4Api {
   void (*cairo_fill)(void *cr);
   void (*cairo_stroke)(void *cr);
   void (*cairo_paint)(void *cr);
+  void (*cairo_paint_with_alpha)(void *cr, double alpha);
+  void *(*gtk_settings_get_default)(void);
+  void (*g_object_get)(void *obj, const char *first, ...);
+  unsigned int (*g_timeout_add)(unsigned int ms, int (*fn)(void *), void *data);
 
   // GdkPixbuf（动态可选绑定系统 libgdk_pixbuf-2.0.so.0）
   void *(*gdk_pixbuf_loader_new)(void);

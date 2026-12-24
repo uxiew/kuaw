@@ -8,6 +8,9 @@ extern uint32_t g_frames, g_rejects, g_draws;
 void mac_open(const char *title, int w, int h, bool visible);
 void mac_render(void);
 void mac_apply(const uint8_t *b, size_t n); // 只执行，不画
+void mac_anim_clock(void);                  // 收完一批帧后调：有动画就开帧时钟，没有就停
+uint32_t mac_anim_steps(bool *running, bool *vsync, double *total_ms, double *max_ms); // 帧时钟走过多少步、现在开没开、是不是跟着显示器、一共和最多花了多少毫秒（测试观测用）
+uint32_t mac_glass(void);                   // 当前毛玻璃：0 没开，1 开着且窗口已经透明，2 开着但窗口还不透明（测试观测用）
 NSTextView *mac_editor(void);               // 当前活跃输入框的底层编辑视图（单行/密码/多行通用）
 NSView *mac_edit_box_view(void);            // 当前活跃输入框的定位视图
 bool mac_edit_visible(void);                // 系统输入框是否正在显示

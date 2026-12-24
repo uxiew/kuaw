@@ -24,7 +24,7 @@ static char *ax_dup(const char *s, uint32_t len) {
 static bool ax_has_interactive_child(uint32_t root) {
   for (uint32_t c = g_nodes[root].first; c; c = g_nodes[c].next) {
     Node *n = &g_nodes[c];
-    if ((n->flags & NF_HIDE) || n->role == AX_NONE) continue;
+    if (node_gone(n) || n->role == AX_NONE) continue;
     if (n->kind == K_INPUT || n->kind == K_BUTTON || n->kind == K_VLIST || n->kind == K_SPLIT || (n->flags & NF_CLICK) || n->role >= AX_BUTTON) return true;
     if (ax_has_interactive_child(c)) return true;
   }
@@ -53,7 +53,7 @@ static void ax_str_add(AxStr *b, const char *s, uint32_t n) {
 
 static void ax_gather_text(uint32_t id, AxStr *b) {
   Node *n = &g_nodes[id];
-  if ((n->flags & NF_HIDE) || n->role == AX_NONE) return;
+  if (node_gone(n) || n->role == AX_NONE) return;
   if (n->alen) ax_str_add(b, n->aria, n->alen);
   else if ((n->kind == K_TEXT || n->kind == K_BUTTON) && n->len) ax_str_add(b, n->text, n->len);
   for (uint32_t c = n->first; c; c = g_nodes[c].next) ax_gather_text(c, b);
@@ -66,7 +66,7 @@ typedef struct {
 
 static void ax_walk(uint32_t id, AxVec *out) {
   Node *n = &g_nodes[id];
-  if (!n->used || (n->flags & NF_HIDE) || n->role == AX_NONE) return;
+  if (!n->used || node_gone(n) || n->role == AX_NONE) return;
   if (n->parent && g_nodes[n->parent].kind == K_VLIST && n->idx >= PARKED) return;
   uint32_t role = n->role, row = 0;
   bool in_table = core_row(id, &row) != 0;
@@ -193,7 +193,7 @@ bool core_ax_press(uint32_t id) {
   float b[4], c[4];
   if (!core_alive(id) || !core_in_modal_scope(id) || !core_box(id, b, c)) return false;
   for (uint32_t k = id; k; k = g_nodes[k].parent)
-    if ((g_nodes[k].flags & NF_HIDE) || g_nodes[k].role == AX_NONE) return false;
+    if (node_gone(&g_nodes[k]) || g_nodes[k].role == AX_NONE) return false;
   float ix0 = fmaxf(b[0], c[0]), iy0 = fmaxf(b[1], c[1]);
   float ix1 = fminf(b[0] + b[2], c[0] + c[2]), iy1 = fminf(b[1] + b[3], c[1] + c[3]);
   if (ix1 <= ix0 || iy1 <= iy0) return false;

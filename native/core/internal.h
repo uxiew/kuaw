@@ -34,6 +34,14 @@ uint64_t pack_pe_end(const uint8_t *head, size_t n, uint64_t file_size);
 void core_apply_visual_style(uint32_t id, uint16_t prev_asid);
 float core_split_clamp(const Node *n, float want);
 void core_emit_scroll(uint32_t id);
+void core_restyle(uint32_t id);
+
+// anim.c
+bool core_anim_valid(uint32_t mask, const uint32_t *v);
+void core_anim_start(uint32_t id, uint32_t seq, uint32_t cfg, uint32_t delay_ms, const uint32_t *v); // 参数已经校验过
+void core_anim_sizes(uint32_t id);
+void core_anim_drop(uint32_t id);
+void core_anim_reset(void);
 
 // input.c 提供的交互状态生命周期钩子
 void core_forget_interaction(uint32_t id);

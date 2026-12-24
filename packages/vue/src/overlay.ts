@@ -10,6 +10,7 @@ import { useHotkey } from './hotkeys.ts';
 import { Icon } from './icons.ts';
 import type { BaseProps, ClickEvent, InputHandle, NodeHandle } from './primitives.ts';
 import { root as overlayRoot, type HostNode } from './renderer.ts';
+import { KuawTransition, type TransitionPreset } from './transition.ts';
 import { useViewport } from './viewport.ts';
 
 export { overlayRoot };
@@ -32,7 +33,12 @@ export interface OverlayProps {
   closeOnEscape?: boolean;
   class?: any;
   style?: StyleProps;
+  /** 进出场动画：预设名，或 true（缩放加淡入）。遮罩固定用淡入淡出。默认没有 */
+  transition?: boolean | TransitionPreset;
+  /** 动画时长（毫秒，默认 150） */
+  duration?: number;
 }
+const transitionProp = (dflt: boolean | TransitionPreset) => ({ type: [Boolean, String] as unknown as PropType<boolean | TransitionPreset>, default: dflt });
 
 export const Overlay = defineComponent({
   name: 'Overlay',
@@ -46,6 +52,8 @@ export const Overlay = defineComponent({
     closeOnEscape: { type: Boolean, default: true },
     class: { type: null as unknown as PropType<any>, default: undefined },
     style: { type: Object as PropType<StyleProps>, default: undefined },
+    transition: transitionProp(false),
+    duration: { type: Number, default: 150 },
   },
   emits: ['update:open', 'close'],
   slots: Object as SlotsType<{ default: { close: () => void } }>,
@@ -76,39 +84,46 @@ export const Overlay = defineComponent({
     );
     onBeforeUnmount(clearEsc);
 
+    // 关掉之后等退场播完再拆。每次打开都重新挂 Teleport（而不是一直留着），后打开的才会叠在上面
+    const leaving = shallowRef(0);
+    watch(() => p.open, (now, was) => { leaving.value = !now && was && p.transition ? (p.backdrop ? 2 : 1) : 0; });
+    const wrap = (preset: TransitionPreset, body: () => VNode | null) => (p.transition
+      ? h(KuawTransition, { preset, duration: p.duration, appear: true, onAfterLeave: () => { if (leaving.value) leaving.value--; } }, { default: body })
+      : body());
+
     return () => {
-      if (!p.open) return null;
+      if (!p.open && !leaving.value) return null;
       const positioned = p.x !== undefined || p.y !== undefined;
       const ox = Math.max(0, Math.round(p.x ?? 0));
       const oy = Math.max(0, Math.round(p.y ?? 0));
-      const content = slots.default?.({ close });
-
+      const preset = typeof p.transition === 'string' && p.transition ? p.transition : 'scale';
+      // 定位的弹层只让内容那一块动：外面这层铺满窗口，拿它来缩放的话内容会往窗口中间漂
       const plane = positioned
         ? h('view', { floating: true, class: 'col' }, [
             oy > 0 ? h('view', { style: { height: oy } }) : null,
             h('view', { class: 'row' }, [
               ox > 0 ? h('view', { style: { width: ox, height: 1 } }) : null,
-              h('view', {
+              wrap(preset, () => (p.open ? h('view', {
                 class: p.class,
                 style: p.style,
                 onClick: p.backdrop ? (e: ClickEvent) => e.stopPropagation() : undefined,
-              }, content),
+              }, slots.default?.({ close })) : null)),
             ]),
           ])
-        : h('view', {
+        : wrap(preset, () => (p.open ? h('view', {
             floating: true,
             class: `col ${p.class ?? 'justify-center items-center'}`,
             style: p.style,
-          }, content);
+          }, slots.default?.({ close })) : null));
 
       return h(Teleport, { to: overlayRoot as any }, [
         p.backdrop
-          ? h('view', {
+          ? wrap('fade', () => (p.open ? h('view', {
               floating: true,
               ariaHidden: true,
               class: p.backdropClass,
               onClick: p.closeOnBackdrop ? () => close() : () => {},
-            })
+            }) : null))
           : null,
         plane,
       ]);
@@ -134,6 +149,8 @@ export interface PopoverProps {
   class?: any;
   popupClass?: string;
   popupStyle?: StyleProps;
+  /** 进出场动画，默认缩放加淡入 120 毫秒；false 关掉 */
+  transition?: boolean | TransitionPreset;
 }
 
 function clampPopoverPosition(
@@ -182,6 +199,7 @@ export const Popover = defineComponent({
     class: { type: null as unknown as PropType<any>, default: undefined },
     popupClass: { type: String, default: 'col p-6 rounded-6 border-1 border-line bg-panel' },
     popupStyle: { type: Object as PropType<StyleProps>, default: undefined },
+    transition: transitionProp(true),
   },
   emits: ['update:open', 'close'],
   slots: Object as SlotsType<{
@@ -250,6 +268,8 @@ export const Popover = defineComponent({
           backdrop: true,
           closeOnBackdrop: p.closeOnBackdrop,
           closeOnEscape: p.closeOnEscape,
+          transition: p.transition,
+          duration: 120,
           'onUpdate:open': (v: boolean) => { if (!v) close(); },
         }, {
           default: () => h('view', {
@@ -278,6 +298,8 @@ export interface TooltipProps {
   class?: any;
   popupClass?: string;
   popupStyle?: StyleProps;
+  /** 进出场动画，默认淡入淡出 100 毫秒；false 关掉 */
+  transition?: boolean | TransitionPreset;
 }
 
 export const Tooltip = defineComponent({
@@ -292,6 +314,7 @@ export const Tooltip = defineComponent({
     class: { type: null as unknown as PropType<any>, default: undefined },
     popupClass: { type: String, default: 'row items-center px-8 py-4 rounded-5 border-1 border-line bg-panel' },
     popupStyle: { type: Object as PropType<StyleProps>, default: undefined },
+    transition: transitionProp(true),
   },
   emits: ['update:open'],
   slots: Object as SlotsType<{
@@ -395,6 +418,8 @@ export const Tooltip = defineComponent({
               y: posY.value,
               backdrop: false,
               closeOnEscape: false,
+              transition: p.transition === true ? 'fade' : p.transition,
+              duration: 100,
             }, {
               default: () => h('view', {
                 ref: popupEl as any,
@@ -464,6 +489,8 @@ export interface DialogProps {
   backdropClass?: string;
   class?: any;
   style?: StyleProps;
+  /** 进出场动画，默认缩放加淡入 150 毫秒，遮罩淡入淡出；false 关掉 */
+  transition?: boolean | TransitionPreset;
 }
 
 export const Dialog = defineComponent({
@@ -484,6 +511,7 @@ export const Dialog = defineComponent({
     backdropClass: { type: String, default: 'bg-#0f172a66' },
     class: { type: null as unknown as PropType<any>, default: undefined },
     style: { type: Object as PropType<StyleProps>, default: undefined },
+    transition: transitionProp(true),
   },
   emits: ['update:open', 'close'],
   slots: Object as SlotsType<{
@@ -559,6 +587,7 @@ export const Dialog = defineComponent({
         backdropClass: p.backdropClass,
         closeOnBackdrop: p.closeOnBackdrop,
         closeOnEscape: p.closeOnEscape,
+        transition: p.transition,
         'onUpdate:open': (v: boolean) => { if (!v) close(); },
       }, {
         default: () => h('view', {
@@ -614,11 +643,13 @@ export interface SelectProps<T extends string | number = string> extends Omit<Ba
   dropdownWidth?: number;
   /** 下拉弹层最大高度（超出自动启用 ScrollView 滚轮与触屏惯性滚动，默认 220 DIP） */
   maxHeight?: number;
+  /** 进出场动画，默认缩放加淡入 120 毫秒；false 关掉 */
+  transition?: boolean | TransitionPreset;
 }
 
 const SelectImpl = defineComponent({
   name: 'Select',
-  props: ['modelValue', 'options', 'placeholder', 'disabled', 'dropdownWidth', 'maxHeight', 'ariaLabel', 'aria-label', 'class', 'style', 'hoverClass', 'hoverStyle', 'onUpdate:modelValue', 'onChange'] as any,
+  props: ['modelValue', 'options', 'placeholder', 'disabled', 'dropdownWidth', 'maxHeight', 'transition', 'ariaLabel', 'aria-label', 'class', 'style', 'hoverClass', 'hoverStyle', 'onUpdate:modelValue', 'onChange'] as any,
   setup(p: SelectProps<any>) {
     const vp = useViewport();
     const open = shallowRef(false);
@@ -750,6 +781,8 @@ const SelectImpl = defineComponent({
           x: posX.value,
           y: posY.value,
           backdrop: true,
+          transition: p.transition ?? true,
+          duration: 120,
           'onUpdate:open': (v: boolean) => { if (!v) close(); },
         }, {
           default: () => h('view', {

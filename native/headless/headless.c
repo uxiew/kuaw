@@ -83,6 +83,8 @@ static void hl_sleep_ms(int ms) {
 
 static float g_win_x = 120.f, g_win_y = 80.f, g_win_w = KUAW_W, g_win_h = KUAW_H, g_scale = 2.0f;
 static bool g_win_visible = true, g_win_minimized, g_win_maximized;
+static uint32_t g_backdrop, g_anim_done; // 当前毛玻璃材质；播完了几段动画
+static uint64_t g_vclock = 1; // 动画用的虚拟时钟（纳秒）。只有 tick、wait 这类命令会推进它，机器忙不忙都不影响动画走到哪
 static char g_title[128] = KUAW_TITLE;
 static FrameInfo g_fi;
 static uint32_t g_frames, g_rejects, g_draws, g_tray_flags;
@@ -160,7 +162,7 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
 }
 
 // ---------- 纯内存系统输入框与输入法预编辑状态机 ----------
-static bool ed_shown;
+static bool ed_shown, ed_veiled; // veiled：弹窗还在淡入，控件暂时遮着
 static char *ed_buf, *ed_mark;
 static uint32_t ed_len, ed_cap, ed_caret;
 
@@ -217,6 +219,7 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   float x1 = fminf(g_win_w, fminf(box[0] + box[2], clip[0] + clip[2]));
   float y1 = fminf(g_win_h, fminf(box[1] + box[3], clip[1] + clip[3]));
   if (x1 <= x0 || y1 <= y0) return false;
+  ed_veiled = false;
   if (!ed_shown) {
     Node *n = &g_nodes[id];
     ed_set_buf(n->text ? n->text : "", n->len);
@@ -228,6 +231,8 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   return true;
 }
 void plat_edit_hide(void) {
+  ed_veiled = g_field != 0;
+  if (ed_veiled) return;
   ed_shown = false;
   free(ed_mark);
   ed_mark = NULL;
@@ -472,6 +477,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     if (a == WIN_OP_MAXIMIZE) { g_win_maximized = true; g_win_minimized = false; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
     if (a == WIN_OP_RESTORE) { g_win_maximized = false; g_win_minimized = false; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
     if (a == WIN_OP_QUIT) { g_tray_flags = 0; g_win_visible = false; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_SET_BACKDROP) { g_backdrop = b; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
     host_emit(EV_REPLY, req_id, 0, "", 0);
     return;
   }
@@ -504,6 +510,7 @@ void host_submit(const uint8_t *b, size_t n) {
 }
 
 void host_emit(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+  g_anim_done += kind == EV_ANIM_DONE;
 #ifndef _WIN32
   if (g_evfd >= 0) {
     uint32_t h[4] = {kind, node, seq, n};
@@ -587,6 +594,18 @@ static void hl_render(void) {
   g_fi.draw_ms = 0.0;
   g_draws++;
 }
+/** 把虚拟时钟推进到 to，按 120 帧一秒的步子走，和真窗口里一样每一步都重排 */
+static void hl_advance(uint64_t to) {
+  const uint64_t frame = 8333333ull;
+  while (core_animating() && g_vclock < to) {
+    bool nl = false;
+    g_vclock = to - g_vclock > frame ? g_vclock + frame : to;
+    core_anim_tick(g_vclock, &nl);
+    if (nl) hl_render();
+    else field_sync();
+  }
+  g_vclock = to;
+}
 static bool hl_drain(void) {
   bool any = false;
   for (;;) {
@@ -610,6 +629,7 @@ static bool hl_drain(void) {
     any = true;
   }
   if (any) {
+    if (core_animating()) core_anim_tick(g_vclock, NULL); // 刚来的动画从此刻开始计时
     hl_render();
     g_t_done = kuaw_now();
   }
@@ -623,7 +643,7 @@ static bool hl_drain(void) {
   return any;
 }
 static void hl_pump(int ms) {
-  uint64_t end = kuaw_now() + (uint64_t)(ms > 0 ? ms : 0) * 1000000ull;
+  uint64_t t0 = kuaw_now(), v0 = g_vclock, span = (uint64_t)(ms > 0 ? ms : 0) * 1000000ull, end = t0 + span;
   hl_drain();
   for (;;) {
     uint64_t now = kuaw_now();
@@ -634,15 +654,20 @@ static void hl_pump(int ms) {
     if (!qh) hl_wait_ms(left);
     hl_unlock();
     hl_drain();
+    now = kuaw_now();
+    if (now < end) hl_advance(v0 + (now - t0));
   }
+  hl_advance(v0 + span); // 正好推进 ms 毫秒：实际多睡的那点不算
+  hl_drain();
 }
 static bool hl_wait_frame(uint32_t prev_frames, double sec) {
-  uint64_t end = kuaw_now() + (uint64_t)(sec * 1e9);
+  uint64_t t0 = kuaw_now(), v0 = g_vclock, end = t0 + (uint64_t)(sec * 1e9);
   for (;;) {
     hl_drain();
     if (g_frames > prev_frames) return true;
     uint64_t now = kuaw_now();
     if (now >= end) return false;
+    if (now - t0 > 60000000ull) hl_advance(v0 + (now - t0)); // 等了 60 毫秒还没有帧：业务可能在等动画播完才回，时钟得走起来
     int left = (int)((end - now + 999999ull) / 1000000ull);
     if (left > 15) left = 15;
     hl_lock();
@@ -654,6 +679,7 @@ static bool hl_wait_frame(uint32_t prev_frames, double sec) {
 // ---------- 节点检索与 JSON 输出工具 ----------
 static bool hl_live(uint32_t i) {
   if (!i || i >= g_cap || !g_nodes[i].used) return false;
+  if (core_inert(i)) return false; // 正在退场的不算
   while (g_nodes[i].parent) i = g_nodes[i].parent;
   return i == 1;
 }
@@ -680,7 +706,7 @@ static uint32_t hl_kind(int k) {
 }
 static uint32_t find_nth_input(uint32_t id, int *rem) {
   Node *n = &g_nodes[id];
-  if (n->flags & NF_HIDE) return 0;
+  if (node_gone(n)) return 0;
   if (n->kind == K_INPUT && (*rem)-- == 0) return id;
   for (uint32_t c = n->first; c; c = g_nodes[c].next) {
     uint32_t got = find_nth_input(c, rem);
@@ -733,7 +759,7 @@ static void jstr(const char *s) { jstr_n(s ? s : "", s ? strlen(s) : 0); }
 
 static void dump_walk(uint32_t id, int *cnt) {
   Node *n = &g_nodes[id];
-  if (n->flags & NF_HIDE) return;
+  if (node_gone(n)) return;
   if (n->kind == K_INPUT) {
     if ((*cnt)++) fputc(',', stdout);
     if (is_pass_input(n)) {
@@ -980,6 +1006,29 @@ static void run_cmd(const char *line) {
     fprintf(stdout, "{\"ok\":true,\"frames\":%u}\n", g_frames - f0);
     goto done;
   }
+  if (!strcmp(cmd, "tick")) { // 虚拟时钟往前走这么多毫秒，动画走到哪只看这个数
+    uint32_t done0 = g_anim_done;
+    hl_advance(g_vclock + (uint64_t)(fmax(0, atof(arg)) * 1e6));
+    fprintf(stdout, "{\"ok\":true,\"animating\":%s,\"done\":%u}\n", core_animating() ? "true" : "false", g_anim_done - done0);
+    goto done;
+  }
+  if (!strcmp(cmd, "anim")) { // 每个带动画状态的节点一行。box 是此刻画在哪，rest 是落定后在哪
+    int cnt = 0;
+    fprintf(stdout, "{\"ok\":true,\"animating\":%s,\"reduce\":%s,\"items\":[", core_animating() ? "true" : "false", core_reduce_motion() ? "true" : "false");
+    for (uint32_t i = 1; i < g_cap; i++) {
+      const KAnim *a = g_nodes[i].used ? g_nodes[i].anim : NULL;
+      if (!a) continue;
+      float b[4] = {0}, r[4] = {0}, k[4], al = 1.f, sc = 1.f, m[5] = {0, 0, 0, 0, 1.f};
+      core_box(i, b, k);
+      core_rest_box(i, r, k);
+      core_node_visual_state(i, &al, NULL, NULL, &sc);
+      core_anim_xform(&g_nodes[i], m);
+      fprintf(stdout, "%s{\"id\":%u,\"active\":%s,\"hold\":%s,\"inert\":%s,\"mask\":%u,\"ease\":%u,\"dur\":%u,\"opacity\":%.4f,\"alpha\":%.4f,\"tx\":%.3f,\"ty\":%.3f,\"scale\":%.4f,\"bg\":\"%08x\",\"box\":[%.2f,%.2f,%.2f,%.2f],\"rest\":[%.2f,%.2f,%.2f,%.2f]}",
+              cnt++ ? "," : "", i, a->active ? "true" : "false", a->hold ? "true" : "false", a->inert ? "true" : "false", a->mask, a->ease, a->dur_ms, alpha_of(&g_nodes[i]), al, m[2], m[3], m[4], bg_of(&g_nodes[i]), b[0], b[1], b[2], b[3], r[0], r[1], r[2], r[3]);
+    }
+    fputs("]}\n", stdout);
+    goto done;
+  }
   if (!strcmp(cmd, "dump")) {
     fputs("{\"ok\":true,\"text\":[", stdout);
     int cnt = 0;
@@ -987,7 +1036,7 @@ static void run_cmd(const char *line) {
     fputs("],\"title\":", stdout);
     jstr(g_title);
     fprintf(stdout, ",\"live\":%u,\"field\":%u,\"shown\":%s,\"rejects\":%u,\"styles\":%u,\"modal\":%u}\n",
-            g_live, g_field, ed_shown ? "true" : "false", g_rejects, g_nstyle, core_modal_root());
+            g_live, g_field, ed_shown && !ed_veiled ? "true" : "false", g_rejects, g_nstyle, core_modal_root());
     goto done;
   }
   if (!strcmp(cmd, "tree")) {
@@ -1140,7 +1189,7 @@ static void run_cmd(const char *line) {
     float tw = 0, th = 0, fw = 0, fh = 0, b[4] = {0}, cl[4] = {0};
     plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, 0, &tw, &th);
     plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, n->w, &fw, &fh);
-    core_box(i, b, cl);
+    core_rest_box(i, b, cl);
     uint32_t pbg = n->parent ? style_of(&g_nodes[n->parent])->bg : 0;
     fprintf(stdout, "{\"ok\":true,\"id\":%u,\"kind\":%u,\"sid\":%u,\"hsid\":%u,\"hot\":%u,\"align\":%d,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"bx\":%.2f,\"by\":%.2f,\"natural\":%.2f,\"line\":%.2f,\"want\":%.2f,\"fg\":\"%08x\",\"bg\":\"%08x\",\"parentBg\":\"%08x\"}\n",
             i, n->kind, n->sid, n->hsid, n->hot, text_align_of(n, s), n->x, n->y, n->w, n->h, b[0], b[1], tw, th, fh, s->fg, s->bg, pbg);
@@ -1154,7 +1203,7 @@ static void run_cmd(const char *line) {
       Node *n = &g_nodes[i];
       float b[4] = {0}, cl[4] = {0}, th[4] = {0}, all = 0, vh = 0, sc = 0;
       bool act = false;
-      core_box(i, b, cl);
+      core_rest_box(i, b, cl);
       bool bar = core_bar_geom(i, &all, &vh, &sc, th, &act);
       fprintf(stdout, "{\"ok\":true,\"id\":%u,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"scroll\":%.2f,\"contentH\":%.2f,\"split\":%.2f,\"bar\":%s,\"tx\":%.2f,\"ty\":%.2f,\"tw\":%.2f,\"th\":%.2f,\"hint\":",
               i, b[0], b[1], b[2], b[3], core_scroll_pos(i), n->sc ? n->sc->content_h : all, n->sp ? n->sp->actual : 0.f, bar ? "true" : "false",
@@ -1241,7 +1290,7 @@ static void run_cmd(const char *line) {
     int want = arg[0] ? atoi(arg) : 0, seen = 0;
     for (uint32_t i = 1; i < g_cap; i++) {
       float b[4], cl[4];
-      if (!hl_live(i) || g_nodes[i].kind != K_SVG || !core_box(i, b, cl)) continue;
+      if (!hl_live(i) || g_nodes[i].kind != K_SVG || !core_rest_box(i, b, cl)) continue;
       if (seen++ != want) continue;
       Svg *sv = g_nodes[i].svg;
       fprintf(stdout, "{\"ok\":true,\"id\":%u,\"w\":%.2f,\"h\":%.2f,\"cmds\":%u,\"mode\":%u,\"fg\":\"%08x\"}\n",
@@ -1259,7 +1308,7 @@ static void run_cmd(const char *line) {
       if (!hl_live(i) || g_nodes[i].kind != K_IMAGE || (g_nodes[i].flags & NF_HIDE)) continue;
       if (seen++ != want) continue;
       float b[4] = {0}, cl[4] = {0}, ix = 0, iy = 0, iw = 0, ih = 0, dst[4] = {0};
-      core_box(i, b, cl);
+      core_rest_box(i, b, cl);
       core_inner(&g_nodes[i], &ix, &iy, &iw, &ih);
       Img *im = g_nodes[i].img;
       uint8_t fmt = (im && im->fmt <= IMG_FMT_ICO) ? im->fmt : 0;
@@ -1301,11 +1350,11 @@ static void run_cmd(const char *line) {
     goto done;
   }
   if (!strcmp(cmd, "wininfo")) {
-    fprintf(stdout, "{\"ok\":true,\"x\":%.0f,\"y\":%.0f,\"w\":%.0f,\"h\":%.0f,\"visible\":%s,\"minimized\":%s,\"maximized\":%s,\"title\":",
+    fprintf(stdout, "{\"ok\":true,\"x\":%.0f,\"y\":%.0f,\"w\":%.0f,\"h\":%.0f,\"visible\":%s,\"minimized\":%s,\"maximized\":%s,\"backdrop\":%u,\"title\":",
             g_win_x, g_win_y, g_win_w, g_win_h,
             g_win_visible ? "true" : "false",
             g_win_minimized ? "true" : "false",
-            g_win_maximized ? "true" : "false");
+            g_win_maximized ? "true" : "false", g_backdrop);
     jstr(g_title);
     fputs("}\n", stdout);
     goto done;

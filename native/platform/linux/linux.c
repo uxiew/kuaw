@@ -50,7 +50,8 @@ static float g_scale = 1.0f;
 static uint32_t g_frames, g_rejects, g_draws, g_tray_flags;
 static FrameInfo g_fi;
 static char *g_mem_clip, *g_tray_spec;
-static unsigned int g_fling_tick_id;
+static unsigned int g_tick_id;
+static bool g_tick_backup;
 typedef struct { bool active; uint32_t mods; char key[24]; } LxGlobalKey;
 static LxGlobalKey g_lx_gkeys[GKEY_MAX_SLOTS + 1];
 
@@ -188,7 +189,8 @@ static bool load_gtk4(void) {
   BIND(gtk_event_controller_get_current_event_state);
   BIND(gtk_file_chooser_native_new); BIND(gtk_native_dialog_show);
   BIND(gtk_file_chooser_get_file); BIND(gtk_file_chooser_set_current_name);
-  BIND(cairo_scale); BIND(cairo_paint);
+  BIND(cairo_scale); BIND(cairo_paint); BIND(cairo_paint_with_alpha); BIND(g_timeout_add);
+  BIND(gtk_settings_get_default); BIND(g_object_get);
   BIND(gdk_pixbuf_loader_new); BIND(gdk_pixbuf_loader_write); BIND(gdk_pixbuf_loader_close);
   BIND(gdk_pixbuf_loader_get_pixbuf); BIND(gdk_pixbuf_get_width); BIND(gdk_pixbuf_get_height);
   BIND(gdk_cairo_set_source_pixbuf);
@@ -296,7 +298,7 @@ static void draw_str_cairo(void *cr, Node *n, const char *s_ptr, uint32_t s_len,
   G.cairo_restore(cr);
   G.g_object_unref(lay);
 }
-static void draw_svg_cairo(void *cr, Node *n) {
+static void draw_svg_cairo(void *cr, Node *n, float al) {
   Svg *sv = n->svg;
   const KStyle *s = style_of(n);
   if (!sv || !sv->ncmd || sv->vw <= 0 || sv->vh <= 0 || !(s->fg & 255)) return;
@@ -317,7 +319,7 @@ static void draw_svg_cairo(void *cr, Node *n) {
       else if (m->op == SVG_Z) G.cairo_close_path(cr);
     }
     G.cairo_set_fill_rule(cr, (sv->mode & SVG_EVENODD) ? CAIRO_FILL_RULE_EVEN_ODD_K : CAIRO_FILL_RULE_WINDING_K);
-    set_rgba(cr, s->fg);
+    set_rgba(cr, fade(s->fg, al));
     G.cairo_fill(cr);
   }
   if (sv->mode & SVG_STROKE) {
@@ -329,7 +331,7 @@ static void draw_svg_cairo(void *cr, Node *n) {
       else if (m->op == SVG_C) G.cairo_curve_to(cr, ox + m->p[0] * sc, oy + m->p[1] * sc, ox + m->p[2] * sc, oy + m->p[3] * sc, ox + m->p[4] * sc, oy + m->p[5] * sc);
       else if (m->op == SVG_Z) G.cairo_close_path(cr);
     }
-    set_rgba(cr, s->fg);
+    set_rgba(cr, fade(s->fg, al));
     G.cairo_set_line_width(cr, fmax(0.75, (double)(sv->sw * sc)));
     G.cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND_K);
     G.cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND_K);
@@ -368,7 +370,7 @@ static LinuxImgCache *linux_decode_image(Node *n) {
   c->h = G.gdk_pixbuf_get_height(px);
   return (c->w > 0 && c->h > 0) ? c : NULL;
 }
-static void draw_image_cairo(void *cr, Node *n, float rad) {
+static void draw_image_cairo(void *cr, Node *n, float rad, float al) {
   LinuxImgCache *c = linux_decode_image(n);
   if (!c || !c->pix) return;
   float x, y, w, h;
@@ -385,36 +387,62 @@ static void draw_image_cairo(void *cr, Node *n, float rad) {
   G.cairo_translate(cr, x + dst[0], y + dst[1]);
   G.cairo_scale(cr, (double)dst[2] / (double)c->w, (double)dst[3] / (double)c->h);
   G.gdk_cairo_set_source_pixbuf(cr, c->pix, 0.0, 0.0);
-  G.cairo_paint(cr);
+  if (al < 1.f && G.cairo_paint_with_alpha) G.cairo_paint_with_alpha(cr, al);
+  else G.cairo_paint(cr);
   G.cairo_restore(cr);
 }
-static void paint_node(void *cr, uint32_t id, float top, float bot) {
+static void paint_in(void *cr, uint32_t id, float top, float bot, float al);
+// al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不用 cairo_push_group 开离屏图层
+static void paint_node(void *cr, uint32_t id, float top, float bot, float al) {
   Node *n = &g_nodes[id];
-  if ((n->flags & NF_HIDE) || n->y >= bot || n->y + n->h <= top) return;
+  if ((n->flags & NF_HIDE) || (al *= alpha_of(n)) < .002f) return;
+  float m[5];
+  if (!core_anim_xform(n, m) || !G.cairo_scale) {
+    paint_in(cr, id, top, bot, al);
+    return;
+  }
+  if (m[4] < 1e-3f) return;
+  G.cairo_save(cr);
+  G.cairo_translate(cr, m[0] + m[2], m[1] + m[3]);
+  G.cairo_scale(cr, m[4], m[4]);
+  G.cairo_translate(cr, -m[0], -m[1]);
+  paint_in(cr, id, m[1] + (top - m[1] - m[3]) / m[4], m[1] + (bot - m[1] - m[3]) / m[4], al); // 可见范围换到变形前的坐标，里面照常比
+  G.cairo_restore(cr);
+}
+static void paint_in(void *cr, uint32_t id, float top, float bot, float al) {
+  Node *n = &g_nodes[id];
+  if (n->y >= bot || n->y + n->h <= top) return;
   const KStyle *s = style_of(n);
   float bw = border_of(s), rad = radius_of(s);
-  fill_box(cr, n->x, n->y, n->w, n->h, rad, s->bg, bw, n->kind == K_INPUT && id == g_field ? 0x0067c0ffu : s->border);
+  fill_box(cr, n->x, n->y, n->w, n->h, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == g_field ? 0x0067c0ffu : s->border, al));
   if (n->kind == K_BUTTON && n->hot) {
-    fill_box(cr, n->x, n->y, n->w, n->h, rad, id == g_down_node ? 0x00000024u : (!n->hsid ? 0x00000010u : 0u), 0, 0);
+    fill_box(cr, n->x, n->y, n->w, n->h, rad, fade(id == g_down_node ? 0x00000024u : (!n->hsid ? 0x00000010u : 0u), al), 0, 0);
+  }
+  bool clip = !n->vl && !n->sc && anim_clips(n);
+  if (clip) {
+    G.cairo_save(cr);
+    G.cairo_rectangle(cr, n->x, n->y, n->w, n->h);
+    G.cairo_clip(cr);
   }
   if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    draw_str_cairo(cr, n, n->text, n->len, s->fg, text_align_of(n, s));
-  } else if (n->kind == K_INPUT && id != g_field) {
+    draw_str_cairo(cr, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s));
+  } else if (n->kind == K_INPUT && !field_native(id)) {
     if (n->len > 0) {
       if (is_pass_input(n)) {
         uint32_t ml = 0;
         char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-        draw_str_cairo(cr, n, m, ml, s->fg, KTA_LEFT);
+        draw_str_cairo(cr, n, m, ml, fade(s->fg, al), KTA_LEFT);
         free(m);
-      } else draw_str_cairo(cr, n, n->text, n->len, s->fg, KTA_LEFT);
+      } else draw_str_cairo(cr, n, n->text, n->len, fade(s->fg, al), KTA_LEFT);
     } else if (n->hlen > 0) {
-      draw_str_cairo(cr, n, n->hint, n->hlen, hint_color_of(s), KTA_LEFT);
+      draw_str_cairo(cr, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT);
     }
   }
-  if (n->kind == K_SVG) draw_svg_cairo(cr, n);
-  if (n->kind == K_IMAGE) draw_image_cairo(cr, n, rad);
+  if (n->kind == K_SVG) draw_svg_cairo(cr, n, al);
+  if (n->kind == K_IMAGE) draw_image_cairo(cr, n, rad, al);
   if (!n->vl && !n->sc) {
-    for (uint32_t c = n->first; c; c = g_nodes[c].next) paint_node(cr, c, top, bot);
+    for (uint32_t c = n->first; c; c = g_nodes[c].next) paint_node(cr, c, top, bot, al);
+    if (clip) G.cairo_restore(cr);
     return;
   }
   float sc = n->vl ? n->vl->scroll : n->sc->scroll;
@@ -424,12 +452,12 @@ static void paint_node(void *cr, uint32_t id, float top, float bot) {
   G.cairo_clip(cr);
   G.cairo_translate(cr, 0, -sc);
   float ctop = fmaxf(top, n->y + inset) + sc, cbot = fminf(bot, n->y + n->h - inset) + sc;
-  for (uint32_t c = n->first; c; c = g_nodes[c].next) paint_node(cr, c, ctop, cbot);
+  for (uint32_t c = n->first; c; c = g_nodes[c].next) paint_node(cr, c, ctop, cbot, al);
   G.cairo_restore(cr);
   float th[4];
   bool act = false;
   if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
-    fill_box(cr, th[0], th[1], th[2], th[3], th[2] * 0.5, act ? 0x808080c8u : 0x80808080u, 0, 0);
+    fill_box(cr, th[0], th[1], th[2], th[3], th[2] * 0.5, fade(act ? 0x808080c8u : 0x80808080u, al), 0, 0);
   }
 }
 static uint32_t page_bg(void) {
@@ -442,7 +470,7 @@ static void on_draw(void *area, void *cr, int width, int height, void *ud) {
   if (!g_cap || width <= 0 || height <= 0) return;
   uint64_t t = kuaw_now();
   fill_box(cr, 0, 0, width, height, 0, page_bg(), 0, 0);
-  paint_node(cr, 1, 0.f, (float)height);
+  paint_node(cr, 1, 0.f, (float)height, 1.f);
   g_fi.draw_ms = (double)(kuaw_now() - t) / 1e6;
   g_draws++;
 }
@@ -506,6 +534,10 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   return true;
 }
 void plat_edit_hide(void) {
+  if (g_field) { // 只是遮一下：挪到窗口外面。设成不可见会丢焦点，动画途中敲的字就没了
+    if (g_active_ed) G.gtk_fixed_move(g_fixed, g_active_ed, -32000, -32000);
+    return;
+  }
   g_im_composing = false;
   if (g_active_ed) G.gtk_widget_set_visible(g_active_ed, 0);
 }
@@ -521,8 +553,16 @@ void plat_damage(uint32_t id) {
   if (g_area) G.gtk_widget_queue_draw(g_area);
 }
 
+static int on_frame_tick(void *w, void *clock, void *ud);
+static int on_backup_tick(void *ud);
+static void lx_clock(void) { // 有动画或惯性滑行才开帧时钟，停下来就关，平时一次都不唤醒
+  if (g_tick_id || !g_area || !(core_animating() || core_flinging())) return;
+  g_tick_id = G.gtk_widget_add_tick_callback(g_area, on_frame_tick, NULL, NULL);
+  if (!g_tick_backup && G.g_timeout_add) g_tick_backup = G.g_timeout_add(100, on_backup_tick, NULL) != 0;
+}
 static void lx_relayout(void) {
   if (!g_area) return;
+  lx_clock();
   int sc = G.gtk_widget_get_scale_factor(g_area);
   if (sc > 0 && (float)sc != g_scale) {
     g_scale = (float)sc;
@@ -978,14 +1018,25 @@ static void sync_cursor_gtk(float x, float y) {
   }
   G.gtk_widget_set_cursor_from_name(g_area, name);
 }
-static int on_fling_tick(void *w, void *clock, void *ud) {
-  (void)w; (void)clock; (void)ud;
-  if (!core_fling_tick(kuaw_now())) {
-    g_fling_tick_id = 0;
-    return 0;
+static bool frame_step(void) {
+  bool nl = false, more = core_anim_tick(kuaw_now(), &nl), fling = core_flinging() && core_fling_tick(kuaw_now());
+  if (nl || fling || !more) lx_relayout();
+  else { // 只有合成通道在动：不用重排
+    field_sync();
+    G.gtk_widget_queue_draw(g_area);
   }
-  lx_relayout();
-  return 1;
+  return more || fling;
+}
+static int on_frame_tick(void *w, void *clock, void *ud) {
+  (void)w; (void)clock; (void)ud;
+  if (frame_step()) return 1;
+  g_tick_id = 0;
+  return 0;
+}
+static int on_backup_tick(void *ud) { // 窗口最小化、藏进托盘时帧时钟会停，靠它把动画播完，不然等着卸载的节点一直留着
+  (void)ud;
+  g_tick_backup = g_tick_id && frame_step();
+  return g_tick_backup;
 }
 static void on_motion(void *ctrl, double x, double y, void *ud) {
   (void)ctrl; (void)ud;
@@ -1121,6 +1172,12 @@ static int on_close_req(void *win, void *ud) {
   return 0;
 }
 
+static void on_anim_pref(void *st, void *spec, void *ud) { // GNOME 设置 → 辅助功能 → 减少动画
+  (void)spec; (void)ud;
+  int on = 1;
+  G.g_object_get(st, "gtk-enable-animations", &on, NULL);
+  core_set_reduce_motion(!on);
+}
 bool kuaw_linux_open(const char *title, int w, int h) {
   if (!load_gtk4() || !G.gtk_init_check()) return false;
   g_win_w = w;
@@ -1176,6 +1233,11 @@ bool kuaw_linux_open(const char *title, int w, int h) {
 
   G.gtk_window_set_child(g_win, g_fixed);
   core_reset();
+  void *st = G.gtk_settings_get_default && G.g_object_get ? G.gtk_settings_get_default() : NULL;
+  if (st) {
+    on_anim_pref(st, NULL, NULL);
+    G.g_signal_connect_data(st, "notify::gtk-enable-animations", (GCallback)on_anim_pref, NULL, NULL, 0);
+  }
   int sf = G.gtk_widget_get_scale_factor(g_win);
   g_scale = sf > 0 ? (float)sf : 1.0f;
   core_scale(g_scale);
@@ -1213,9 +1275,7 @@ int main(int ac, char **av) {
   void *ctx = G.g_main_context_default();
   while (!g_quit) {
     G.g_main_context_iteration(ctx, 1);
-    if (core_flinging() && !g_fling_tick_id) {
-      g_fling_tick_id = G.gtk_widget_add_tick_callback(g_area, on_fling_tick, NULL, NULL);
-    }
+    lx_clock();
   }
   if (g_child_pid) {
     int st = 0;

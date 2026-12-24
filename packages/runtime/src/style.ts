@@ -63,6 +63,10 @@ function resolve(c: number | string): number {
   if (!v) { warn(`主题里没有颜色 ${c}`); return 0xff00ffff; }
   return color(v) as number;
 }
+/** 颜色写法 → RGBA 数值，token 按当前主题算 */
+export const colorOf = (c: Color | number): number => (typeof c === 'number' ? c : resolve(color(c)));
+/** 某个样式编号现在的底色 */
+export const bgOf = (sid: number): number => resolve(bySid[sid]?.spec.bg ?? 0);
 const bits = (s: Spec, at: number, width: number, v: number) => { s.flags = (s.flags & ~(((1 << width) - 1) << at)) | (v << at); };
 const SIDES: Record<string, number[]> = { '': [0, 1, 2, 3], x: [0, 1], y: [2, 3], l: [0], r: [1], t: [2], b: [3] };
 const edges = (a: number[], side: string, v: number) => { for (const i of SIDES[side]!) a[i] = v; };

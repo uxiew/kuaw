@@ -77,7 +77,7 @@ static YGNodeRef parent_yg(const Node *p) { return p->sc ? (YGNodeRef)p->sc->yg 
 uint32_t core_modal_root(void) {
   if (!core_alive(g_modal_id)) return 0;
   for (uint32_t k = g_modal_id;; k = g_nodes[k].parent) {
-    if (g_nodes[k].flags & NF_HIDE) return 0;
+    if (node_gone(&g_nodes[k])) return 0;
     if (!g_nodes[k].parent) return k == 1 ? g_modal_id : 0;
   }
 }
@@ -152,7 +152,7 @@ void core_inner(const Node *n, float *x, float *y, float *w, float *h) {
 }
 
 // ---------- 样式 ----------
-static void restyle(uint32_t id) {
+void core_restyle(uint32_t id) {
   static const YGEdge E[4] = {YGEdgeLeft, YGEdgeRight, YGEdgeTop, YGEdgeBottom};
   Node *n = &g_nodes[id];
   YGNodeRef y = n->yg;
@@ -240,6 +240,7 @@ static void restyle(uint32_t id) {
     if (!s->w) YGNodeStyleSetPosition(y, YGEdgeRight, 0);
     if (!s->h) YGNodeStyleSetPosition(y, YGEdgeBottom, 0);
   }
+  if (n->anim) core_anim_sizes(id); // 动画途中换了样式：宽高还归动画管
 }
 static bool same_font(const KStyle *a, const KStyle *b) { return font_of(a) == font_of(b) && !((a->flags ^ b->flags) & S_BOLD); }
 static bool same_layout(const KStyle *a, const KStyle *b) {
@@ -250,7 +251,7 @@ void core_apply_visual_style(uint32_t id, uint16_t prev_asid) {
   uint16_t now_asid = active_sid(n);
   if (prev_asid == now_asid) return;
   if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) n->tw = -1;
-  if (!same_layout(&g_styles[prev_asid], &g_styles[now_asid])) restyle(id);
+  if (!same_layout(&g_styles[prev_asid], &g_styles[now_asid])) core_restyle(id);
   plat_damage(id);
 }
 static void set_style(uint32_t id, uint32_t sf) {
@@ -263,7 +264,7 @@ static void set_style(uint32_t id, uint32_t sf) {
   if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) n->tw = -1;
   bool layout = prev_asid != now_asid && !same_layout(&g_styles[prev_asid], &g_styles[now_asid]);
   bool mode_diff = (was ^ n->flags) & (NF_HIDE | NF_MULTI | NF_PASS | NF_FLOAT);
-  if (layout || mode_diff) restyle(id);
+  if (layout || mode_diff) core_restyle(id);
   if ((was ^ n->flags) & (NF_MULTI | NF_PASS)) field_hint(id);
   if (old_sid != n->sid || prev_asid != now_asid || was != n->flags) plat_damage(id);
 }
@@ -333,7 +334,7 @@ static void flush_redo(void) {
     if (!g_nodes[i].used) continue;
     if (!redo[g_nodes[i].sid] && !(g_nodes[i].hsid && redo[g_nodes[i].hsid])) continue;
     g_nodes[i].tw = -1;
-    restyle(i);
+    core_restyle(i);
     plat_damage(i);
   }
   memset(redo, 0, style_cap * sizeof *redo);
@@ -411,7 +412,7 @@ static bool create(uint32_t id, uint32_t kind, uint32_t sf) {
     n->sp->dirty = true;
   }
   g_live++;
-  restyle(id);
+  core_restyle(id);
   return true;
 }
 static void unlink_node(uint32_t id) {
@@ -452,7 +453,7 @@ static bool insert(uint32_t p, uint32_t c, uint32_t before) {
     P->sp->dirty = true;
     P->sp->actual = -1;
   }
-  restyle(c);
+  core_restyle(c);
   return true;
 }
 static void drop(uint32_t id) {
@@ -466,6 +467,7 @@ static void drop(uint32_t id) {
   if (id == g_field) field_leave(false);
   if (id == g_modal_id) g_modal_id = 0;
   core_forget_interaction(id);
+  core_anim_drop(id);
   plat_destroy(id);
   free(n->text);
   free(n->hint);
@@ -500,6 +502,7 @@ void core_reset(void) {
   }
   for (uint32_t i = 1; i < g_cap; i++)
     if (g_nodes[i].used && !g_nodes[i].parent) remove_node(i);
+  core_anim_reset();
   for (uint32_t i = 0; i < bp_cap; i++) {
     free(bps[i].v);
     free(bps[i].pool);
@@ -857,7 +860,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       if (v->row) resize_table(v, p[1]);
       else v->total = p[1];
       if (rh)
-        for (uint32_t c = g_nodes[p[0]].first; c; c = g_nodes[c].next) restyle(c);
+        for (uint32_t c = g_nodes[p[0]].first; c; c = g_nodes[c].next) core_restyle(c);
       plat_damage(p[0]);
       if (g_nodes[p[0]].h) {
         visible(p[0]);
@@ -991,14 +994,14 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       if (p[1] == CMD_MENU && ((p[2] != 0xffffffffu && !size_ok(p[2])) || (p[3] != 0xffffffffu && !size_ok(p[3])))) return "菜单坐标不合法";
       if (p[1] == CMD_TRAY && (p[2] & ~(uint32_t)(TRAY_ENABLE | TRAY_CLOSE_HIDE))) return "托盘标记不合法";
       if (p[1] == CMD_GLOBAL_KEY && p[2] > GKEY_MAX_SLOTS) return "全局热键槽位越界";
-      if (p[1] == CMD_WINDOW && p[2] >= WIN_OP_MAX) return "窗口控制动作不合法";
+      if (p[1] == CMD_WINDOW && (p[2] >= WIN_OP_MAX || (p[2] == WIN_OP_SET_BACKDROP && p[3] >= WIN_BACKDROP_MAX))) return "窗口控制动作不合法";
       STR(p[4], p[5]);
       if (p[1] == CMD_FOCUS) {
         bool ok = false;
         if (!p[2]) {
           field_leave(true);
           ok = true;
-        } else if (core_alive(p[2]) && g_nodes[p[2]].kind == K_INPUT && !(g_nodes[p[2]].flags & NF_HIDE) && core_in_modal_scope(p[2])) {
+        } else if (core_alive(p[2]) && g_nodes[p[2]].kind == K_INPUT && !(g_nodes[p[2]].flags & NF_HIDE) && !core_inert(p[2]) && core_in_modal_scope(p[2])) {
           if ((g_nodes[p[2]].w <= 0.f || g_nodes[p[2]].h <= 0.f) && last_w > 0.f && last_h > 0.f) {
             core_layout(last_w, last_h);
           }
@@ -1029,7 +1032,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
         }
         float b[4] = {0}, cl[4] = {0};
         char rect[80];
-        bool ok = core_alive(p[2]) && core_box(p[2], b, cl);
+        bool ok = core_alive(p[2]) && core_rest_box(p[2], b, cl); // 弹层拿它来定位，动画途中也要给落定后的位置
         int rl = ok ? snprintf(rect, sizeof rect, "%.1f,%.1f,%.1f,%.1f", b[0], b[1], b[2], b[3]) : 0;
         host_emit(EV_REPLY, p[0], ok && rl > 0 ? 1u : 0u, ok && rl > 0 ? rect : "", ok && rl > 0 ? (uint32_t)rl : 0u);
         p += 6;
@@ -1068,9 +1071,20 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       image_free(n->img);
       n->img = image_load(pool + p[4], p[5], (uint8_t)p[1], fbw, fbh, old_rev);
       uint16_t new_w = n->img ? n->img->nat_w : 0, new_h = n->img ? n->img->nat_h : 0;
-      if (new_w != old_w || new_h != old_h || (!old_rev && n->img)) restyle(p[0]);
+      if (new_w != old_w || new_h != old_h || (!old_rev && n->img)) core_restyle(p[0]);
       plat_damage(p[0]);
       p += 6;
+      break;
+    }
+    case OP_ANIM: {
+      NEED(4);
+      uint32_t id = p[0], cfg = p[2], mask = cfg >> 20 & KANIM_ALL, nv = 0;
+      if (!core_alive(id) || (cfg & 0xffff) > 60000 || p[3] > 60000 || (cfg >> 16 & 15) >= KEASE_MAX || cfg & 1u << 27) return "动画参数不对";
+      for (uint32_t m = mask; m; m &= m - 1) nv += 2;
+      NEED(4 + nv);
+      if (!core_anim_valid(mask, p + 4)) return "动画的起止值不合法";
+      core_anim_start(id, p[1], cfg, p[3], p + 4);
+      p += 4 + nv;
       break;
     }
     default:
@@ -1215,32 +1229,67 @@ bool core_layout(float w, float h) {
   return laid;
 }
 
-bool core_box(uint32_t id, float box[4], float clip[4]) {
-  Node *n = &g_nodes[id];
-  float dy = 0, x0 = -1e9f, y0 = -1e9f, x1 = 1e9f, y1 = 1e9f;
+// 从节点往上走到根，把矩形 r、裁剪区 c（都是左、上、右、下）换算到窗口坐标
+static bool climb(uint32_t id, float r[4], float c[4], bool anim) {
+  c[0] = c[1] = -1e9f;
+  c[2] = c[3] = 1e9f;
   for (uint32_t k = id;; k = g_nodes[k].parent) {
     if (g_nodes[k].flags & NF_HIDE) return false;
-    if (!g_nodes[k].parent) {
-      if (k != 1) return false;
-      break;
-    }
+    float m[5];
+    if (anim && core_anim_xform(&g_nodes[k], m))
+      for (int i = 0; i < 4; i++) {
+        r[i] = m[i & 1] + (r[i] - m[i & 1]) * m[4] + m[2 + (i & 1)];
+        if (fabsf(c[i]) < 1e9f) c[i] = m[i & 1] + (c[i] - m[i & 1]) * m[4] + m[2 + (i & 1)];
+      }
+    if (!g_nodes[k].parent) return k == 1;
     Node *p = &g_nodes[g_nodes[k].parent];
-    float s;
-    if (!core_has_scroll(p, &s)) continue;
+    float s = 0;
+    bool scr = core_has_scroll(p, &s);
+    if (!scr && !anim_clips(p)) continue;
     float bw = p->sc ? border_of(style_of(p)) : 0;
-    dy -= s;
-    x0 = fmaxf(x0, p->x + bw);
-    x1 = fminf(x1, p->x + p->w - bw);
-    y0 = fmaxf(y0 - s, p->y + bw);
-    y1 = fminf(y1 - s, p->y + p->h - bw);
+    r[1] -= s;
+    r[3] -= s;
+    c[0] = fmaxf(c[0], p->x + bw);
+    c[2] = fminf(c[2], p->x + p->w - bw);
+    c[1] = fmaxf(c[1] - s, p->y + bw);
+    c[3] = fminf(c[3] - s, p->y + p->h - bw);
   }
-  box[0] = n->x;
-  box[1] = n->y + dy;
-  box[2] = n->w;
-  box[3] = n->h;
-  clip[0] = x0;
-  clip[1] = y0;
-  clip[2] = fmaxf(0.f, x1 - x0);
-  clip[3] = fmaxf(0.f, y1 - y0);
-  return n->w > 0 && n->h > 0;
+}
+static bool boxed(uint32_t id, float r[4], float box[4], float clip[4], bool anim) {
+  float c[4];
+  if (!climb(id, r, c, anim)) return false;
+  box[0] = r[0];
+  box[1] = r[1];
+  box[2] = r[2] - r[0];
+  box[3] = r[3] - r[1];
+  clip[0] = c[0];
+  clip[1] = c[1];
+  clip[2] = fmaxf(0.f, c[2] - c[0]);
+  clip[3] = fmaxf(0.f, c[3] - c[1]);
+  return g_nodes[id].w > 0 && g_nodes[id].h > 0;
+}
+bool core_box(uint32_t id, float box[4], float clip[4]) {
+  const Node *n = &g_nodes[id];
+  return boxed(id, (float[4]){n->x, n->y, n->x + n->w, n->y + n->h}, box, clip, true);
+}
+bool core_rest_box(uint32_t id, float box[4], float clip[4]) {
+  const Node *n = &g_nodes[id];
+  return boxed(id, (float[4]){n->x, n->y, n->x + n->w, n->y + n->h}, box, clip, false);
+}
+static void spread(uint32_t id, float r[4]) {
+  const Node *n = &g_nodes[id];
+  r[0] = fminf(r[0], n->x);
+  r[1] = fminf(r[1], n->y);
+  r[2] = fmaxf(r[2], n->x + n->w);
+  r[3] = fmaxf(r[3], n->y + n->h);
+  if (n->vl || n->sc || anim_clips(n)) return; // 裁掉了，里面的伸不出来
+  for (uint32_t k = n->first; k; k = g_nodes[k].next)
+    if (!(g_nodes[k].flags & NF_HIDE)) spread(k, r);
+}
+bool core_paint_box(uint32_t id, float box[4], float clip[4]) {
+  float r[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+  spread(id, r);
+  boxed(id, r, box, clip, true); // 节点自己没有大小、只有子节点伸出来时它回 false，所以看下面的面积
+  float c[4];
+  return climb(id, r, c, true) && r[2] > r[0] && r[3] > r[1];
 }

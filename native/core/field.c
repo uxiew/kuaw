@@ -3,6 +3,7 @@
 #include <string.h>
 
 uint32_t g_field;
+bool g_field_veiled;
 static bool muted; // 程序在改控件，不算用户输入
 static uint16_t dressed;
 static uint8_t dressed_mode;
@@ -29,6 +30,7 @@ void field_changed(void) {
   if (f->len != n || memcmp(f->text ? f->text : "", s, n)) {
     keep(f, s, n);
     host_emit(EV_INPUT, g_field, ++f->seq, s, n);
+    if (g_field_veiled) plat_damage(g_field); // 遮着的时候文字是自己画的
   }
   free(s);
 }
@@ -69,16 +71,18 @@ void field_leave(bool commit) {
   if (commit) field_changed();
   uint32_t id = g_field;
   g_field = 0;
+  g_field_veiled = false;
   plat_edit_hide();
   if (commit) plat_damage(id);
 }
 void field_sync(void) {
   if (!g_field) return;
-  float box[4], clip[4];
+  float box[4], clip[4], alpha, scale;
   if (!core_box(g_field, box, clip)) {
     field_leave(true);
     return;
   }
+  bool moving = core_node_visual_state(g_field, &alpha, NULL, NULL, &scale), veil = moving && (alpha < .99f || scale != 1.f);
   Node *n = &g_nodes[g_field];
   const KStyle *s = style_of(n);
   uint16_t sid = active_sid(n);
@@ -88,20 +92,33 @@ void field_sync(void) {
   dressed = sid;
   dressed_mode = mode;
   dress = *s;
+  if (veil && g_field_veiled && !re) return;
+  if (veil) core_rest_box(g_field, box, clip); // 先按落定后的位置选好控件、穿好样式、拿到焦点，再遮住：动画途中敲的字才不会丢
   muted = true; // 换字体、换颜色有的控件也会报"内容变了"
   bool seen = plat_edit_show(g_field, box, clip, re);
+  if (!seen && moving && !veil) { // 抽屉还在窗口外面往里滑：不是真的看不见，不能当成失焦
+    veil = true;
+    if (g_field_veiled && !re) seen = true;
+    else if (core_rest_box(g_field, box, clip)) seen = plat_edit_show(g_field, box, clip, re);
+  }
   muted = false;
   if (!seen) {
     field_leave(true);
     return;
   }
   if (mode_swapped) set_control(n->text ? n->text : "", n->len);
+  if (veil) plat_edit_hide();
+  if (veil != g_field_veiled) {
+    g_field_veiled = veil;
+    plat_damage(g_field);
+  }
 }
 void field_enter(uint32_t id) {
   if (g_field == id) return;
   field_leave(true);
   if (g_nodes[id].kind != K_INPUT) return;
   g_field = id;
+  g_field_veiled = false;
   dressed_mode = g_nodes[id].flags & (NF_PASS | NF_MULTI);
   memset(&dress, 0xff, sizeof dress); // 强制重新穿一遍
   field_sync();
