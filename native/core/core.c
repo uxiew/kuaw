@@ -1,14 +1,11 @@
-// 微内核：节点树、动态样式表、Yoga 增量布局、虚拟列表、通用滚动容器、可拖拽分栏与滚动条、触屏惯性物理、悬停与右键状态机、无障碍树、协议校验。
-// 只用 C11 和 Yoga 的 C 接口。
+// 微内核主干：节点树、16 位动态样式驻留表、KUAW v1 二进制帧协议校验器、Yoga 增量布局与 C 主线程零白屏虚拟表。
+// 交互物理引擎见 core/input.c，跨平台无障碍投影见 core/a11y.c，共享输入框状态机见 core/field.c。
 #ifndef _WIN32
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
-#include "kuaw.h"
-#include <math.h>
+#include "internal.h"
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include <yoga/Yoga.h>
 #ifdef _WIN32
@@ -17,15 +14,10 @@
 #include <windows.h>
 #endif
 
-#define PARKED (1u << 23) // 停在视口外的槽位用的行号，任何真实行号都到不了
-#define MAX_ID (1u << 20)
-#define MAX_ROWS (1u << 22)
-#define MAX_DEPTH 128
-
 Node *g_nodes;
 KStyle *g_styles;
-uint32_t g_cap, g_live, g_measured, g_nstyle, g_hot_leaf, g_down_node;
-static YGNodeRef *protos; // 每个样式编号留一个样板 Yoga 节点，建节点时整份拷样式，比逐项设快
+uint32_t g_cap, g_live, g_measured, g_nstyle;
+static YGNodeRef *protos; // 每个样式编号留一个样板 Yoga 节点，建节点时整份拷样式
 static bool *redo, redo_any; // 这一帧里被重新定义、还没同步到节点的样式
 static uint32_t style_cap;
 static YGConfigRef cfg;
@@ -39,21 +31,6 @@ static struct {
   char *pool;
 } bps[256];
 
-// 指针与触屏交互状态机（桌面鼠标与移动端触屏/惯性滑行共用）
-enum { DRAG_NONE = 0, DRAG_BAR = 1, DRAG_SPLIT = 2 };
-enum { TOUCH_IDLE = 0, TOUCH_PENDING = 1, TOUCH_PAN = 2, TOUCH_SPLIT = 3 };
-static int drag_kind, touch_mode, touch_hn;
-static uint32_t drag_id, hot_bar, hot_split, touch_deep, touch_click, touch_pan_id, fling_id;
-static float drag_p0, drag_v0, touch_x0, touch_y0, touch_last_y, fling_v;
-static uint64_t fling_t;
-static bool touch_stopped_fling;
-static struct {
-  float y;
-  uint64_t t;
-} touch_hist[8];
-static uint32_t hot_chain[MAX_DEPTH];
-static int hot_depth;
-
 #ifdef _WIN32
 uint64_t kuaw_now(void) {
   static LARGE_INTEGER f;
@@ -61,9 +38,9 @@ uint64_t kuaw_now(void) {
   if (!f.QuadPart) QueryPerformanceFrequency(&f);
   QueryPerformanceCounter(&c);
   uint64_t q = c.QuadPart, z = f.QuadPart;
-  return q / z * 1000000000u + q % z * 1000000000u / z; // 分两段乘，否则开机几小时后就溢出
+  return q / z * 1000000000u + q % z * 1000000000u / z;
 }
-uint64_t kuaw_cpu(void) { // 系统约 15.6 ms 才记一次账，单帧的数没有意义
+uint64_t kuaw_cpu(void) {
   FILETIME a, b, k, u;
   GetThreadTimes(GetCurrentThread(), &a, &b, &k, &u);
   return ((((uint64_t)k.dwHighDateTime << 32) + k.dwLowDateTime) + (((uint64_t)u.dwHighDateTime << 32) + u.dwLowDateTime)) * 100;
@@ -84,38 +61,12 @@ uint64_t kuaw_cpu(void) {
 }
 #endif
 
-static bool alive(uint32_t id) { return id && id < g_cap && g_nodes[id].used; }
 static bool defined(uint32_t sid) { return sid < g_nstyle && protos[sid]; }
 static bool boxy(uint32_t id) {
   uint8_t k = g_nodes[id].kind;
   return k == K_BOX || k == K_VLIST || k == K_SCROLL || k == K_SPLIT;
 }
-static uint32_t edge(uint32_t v, int i) { return v >> (i * 8) & 255; }
 static YGNodeRef parent_yg(const Node *p) { return p->sc ? (YGNodeRef)p->sc->yg : (YGNodeRef)p->yg; }
-static bool has_scroll(const Node *n, float *s) {
-  if (n->vl) {
-    *s = n->vl->scroll;
-    return true;
-  }
-  if (n->sc) {
-    *s = n->sc->scroll;
-    return true;
-  }
-  return false;
-}
-
-// ---------- 密码掩码 ----------
-char *core_mask_alloc(const char *s, uint32_t len, const char *glyph, uint32_t *out_len) {
-  uint32_t cps = 0, gl = (uint32_t)strlen(glyph);
-  for (uint32_t i = 0; i < len; i++)
-    if (((uint8_t)s[i] & 0xc0u) != 0x80u) cps++;
-  uint32_t tot = cps * gl;
-  char *buf = malloc(tot + 1);
-  for (uint32_t i = 0; i < cps; i++) memcpy(buf + i * gl, glyph, gl);
-  buf[tot] = 0;
-  if (out_len) *out_len = tot;
-  return buf;
-}
 
 // ---------- 文字尺寸 ----------
 static float line_h(const KStyle *s) {
@@ -133,7 +84,6 @@ bool core_single(const Node *n) {
   const KStyle *s = style_of(n);
   return (s->flags & S_ELLIPSIS) != 0 || (s->w > 0 && !(s->flags & S_WRAP));
 }
-// 按钮没写内边距时，自己留一圈
 static float button_pad(const Node *n, bool across) { return n->kind == K_BUTTON && !style_of(n)->pad ? (across ? 28 : 10) : 0; }
 static YGSize measure(YGNodeConstRef y, float w, YGMeasureMode wm, float h, YGMeasureMode hm) {
   (void)h, (void)hm;
@@ -150,11 +100,10 @@ static YGSize measure(YGNodeConstRef y, float w, YGMeasureMode wm, float h, YGMe
   if (wm == YGMeasureModeUndefined) return (YGSize){nat, n->th + ey};
   if (nat <= w || core_single(n)) return (YGSize){wm == YGMeasureModeExactly || nat > w ? w : nat, n->th + ey};
   float rw, rh;
-  plat_measure(n->text, n->len, size, bold, w, &rw, &rh); // 一行放不下，问系统折行后多高
+  plat_measure(n->text, n->len, size, bold, w, &rw, &rh);
   g_measured++;
   return (YGSize){wm == YGMeasureModeExactly ? w : rw, rh};
 }
-// 宽度写死、又只排一行的文字不挂测量函数：换文字不会触发测字，也不会触发重排。KUAW_MEASURE_ALL=1 关掉它做对照
 static bool fixed_text(const Node *n) {
   static int all = -1;
   if (all < 0) all = getenv("KUAW_MEASURE_ALL") != NULL;
@@ -163,12 +112,12 @@ static bool fixed_text(const Node *n) {
 void core_inner(const Node *n, float *x, float *y, float *w, float *h) {
   const KStyle *s = style_of(n);
   float b = border_of(s);
-  float side = n->kind == K_INPUT && !s->pad ? 8 : 0; // 输入框没写内边距时，左右各留 8
-  float vpad = is_multi_input(n) && !s->pad ? 6 : 0;  // 多行输入框没写内边距时，上下各留 6
-  *x = n->x + b + edge(s->pad, 0) + side;
-  *y = n->y + b + edge(s->pad, 2) + vpad;
-  *w = fmaxf(0, n->w - 2 * (b + side) - edge(s->pad, 0) - edge(s->pad, 1));
-  *h = fmaxf(0, n->h - 2 * (b + vpad) - edge(s->pad, 2) - edge(s->pad, 3));
+  float side = n->kind == K_INPUT && !s->pad ? 8 : 0;
+  float vpad = is_multi_input(n) && !s->pad ? 6 : 0;
+  *x = n->x + b + core_edge(s->pad, 0) + side;
+  *y = n->y + b + core_edge(s->pad, 2) + vpad;
+  *w = fmaxf(0, n->w - 2 * (b + side) - core_edge(s->pad, 0) - core_edge(s->pad, 1));
+  *h = fmaxf(0, n->h - 2 * (b + vpad) - core_edge(s->pad, 2) - core_edge(s->pad, 3));
 }
 
 // ---------- 样式 ----------
@@ -179,8 +128,8 @@ static void restyle(uint32_t id) {
   uint16_t asid = active_sid(n);
   const KStyle *s = &g_styles[asid];
   bool leaf = n->kind == K_TEXT || n->kind == K_BUTTON, fixed = fixed_text(n);
-  if (leaf) YGNodeSetMeasureFunc(y, fixed ? NULL : measure); // 挂了测量函数，Yoga 对齐像素时宽度就只进不舍，150% 缩放下不会多折一行
-  YGNodeCopyStyle(y, protos[asid]); // 能挂到节点上的样式一定定义过，见 defined()
+  if (leaf) YGNodeSetMeasureFunc(y, fixed ? NULL : measure);
+  YGNodeCopyStyle(y, protos[asid]);
   YGNodeStyleSetDisplay(y, n->flags & NF_HIDE ? YGDisplayNone : YGDisplayFlex);
   if (id == 1) {
     YGNodeStyleSetPadding(y, YGEdgeTop, safe_pad[0]);
@@ -189,7 +138,7 @@ static void restyle(uint32_t id) {
     YGNodeStyleSetPadding(y, YGEdgeLeft, safe_pad[3]);
   }
   if (leaf && !s->w) YGNodeStyleSetFlexShrink(y, 1);
-  if (fixed && !s->h) YGNodeStyleSetHeight(y, line_h(s) + button_pad(n, false) + edge(s->pad, 2) + edge(s->pad, 3) + 2 * border_of(s));
+  if (fixed && !s->h) YGNodeStyleSetHeight(y, line_h(s) + button_pad(n, false) + core_edge(s->pad, 2) + core_edge(s->pad, 3) + 2 * border_of(s));
   if (n->kind == K_INPUT && !s->h) YGNodeStyleSetHeight(y, (is_multi_input(n) ? line_h(s) * 3 + 12 : line_h(s) + 10) + 2 * border_of(s));
   if (n->kind == K_SVG) {
     YGNodeStyleSetFlexShrink(y, 0);
@@ -202,7 +151,6 @@ static void restyle(uint32_t id) {
     YGNodeStyleSetFlexBasis(y, 0);
   }
   if (n->sc) {
-    // 外框管视口尺寸与外边距；边框、内边距、间距和排向留在 sc->yg 由 Yoga 按当前 DPI 统一对齐物理整像素
     for (int i = 0; i < 4; i++) YGNodeStyleSetPadding(y, E[i], 0);
     YGNodeStyleSetGap(y, YGGutterAll, 0);
     YGNodeRef cy = n->sc->yg;
@@ -237,7 +185,7 @@ static bool same_font(const KStyle *a, const KStyle *b) { return font_of(a) == f
 static bool same_layout(const KStyle *a, const KStyle *b) {
   return !((a->flags ^ b->flags) & ~(3u << S_TEXT_ALIGN)) && !memcmp(&a->w, &b->w, KSTYLE_LAYOUT_BYTES - 4);
 }
-static void apply_visual_style(uint32_t id, uint16_t prev_asid) {
+void core_apply_visual_style(uint32_t id, uint16_t prev_asid) {
   Node *n = &g_nodes[id];
   uint16_t now_asid = active_sid(n);
   if (prev_asid == now_asid) return;
@@ -299,8 +247,8 @@ static void define_style(uint32_t sid, const uint32_t *words) {
   if (s->gap_font & 0xffff) YGNodeStyleSetGap(y, YGGutterAll, (float)(s->gap_font & 0xffff));
   if (border_of(s)) YGNodeStyleSetBorder(y, YGEdgeAll, border_of(s));
   for (int i = 0; i < 4; i++) {
-    if (edge(s->pad, i)) YGNodeStyleSetPadding(y, E[i], (float)edge(s->pad, i));
-    if (edge(s->margin, i)) YGNodeStyleSetMargin(y, E[i], (float)edge(s->margin, i));
+    if (core_edge(s->pad, i)) YGNodeStyleSetPadding(y, E[i], (float)core_edge(s->pad, i));
+    if (core_edge(s->margin, i)) YGNodeStyleSetMargin(y, E[i], (float)core_edge(s->margin, i));
   }
   if (protos[sid]) {
     YGNodeFree(protos[sid]);
@@ -308,8 +256,6 @@ static void define_style(uint32_t sid, const uint32_t *words) {
   }
   protos[sid] = y;
 }
-// 改了正在用的样式，用到它的节点都要跟着变；否则测量函数和样式对不上，Yoga 会直接 abort。
-// 换主题一次改几百个样式，所以攒着，遇到第一条别的指令前统一扫一遍节点。
 static void flush_redo(void) {
   if (!redo_any) return;
   redo_any = false;
@@ -415,10 +361,10 @@ static void unlink_node(uint32_t id) {
 }
 static bool insert(uint32_t p, uint32_t c, uint32_t before) {
   for (uint32_t a = p; a; a = g_nodes[a].parent)
-    if (a == c) return false; // 挂到自己的后代上会成环，后面递归会死循环
+    if (a == c) return false;
   if (before && g_nodes[before].parent != p) return false;
   if (before == c) return true;
-  if (!boxy(p)) return false; // 文字、按钮和输入框不能有子节点，片段由业务侧拼好再发
+  if (!boxy(p)) return false;
   unlink_node(c);
   Node *P = &g_nodes[p], *C = &g_nodes[c];
   YGNodeRef py = parent_yg(P);
@@ -436,21 +382,8 @@ static bool insert(uint32_t p, uint32_t c, uint32_t before) {
     P->sp->dirty = true;
     P->sp->actual = -1;
   }
-  restyle(c); // 虚拟列表里的行是绝对定位，进出列表都要换
+  restyle(c);
   return true;
-}
-static void forget_ptr(uint32_t id) {
-  if (id == g_hot_leaf) g_hot_leaf = 0;
-  if (id == g_down_node) g_down_node = 0;
-  if (id == hot_bar) hot_bar = 0;
-  if (id == hot_split) hot_split = 0;
-  if (id == drag_id) drag_kind = DRAG_NONE, drag_id = 0;
-  if (id == touch_deep) touch_deep = 0;
-  if (id == touch_click) touch_click = 0;
-  if (id == touch_pan_id) touch_pan_id = 0;
-  if (id == fling_id) fling_id = 0, fling_v = 0;
-  for (int i = 0; i < hot_depth; i++)
-    if (hot_chain[i] == id) hot_chain[i] = 0;
 }
 static void drop(uint32_t id) {
   Node *n = &g_nodes[id];
@@ -461,7 +394,7 @@ static void drop(uint32_t id) {
     drop(c);
   }
   if (id == g_field) field_leave(false);
-  forget_ptr(id);
+  core_forget_interaction(id);
   plat_destroy(id);
   free(n->text);
   free(n->hint);
@@ -494,7 +427,7 @@ void core_reset(void) {
     YGConfigSetPointScaleFactor(cfg, 2);
   }
   for (uint32_t i = 1; i < g_cap; i++)
-    if (g_nodes[i].used && !g_nodes[i].parent) remove_node(i); // 不只是根：KeepAlive 存在树外的也要清，否则重启后编号冲突
+    if (g_nodes[i].used && !g_nodes[i].parent) remove_node(i);
   for (int i = 0; i < 256; i++) {
     free(bps[i].v);
     free(bps[i].pool);
@@ -510,28 +443,21 @@ void core_reset(void) {
   }
   redo_any = false;
   g_nstyle = 0;
-  g_hot_leaf = g_down_node = hot_bar = hot_split = drag_id = 0;
-  touch_deep = touch_click = touch_pan_id = fling_id = 0;
-  drag_kind = DRAG_NONE;
-  touch_mode = TOUCH_IDLE;
-  touch_hn = 0;
-  fling_v = 0;
-  touch_stopped_fling = false;
+  core_reset_interaction();
   cur_scale = 2.f;
   YGConfigSetPointScaleFactor(cfg, cur_scale);
   last_w = last_h = vp_w = vp_h = vp_scale = -1.f;
   memset(safe_pad, 0, sizeof safe_pad);
   memset(vp_pad, 0, sizeof vp_pad);
-  hot_depth = 0;
   static const uint32_t none[KSTYLE_WORDS];
   grow_styles(0);
-  define_style(0, none); // 0 号永远可用
+  define_style(0, none);
   create(1, K_BOX, 0);
 }
 void core_scale(float s) {
   cur_scale = s > 0.f ? s : 1.f;
   YGConfigSetPointScaleFactor(cfg, cur_scale);
-  last_w = -1; // 换了缩放比例，下次一定重排（包括各 ScrollView 的独立布局树）
+  last_w = -1;
   for (uint32_t i = 1; i < g_cap; i++) {
     if (!g_nodes[i].used) continue;
     if (g_nodes[i].sc) g_nodes[i].sc->last_w = -1;
@@ -541,16 +467,36 @@ void core_scale(float s) {
     }
   }
 }
+void core_safe_insets(float top, float right, float bottom, float left) {
+  float v[4] = {
+    isfinite(top) ? fminf(fmaxf(top, 0.f), 1000.f) : 0.f,
+    isfinite(right) ? fminf(fmaxf(right, 0.f), 1000.f) : 0.f,
+    isfinite(bottom) ? fminf(fmaxf(bottom, 0.f), 1000.f) : 0.f,
+    isfinite(left) ? fminf(fmaxf(left, 0.f), 1000.f) : 0.f,
+  };
+  bool diff = false;
+  for (int i = 0; i < 4; i++) diff |= fabsf(safe_pad[i] - v[i]) > 0.01f;
+  if (!diff) return;
+  memcpy(safe_pad, v, sizeof safe_pad);
+  if (core_alive(1)) {
+    YGNodeRef y = g_nodes[1].yg;
+    YGNodeStyleSetPadding(y, YGEdgeTop, safe_pad[0]);
+    YGNodeStyleSetPadding(y, YGEdgeRight, safe_pad[1]);
+    YGNodeStyleSetPadding(y, YGEdgeBottom, safe_pad[2]);
+    YGNodeStyleSetPadding(y, YGEdgeLeft, safe_pad[3]);
+    last_w = -1.f;
+  }
+}
 
 // ---------- 虚拟列表与通用滚动容器 ----------
 static void park(VList *v, uint32_t s) {
   uint32_t node = v->base + s * bps[v->bp].n;
   v->held[s] = -1;
-  if (!alive(node)) return;
+  if (!core_alive(node)) return;
   g_nodes[node].idx = PARKED;
   YGNodeStyleSetPosition(g_nodes[node].yg, YGEdgeTop, PARKED * v->rowh);
 }
-static bool add_slots(uint32_t list, uint32_t want) { // 窗口拉高了，槽位要跟着加
+static bool add_slots(uint32_t list, uint32_t want) {
   VList *v = g_nodes[list].vl;
   uint32_t bn = bps[v->bp].n;
   if (want > v->maxslot) want = v->maxslot;
@@ -566,19 +512,19 @@ static bool add_slots(uint32_t list, uint32_t want) { // 窗口拉高了，槽�
     }
     v->nslot = s + 1;
   }
-  for (uint32_t s = 0; s < v->nslot; s++) park(v, s); // 行号对槽位数取余，数量一变全部重新对应
+  for (uint32_t s = 0; s < v->nslot; s++) park(v, s);
   return true;
 }
-static bool bind_rows(uint32_t list) { // 滚到哪，主线程当场把槽位换成那一行，不等业务
+static bool bind_rows(uint32_t list) {
   VList *v = g_nodes[list].vl;
   if (!v->row) return true;
   if (!add_slots(list, v->count)) return false;
   uint32_t bn = bps[v->bp].n;
   for (uint32_t s = 0; s < v->nslot; s++)
-    if (v->held[s] >= (int32_t)v->total) park(v, s); // 行数变少了
+    if (v->held[s] >= (int32_t)v->total) park(v, s);
   for (uint32_t r = v->first; v->nslot && r < v->first + v->count && r < v->total; r++) {
     uint32_t s = r % v->nslot, node = v->base + s * bn;
-    if (v->held[s] == (int32_t)r || !v->row[r] || !alive(node)) continue;
+    if (v->held[s] == (int32_t)r || !v->row[r] || !core_alive(node)) continue;
     v->held[s] = (int32_t)r;
     g_nodes[node].idx = r;
     YGNodeStyleSetPosition(g_nodes[node].yg, YGEdgeTop, r * v->rowh);
@@ -593,7 +539,7 @@ static bool bind_rows(uint32_t list) { // 滚到哪，主线程当场把槽位�
       uint32_t l;
       memcpy(&l, p, 4);
       memcpy(&sid, p + 4, 2);
-      if (alive(node + k)) { // 对方可能把槽位里的某个节点单独删了
+      if (core_alive(node + k)) {
         if (k) set_style(node + k, (t->sf & 0xffff0000u) | (sid ? sid : t->sf & 0xffff));
         set_text(node + k, p + 6, l, ACK_FORCE);
       }
@@ -618,18 +564,18 @@ static void visible(uint32_t id) {
   }
 }
 float core_scroll_pos(uint32_t id) {
-  if (!alive(id)) return 0;
+  if (!core_alive(id)) return 0;
   if (g_nodes[id].vl) return g_nodes[id].vl->scroll;
   if (g_nodes[id].sc) return g_nodes[id].sc->scroll;
   return 0;
 }
 bool core_scroll(uint32_t id, float to) {
-  if (!alive(id)) return false;
+  if (!core_alive(id)) return false;
   VList *v = g_nodes[id].vl;
   if (v) {
     float was = v->scroll;
     v->scroll = to;
-    visible(id); // 可能扩容 g_nodes，下面不能再用旧的 &g_nodes[id]
+    visible(id);
     if (v->scroll != was) plat_damage(id);
     return v->scroll != was;
   }
@@ -643,14 +589,14 @@ bool core_scroll(uint32_t id, float to) {
   }
   return false;
 }
-static void emit_scroll(uint32_t id) {
-  if (alive(id) && g_nodes[id].sc) {
+void core_emit_scroll(uint32_t id) {
+  if (core_alive(id) && g_nodes[id].sc) {
     char s[24];
     host_emit(EV_SCROLL, id, 0, s, (uint32_t)snprintf(s, sizeof s, "%.1f", g_nodes[id].sc->scroll));
   }
 }
 bool core_bar_geom(uint32_t id, float *total_h, float *view_h, float *scroll_y, float thumb[4], bool *active) {
-  if (!alive(id)) return false;
+  if (!core_alive(id)) return false;
   Node *n = &g_nodes[id];
   float bw = n->sc ? border_of(style_of(n)) : 0, all = 0, vh = 0, sc = 0, top = n->y + bw;
   if (n->vl) {
@@ -664,7 +610,7 @@ bool core_bar_geom(uint32_t id, float *total_h, float *view_h, float *scroll_y, 
   } else return false;
   if (vh <= 0 || all <= vh + 0.5f) return false;
   sc = fminf(fmaxf(0, sc), all - vh);
-  bool act = id == hot_bar || (drag_kind == DRAG_BAR && drag_id == id);
+  bool act = core_bar_is_active(id);
   float th = fminf(vh, fmaxf(24.f, vh * vh / all));
   float ty = top + (vh - th) * sc / (all - vh);
   float tw = act ? 6.f : 4.f;
@@ -715,13 +661,12 @@ static bool resize_table(VList *v, uint32_t total) {
 }
 
 // ---------- 协议 ----------
-// 每个下标、长度都要查：帧来自另一个进程时，对方的 bug 不能变成渲染进程的内存越界。
 #define NEED(k)                                                                                                        \
   if ((uint64_t)(k) > (uint64_t)(end - p)) return "指令越过字符串池"
 #define STR(o, l)                                                                                                      \
   if ((uint64_t)(o) + (l) > pn) return "字符串越界"
 static bool valid_sf(uint32_t sf) { return defined(sf & 0xffff); }
-static bool size_ok(uint32_t w) { // 顺带挡掉 NaN 和无穷：混进布局后，换算行号就是未定义行为
+static bool size_ok(uint32_t w) {
   float f;
   memcpy(&f, &w, 4);
   return f >= 0 && f <= 1e6f;
@@ -739,25 +684,25 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       break;
     case OP_STYLE:
       NEED(2);
-      if (!alive(p[0]) || !valid_sf(p[1])) return "样式编号或节点不对";
+      if (!core_alive(p[0]) || !valid_sf(p[1])) return "样式编号或节点不对";
       set_style(p[0], p[1]);
       p += 2;
       break;
     case OP_INSERT:
       NEED(3);
-      if (!alive(p[0]) || !alive(p[1]) || (p[2] && !alive(p[2])) || p[1] == 1 || !insert(p[0], p[1], p[2])) return "挂载关系不对";
+      if (!core_alive(p[0]) || !core_alive(p[1]) || (p[2] && !core_alive(p[2])) || p[1] == 1 || !insert(p[0], p[1], p[2])) return "挂载关系不对";
       p += 3;
       break;
     case OP_TEXT:
       NEED(4);
-      if (!alive(p[0])) return "给不存在的节点设文字";
+      if (!core_alive(p[0])) return "给不存在的节点设文字";
       STR(p[1], p[2]);
       set_text(p[0], pool + p[1], p[2], p[3]);
       p += 4;
       break;
     case OP_REMOVE:
       NEED(1);
-      if (!alive(p[0]) || p[0] == 1) return "重复删除节点";
+      if (!core_alive(p[0]) || p[0] == 1) return "重复删除节点";
       remove_node(p[0]);
       p += 1;
       break;
@@ -799,7 +744,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     case OP_INST: {
       NEED(4);
       uint32_t id = p[0], base = p[1], par = p[2], bef = p[3];
-      if (id > 255 || !bps[id].n || !alive(par) || (bef && !alive(bef))) return "蓝图或父节点不存在";
+      if (id > 255 || !bps[id].n || !core_alive(par) || (bef && !core_alive(bef))) return "蓝图或父节点不存在";
       p += 4;
       for (uint32_t k = 0; k < bps[id].n; k++) {
         BpNode *t = &bps[id].v[k];
@@ -832,7 +777,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       break;
     case OP_VLIST: {
       NEED(3);
-      if (!alive(p[0]) || !g_nodes[p[0]].vl || p[1] > MAX_ROWS || !p[2] || p[2] > 4096) return "虚拟列表参数不对";
+      if (!core_alive(p[0]) || !g_nodes[p[0]].vl || p[1] > MAX_ROWS || !p[2] || p[2] > 4096) return "虚拟列表参数不对";
       VList *v = g_nodes[p[0]].vl;
       bool rh = v->rowh != p[2];
       v->rowh = p[2];
@@ -850,7 +795,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     }
     case OP_INDEX: {
       NEED(2);
-      if (!alive(p[0]) || p[1] > PARKED) return "行号给了不存在的节点";
+      if (!core_alive(p[0]) || p[1] > PARKED) return "行号给了不存在的节点";
       Node *q = &g_nodes[p[0]];
       q->idx = p[1];
       if (q->parent && g_nodes[q->parent].kind == K_VLIST) YGNodeStyleSetPosition(q->yg, YGEdgeTop, q->idx * g_nodes[q->parent].vl->rowh);
@@ -859,7 +804,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     }
     case OP_VDATA: {
       NEED(4);
-      if (!alive(p[0]) || !g_nodes[p[0]].vl || g_nodes[p[0]].vl->row || p[1] > 255 || !bps[p[1]].n || !p[3] || p[3] > 4096) return "数据表参数不对";
+      if (!core_alive(p[0]) || !g_nodes[p[0]].vl || g_nodes[p[0]].vl->row || p[1] > 255 || !bps[p[1]].n || !p[3] || p[3] > 4096) return "数据表参数不对";
       if (p[2] < 2 || (uint64_t)p[2] + (uint64_t)p[3] * bps[p[1]].n > MAX_ID) return "数据表的节点编号超出范围";
       VList *v = g_nodes[p[0]].vl;
       uint32_t total = v->total;
@@ -878,7 +823,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     case OP_ROWS: {
       NEED(4);
       uint32_t id = p[0], f = p[1], c = p[2], cols = p[3];
-      if (!alive(id) || !g_nodes[id].vl || !g_nodes[id].vl->row) return "没有数据表";
+      if (!core_alive(id) || !g_nodes[id].vl || !g_nodes[id].vl->row) return "没有数据表";
       VList *v = g_nodes[id].vl;
       if (cols != v->cols || (uint64_t)f + c > v->total) return "行范围不对";
       p += 4;
@@ -907,7 +852,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
           if (p[1]) memcpy(q + 6, pool + p[0], p[1]);
           q += 6 + p[1];
         }
-        if (v->nslot && v->held[r % v->nslot] == (int32_t)r) v->held[r % v->nslot] = -1; // 正显示着，要重新填
+        if (v->nslot && v->held[r % v->nslot] == (int32_t)r) v->held[r % v->nslot] = -1;
       }
       if (g_nodes[id].h && !bind_rows(id)) return "槽位编号冲突";
       break;
@@ -916,14 +861,14 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       NEED(2);
       float to;
       memcpy(&to, p + 1, 4);
-      if (!alive(p[0]) || (!g_nodes[p[0]].vl && !g_nodes[p[0]].sc) || !(to >= 0)) return "滚动参数不对";
+      if (!core_alive(p[0]) || (!g_nodes[p[0]].vl && !g_nodes[p[0]].sc) || !(to >= 0)) return "滚动参数不对";
       core_scroll(p[0], fminf(to, 1e12f));
       p += 2;
       break;
     }
     case OP_HINT: {
       NEED(3);
-      if (!alive(p[0]) || g_nodes[p[0]].kind != K_INPUT) return "只能给输入框设占位语";
+      if (!core_alive(p[0]) || g_nodes[p[0]].kind != K_INPUT) return "只能给输入框设占位语";
       STR(p[1], p[2]);
       set_hint(p[0], pool + p[1], p[2]);
       p += 3;
@@ -931,17 +876,17 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     }
     case OP_HOVER: {
       NEED(2);
-      if (!alive(p[0]) || (p[1] && !defined(p[1])) || p[1] > 0xffff) return "悬停样式编号或节点不对";
+      if (!core_alive(p[0]) || (p[1] && !defined(p[1])) || p[1] > 0xffff) return "悬停样式编号或节点不对";
       Node *n = &g_nodes[p[0]];
       uint16_t prev = active_sid(n);
       n->hsid = (uint16_t)p[1];
-      apply_visual_style(p[0], prev);
+      core_apply_visual_style(p[0], prev);
       p += 2;
       break;
     }
     case OP_SPLIT: {
       NEED(4);
-      if (!alive(p[0]) || !g_nodes[p[0]].sp || !size_ok(p[1]) || !size_ok(p[2]) || !size_ok(p[3])) return "分栏参数不对";
+      if (!core_alive(p[0]) || !g_nodes[p[0]].sp || !size_ok(p[1]) || !size_ok(p[2]) || !size_ok(p[3])) return "分栏参数不对";
       Split *sp = g_nodes[p[0]].sp;
       memcpy(&sp->size, p + 1, 4);
       memcpy(&sp->min_a, p + 2, 4);
@@ -954,7 +899,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     }
     case OP_SVG: {
       NEED(7);
-      if (!alive(p[0]) || g_nodes[p[0]].kind != K_SVG || (p[1] & ~7u) || !size_ok(p[2]) || !size_ok(p[3]) || !size_ok(p[4])) return "矢量图参数不对";
+      if (!core_alive(p[0]) || g_nodes[p[0]].kind != K_SVG || (p[1] & ~7u) || !size_ok(p[2]) || !size_ok(p[3]) || !size_ok(p[4])) return "矢量图参数不对";
       STR(p[5], p[6]);
       float vw, vh, sw;
       memcpy(&vw, p + 2, 4);
@@ -977,7 +922,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
         if (!p[2]) {
           field_leave(true);
           ok = true;
-        } else if (alive(p[2]) && g_nodes[p[2]].kind == K_INPUT && !(g_nodes[p[2]].flags & NF_HIDE)) {
+        } else if (core_alive(p[2]) && g_nodes[p[2]].kind == K_INPUT && !(g_nodes[p[2]].flags & NF_HIDE)) {
           field_enter(p[2]);
           ok = g_field == p[2];
         }
@@ -991,7 +936,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     }
     case OP_ARIA: {
       NEED(4);
-      if (!alive(p[0]) || p[1] >= AX_MAX) return "无障碍参数不对";
+      if (!core_alive(p[0]) || p[1] >= AX_MAX) return "无障碍参数不对";
       STR(p[2], p[3]);
       set_aria(p[0], p[1], pool + p[2], p[3]);
       p += 4;
@@ -1016,15 +961,15 @@ const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi) {
   fi->ops = h[2];
   fi->bytes = (uint32_t)n;
   const char *e = run_ops(h + 4, (const uint32_t *)(b + so), h[2], (const char *)b + so, (uint32_t)(n - so), fi);
-  flush_redo(); // 出错提前返回时也要扫，不能留下没同步的样式
+  flush_redo();
   return e;
 }
 
-// ---------- 布局 ----------
-static float num(float v) { return isfinite(v) ? v : 0; } // 尺寸极端时 Yoga 会算出 NaN，别让它流进后面的换算
+// ---------- 布局与可见包围盒 ----------
+static float num(float v) { return isfinite(v) ? v : 0; }
 static void place(uint32_t id, float ox, float oy, bool moved) {
   Node *n = &g_nodes[id];
-  if (!moved && !YGNodeGetHasNewLayout(n->yg)) return; // 没变的子树整棵跳过
+  if (!moved && !YGNodeGetHasNewLayout(n->yg)) return;
   YGNodeSetHasNewLayout(n->yg, false);
   float x = ox + num(YGNodeLayoutGetLeft(n->yg)), y = oy + num(YGNodeLayoutGetTop(n->yg));
   moved = moved || x != n->x || y != n->y;
@@ -1034,13 +979,13 @@ static void place(uint32_t id, float ox, float oy, bool moved) {
   n->h = num(YGNodeLayoutGetHeight(n->yg));
   uint32_t first = n->first;
   for (uint32_t c = first; c; c = g_nodes[c].next) place(c, x, y, moved);
-  if (g_nodes[id].kind == K_VLIST) visible(id); // 可能会加槽位、挪动 g_nodes，之后不能再用 n
+  if (g_nodes[id].kind == K_VLIST) visible(id);
 }
 static float split_avail(const Node *n) {
   const KStyle *s = style_of(n);
   bool row = (s->flags & S_ROW) != 0;
   float bw = border_of(s);
-  float pad = row ? (float)(edge(s->pad, 0) + edge(s->pad, 1)) : (float)(edge(s->pad, 2) + edge(s->pad, 3));
+  float pad = row ? (float)(core_edge(s->pad, 0) + core_edge(s->pad, 1)) : (float)(core_edge(s->pad, 2) + core_edge(s->pad, 3));
   float inner = fmaxf(0.f, (row ? n->w : n->h) - 2 * bw - pad);
   uint32_t c1 = n->first, bar = c1 ? g_nodes[c1].next : 0, c2 = bar ? g_nodes[bar].next : 0;
   float bar_sz = bar && !(g_nodes[bar].flags & NF_HIDE) ? (row ? g_nodes[bar].w : g_nodes[bar].h) : 0.f;
@@ -1048,7 +993,7 @@ static float split_avail(const Node *n) {
   float gaps = (c1 && bar ? gap : 0.f) + (bar && c2 ? gap : 0.f);
   return fmaxf(0.f, inner - bar_sz - gaps);
 }
-static float split_clamp(const Node *n, float want) {
+float core_split_clamp(const Node *n, float want) {
   float avail = split_avail(n);
   float w = want > 0.f ? want : roundf(avail * 0.5f);
   float hi = fmaxf(n->sp->min_a, avail - n->sp->min_b);
@@ -1059,7 +1004,7 @@ static bool sync_splits(uint32_t id) {
   bool changed = false;
   if (g_nodes[id].sp && g_nodes[id].first) {
     Node *n = &g_nodes[id];
-    float target = split_clamp(n, n->sp->size);
+    float target = core_split_clamp(n, n->sp->size);
     if (n->sp->dirty || fabsf(n->sp->actual - target) > 0.05f) {
       n->sp->actual = target;
       n->sp->dirty = false;
@@ -1139,59 +1084,18 @@ bool core_layout(float w, float h) {
   return laid;
 }
 
-// ---------- 命中、定位与指针交互状态机 ----------
-static bool in_rect(float x, float y, const float r[4]) { return r[2] > 0 && r[3] > 0 && x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]; }
-// 单次下钻：同时找出最深可见节点 deep、最内层可点节点 click_out、最内层滚动容器 scroll_out
-static uint32_t walk_at(float x, float y, uint32_t *click_out, uint32_t *scroll_out) {
-  uint32_t click = 0, scr = 0, deep = 0, id = 1;
-  if (g_nodes[1].flags & NF_HIDE) {
-    if (click_out) *click_out = 0;
-    if (scroll_out) *scroll_out = 0;
-    return 0;
-  }
-  while (id) {
-    Node *n = &g_nodes[id];
-    deep = id;
-    if (n->flags & NF_CLICK || n->kind == K_INPUT) click = id;
-    float s;
-    if (has_scroll(n, &s)) {
-      scr = id;
-      y += s;
-    }
-    uint32_t k = n->last;
-    for (; k; k = g_nodes[k].prev) {
-      Node *c = &g_nodes[k];
-      if (!(c->flags & NF_HIDE) && x >= c->x && x < c->x + c->w && y >= c->y && y < c->y + c->h) break;
-    }
-    id = k;
-  }
-  if (click_out) *click_out = click;
-  if (scroll_out) *scroll_out = scr;
-  return deep;
-}
-uint32_t core_hit(float x, float y, uint32_t *list) {
-  uint32_t click = 0, scr = 0;
-  walk_at(x, y, &click, &scr);
-  if (list) *list = scr;
-  return click;
-}
-void core_press(uint32_t id) {
-  uint32_t row, table = core_row(id, &row);
-  if (table) host_emit(EV_ROW, table, row, "", 0); // 表格里的节点是 C 自己建的，业务不认识，只告诉它第几行
-  else host_emit(EV_PRESS, id, 0, "", 0);
-}
 bool core_box(uint32_t id, float box[4], float clip[4]) {
   Node *n = &g_nodes[id];
   float dy = 0, x0 = -1e9f, y0 = -1e9f, x1 = 1e9f, y1 = 1e9f;
   for (uint32_t k = id;; k = g_nodes[k].parent) {
     if (g_nodes[k].flags & NF_HIDE) return false;
     if (!g_nodes[k].parent) {
-      if (k != 1) return false; // 在树外（KeepAlive）
+      if (k != 1) return false;
       break;
     }
     Node *p = &g_nodes[g_nodes[k].parent];
     float s;
-    if (!has_scroll(p, &s)) continue;
+    if (!core_has_scroll(p, &s)) continue;
     float bw = p->sc ? border_of(style_of(p)) : 0;
     dy -= s;
     x0 = fmaxf(x0, p->x + bw);
@@ -1208,714 +1112,4 @@ bool core_box(uint32_t id, float box[4], float clip[4]) {
   clip[2] = fmaxf(0.f, x1 - x0);
   clip[3] = fmaxf(0.f, y1 - y0);
   return n->w > 0 && n->h > 0;
-}
-
-// 检查 (x,y) 是否落在某个可见滚动容器的右侧滚动条热区（11px 宽）
-static uint32_t find_bar_at(float x, float y, uint32_t deep, bool *on_thumb, float *thumb_y, float *thumb_h, float *track_y, float *track_h) {
-  for (uint32_t id = deep; id; id = g_nodes[id].parent) {
-    float all, vh, sc, th[4], box[4], clip[4];
-    if (!core_bar_geom(id, &all, &vh, &sc, th, NULL) || !core_box(id, box, clip)) continue;
-    if (!in_rect(x, y, clip) || !in_rect(x, y, box)) continue;
-    float bw = g_nodes[id].sc ? border_of(style_of(&g_nodes[id])) : 0;
-    if (x < box[0] + box[2] - bw - 11.f || x >= box[0] + box[2] - bw) continue;
-    float dy = box[1] - g_nodes[id].y, ty = th[1] + dy;
-    if (on_thumb) *on_thumb = y >= ty && y <= ty + th[3];
-    if (thumb_y) *thumb_y = ty;
-    if (thumb_h) *thumb_h = th[3];
-    if (track_y) *track_y = box[1] + bw;
-    if (track_h) *track_h = vh;
-    return id;
-  }
-  return 0;
-}
-// 检查 (x,y) 是否落在某个 K_SPLIT 分隔条 ±pad 抓取热区（桌面鼠标 ±4px，触屏手指 ±12px）
-static uint32_t find_split_pad(uint32_t id, float x, float y, float pad, uint32_t *bar_out) {
-  Node *n = &g_nodes[id];
-  if (n->flags & NF_HIDE) return 0;
-  for (uint32_t c = n->last; c; c = g_nodes[c].prev) {
-    uint32_t sub = find_split_pad(c, x, y, pad, bar_out);
-    if (sub) return sub;
-  }
-  if (!n->sp || !n->first) return 0;
-  uint32_t bar = g_nodes[n->first].next;
-  float b[4], clip[4];
-  if (!bar || !core_box(bar, b, clip) || !in_rect(x, y, clip)) return 0;
-  bool row = (style_of(n)->flags & S_ROW) != 0;
-  float gx[4] = {row ? b[0] - pad : b[0], row ? b[1] : b[1] - pad, row ? b[2] + 2.f * pad : b[2], row ? b[3] : b[3] + 2.f * pad};
-  if (!in_rect(x, y, gx)) return 0;
-  if (bar_out) *bar_out = bar;
-  return id;
-}
-static uint32_t find_split_at(uint32_t id, float x, float y, uint32_t *bar_out) {
-  return find_split_pad(id, x, y, 4.f, bar_out);
-}
-
-static bool update_hover_chain(uint32_t leaf, uint32_t extra_hot) {
-  uint32_t next[MAX_DEPTH];
-  int nd = 0;
-  for (uint32_t k = leaf; k && nd < MAX_DEPTH; k = g_nodes[k].parent) next[nd++] = k;
-  // 翻成从根（1）到叶子的顺序，方便找公共祖先
-  for (int i = 0; i < nd / 2; i++) {
-    uint32_t t = next[i];
-    next[i] = next[nd - 1 - i];
-    next[nd - 1 - i] = t;
-  }
-  if (extra_hot && (nd == 0 || next[nd - 1] != extra_hot) && nd < MAX_DEPTH) {
-    bool present = false;
-    for (int i = 0; i < nd; i++) present |= next[i] == extra_hot;
-    if (!present) next[nd++] = extra_hot;
-  }
-  int lca = 0;
-  while (lca < hot_depth && lca < nd && hot_chain[lca] == next[lca]) lca++;
-  bool dirty = false;
-  for (int i = hot_depth - 1; i >= lca; i--) {
-    uint32_t id = hot_chain[i];
-    if (!alive(id)) continue;
-    uint16_t prev = active_sid(&g_nodes[id]);
-    g_nodes[id].hot = 0;
-    apply_visual_style(id, prev);
-    if (g_nodes[id].kind == K_BUTTON || g_nodes[id].hsid) {
-      plat_damage(id);
-      dirty = true;
-    }
-    if (g_nodes[id].flags & NF_HOVER) host_emit(EV_LEAVE, id, 0, "", 0);
-  }
-  for (int i = lca; i < nd; i++) {
-    uint32_t id = next[i];
-    if (!alive(id)) continue;
-    uint16_t prev = active_sid(&g_nodes[id]);
-    g_nodes[id].hot = 1;
-    apply_visual_style(id, prev);
-    if (g_nodes[id].kind == K_BUTTON || g_nodes[id].hsid) {
-      plat_damage(id);
-      dirty = true;
-    }
-    if (g_nodes[id].flags & NF_HOVER) host_emit(EV_ENTER, id, 0, "", 0);
-  }
-  memcpy(hot_chain, next, nd * sizeof(uint32_t));
-  hot_depth = nd;
-  g_hot_leaf = leaf;
-  return dirty;
-}
-
-bool core_dragging(void) { return drag_kind != DRAG_NONE; }
-
-int core_cursor(float x, float y) {
-  if (drag_kind == DRAG_SPLIT && alive(drag_id)) return (style_of(&g_nodes[drag_id])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
-  if (drag_kind == DRAG_BAR) return CUR_ARROW;
-  uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
-  if (find_bar_at(x, y, deep, NULL, NULL, NULL, NULL, NULL)) return CUR_ARROW;
-  uint32_t sp = find_split_at(1, x, y, NULL);
-  if (sp) return (style_of(&g_nodes[sp])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
-  if (click && g_nodes[click].kind == K_INPUT) return CUR_IBEAM;
-  return CUR_ARROW;
-}
-
-bool core_pointer_move(float x, float y, bool *need_layout) {
-  if (need_layout) *need_layout = false;
-  if (drag_kind == DRAG_BAR) {
-    if (!alive(drag_id)) {
-      drag_kind = DRAG_NONE;
-      return false;
-    }
-    float all, vh, sc, th[4];
-    if (!core_bar_geom(drag_id, &all, &vh, &sc, th, NULL)) return false;
-    float travel = fmaxf(1.f, vh - th[3]);
-    float to = drag_v0 + (y - drag_p0) * (all - vh) / travel;
-    if (!core_scroll(drag_id, to)) return false;
-    field_sync();
-    emit_scroll(drag_id);
-    return true;
-  }
-  if (drag_kind == DRAG_SPLIT) {
-    if (!alive(drag_id) || !g_nodes[drag_id].sp) {
-      drag_kind = DRAG_NONE;
-      return false;
-    }
-    Node *n = &g_nodes[drag_id];
-    bool row = (style_of(n)->flags & S_ROW) != 0;
-    float next = split_clamp(n, drag_v0 + ((row ? x : y) - drag_p0));
-    if (fabsf(next - n->sp->actual) < 0.2f && fabsf(next - n->sp->size) < 0.2f) return false;
-    n->sp->size = next;
-    n->sp->dirty = true;
-    char buf[24];
-    host_emit(EV_SPLIT, drag_id, 0, buf, (uint32_t)snprintf(buf, sizeof buf, "%.1f", next));
-    if (need_layout) *need_layout = true;
-    return true;
-  }
-  uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
-  uint32_t nb = find_bar_at(x, y, deep, NULL, NULL, NULL, NULL, NULL);
-  uint32_t bar_node = 0, ns = nb ? 0 : find_split_at(1, x, y, &bar_node);
-  bool dirty = false;
-  if (nb != hot_bar) {
-    if (alive(hot_bar)) plat_damage(hot_bar);
-    if (alive(nb)) plat_damage(nb);
-    hot_bar = nb;
-    dirty = true;
-  }
-  hot_split = ns;
-  if (update_hover_chain(nb ? nb : deep, bar_node)) dirty = true;
-  return dirty;
-}
-
-int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
-  if (out_id) *out_id = 0;
-  if (need_layout) *need_layout = false;
-  uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
-  bool on_thumb = false;
-  float ty = 0, th = 0, tr_y = 0, tr_h = 0;
-  uint32_t bar_owner = find_bar_at(x, y, deep, &on_thumb, &ty, &th, &tr_y, &tr_h);
-  if (bar_owner) {
-    float all, vh, sc, g[4];
-    core_bar_geom(bar_owner, &all, &vh, &sc, g, NULL);
-    if (!on_thumb) { // 点轨道空白处：滑块中心直接跳过来，然后接着可拖
-      float ratio = fminf(1.f, fmaxf(0.f, (y - tr_y - th * 0.5f) / fmaxf(1.f, tr_h - th)));
-      if (core_scroll(bar_owner, ratio * (all - vh))) {
-        field_sync();
-        emit_scroll(bar_owner);
-      }
-      sc = core_scroll_pos(bar_owner);
-    }
-    drag_kind = DRAG_BAR;
-    drag_id = bar_owner;
-    drag_p0 = y;
-    drag_v0 = sc;
-    plat_damage(bar_owner);
-    if (out_id) *out_id = bar_owner;
-    return DOWN_DRAG;
-  }
-  uint32_t sp_bar = 0, sp = find_split_at(1, x, y, &sp_bar);
-  if (sp) {
-    Node *n = &g_nodes[sp];
-    bool row = (style_of(n)->flags & S_ROW) != 0;
-    drag_kind = DRAG_SPLIT;
-    drag_id = sp;
-    drag_p0 = row ? x : y;
-    drag_v0 = n->sp->actual > 0 ? n->sp->actual : split_clamp(n, n->sp->size);
-    update_hover_chain(sp_bar ? sp_bar : sp, sp_bar);
-    if (out_id) *out_id = sp;
-    return DOWN_DRAG;
-  }
-  if (click && g_nodes[click].kind == K_INPUT) {
-    if (out_id) *out_id = click;
-    return DOWN_INPUT;
-  }
-  field_leave(true);
-  g_down_node = click;
-  update_hover_chain(deep, 0);
-  if (click) {
-    plat_damage(click);
-    if (out_id) *out_id = click;
-    return DOWN_PRESS;
-  }
-  return DOWN_NONE;
-}
-
-void core_pointer_up(float x, float y) {
-  if (drag_kind != DRAG_NONE) {
-    uint32_t id = drag_id;
-    drag_kind = DRAG_NONE;
-    drag_id = 0;
-    if (alive(id)) plat_damage(id);
-    bool nl = false;
-    core_pointer_move(x, y, &nl);
-    return;
-  }
-  uint32_t was = g_down_node;
-  g_down_node = 0;
-  if (!alive(was)) return;
-  plat_damage(was);
-  uint32_t list, now = core_hit(x, y, &list);
-  if (now == was) core_press(was);
-}
-
-void core_pointer_leave(void) {
-  if (drag_kind != DRAG_NONE) return; // 按住拖出窗外期间保持抓取
-  if (alive(hot_bar)) plat_damage(hot_bar);
-  hot_bar = hot_split = 0;
-  update_hover_chain(0, 0);
-}
-
-bool core_wheel(float x, float y, float dy) {
-  uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
-  for (uint32_t id = deep; id; id = g_nodes[id].parent) {
-    float s;
-    if (!has_scroll(&g_nodes[id], &s)) continue;
-    if (core_scroll(id, s + dy)) {
-      field_sync();
-      emit_scroll(id);
-      return true;
-    }
-  }
-  return false;
-}
-
-bool core_context(float x, float y) {
-  uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
-  if (!deep) return false;
-  char pos[32];
-  uint32_t plen = (uint32_t)snprintf(pos, sizeof pos, "%.1f,%.1f", x, y);
-  uint32_t row = 0, table = core_row(deep, &row);
-  if (table && (g_nodes[table].flags & NF_CTX)) {
-    host_emit(EV_ROW_CTX, table, row, pos, plen);
-    return true;
-  }
-  for (uint32_t id = deep; id; id = g_nodes[id].parent) {
-    if (g_nodes[id].flags & NF_CTX) {
-      host_emit(EV_CONTEXT, id, 0, pos, plen);
-      return true;
-    }
-  }
-  return false;
-}
-
-// ---------- M5 移动端安全区、触屏手势与 120Hz 帧率无关指数衰减惯性滑行 ----------
-void core_safe_insets(float top, float right, float bottom, float left) {
-  float v[4] = {
-    isfinite(top) ? fminf(fmaxf(top, 0.f), 1000.f) : 0.f,
-    isfinite(right) ? fminf(fmaxf(right, 0.f), 1000.f) : 0.f,
-    isfinite(bottom) ? fminf(fmaxf(bottom, 0.f), 1000.f) : 0.f,
-    isfinite(left) ? fminf(fmaxf(left, 0.f), 1000.f) : 0.f,
-  };
-  bool diff = false;
-  for (int i = 0; i < 4; i++) diff |= fabsf(safe_pad[i] - v[i]) > 0.01f;
-  if (!diff) return;
-  memcpy(safe_pad, v, sizeof safe_pad);
-  if (alive(1)) {
-    YGNodeRef y = g_nodes[1].yg;
-    YGNodeStyleSetPadding(y, YGEdgeTop, safe_pad[0]);
-    YGNodeStyleSetPadding(y, YGEdgeRight, safe_pad[1]);
-    YGNodeStyleSetPadding(y, YGEdgeBottom, safe_pad[2]);
-    YGNodeStyleSetPadding(y, YGEdgeLeft, safe_pad[3]);
-    last_w = -1.f;
-  }
-}
-
-static void record_touch_sample(float y, uint64_t t_ns) {
-  if (touch_hn < 8) {
-    touch_hist[touch_hn].y = y;
-    touch_hist[touch_hn].t = t_ns;
-    touch_hn++;
-  } else {
-    memmove(touch_hist, touch_hist + 1, 7 * sizeof touch_hist[0]);
-    touch_hist[7].y = y;
-    touch_hist[7].t = t_ns;
-  }
-}
-
-static uint32_t nearest_scrollable(uint32_t id) {
-  float s = 0;
-  for (; id; id = g_nodes[id].parent)
-    if (alive(id) && has_scroll(&g_nodes[id], &s)) return id;
-  return 0;
-}
-
-static bool pan_scroll_chain(uint32_t start, float dy, uint32_t *active_out) {
-  bool any = false;
-  float rem = dy;
-  for (uint32_t id = start; id && fabsf(rem) > 0.05f; id = g_nodes[id].parent) {
-    float before = 0;
-    if (!alive(id) || !has_scroll(&g_nodes[id], &before)) continue;
-    if (core_scroll(id, before + rem)) {
-      float after = core_scroll_pos(id);
-      rem -= (after - before);
-      field_sync();
-      emit_scroll(id);
-      if (active_out && !any) *active_out = id;
-      any = true;
-    }
-  }
-  return any;
-}
-
-bool core_flinging(void) { return alive(fling_id) && fabsf(fling_v) >= 18.f; }
-
-int core_touch_down(float x, float y, uint64_t t_ns, uint32_t *out_id) {
-  if (out_id) *out_id = 0;
-  touch_stopped_fling = core_flinging();
-  fling_id = 0;
-  fling_v = 0.f;
-  touch_hn = 0;
-  record_touch_sample(y, t_ns);
-  touch_x0 = x;
-  touch_y0 = touch_last_y = y;
-
-  uint32_t sp_bar = 0, sp = find_split_pad(1, x, y, 12.f, &sp_bar);
-  if (sp) {
-    Node *n = &g_nodes[sp];
-    bool row = (style_of(n)->flags & S_ROW) != 0;
-    touch_mode = TOUCH_SPLIT;
-    drag_kind = DRAG_SPLIT;
-    drag_id = sp;
-    drag_p0 = row ? x : y;
-    drag_v0 = n->sp->actual > 0 ? n->sp->actual : split_clamp(n, n->sp->size);
-    if (out_id) *out_id = sp;
-    return DOWN_DRAG;
-  }
-
-  uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
-  touch_deep = deep;
-  touch_click = click;
-  touch_pan_id = nearest_scrollable(deep);
-  touch_mode = TOUCH_PENDING;
-  if (!touch_stopped_fling && click && g_nodes[click].kind != K_INPUT) {
-    g_down_node = click;
-    plat_damage(click);
-  }
-  if (out_id) *out_id = click ? click : touch_pan_id;
-  return click && g_nodes[click].kind == K_INPUT ? DOWN_INPUT : click ? DOWN_PRESS : DOWN_NONE;
-}
-
-bool core_touch_move(float x, float y, uint64_t t_ns, bool *need_layout) {
-  if (need_layout) *need_layout = false;
-  if (touch_mode == TOUCH_IDLE) return false;
-  if (touch_mode == TOUCH_SPLIT) return core_pointer_move(x, y, need_layout);
-
-  record_touch_sample(y, t_ns);
-  float dx = x - touch_x0, dy = y - touch_y0;
-  if (touch_mode == TOUCH_PENDING) {
-    if (fabsf(dx) < 8.f && fabsf(dy) < 8.f) return false;
-    if (g_down_node) {
-      uint32_t was = g_down_node;
-      g_down_node = 0;
-      if (alive(was)) plat_damage(was);
-    }
-    if (!touch_pan_id) {
-      touch_mode = TOUCH_IDLE;
-      return false;
-    }
-    field_leave(true);
-    touch_mode = TOUCH_PAN;
-    touch_last_y = fabsf(dy) >= 8.f ? touch_y0 + (dy > 0.f ? 8.f : -8.f) : y;
-  }
-  if (touch_mode == TOUCH_PAN) {
-    float step = touch_last_y - y; // 手指上滑（y 减小）-> 内容下滚（scroll 增大）
-    touch_last_y = y;
-    if (fabsf(step) < 0.1f) return false;
-    uint32_t active = 0;
-    bool moved = pan_scroll_chain(alive(touch_deep) ? touch_deep : touch_pan_id, step, &active);
-    if (active) touch_pan_id = active;
-    return moved;
-  }
-  return false;
-}
-
-bool core_touch_up(float x, float y, uint64_t t_ns) {
-  if (touch_mode == TOUCH_SPLIT) {
-    core_pointer_up(x, y);
-    touch_mode = TOUCH_IDLE;
-    return false;
-  }
-  if (touch_mode == TOUCH_PENDING) {
-    touch_mode = TOUCH_IDLE;
-    uint32_t was = g_down_node;
-    g_down_node = 0;
-    if (alive(was)) plat_damage(was);
-    if (touch_stopped_fling) {
-      touch_stopped_fling = false;
-      return false;
-    }
-    uint32_t list = 0, now = core_hit(x, y, &list);
-    if (now && now == touch_click) {
-      if (g_nodes[now].kind == K_INPUT) field_enter(now);
-      else {
-        field_leave(true);
-        core_press(now);
-      }
-    } else field_leave(true);
-    return false;
-  }
-  if (touch_mode == TOUCH_PAN) {
-    touch_mode = TOUCH_IDLE;
-    record_touch_sample(y, t_ns);
-    if (!alive(touch_pan_id) || touch_hn < 2) return false;
-    int pick = 0;
-    for (int i = touch_hn - 2; i >= 0; i--) {
-      uint64_t dt = t_ns > touch_hist[i].t ? t_ns - touch_hist[i].t : 0;
-      pick = i;
-      if (dt >= 25000000ull && dt <= 110000000ull) break;
-    }
-    uint64_t dt_ns = t_ns > touch_hist[pick].t ? t_ns - touch_hist[pick].t : 0;
-    if (dt_ns < 2000000ull || dt_ns > 180000000ull) return false;
-    float vy_finger = (y - touch_hist[pick].y) / ((float)dt_ns / 1e9f);
-    float sv = fminf(8000.f, fmaxf(-8000.f, -vy_finger));
-    if (fabsf(sv) < 120.f) return false;
-    fling_id = touch_pan_id;
-    fling_v = sv;
-    fling_t = t_ns;
-    return true;
-  }
-  touch_mode = TOUCH_IDLE;
-  return false;
-}
-
-void core_touch_cancel(void) {
-  if (touch_mode == TOUCH_SPLIT) {
-    drag_kind = DRAG_NONE;
-    drag_id = 0;
-  }
-  uint32_t was = g_down_node;
-  g_down_node = 0;
-  if (alive(was)) plat_damage(was);
-  touch_mode = TOUCH_IDLE;
-  touch_hn = 0;
-  fling_id = 0;
-  fling_v = 0.f;
-}
-
-bool core_fling_tick(uint64_t t_ns) {
-  if (!alive(fling_id) || fabsf(fling_v) < 18.f) {
-    fling_id = 0;
-    fling_v = 0.f;
-    return false;
-  }
-  double dt = t_ns > fling_t ? (double)(t_ns - fling_t) / 1e9 : 0.0;
-  fling_t = t_ns;
-  if (dt <= 0.0) return true;
-  if (dt > 0.1) dt = 0.1;
-  // 精确积分 v(t) = v0 * exp(-t / 0.325)，60Hz / 90Hz / 120Hz 下总滑行距离严格一致
-  float decay = expf(-(float)dt / 0.325f);
-  float ds = fling_v * 0.325f * (1.f - decay);
-  fling_v *= decay;
-  if (!core_scroll(fling_id, core_scroll_pos(fling_id) + ds) || fabsf(fling_v) < 18.f) {
-    field_sync();
-    emit_scroll(fling_id);
-    fling_id = 0;
-    fling_v = 0.f;
-    return false;
-  }
-  field_sync();
-  emit_scroll(fling_id);
-  return true;
-}
-
-uint32_t core_next_field(uint32_t from, bool back) {
-  uint32_t first = 0, last = 0, prev = 0, next = 0, id = 1;
-  bool seen = false;
-  while (id) {
-    Node *n = &g_nodes[id];
-    bool hide = (n->flags & NF_HIDE) != 0;
-    if (n->kind == K_INPUT && !hide) {
-      if (!first) first = id;
-      if (id == from) seen = true;
-      else if (!seen) prev = id;
-      else if (!next) next = id;
-      last = id;
-    }
-    if (n->first && !hide) {
-      id = n->first;
-      continue;
-    }
-    while (id && !g_nodes[id].next) id = g_nodes[id].parent;
-    if (id) id = g_nodes[id].next;
-  }
-  return back ? (prev ? prev : last) : (next ? next : first);
-}
-
-static bool is_native_edit_chord(const char *key, uint32_t mods) {
-  if (!(mods & KMOD_PRIMARY) || (mods & KMOD_ALT) || !key || key[1] != 0) return false;
-  char c = key[0];
-  return c == 'a' || c == 'c' || c == 'v' || c == 'x' || c == 'z' || c == 'y';
-}
-
-bool core_key(const char *key, uint32_t mods) {
-  if (!key || !key[0]) return false;
-  uint32_t klen = (uint32_t)strlen(key);
-  if (g_field && plat_edit_composing()) return false; // 拼音预编辑期间绝不抢夺回车/Esc/Tab/候选键
-  if (!strcmp(key, "Tab") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {
-    uint32_t n = core_next_field(g_field, (mods & KMOD_SHIFT) != 0);
-    if (n) field_enter(n);
-    return n != 0;
-  }
-  if (g_field && alive(g_field)) {
-    if (!strcmp(key, "Escape") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {
-      uint32_t was = g_field;
-      field_leave(true);
-      host_emit(EV_KEY, was, mods, "Escape", 6);
-      return true;
-    }
-    if (!strcmp(key, "Enter") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {
-      if (is_multi_input(&g_nodes[g_field])) return false;
-      field_changed();
-      host_emit(EV_KEY, g_field, mods, "Enter", 5);
-      return true;
-    }
-    if (is_native_edit_chord(key, mods)) return false; // 获焦输入框内的全选/复制/粘贴/撤销交还系统原生控件
-    bool is_fn = key[0] == 'F' && key[1] >= '1' && key[1] <= '9' && (key[2] == 0 || (key[2] >= '0' && key[2] <= '2' && key[3] == 0));
-    if ((mods & (KMOD_PRIMARY | KMOD_CTRL | KMOD_META | KMOD_ALT)) || is_fn) {
-      field_changed();
-      host_emit(EV_KEY, g_field, mods, key, klen);
-      return true;
-    }
-    return false;
-  }
-  host_emit(EV_KEY, 0, mods, key, klen);
-  return true;
-}
-
-// ---------- 跨平台统一无障碍树 ----------
-static char *ax_dup(const char *s, uint32_t len) {
-  char *r = malloc(len + 1);
-  if (len && s) memcpy(r, s, len);
-  r[len] = 0;
-  return r;
-}
-static bool ax_has_interactive_child(uint32_t root) {
-  for (uint32_t c = g_nodes[root].first; c; c = g_nodes[c].next) {
-    Node *n = &g_nodes[c];
-    if ((n->flags & NF_HIDE) || n->role == AX_NONE) continue;
-    if (n->kind == K_INPUT || n->kind == K_BUTTON || n->kind == K_VLIST || n->kind == K_SPLIT || (n->flags & NF_CLICK) || n->role >= AX_BUTTON) return true;
-    if (ax_has_interactive_child(c)) return true;
-  }
-  return false;
-}
-typedef struct {
-  char *s;
-  uint32_t len, cap;
-} AxStr;
-static void ax_str_add(AxStr *b, const char *s, uint32_t n) {
-  if (!s || !n) return;
-  uint32_t sep = b->len > 0 ? 1 : 0;
-  if (b->len + sep + n + 1 > b->cap) {
-    uint32_t c = b->cap ? b->cap * 2 : 64;
-    while (c < b->len + sep + n + 1) c *= 2;
-    b->s = realloc(b->s, c);
-    b->cap = c;
-  }
-  if (sep) b->s[b->len++] = ' ';
-  memcpy(b->s + b->len, s, n);
-  b->len += n;
-  b->s[b->len] = 0;
-}
-static void ax_gather_text(uint32_t id, AxStr *b) {
-  Node *n = &g_nodes[id];
-  if ((n->flags & NF_HIDE) || n->role == AX_NONE) return;
-  if (n->alen) ax_str_add(b, n->aria, n->alen);
-  else if ((n->kind == K_TEXT || n->kind == K_BUTTON) && n->len) ax_str_add(b, n->text, n->len);
-  for (uint32_t c = n->first; c; c = g_nodes[c].next) ax_gather_text(c, b);
-}
-typedef struct {
-  AxItem *v;
-  uint32_t n, cap;
-} AxVec;
-static void ax_walk(uint32_t id, AxVec *out) {
-  Node *n = &g_nodes[id];
-  if (!n->used || (n->flags & NF_HIDE) || n->role == AX_NONE) return;
-  if (n->parent && g_nodes[n->parent].kind == K_VLIST && n->idx >= PARKED) return;
-  uint32_t role = n->role, row = 0;
-  bool in_table = core_row(id, &row) != 0;
-  if (role == AX_AUTO) {
-    if (n->kind == K_INPUT) role = AX_INPUT;
-    else if (n->kind == K_BUTTON) role = AX_BUTTON;
-    else if ((n->flags & NF_CLICK) && !in_table) role = AX_BUTTON;
-    else if (n->kind == K_TEXT) role = AX_TEXT;
-    else if (n->kind == K_SVG && n->alen > 0) role = AX_IMAGE;
-    else if (n->kind == K_SPLIT) role = AX_SPLITTER;
-  }
-  bool skip_children = false;
-  if (role >= AX_TEXT) {
-    float box[4], clip[4];
-    bool ok = core_box(id, box, clip);
-    if (ok && role == AX_SPLITTER && n->first && g_nodes[n->first].next) {
-      uint32_t bar = g_nodes[n->first].next;
-      float bb[4], bc[4];
-      if (core_box(bar, bb, bc)) {
-        bool is_row = (style_of(n)->flags & S_ROW) != 0;
-        box[0] = is_row ? bb[0] - 4.f : bb[0];
-        box[1] = is_row ? bb[1] : bb[1] - 4.f;
-        box[2] = is_row ? fmaxf(bb[2], 1.f) + 8.f : bb[2];
-        box[3] = is_row ? bb[3] : fmaxf(bb[3], 1.f) + 8.f;
-        memcpy(clip, bc, sizeof clip);
-      }
-    }
-    if (ok) {
-      float ix0 = fmaxf(box[0], clip[0]), iy0 = fmaxf(box[1], clip[1]);
-      float ix1 = fminf(box[0] + box[2], clip[0] + clip[2]);
-      float iy1 = fminf(box[1] + box[3], clip[1] + clip[3]);
-      if (ix1 > ix0 && iy1 > iy0) {
-        char *label = NULL, *value = NULL, *hint = NULL;
-        bool leaf_btn = (role == AX_BUTTON && n->kind != K_BUTTON && !ax_has_interactive_child(id));
-        if (role == AX_INPUT) {
-          label = n->alen ? ax_dup(n->aria, n->alen) : (n->hlen ? ax_dup(n->hint, n->hlen) : ax_dup("", 0));
-          hint = n->hlen ? ax_dup(n->hint, n->hlen) : ax_dup("", 0);
-          if (is_pass_input(n)) value = core_mask_alloc(n->text ? n->text : "", n->len, "\xE2\x80\xA2", NULL);
-          else value = ax_dup(n->text, n->len);
-        } else if (role == AX_SPLITTER) {
-          const char *def = (style_of(n)->flags & S_ROW) ? "左右分栏器" : "上下分栏器";
-          label = n->alen ? ax_dup(n->aria, n->alen) : ax_dup(def, (uint32_t)strlen(def));
-          char vb[24];
-          float sz = n->sp ? (n->sp->actual >= 0 ? n->sp->actual : n->sp->size) : 0.f;
-          int vl = snprintf(vb, sizeof vb, "%.0f", sz);
-          value = ax_dup(vb, vl > 0 ? (uint32_t)vl : 0);
-          hint = ax_dup("", 0);
-        } else {
-          if (n->alen) label = ax_dup(n->aria, n->alen);
-          else if (n->kind == K_TEXT || n->kind == K_BUTTON) label = ax_dup(n->text, n->len);
-          else if (leaf_btn || n->role >= AX_TEXT) {
-            AxStr s = {0};
-            ax_gather_text(id, &s);
-            label = s.s ? s.s : ax_dup("", 0);
-          } else label = ax_dup("", 0);
-          value = ax_dup("", 0);
-          hint = ax_dup("", 0);
-        }
-        if (leaf_btn) skip_children = true;
-        bool keep = role == AX_INPUT || role == AX_SPLITTER || (label && label[0] != 0) || (role == AX_BUTTON && n->kind == K_BUTTON);
-        if (keep) {
-          if (out->n == out->cap) {
-            out->cap = out->cap ? out->cap * 2 : 64;
-            out->v = realloc(out->v, out->cap * sizeof(AxItem));
-          }
-          out->v[out->n++] = (AxItem){
-            .id = id,
-            .role = role,
-            .focused = id == g_field,
-            .pass = is_pass_input(n),
-            .multi = is_multi_input(n),
-            .x = ix0,
-            .y = iy0,
-            .w = ix1 - ix0,
-            .h = iy1 - iy0,
-            .label = label,
-            .value = value,
-            .hint = hint,
-          };
-        } else {
-          free(label);
-          free(value);
-          free(hint);
-          skip_children = false;
-        }
-      }
-    }
-  }
-  if (skip_children) return;
-  for (uint32_t c = n->first; c; c = g_nodes[c].next) ax_walk(c, out);
-}
-uint32_t core_ax_collect(AxItem **out) {
-  AxVec v = {0};
-  if (alive(1)) ax_walk(1, &v);
-  *out = v.v;
-  return v.n;
-}
-void core_ax_free(AxItem *items, uint32_t n) {
-  if (!items) return;
-  for (uint32_t i = 0; i < n; i++) {
-    free(items[i].label);
-    free(items[i].value);
-    free(items[i].hint);
-  }
-  free(items);
-}
-bool core_ax_press(uint32_t id) {
-  float b[4], c[4];
-  if (!alive(id) || !core_box(id, b, c)) return false;
-  for (uint32_t k = id; k; k = g_nodes[k].parent)
-    if ((g_nodes[k].flags & NF_HIDE) || g_nodes[k].role == AX_NONE) return false;
-  float ix0 = fmaxf(b[0], c[0]), iy0 = fmaxf(b[1], c[1]);
-  float ix1 = fminf(b[0] + b[2], c[0] + c[2]), iy1 = fminf(b[1] + b[3], c[1] + c[3]);
-  if (ix1 <= ix0 || iy1 <= iy0) return false;
-  if (g_nodes[id].kind == K_INPUT) field_enter(id);
-  else core_press(id);
-  return true;
 }

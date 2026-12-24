@@ -14,6 +14,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, s
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { audit, auditElf, auditMacho, auditPe } from '../../packages/cli/src/binary-audit.ts';
+
+export { audit, auditElf, auditMacho, auditPe };
+export const CORE_SOURCES = ['core/core.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/svg.c', 'core/pack.c', 'core/http.c'];
 
 const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
@@ -158,6 +162,8 @@ export async function buildNative(o) {
   // [名字, 源文件, 参数, 是不是自己的代码]
   const jobs = [
     ['core', 'core/core.c', ['-std=c11', ...warn], 1],
+    ['input', 'core/input.c', ['-std=c11', ...warn], 1],
+    ['a11y', 'core/a11y.c', ['-std=c11', ...warn], 1],
     ['field', 'core/field.c', ['-std=c11', ...warn], 1],
     ['svg', 'core/svg.c', ['-std=c11', ...warn], 1],
     ['pack', 'core/pack.c', ['-std=c11', ...warn], 1],
@@ -222,112 +228,7 @@ export async function buildNative(o) {
   return { out, bytes: statSync(out).size, compiled, reused: files.length - compiled, objBytes: files.reduce((s, f) => s + statSync(f).size, 0), compileMs: Math.round(t1 - t0), linkMs: Math.round(performance.now() - t1) };
 }
 
-// ---------- 依赖审计：只许依赖系统自带的库（PE64 / Mach-O 64 / ELF64）----------
-export function auditPe(file) { // 解析 PE 导入表（含延迟导入）
-  const b = readFileSync(file), pe = b.readUInt32LE(0x3c);
-  if (b.toString('latin1', pe, pe + 4) !== 'PE\0\0') throw Error('不是 PE 文件');
-  const nsec = b.readUInt16LE(pe + 6), optsz = b.readUInt16LE(pe + 20), o = pe + 24, secs = [];
-  for (let i = 0; i < nsec; i++) {
-    const s = o + optsz + i * 40;
-    secs.push({ vsize: b.readUInt32LE(s + 8), va: b.readUInt32LE(s + 12), size: b.readUInt32LE(s + 16), off: b.readUInt32LE(s + 20) });
-  }
-  const at = rva => {
-    const s = secs.find(x => rva >= x.va && rva < x.va + Math.max(x.vsize, x.size));
-    if (!s) throw Error(`地址 ${rva.toString(16)} 不在任何段里`);
-    return rva - s.va + s.off;
-  };
-  const str = p => b.toString('latin1', p, b.indexOf(0, p)), dirAt = i => b.readUInt32LE(o + 112 + i * 8), libs = [];
-  if (dirAt(1)) for (let p = at(dirAt(1)); b.readUInt32LE(p + 12); p += 20) libs.push(str(at(b.readUInt32LE(p + 12))));
-  if (dirAt(13)) for (let p = at(dirAt(13)); b.readUInt32LE(p + 4); p += 32) libs.push(str(at(b.readUInt32LE(p + 4))));
-  const OK = /^(kernel32|user32|gdi32|shell32|ole32|oleaut32|oleacc|advapi32|imm32|d2d1|dwrite|ntdll|ucrtbase|msvcrt|api-ms-win-(crt|core)-[\w-]+)\.dll$/i;
-  return { kind: 'PE', bytes: b.length, x64: b.readUInt16LE(pe + 4) === 0x8664, gui: b.readUInt16LE(o + 68) === 2, libs, bad: libs.filter(l => !OK.test(l)) };
-}
-
-export function auditMacho(file) { // 纯 JS 解析 64 位 Mach-O 动态库加载表（LC_LOAD_*_DYLIB），无需安装 Xcode otool
-  const b = readFileSync(file);
-  if (b.length < 32 || b.readUInt32LE(0) !== 0xfeedfacf) throw Error('不是 64 位 Mach-O 文件');
-  const ncmds = b.readUInt32LE(16), sizeofcmds = b.readUInt32LE(20), libs = [];
-  const DYLIB_CMDS = new Set([0x0c, 0x80000018, 0x8000001f, 0x20, 0x80000023]);
-  let o = 32;
-  for (let i = 0; i < ncmds && o + 8 <= 32 + sizeofcmds; i++) {
-    const cmd = b.readUInt32LE(o), sz = b.readUInt32LE(o + 4);
-    if (sz < 8 || o + sz > 32 + sizeofcmds) break;
-    if (DYLIB_CMDS.has(cmd) && sz >= 24) {
-      const strOff = b.readUInt32LE(o + 8);
-      if (strOff >= 8 && strOff < sz) {
-        const p = o + strOff, z = b.indexOf(0, p);
-        libs.push(b.toString('utf8', p, z > p && z <= o + sz ? z : o + sz));
-      }
-    }
-    o += sz;
-  }
-  return { kind: 'Mach-O', bytes: b.length, libs, bad: libs.filter(l => !/^(\/usr\/lib\/|\/System\/Library\/)/.test(l)) };
-}
-
-export function auditElf(file) { // 纯 JS 解析 64 位小端 ELF 动态段（PT_DYNAMIC / DT_NEEDED）与 PT_LOAD 页对齐，无需 readelf / objdump
-  const b = readFileSync(file);
-  if (b.length < 64 || b.readUInt32BE(0) !== 0x7f454c46 || b[4] !== 2 || b[5] !== 1) throw Error('不是 64 位小端 ELF 文件');
-  const machine = b.readUInt16LE(18), phoff = Number(b.readBigUInt64LE(32)), phentsize = b.readUInt16LE(54), phnum = b.readUInt16LE(56);
-  const loads = [];
-  let dynOff = -1, dynSz = 0, minLoadAlign = Infinity;
-  for (let i = 0; i < phnum; i++) {
-    const p = phoff + i * phentsize;
-    if (p + 56 > b.length) break;
-    const type = b.readUInt32LE(p), off = Number(b.readBigUInt64LE(p + 8)), vaddr = Number(b.readBigUInt64LE(p + 16));
-    const filesz = Number(b.readBigUInt64LE(p + 32)), memsz = Number(b.readBigUInt64LE(p + 40)), align = Number(b.readBigUInt64LE(p + 48));
-    if (type === 1) { // PT_LOAD
-      loads.push({ off, vaddr, filesz, memsz, align });
-      if (align > 0 && align < minLoadAlign) minLoadAlign = align;
-    } else if (type === 2) { // PT_DYNAMIC
-      dynOff = off;
-      dynSz = filesz;
-    }
-  }
-  const v2f = va => {
-    const seg = loads.find(s => va >= s.vaddr && va < s.vaddr + Math.max(s.filesz, s.memsz));
-    return seg ? va - seg.vaddr + seg.off : -1;
-  };
-  const neededOffs = [];
-  let strTabVa = -1, strTabSz = 0;
-  if (dynOff >= 0 && dynOff + dynSz <= b.length) {
-    for (let p = dynOff; p + 16 <= dynOff + dynSz; p += 16) {
-      const tag = Number(b.readBigInt64LE(p)), val = Number(b.readBigUInt64LE(p + 8));
-      if (tag === 0) break; // DT_NULL
-      if (tag === 1) neededOffs.push(val); // DT_NEEDED
-      else if (tag === 5) strTabVa = val;  // DT_STRTAB
-      else if (tag === 10) strTabSz = val; // DT_STRSZ
-    }
-  }
-  const libs = [];
-  const strOff = strTabVa >= 0 ? v2f(strTabVa) : -1;
-  if (strOff >= 0 && strOff < b.length) {
-    const lim = strTabSz > 0 ? Math.min(b.length, strOff + strTabSz) : b.length;
-    for (const noff of neededOffs) {
-      const s = strOff + noff;
-      if (s >= strOff && s < lim) {
-        const z = b.indexOf(0, s);
-        libs.push(b.toString('utf8', s, z > s && z <= lim ? z : lim));
-      }
-    }
-  }
-  // 只允许 Linux 基础 glibc / 动态加载器或 Android NDK 基础系统库（GTK4/Pango/Cairo 全部走运行时 dlopen，不锁死编译期 SONAME）
-  const OK = /^(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libgcc_s\.so\.1|ld-linux[\w-]*\.so\.[0-9]+|libc\.so|libm\.so|libdl\.so|liblog\.so)$/;
-  const arch = machine === 62 ? 'x64' : machine === 183 ? 'arm64' : `machine-${machine}`;
-  return { kind: 'ELF', bytes: b.length, arch, x64: machine === 62, arm64: machine === 183, pageAlign: Number.isFinite(minLoadAlign) ? minLoadAlign : 0, libs, bad: libs.filter(l => !OK.test(l)) };
-}
-
-/** @param {string} file @returns {{ kind: string, bytes: number, libs: string[], bad: string[], leak: boolean, [k: string]: any }} */
-export function audit(file) {
-  const raw = readFileSync(file);
-  const r = raw.length >= 4 && raw.readUInt32BE(0) === 0x7f454c46
-    ? auditElf(file)
-    : raw.toString('latin1', 0, 2) === 'MZ'
-      ? auditPe(file)
-      : auditMacho(file);
-  // 本机路径不该混进发布产物
-  const leak = raw.includes(Buffer.from(process.env.HOME || process.env.USERPROFILE || '\0\0none'));
-  return { ...r, leak };
-}
+// 二进制依赖与页对齐审计器已解耦收敛至 packages/cli/src/binary-audit.ts（供零编译器 kuaw pack 与原生构建共用）
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2), has = f => rest.includes(f), val = f => (has(f) ? rest[rest.indexOf(f) + 1] : undefined);

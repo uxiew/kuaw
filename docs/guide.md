@@ -1,6 +1,6 @@
 # `kuaw` 开发者手册与全量 API 参考
 
-核对日期：2026-12-23
+核对日期：2026-12-24
 配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M5 演进）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表

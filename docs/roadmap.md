@@ -1,6 +1,6 @@
-# `kuaw` Vue 接入路线辨析、社区轮子复用与 M0–M5 落地路线图
+# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M9）
 
-核对日期：2026-12-23
+核对日期：2026-12-24
 配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
 
 ## 1. 核心路线辨析：`createRenderer`（V-A）与非 DOM `Vapor IR`（V-B）
@@ -62,4 +62,27 @@
 | **M2：丰富桌面交互原语与样式增强** | ✅ 已完成 | `<Split>` C 主线程可拖拽分栏、`<ScrollView>` 双 Yoga 根滚动容器、统一可拖拽滚动条、`<Input>` 占位符/多行/密码三态、零 IPC `hoverClass` 悬停与 `@contextmenu` / `@row-context` 右键事件、统一工作台主题色板 | `81/81` 单测（含 `100%/125%/150%` 缩放整像素对齐）、`11/11` `vue-tsc` 类型反查、40 万帧 17 指令 Fuzz 0 崩 0 漏；单文件体积 macOS `0.94 MB` / Windows `1.19 MB` |
 | **M3：系统桌面能力与完整抓包台应用** | ✅ 已完成 | C11 SVG 编译器与硬件矢量 `<Svg>`/`<Icon>`、`OP_CMD / EV_REPLY` 跨平台剪贴板、原生弹出菜单（`NSMenu` / `TrackPopupMenuEx`）、原生文件打开/保存框（`NSOpenPanel` / `IFileDialog`）与 UTF-8 文件读写；完整升级 `examples/inspector` 实时抓包工作台 | 50 条/秒实时灌流突破 **20,000+ 条**并叠加重负载快甩平均 `0.56 ms`/步、**0 白屏**，独占内存稳态 `27.8～34.3 MB`（`< 65 MB`）；`92/92` 单测、`13/13` 类型反查、40 万帧 19 指令 Fuzz 0 崩 0 漏；单文件体积 macOS `0.97 MB` / Windows `1.22 MB` |
 | **M4：无障碍树、无头测试器与秒级封包** | ✅ 已完成 | `OP_ARIA` 与 C11 统一无障碍树引擎（macOS `NSAccessibility` + Windows `WM_GETOBJECT` COM `IAccessible`/UIA 对齐）、零 GUI 依赖纯 C 无头测试宿主（`kuaw-headless`）、纯 JS 零编译器秒级单文件封包器（`kuaw pack`，含纯 JS Mach-O `__LINKEDIT` SHA-256 重签与 PE Overlay 注入） | `103/103` 单测、`14/14` 类型反查、40 万帧 20 指令 Fuzz 0 崩 0 漏；`kuaw-headless` 首帧冷启动中位 `7.8 ms`、跑通 25 项特性 + 工作台 + `--child` 管道且 `stderr` 0 警告；无编译器沙箱内 `kuaw pack` 打包 macOS `0.27 s`（`0.97 MB`，通过 `codesign --strict`）、Windows `0.25 s`（`1.23 MB`） |
-| **M5：Linux 桌面与 iOS / Android 扩展及 v1.0 跨端闭环** | ✅ 已完成 | 微内核 120Hz 帧率无关触屏惯性、灵动岛/手势条安全区、`EV_VIEWPORT` / `useViewport()` 响应式视口、`S_TEXT_ALIGN` 左/中/右文本对齐、`CMD_TITLE` / `setWindowTitle` 动态窗口标题与 `EV_KEY` / `CMD_FOCUS` / `useHotkey()` 全键盘工作台引擎、`platform/linux`（Wayland/GTK4 + PangoCairo + `xdg-desktop-portal` + `x64`/`arm64` 交叉编译、`kuaw dev` 与 `kuaw pack`）、`platform/ios`（免 JIT QuickJS-NG + UIKit + CoreText + `CADisplayLink` + VoiceOver）、`platform/android`（Kotlin + `StaticLayout` + 单 `DirectByteBuffer` JNI + `16 KB` 页对齐 + TalkBack）、嵌入式异步 `fetch` 与 Web 标准/本地目录持久化（`CMD_HTTP` + `URL`/`btoa`/`structuredClone` + `openFilesDialog` + `fs.mkdir/exists/remove/dataDir`）、`kuaw init` 脚手架、`docs/guide.md` 开发者手册与五平台预编译 `kuaw-stub-*` 流水线（含 `KUAW_STUB_URL` + `KUAW_STUB_SHA256` 校验） | 单文件体积 macOS `1.00 MB` / Linux `arm64` `1.09 MB` & `x64` `1.14 MB`（均 `< 1.2 MB`）/ Win11 `1.26 MB`（`< 1.5 MB`），0 非系统库；Linux/iOS/Android 三端宿主 ASan+UBSan 0 崩 0 漏；无 JIT 移动端视口（390×844 @ 3x）冷启动中位 **`25.95 ms`**（`< 200 ms`）、手机窄屏零横向溢出自动切换上下分栏、2 万行 120Hz 惯性飞滚平均 **`0.004 ms`/帧** 且 **0 白屏**；`116/116` 单测、`18/18` 类型反查、`20/20` 无头与标准对齐门禁、`14/14` 封包门禁、`8/8` `kuaw init` 门禁与 40 万帧 Fuzz 共 217 项全绿 |
+| **M5：Linux 桌面与 iOS / Android 扩展及 v1.0 模块化收官** | ✅ 已完成 | 正交解耦微内核 `native/core/{core,input,a11y,field,svg,http,pack}.c`、分层运行时 `prelude/*` 与分层组件 `packages/vue/src/{primitives,icons,split,virtual}.ts`、120Hz 帧率无关触屏惯性、灵动岛安全区、`useViewport()`、`S_TEXT_ALIGN` 左/中/右对齐、`setWindowTitle`、`useHotkey()` 全键盘引擎、Linux/iOS/Android 三端宿主、嵌入式异步 `fetch` 与 Web 标准/本地目录持久化、`kuaw init` 与五平台 `kuaw-stub-*` 流水线 | 单文件体积 macOS `1.00 MB` / Linux `arm64` `1.09 MB` & `x64` `1.14 MB`（均 `< 1.2 MB`）/ Win11 `1.26 MB`（`< 1.5 MB`），0 非系统库；无 JIT 移动端冷启动中位 **`27.8 ms`**（`< 200 ms`）、2 万行 120Hz 惯性飞滚平均 **`0.004 ms`/帧** 且 **0 白屏**；14 步 **218 项**全绿（含 9 项洁癖与全路径 ASCII 门禁） |
+
+## 4. 下一阶段演进规划：v1.1 → v2.0（M6 → M9）
+
+在 v1.0（M0–M5）完成五端渲染内核、响应式视口与基础开发闭环后，后续迭代必须严守**三条架构铁律**：
+1. **死守微内核体积与纯粹性红线**：主单文件体积始终控制在 macOS / Linux `< 1.2 MB`、Windows `< 1.5 MB`，**绝不把重型垂直能力硬塞进必选 C 微内核**；
+2. **能在纯 ESM + 现有 `K_SVG` / `K_VLIST` 原语之上构建的高阶组件，一律沉淀为可摇树的 `@kuaw/*` 上层包**；
+3. **复杂高工作量底层子系统（本地 SQL/OLAP、加密存储、压缩归档等）一律通过标准 C 插件 ABI 复用成熟社区库**，绝不重复造轮子。
+
+### 4.1 阶段里程碑总览（M6 → M9）
+
+| 阶段 | 目标版本 | 核心主题与关键交付物 | 架构边界与量化验收门禁 |
+| --- | --- | --- | --- |
+| **M6：问数平台高密分析组件与流式网络** | **v1.1** | 1. **`<VirtualTable>` 专业表格能力**：可拖拽调整列宽、首/尾冻结列（Pinned Columns）、列头点击三态排序与键盘多选复制（TSV/CSV）；2. **可划词复制文本与代码视图**：只读文本选区复制（面向 SQL / JSON 载荷查看）；3. **`@kuaw/charts` 轻量硬件矢量图表包**：直接编译为现有 `K_SVG` 三次贝塞尔路径（折线图、柱状图、Sparkline 趋势线、饼图），**C 微内核 `0` 字节新增**；4. **流式 `fetch`（SSE / NDJSON）**：`CMD_HTTP_STREAM` 支持 `ReadableStream` 分块回调，直连 AI 问数大模型流式输出。 | 微内核单文件增量 `< 15 KB`；10,000 点折线图 LTTB 降采样后 120Hz 缩放无掉帧；AI 问数 SSE 首包延迟 `< 5 ms` 且断流 `AbortController` 立即回收底层连接。 |
+| **M7：系统原生位图管线与桌面工作流深化** | **v1.2** | 1. **零解码库膨胀的 `<Image>` 原语（`K_IMAGE` / `OP_IMAGE`）**：复用操作系统内置硬件解码器（macOS/iOS `ImageIO`、Windows `WIC`、Linux `GdkPixbuf` `dlopen`、Android `BitmapFactory`），支持本地文件、内存 `Uint8Array` 与异步缓存，**零 `libpng`/`libjpeg` 打包体积膨胀**；2. **锚定浮层（`<Popover>` / `<Select>` / `<Tooltip>`）**：微内核新增顶层 Overlay Z-Order 层，彻底解决滚动裁剪区内的下拉框遮挡问题；3. **桌面多窗口、系统托盘与布局自动记忆**：系统状态栏托盘菜单、全局唤醒热键、窗口几何尺寸与 `<Split>` 比例跨重启自动持久化至 `fs.dataDir()`。 | 引入 `<Image>` 与 Overlay 层后单文件仍严格 `< 1.10 MB`（macOS）/ `< 1.35 MB`（Win11）；浮层穿透嵌套 `<ScrollView>` 裁剪区命中与读屏树 `100%` 准确。 |
+| **M8：原生 C 扩展插件 ABI 与本地问数引擎桥接** | **v1.3** | 1. **稳定微内核扩展头文件 `native/include/kuaw_ext.h`（`kuaw_ext_v1`）**：提供宿主无关的异步 Worker 任务注册、零拷贝 `ArrayBuffer` 双向传递与生命周期清理契约；2. **官方可选社区库桥接插件（按需引入，不进默认基底）**：`ext-sqlite`（基于官方 SQLite amalgamation，百万行本地指标 SQL 秒查）与 `ext-keychain`（macOS Keychain / Win32 DPAPI / Linux `libsecret` 系统级凭据加密存储）；3. **`kuaw build --ext <插件>`**：按需把指定 C/C++ 插件与业务包一同静态编入单文件，无插件项目依旧走零编译器 `kuaw pack`。 | 不带插件时 `kuaw-stub-*` 体积 `0` 增长；挂载 `ext-sqlite` 后 100 万行本地指标聚合查询在后台 C 线程执行，UI 主线程 120Hz 滚动帧耗时波动 `< 0.2 ms`。 |
+| **M9：全平台分发流水线与编译期蓝图优化（v2.0）** | **v2.0** | 1. **`kuaw release` 商业级分发打包器**：一键生成 macOS `.app` Bundle / `.dmg`（对接 `notarytool` 公证）、Windows 版本资源/图标注入与 Authenticode 签名、Linux `.AppImage` / `.deb`、iOS `.xcframework` 与 Android `.aar`；2. **独立 npm 生态发布**：将 `@kuaw/runtime`、`@kuaw/vue`、`@kuaw/charts` 与 `create-kuaw` 发布为标准 Pure ESM npm 包；3. **编译期静态子树自动蓝图化**：在 `@kuaw/cli` SFC/TSX 编译插件中自动识别纯静态组件子树并提炼为 `OP_DEFBP` + `OP_INST` 指令，保留 100% Vue 3 生态兼容性的同时将复杂表单首屏挂载再提速 `2～3x`。 | 五端正式安装包签名/公证流水线在 CI 全自动跑通；`npx create-kuaw my-app` 脱离源码仓独立运行 `< 3 秒` 拉起首个原生窗口。 |
+
+### 4.2 近期优先启动建议（M6 第一批落地顺序）
+
+围绕「问数平台」核心场景，建议下一步按投入产出比最高的三件事依次推进：
+1. **`<Popover>` 顶层浮层层与 `<Select>` / `<Tooltip>` 组件**：补齐数据筛选栏最常用的下拉维度选择器与长字段悬浮提示，消除滚动容器裁剪遮挡；
+2. **`<VirtualTable>` 可拖拽列宽与列头点击排序**：让 2 万行指标表支持按耗时、状态码、数值列即时排序与列宽微调；
+3. **`@kuaw/charts` 纯 ESM 矢量微图表（基于现有 `K_SVG`）+ `fetch` SSE 流式读取**：零 C 体积膨胀同时打通「AI 流式问数回答 + 实时指标趋势折线图/柱状图」完整体验。

@@ -7,7 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { audit, auditElf, buildNative, sanitizerClang, sdkOf } from '../native/scripts/build-native.mjs';
+import { audit, auditElf, buildNative, CORE_SOURCES, sanitizerClang, sdkOf } from '../native/scripts/build-native.mjs';
 import { bundleApp, readApp } from '../packages/cli/src/compiler.ts';
 import { ensureStub } from '../packages/cli/src/packer.ts';
 import { APP, BUILD_DIR, check, finish, launch, note, ROOT, TMP } from './lib.mjs';
@@ -95,7 +95,7 @@ const commonFlags = [
   `-I${join(ROOT, 'native/include')}`,
   `-I${join(BUILD_DIR, 'src/yoga')}`,
 ];
-const coreSrcs = ['core/core.c', 'core/field.c', 'core/svg.c', 'core/pack.c', 'core/http.c'].map(f => join(ROOT, 'native', f));
+const coreSrcs = CORE_SOURCES.map(f => join(ROOT, 'native', f));
 
 function buildAndRunAsanHost(name, extraArgs) {
   const binOut = join(TMP, `m5-${name}-asan-${process.pid}`);

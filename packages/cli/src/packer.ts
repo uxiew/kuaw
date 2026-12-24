@@ -8,7 +8,8 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { audit, buildNative } from '../../../native/scripts/build-native.mjs';
+import { buildNative } from '../../../native/scripts/build-native.mjs';
+import { audit } from './binary-audit.ts';
 import { bundleApp, readApp } from './compiler.ts';
 import { BUILD_DIR, DIST } from './workspace.ts';
 

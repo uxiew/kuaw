@@ -8,7 +8,7 @@
 
 | 指标 | macOS arm64 | Windows 11 x64 | Linux x64 / arm64 | iOS / Android 移动端（无 JIT） |
 | --- | --- | --- | --- | --- |
-| **单文件发布体积** | **`1.00 MB`** (`1,053,344 B`) | **`1.26 MB`** (`1,319,936 B`) | **`1.14 MB`** (x64) / **`1.09 MB`** (`1,142,936 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
+| **单文件发布体积** | **`1.00 MB`** (`1,053,488 B`) | **`1.26 MB`** (`1,319,936 B`) | **`1.14 MB`** (x64) / **`1.09 MB`** (`1,143,272 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
 | **系统库依赖** | 仅系统 AppKit / CoreText | 仅 Win10+ 系统自带 DLL | 仅 `glibc 2.28`（GTK4 运行时 `dlopen`） | 仅系统 UIKit / Android NDK `liblog` |
 | **零 C 编译器秒级封包（`kuaw pack`）** | **`0.26～0.32 秒`**（纯 JS SHA-256 重签） | **`0.26～0.42 秒`**（PE Overlay） | **`0.29～0.40 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
 | **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`9.4 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`26.0 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |
@@ -110,19 +110,24 @@ export function EndpointCard(props: { method: string; endpoint: string }) {
 ```text
 kuaw/
 ├── .github/workflows/       # CI 多平台自动化门禁与五端预编译 kuaw-stub-* 构建发布流水线
-├── native/                  # C11 / C++20 微内核（core.c, field.c, svg.c, pack.c, http.c, js.c）、无头宿主（headless.c）与五端原生宿主（macos / windows / linux / ios / android）
+├── native/                  # C11 / C++20 原生微内核与六大宿主（100% 仓外构建隔离）
+│   ├── include/kuaw.h       # 跨平台微内核公共 ABI、KUAW v1 二进制协议契约与平台层钩子
+│   ├── core/                # 正交解耦微内核：core.c(布局/协议)、input.c(指针/120Hz 触屏/键盘)、a11y.c(读屏/脱敏)、field.c、svg.c、http.c、pack.c
+│   ├── js/js.c              # 嵌入式无 JIT QuickJS-NG 工作线程与 UTF-8/Win32 宽路径文件系统桥
+│   ├── headless/headless.c  # 零 GUI 依赖纯 C11 跨平台无头测试宿主（JSON-line REPL）
+│   └── platform/            # 五端原生渲染与输入宿主（macos / windows / linux / ios / android）
 ├── packages/
-│   ├── runtime/             # @kuaw/runtime：KUAW v1 帧编码器、16 位样式驻留表、系统/异步网络服务（desktop.ts）、Web 标准前奏（qjs-prelude.ts）、Node 管道宿主
-│   ├── vue/                 # @kuaw/vue：Vue 3 createRenderer、内置组件（Svg/Icon/Split/ScrollView/VirtualTable）、useViewport()/useHotkey()、无障碍属性、HMR 与 jsx-runtime
-│   └── cli/                 # kuaw CLI：项目脚手架（init.ts）、三端增量开发服务器、SFC/TSX 编译器、零编译器三端秒级封包器（packer.ts）与全平台构建器
+│   ├── runtime/             # @kuaw/runtime：帧编码器、16 位样式驻留表、系统服务（desktop.ts）、分层 Web 标准前奏（prelude/*）与 Node 管道宿主
+│   ├── vue/                 # @kuaw/vue：Vue 3 createRenderer、分层组件（primitives/icons/split/virtual）、useViewport/useHotkey、HMR 与 jsx-runtime
+│   └── cli/                 # @kuaw/cli：项目脚手架（init）、增量开发服务（dev-server）、SFC/TSX 编译器、秒级封包（packer）与二进制审计（binary-audit）
 ├── examples/
-│   └── inspector/           # 跨桌面与移动端自适应抓包与问数工作台（50/s 实时流、横/纵自适应 Split、全键盘导航、SVG 图标、原生菜单、单/多文件 JSON 导入导出、2 万+ 行虚拟表）
-├── tests/                   # 端到端自动化门禁套件（116 项单测、40 万帧 Fuzz、18 项类型反查、20 项无头宿主与标准对齐门禁、三端秒级封包、8 项脚手架门禁、M5 多平台与 120Hz 移动端门禁、HMR、CDP 断点、洁癖检查）
+│   └── inspector/           # 跨桌面与移动端自适应抓包与问数工作台（50/s 实时流、横/纵自适应 Split、全键盘导航、原生菜单、批量 JSON 导入导出、2 万+ 行虚拟表）
+├── tests/                   # 端到端自动化门禁套件（14 步 218 项断言：116 项单测、40 万帧 Fuzz、18 项类型反查、20 项无头门禁、封包、脚手架、M5 移动端与 9 项洁癖门禁）
 └── docs/
     ├── guide.md             # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport/useHotkey、fetch/系统服务、无障碍与无头 REPL）
-    ├── architecture.md      # 微内核 v1 工程化与 M2–M5 全平台原语/系统服务/无障碍/封包/触屏/响应式视口架构规范
+    ├── architecture.md      # 微内核 v1 工程化分层设计、模块边界与 M2–M5 全平台架构规范
     ├── m1-report.md         # M1 正式建仓与 macOS / Windows 11 双端真机实测报告
-    └── roadmap.md           # Vue 接入路线辨析、社区轮子复用边界与 M0–M5 演进路线图
+    └── roadmap.md           # Vue 接入路线辨析、社区轮子复用边界、M0–M5 演进与 M6–M9（v1.1→v2.0）后续规划
 ```
 
 ## 深入文档

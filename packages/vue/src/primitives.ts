@@ -1,0 +1,107 @@
+// 零运行时组件包装开销的原生宿主标签原语（View / Text / Button / Input / ScrollView / Svg）与公共属性类型契约。
+import type { FunctionalComponent, VNodeChild, VNodeRef } from '@vue/runtime-core';
+import type { StyleProps } from '@kuaw/runtime';
+import type { KeyEvent } from './hotkeys.ts';
+
+export type AriaRole = 'none' | 'text' | 'button' | 'input' | 'image' | 'splitter';
+export interface ClickEvent { type: 'click'; stopPropagation(): void }
+export interface ContextEvent { type: 'contextmenu'; x: number; y: number; stopPropagation(): void }
+
+export interface BaseProps {
+  key?: string | number | symbol;
+  ref?: VNodeRef;
+  class?: any;
+  style?: StyleProps;
+  hoverClass?: string;
+  hoverStyle?: StyleProps;
+  /** 读屏语义标签（macOS VoiceOver / Windows UIA / iOS VoiceOver / Android TalkBack 通用） */
+  ariaLabel?: string;
+  'aria-label'?: string;
+  /** 是否对读屏隐藏当前节点及其子树 */
+  ariaHidden?: boolean;
+  'aria-hidden'?: boolean;
+  /** 显式覆盖无障碍角色 */
+  role?: AriaRole;
+  onClick?: (e: ClickEvent) => void;
+  onContextmenu?: (e: ContextEvent) => void;
+  onContextMenu?: (e: ContextEvent) => void;
+  onMouseenter?: () => void;
+  onMouseEnter?: () => void;
+  onMouseleave?: () => void;
+  onMouseLeave?: () => void;
+  onKeydown?: (e: KeyEvent) => void;
+  onKeyDown?: (e: KeyEvent) => void;
+}
+
+export interface ViewProps extends BaseProps {}
+export interface TextProps extends BaseProps {}
+export interface ButtonProps extends BaseProps {}
+
+export interface ScrollViewProps extends BaseProps {
+  /** 编程式跳到指定纵向偏移（DIP） */
+  scrollTop?: number;
+  /** 用户滚轮、触屏滑动或拖拽滚动条时回调当前偏移 */
+  onScroll?: (scrollTop: number) => void;
+}
+
+export interface InputHandle {
+  readonly id: number;
+  /** 编程式将系统原生输入框焦点切入当前 <Input> */
+  focus(): Promise<boolean>;
+  /** 编程式收起当前获焦的系统原生输入框 */
+  blur(): Promise<boolean>;
+}
+
+export interface InputProps extends Omit<BaseProps, 'onClick'> {
+  /** v-model，或 .tsx 里的 modelValue + onUpdate:modelValue */
+  modelValue?: string;
+  'onUpdate:modelValue'?: (v: string) => void;
+  /** 简写：value + onInput，与 modelValue 共用同一套 seq/ack 防吞字逻辑 */
+  value?: string;
+  onInput?: (v: string) => void;
+  /** 单行输入框在非输入法拼音组词态下敲击回车时回调当前文本 */
+  onEnter?: (v: string) => void;
+  /** 为空时的占位提示语（获焦且未输入时同样保留显示，敲字或拼音预编辑瞬间隐藏） */
+  placeholder?: string;
+  /** 密码遮罩态（UTF-8 码点圆点显示，系统级阻断明文复制） */
+  password?: boolean;
+  /** 多行文本域模式（回车换行、自动折行、顶对齐） */
+  multiline?: boolean;
+  type?: 'text' | 'password';
+}
+
+export interface SvgProps extends BaseProps {
+  /** W3C SVG Path 路径串（M/L/H/V/C/S/Q/T/A/Z），颜色默认跟随当前 text-*（含主题热切与 hoverClass） */
+  d?: string;
+  /** 完整 <svg viewBox="...">...</svg> 矢量片段（支持 path / circle / rect / line / polyline / polygon） */
+  content?: string;
+  /** 视图坐标系尺寸，如 "0 0 24 24" 或 [24, 24]（默认 24×24） */
+  viewBox?: string | readonly [number, number];
+  /** 描边线宽（默认 1.85） */
+  strokeWidth?: number;
+  /** 是否填充路径内部 */
+  fill?: boolean;
+  /** 是否绘制描边（fill=false 时默认开启） */
+  stroke?: boolean;
+  /** 奇偶填充规则 */
+  evenOdd?: boolean;
+}
+
+type Native<P> = FunctionalComponent<P, {}, { default?: () => VNodeChild }>;
+export const View = 'view' as unknown as Native<ViewProps>;
+export const Text = 'text' as unknown as Native<TextProps>;
+export const Button = 'button' as unknown as Native<ButtonProps>;
+export const ScrollView = 'scroll' as unknown as Native<ScrollViewProps>;
+export const Svg = 'svg' as unknown as FunctionalComponent<SvgProps>;
+export const Input = 'input' as unknown as FunctionalComponent<
+  InputProps,
+  {
+    'update:modelValue': (v: string) => void;
+    input: (v: string) => void;
+    enter: (v: string) => void;
+    keydown: (e: KeyEvent) => void;
+    contextmenu: (e: ContextEvent) => void;
+    mouseenter: () => void;
+    mouseleave: () => void;
+  }
+>;
