@@ -243,11 +243,14 @@ export async function packApp(opts: PackOptions) {
   const { dir, target, quiet = false } = opts;
   const arch = resolveArch(target, opts.arch);
   const log = quiet ? () => {} : console.log;
+  const app = readApp(dir);
+  if (app.extensions.length && !opts.stub) {
+    throw Error(`应用在 package.json 中声明了原生 C 扩展（${app.extensions.join(', ')}），默认预编译空壳基底不包含可选扩展以保持 < 1.2 MB 零膨胀。请使用 kuaw build ${dir} --target ${target} 编译，或通过 --stub 指定带扩展的预编译基底`);
+  }
   const stubPath = await ensureStub(target, opts.stub, log, arch);
 
   // 从已就绪的基底起算纯封包耗时（esbuild 打包 + 二进制注入 + 纯 JS 签名）
   const t0 = performance.now();
-  const app = readApp(dir);
   mkdirSync(DIST, { recursive: true });
   const tag = target === 'windows' ? 'win' : target;
   const out = resolve(opts.out ?? join(DIST, `kuaw-${app.name}-${tag}-${arch}${target === 'windows' ? '.exe' : ''}`));

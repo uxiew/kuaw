@@ -69,6 +69,7 @@ enum {
   EV_HTTP_STREAM, // 流式 HTTP 事件：node 为 req_id，seq >= 100 为响应头到达(status)，1=Base64 数据块，2=EOF，0=错误/中止
   EV_TRAY,        // 系统状态栏托盘事件：seq 为动作（0=激活主图标，1=点选托盘菜单项 payload 为 id，2=拦截关闭隐藏至托盘）
   EV_GLOBAL_KEY,  // 系统级全局唤醒热键：node 为 hotkey_id，seq 为 KMOD_* 掩码，payload 为标准键名
+  EV_EXT,         // 原生 C 扩展插件异步推送事件：payload 为 "ext\tevent\njson"
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
@@ -102,6 +103,9 @@ enum {
   CMD_TRAY = 13,        // 系统状态栏托盘图标与菜单：arg_a 为 TRAY_* 标记（0=移除），payload 首行 "title\ttooltip"，后续行菜单项
   CMD_GLOBAL_KEY = 14,  // 系统级全局唤醒热键：arg_a 为槽位 0..64（0=清空全部），arg_b 为 GKEY_REG_BIT | KMOD_*，payload 为标准键名
   CMD_WINDOW = 15,      // 原生窗口几何与显隐控制：arg_a 为 WIN_OP_*，payload 为 "x,y,w,h"（WIN_OP_SET_BOUNDS），EV_REPLY 回传状态
+#ifdef KUAW_WITH_EXT
+  CMD_EXT = 16,         // 原生 C 扩展插件跨进程管道回退调用（仅在启用 --ext 时开放；默认空壳基底 0 字节增长）
+#endif
   CMD_MAX
 };
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };

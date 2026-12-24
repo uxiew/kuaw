@@ -5,6 +5,9 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "internal.h"
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+#endif
 #include <stdio.h>
 #include <time.h>
 #include <yoga/Yoga.h>
@@ -1019,6 +1022,13 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
         p += 6;
         break;
       }
+#ifdef KUAW_WITH_EXT
+      if (p[1] == CMD_EXT) {
+        kuaw_ext_dispatch_wire(p[0], pool + p[4], p[5]);
+        p += 6;
+        break;
+      }
+#endif
       plat_cmd(p[0], p[1], p[2], p[3], pool + p[4], p[5]);
       p += 6;
       break;

@@ -4,6 +4,9 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "kuaw.h"
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+#endif
 #include "quickjs.h"
 #include <math.h>
 #include <stdio.h>
@@ -201,10 +204,16 @@ static void datadir_utf8(const char *app, char *out, size_t cap) {
 
 typedef struct Ev {
   struct Ev *next;
+#ifdef KUAW_WITH_EXT
+  uint64_t qseq;
+#endif
   uint32_t kind, node, seq, n;
   char s[];
 } Ev;
 static Ev *head, **tail = &head;
+#ifdef KUAW_WITH_EXT
+static uint64_t g_qseq;
+#endif
 static JSContext *ctx;
 static JSRuntime *rt;
 
@@ -354,6 +363,241 @@ static void jobs(void) {
   while ((r = JS_ExecutePendingJob(rt, &c)))
     if (r < 0) failed(JS_EXCEPTION);
 }
+
+#ifdef KUAW_WITH_EXT
+typedef struct {
+  KuawExtFreeFn free_fn;
+  void *opaque;
+  size_t len;
+} QjsExtBufMeta;
+
+static void *qjs_ext_buf_realloc(JSRuntime *r, void *opaque, void *ptr, size_t size) {
+  (void)r;
+  QjsExtBufMeta *m = (QjsExtBufMeta *)opaque;
+  if (size == 0) {
+    if (m) {
+      if (m->free_fn && ptr) m->free_fn(ptr, m->len, m->opaque);
+      free(m);
+    }
+    return NULL;
+  }
+  return NULL;
+}
+
+static JSValue wrap_ext_output_buffer(JSContext *c, KuawExtBuffer *ob) {
+  if (!ob->present) return JS_NULL;
+  uint8_t *ptr = ob->data;
+  if (!ptr) {
+    ptr = (uint8_t *)malloc(1);
+    if (!ptr) return JS_ThrowOutOfMemory(c);
+    ptr[0] = 0;
+    ob->free_fn = kuaw_ext_std_free;
+    ob->opaque = NULL;
+  }
+  QjsExtBufMeta *m = (QjsExtBufMeta *)malloc(sizeof *m);
+  if (!m) return JS_ThrowOutOfMemory(c);
+  m->free_fn = ob->free_fn;
+  m->opaque = ob->opaque;
+  m->len = ob->len;
+  JSValue ab = JS_NewArrayBuffer(c, ptr, ob->len, 0, qjs_ext_buf_realloc, m, false);
+  if (JS_IsException(ab)) {
+    if (m->free_fn) m->free_fn(ptr, m->len, m->opaque);
+    free(m);
+    ob->present = false;
+    ob->data = NULL;
+    return ab;
+  }
+  // 所有权已零拷贝移交 QuickJS ArrayBuffer，清空原结构体防止二次释放
+  ob->present = false;
+  ob->data = NULL;
+  ob->free_fn = NULL;
+  return ab;
+}
+
+typedef struct ExtPin {
+  struct ExtPin *next;
+  uint32_t req_id;
+  JSValue ab;
+  bool transfer;
+} ExtPin;
+static ExtPin *g_ext_pins;
+
+typedef struct ExtDone {
+  struct ExtDone *next;
+  uint64_t qseq;
+  uint32_t req_id;
+  KuawExtResult res;
+} ExtDone;
+static ExtDone *ext_head, **ext_tail = &ext_head;
+
+static void on_qjs_ext_done(uint32_t req_id, KuawExtResult *res, void *ud) {
+  (void)ud;
+  ExtDone *d = (ExtDone *)malloc(sizeof *d);
+  if (!d) {
+    kuaw_ext_result_dispose(res);
+    return;
+  }
+  d->next = NULL;
+  d->req_id = req_id;
+  d->res = *res;
+  memset(res, 0, sizeof *res);
+  lock();
+  d->qseq = ++g_qseq;
+  *ext_tail = d;
+  ext_tail = &d->next;
+  wake();
+  unlock();
+}
+
+static void on_qjs_ext_event(const char *ext_name, const char *event_name, const char *json_utf8, size_t json_len) {
+  size_t l1 = strlen(ext_name), l2 = strlen(event_name);
+  size_t tot = l1 + 1 + l2 + 1 + json_len;
+  char *buf = (char *)malloc(tot + 1);
+  if (!buf) return;
+  memcpy(buf, ext_name, l1);
+  buf[l1] = '\t';
+  memcpy(buf + l1 + 1, event_name, l2);
+  buf[l1 + 1 + l2] = '\n';
+  if (json_len) memcpy(buf + l1 + 2 + l2, json_utf8, json_len);
+  buf[tot] = 0;
+  js_event(EV_EXT, 0, 0, buf, (uint32_t)tot);
+  free(buf);
+}
+
+static bool extract_slice_arg(JSContext *c, JSValueConst ab_val, JSValueConst off_val, JSValueConst len_val,
+                              const uint8_t **out_ptr, size_t *out_len) {
+  *out_ptr = NULL;
+  *out_len = 0;
+  if (JS_IsNull(ab_val) || JS_IsUndefined(ab_val)) return true;
+  size_t cap = 0;
+  uint8_t *base = JS_GetArrayBuffer(c, &cap, ab_val);
+  if (!base) return false;
+  uint32_t off = 0, sub = (uint32_t)cap;
+  if (!JS_IsUndefined(off_val)) JS_ToUint32(c, &off, off_val);
+  if (!JS_IsUndefined(len_val)) JS_ToUint32(c, &sub, len_val);
+  if ((size_t)off > cap || (size_t)sub > cap - (size_t)off) {
+    JS_ThrowRangeError(c, "ext input slice out of bounds");
+    return false;
+  }
+  *out_ptr = base + off;
+  *out_len = (size_t)sub;
+  return true;
+}
+
+FN(f_ext_list) {
+  char stack_buf[4096];
+  size_t n = kuaw_ext_list_json(stack_buf, sizeof stack_buf);
+  if (n < sizeof stack_buf) return JS_NewStringLen(c, stack_buf, n);
+  char *heap_buf = (char *)malloc(n + 1);
+  if (!heap_buf) return JS_ThrowOutOfMemory(c);
+  kuaw_ext_list_json(heap_buf, n + 1);
+  JSValue v = JS_NewStringLen(c, heap_buf, n);
+  free(heap_buf);
+  return v;
+}
+
+FN(f_ext_sync) {
+  size_t tlen = 0, in_len = 0;
+  const char *ext = JS_ToCString(c, av[0]);
+  const char *meth = ext ? JS_ToCString(c, av[1]) : NULL;
+  const char *txt = (ext && meth) ? JS_ToCStringLen(c, &tlen, av[2]) : NULL;
+  const uint8_t *in_ptr = NULL;
+  if (!ext || !meth || !txt || (ac > 3 && !extract_slice_arg(c, av[3], ac > 4 ? av[4] : JS_UNDEFINED, ac > 5 ? av[5] : JS_UNDEFINED, &in_ptr, &in_len))) {
+    JS_FreeCString(c, txt);
+    JS_FreeCString(c, meth);
+    JS_FreeCString(c, ext);
+    return JS_EXCEPTION;
+  }
+  KuawExtResult res;
+  kuaw_ext_call_sync(ext, meth, txt, tlen, in_ptr, in_len, &res);
+  JS_FreeCString(c, txt);
+  JS_FreeCString(c, meth);
+  JS_FreeCString(c, ext);
+  if (ac > 6 && JS_ToBool(c, av[6]) > 0 && ac > 3 && !JS_IsNull(av[3]) && !JS_IsUndefined(av[3])) {
+    JS_DetachArrayBuffer(c, av[3]);
+  }
+  JSValue obj = JS_NewObject(c);
+  JS_SetPropertyStr(c, obj, "ok", JS_NewBool(c, res.ok));
+  JS_SetPropertyStr(c, obj, "text", JS_NewStringLen(c, res.text ? res.text : "", res.text ? res.text_len : 0));
+  if (res.output.present) {
+    JSValue ab = wrap_ext_output_buffer(c, &res.output);
+    if (JS_IsException(ab)) {
+      JS_FreeValue(c, obj);
+      kuaw_ext_result_dispose(&res);
+      return JS_EXCEPTION;
+    }
+    JS_SetPropertyStr(c, obj, "buffer", ab);
+  }
+  kuaw_ext_result_dispose(&res);
+  return obj;
+}
+
+FN(f_ext_async) {
+  uint32_t req_id = 0;
+  size_t tlen = 0, in_len = 0;
+  if (JS_ToUint32(c, &req_id, av[0]) || !req_id) return JS_ThrowRangeError(c, "extAsync reqId");
+  const char *ext = JS_ToCString(c, av[1]);
+  const char *meth = ext ? JS_ToCString(c, av[2]) : NULL;
+  const char *txt = (ext && meth) ? JS_ToCStringLen(c, &tlen, av[3]) : NULL;
+  const uint8_t *in_ptr = NULL;
+  if (!ext || !meth || !txt || (ac > 4 && !extract_slice_arg(c, av[4], ac > 5 ? av[5] : JS_UNDEFINED, ac > 6 ? av[6] : JS_UNDEFINED, &in_ptr, &in_len))) {
+    JS_FreeCString(c, txt);
+    JS_FreeCString(c, meth);
+    JS_FreeCString(c, ext);
+    return JS_EXCEPTION;
+  }
+  bool has_ab = ac > 4 && !JS_IsNull(av[4]) && !JS_IsUndefined(av[4]);
+  bool transfer = ac > 7 && JS_ToBool(c, av[7]) > 0;
+  if (has_ab) {
+    ExtPin *pin = (ExtPin *)malloc(sizeof *pin);
+    if (pin) {
+      pin->req_id = req_id;
+      pin->ab = JS_DupValue(c, av[4]);
+      pin->transfer = transfer;
+      pin->next = g_ext_pins;
+      g_ext_pins = pin;
+      if (transfer) JS_SetImmutableArrayBuffer(av[4], true);
+    }
+  }
+  bool ok = kuaw_ext_call_async(req_id, ext, meth, txt, tlen, in_ptr, in_len, on_qjs_ext_done, NULL);
+  JS_FreeCString(c, txt);
+  JS_FreeCString(c, meth);
+  JS_FreeCString(c, ext);
+  if (!ok && has_ab) {
+    ExtPin **pp = &g_ext_pins;
+    while (*pp) {
+      if ((*pp)->req_id == req_id) {
+        ExtPin *rm = *pp;
+        *pp = rm->next;
+        JS_FreeValue(c, rm->ab);
+        free(rm);
+        break;
+      }
+      pp = &(*pp)->next;
+    }
+  }
+  return JS_NewBool(c, ok);
+}
+
+static void release_ext_pin(uint32_t req_id) {
+  ExtPin **pp = &g_ext_pins;
+  while (*pp) {
+    if ((*pp)->req_id == req_id) {
+      ExtPin *rm = *pp;
+      *pp = rm->next;
+      if (rm->transfer) {
+        JS_SetImmutableArrayBuffer(rm->ab, false);
+        JS_DetachArrayBuffer(ctx, rm->ab);
+      }
+      JS_FreeValue(ctx, rm->ab);
+      free(rm);
+      return;
+    }
+    pp = &(*pp)->next;
+  }
+}
+#endif
+
 static bool boot(const char *path) {
   static const struct {
     const char *n;
@@ -363,7 +607,14 @@ static bool boot(const char *path) {
     {"now", f_now, 0}, {"cpu", f_cpu, 0}, {"submit", f_submit, 2}, {"strs", f_strs, 4},
     {"log", f_log, 1}, {"mem", f_mem, 0}, {"readFile", f_read_file, 1}, {"writeFile", f_write_file, 2},
     {"existsFile", f_exists_file, 1}, {"mkdirp", f_mkdirp, 1}, {"removeFile", f_remove_file, 1}, {"dataDir", f_data_dir, 1}
+#ifdef KUAW_WITH_EXT
+    , {"extList", f_ext_list, 0}, {"extSync", f_ext_sync, 7}, {"extAsync", f_ext_async, 8}
+#endif
   };
+#ifdef KUAW_WITH_EXT
+  kuaw_ext_set_event_sink(on_qjs_ext_event);
+  kuaw_ext_init_all();
+#endif
   rt = JS_NewRuntime();
   JS_SetMaxStackSize(rt, 4 << 20);
   JS_SetHostPromiseRejectionTracker(rt, rejected, NULL);
@@ -419,10 +670,40 @@ static void *thread(void *p) {
     double wait = call("ontimer", 0, NULL); // 执行到期的 setTimeout，返回离下一个还有几毫秒；没有就是 -1
     uint64_t until = wait < 0 ? 0 : kuaw_now() + (uint64_t)(wait * 1e6) + 1;
     lock();
+#ifdef KUAW_WITH_EXT
+    while (!head && !ext_head && (!until || kuaw_now() < until)) nap(until);
+    bool take_ext = ext_head && (!head || ext_head->qseq < head->qseq);
+    ExtDone *ed = take_ext ? ext_head : NULL;
+    if (ed && !(ext_head = ed->next)) ext_tail = &ext_head;
+    Ev *e = take_ext ? NULL : head;
+#else
     while (!head && (!until || kuaw_now() < until)) nap(until);
     Ev *e = head;
+#endif
     if (e && !(head = e->next)) tail = &head;
     unlock();
+#ifdef KUAW_WITH_EXT
+    if (ed) {
+      release_ext_pin(ed->req_id);
+      JSValue ab = ed->res.output.present ? wrap_ext_output_buffer(ctx, &ed->res.output) : JS_NULL;
+      if (JS_IsException(ab)) {
+        failed(ab);
+        ab = JS_NULL;
+      }
+      JSValue ea[4] = {
+        JS_NewUint32(ctx, ed->req_id),
+        JS_NewUint32(ctx, ed->res.ok ? 1u : 0u),
+        JS_NewStringLen(ctx, ed->res.text ? ed->res.text : "", ed->res.text ? ed->res.text_len : 0u),
+        ab,
+      };
+      call("onext", 4, ea);
+      JS_FreeValue(ctx, ea[2]);
+      JS_FreeValue(ctx, ea[3]);
+      kuaw_ext_result_dispose(&ed->res);
+      free(ed);
+      continue;
+    }
+#endif
     if (!e) continue;
     JSValue a[4] = {JS_NewUint32(ctx, e->kind), JS_NewUint32(ctx, e->node), JS_NewUint32(ctx, e->seq), JS_NewStringLen(ctx, e->s, e->n)};
     call("onevent", 4, a);
@@ -434,9 +715,13 @@ static void *thread(void *p) {
 void js_start(const char *path) { spawn_thread((void *)path); }
 void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
   Ev *e = malloc(sizeof *e + n);
-  *e = (Ev){NULL, kind, node, seq, n};
+  e->next = NULL;
+  e->kind = kind; e->node = node; e->seq = seq; e->n = n;
   if (n) memcpy(e->s, s, n);
   lock();
+#ifdef KUAW_WITH_EXT
+  e->qseq = ++g_qseq;
+#endif
   *tail = e;
   tail = &e->next;
   wake();

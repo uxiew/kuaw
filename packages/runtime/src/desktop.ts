@@ -23,6 +23,10 @@ function allocReqId(): number {
   return id;
 }
 
+let extEventHook: ((raw: string) => void) | null = null;
+export function bindExtEventDispatcher(fn: (raw: string) => void) { extEventHook = fn; }
+export function dispatchExtEventFromNative(raw: string) { extEventHook?.(raw); }
+
 function ensureFallbackEventHook() {
   if (typeof kuaw !== 'undefined' && !kuaw.onevent) {
     kuaw.onevent = (kind, id, seq, text) => {
@@ -30,6 +34,7 @@ function ensureFallbackEventHook() {
       else if (kind === EV.HTTP_STREAM) dispatchHttpStream(id, seq, text);
       else if (kind === EV.TRAY) dispatchTrayEvent(seq, text);
       else if (kind === EV.GLOBAL_KEY) dispatchSystemGlobalKey(id, seq, text);
+      else if (kind === EV.EXT) extEventHook?.(text);
     };
   }
 }
@@ -86,7 +91,7 @@ export function dispatchHttpStream(reqId: number, seq: number, text: string) {
   }
 }
 
-function sendCmd(cmd: number, a: number, b: number, payload: string): Promise<{ ok: boolean; code: number; text: string }> {
+export function sendRawCmd(cmd: number, a: number, b: number, payload: string): Promise<{ ok: boolean; code: number; text: string }> {
   ensureFallbackEventHook();
   const id = allocReqId();
   return new Promise(resolve => {
@@ -94,6 +99,7 @@ function sendCmd(cmd: number, a: number, b: number, payload: string): Promise<{ 
     batch.words(OP.CMD, [id, cmd, a, b, payload]);
   });
 }
+const sendCmd = sendRawCmd;
 
 const cleanMenuCell = (s: string) => s.replace(/[\r\n\t]/g, ' ');
 

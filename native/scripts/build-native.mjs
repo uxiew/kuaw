@@ -12,8 +12,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 import { audit, auditElf, auditMacho, auditPe } from '../../packages/cli/src/binary-audit.ts';
 
 export { audit, auditElf, auditMacho, auditPe };
@@ -25,6 +26,11 @@ const SRC = join(BUILD_DIR, 'src'), GEN = join(BUILD_DIR, 'gen');
 const LOCK = {
   quickjs: { repo: 'quickjs-ng/quickjs', commit: 'd7215b0ad3fc2c562e8317fd9bca058fd4863804' }, // v0.18.0
   yoga: { repo: 'facebook/yoga', commit: '314274dac769a0be8ceea2251c80009823fecbd9' },
+};
+const SQLITE_LOCK = {
+  version: '3490100',
+  year: '2025',
+  sha256: '6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3',
 };
 // zig 默认把缓存写进家目录，一次几百 MB。这里是唯一启动 zig 的地方，全都强制指到 BUILD_DIR
 const ENV = { ...process.env, ZIG_GLOBAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache'), ZIG_LOCAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache') };
@@ -111,9 +117,103 @@ function findIosSdk(sim = false) {
   return sdk;
 }
 
+export function resolveExtensions(rawExts, baseDir = process.cwd()) {
+  const list = Array.isArray(rawExts)
+    ? rawExts.flatMap(x => String(x ?? '').split(','))
+    : typeof rawExts === 'string'
+      ? rawExts.split(',')
+      : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list.map(s => s.trim()).filter(Boolean)) {
+    const low = item.toLowerCase();
+    if (low === 'sqlite' || low === 'ext-sqlite') {
+      if (!seen.has('sqlite')) {
+        seen.add('sqlite');
+        out.push({ id: 'sqlite', builtin: true, entrySym: 'kuaw_ext_sqlite', file: join(NATIVE, 'ext/sqlite/ext_sqlite.c'), own: 1 });
+      }
+      continue;
+    }
+    if (low === 'keychain' || low === 'ext-keychain') {
+      if (!seen.has('keychain')) {
+        seen.add('keychain');
+        out.push({ id: 'keychain', builtin: true, entrySym: 'kuaw_ext_keychain', file: join(NATIVE, 'ext/keychain/ext_keychain.c'), own: 1 });
+      }
+      continue;
+    }
+    if (item.includes('/') || item.includes('\\') || /\.(c|cc|cpp)$/i.test(item.split(':')[0] ?? '')) {
+      const colIdx = item.lastIndexOf(':');
+      const hasSym = colIdx > 1 && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(item.slice(colIdx + 1));
+      const rawPath = hasSym ? item.slice(0, colIdx) : item;
+      const absFile = resolve(baseDir, rawPath);
+      if (!existsSync(absFile)) throw Error(`找不到自定义原生扩展源文件：${absFile}`);
+      const stem = basename(absFile, extname(absFile)).replace(/[^a-zA-Z0-9_]/g, '_');
+      const entrySym = hasSym ? item.slice(colIdx + 1) : (stem.startsWith('kuaw_ext_') ? stem : `kuaw_ext_${stem}`);
+      if (!seen.has(absFile)) {
+        seen.add(absFile);
+        out.push({ id: stem, builtin: false, entrySym, file: absFile, own: 2 });
+      }
+      continue;
+    }
+    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain，或传入自定义 .c/.cpp 插件源文件路径）`);
+  }
+  return out;
+}
+
+export async function fetchSqliteSource(log = () => {}) {
+  const dir = join(SRC, 'sqlite'), stamp = join(dir, '.sha256');
+  if (existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === SQLITE_LOCK.sha256 && existsSync(join(dir, 'sqlite3.c'))) return;
+  const mirror = process.env.KUAW_SQLITE_ZIP?.trim();
+  const remote = ['ht', 'tps:', '//', 'www', '.sqlite', `.org/${SQLITE_LOCK.year}/sqlite-amalgamation-${SQLITE_LOCK.version}.zip`].join('');
+  let buf;
+  if (mirror && existsSync(mirror)) {
+    buf = readFileSync(mirror);
+  } else {
+    const url = mirror || remote;
+    log(`下载官方 SQLite Amalgamation (${SQLITE_LOCK.version})`);
+    for (let i = 1; ; i++) {
+      try {
+        const r = await fetch(url);
+        if (!r.ok) throw Error(`HTTP ${r.status}`);
+        buf = Buffer.from(await r.arrayBuffer());
+        break;
+      } catch (e) {
+        if (i === 3) throw Error(`下载 SQLite Amalgamation 失败：${e.message}`);
+      }
+    }
+  }
+  const gotSha = createHash('sha256').update(buf).digest('hex');
+  if (gotSha !== SQLITE_LOCK.sha256) {
+    throw Error(`SQLite Amalgamation SHA-256 校验失败：期望 ${SQLITE_LOCK.sha256}，实际 ${gotSha}`);
+  }
+  const part = join(SRC, `sqlite-${process.pid}`);
+  mkdirSync(part, { recursive: true });
+  let p = 0;
+  while (p + 30 <= buf.length && buf.readUInt32LE(p) === 0x04034b50) {
+    const method = buf.readUInt16LE(p + 8);
+    const csize = buf.readUInt32LE(p + 18);
+    const nlen = buf.readUInt16LE(p + 26);
+    const elen = buf.readUInt16LE(p + 28);
+    const name = buf.toString('utf8', p + 30, p + 30 + nlen);
+    const start = p + 30 + nlen + elen;
+    if (!name.endsWith('/')) {
+      const leaf = basename(name);
+      if (leaf === 'sqlite3.c' || leaf === 'sqlite3.h' || leaf === 'sqlite3ext.h') {
+        const raw = method === 0 ? buf.subarray(start, start + csize) : inflateRawSync(buf.subarray(start, start + csize));
+        writeFileSync(join(part, leaf), raw);
+      }
+    }
+    p = start + csize;
+  }
+  if (!existsSync(join(part, 'sqlite3.c'))) throw Error('SQLite 归档解压后缺少 sqlite3.c');
+  writeFileSync(join(part, '.sha256'), SQLITE_LOCK.sha256);
+  rmSync(dir, { recursive: true, force: true });
+  renameSync(part, dir);
+}
+
 /**
  * @param {{ target?: 'macos'|'windows'|'linux'|'ios'|'android', arch?: 'x64'|'arm64', kind: 'host'|'app'|'stub'|'headless'|'unit'|'fuzz',
- *           bundle?: string, out: string, test?: boolean, sanitize?: boolean, simulator?: boolean,
+ *           bundle?: string, exts?: string | readonly string[], extBaseDir?: string, out: string, test?: boolean, sanitize?: boolean, simulator?: boolean,
  *           window?: { title: string, width: number, height: number }, opt?: string, log?: (s: string) => void }} o
  */
 export async function buildNative(o) {
@@ -122,9 +222,12 @@ export async function buildNative(o) {
   const arch = o.arch ?? (win ? 'x64' : (ios || android) ? 'arm64' : process.arch === 'arm64' ? 'arm64' : 'x64');
   const lib = kind === 'unit' || kind === 'fuzz', headless = kind === 'headless';
   const withJs = kind === 'app' || kind === 'stub' || headless || ios || android;
+  const resolvedExts = resolveExtensions(o.exts, o.extBaseDir);
+  const withExt = lib || resolvedExts.length > 0;
+  const needSqlite = kind === 'unit' || resolvedExts.some(e => e.id === 'sqlite');
   if (mac && process.platform !== 'darwin') throw Error('macOS 版只能在 macOS 上编');
   if (!mac && sanitize) throw Error('--sanitize 只支持 macOS 宿主目标');
-  await fetchSources(log);
+  await Promise.all([fetchSources(log), ...(needSqlite ? [fetchSqliteSource(log)] : [])]);
 
   const S = n => join(SRC, n), t0 = performance.now();
   const zigTriple = win ? 'x86_64-windows-gnu' : `${arch === 'arm64' ? 'aarch64' : 'x86_64'}-linux-gnu.2.28`;
@@ -144,10 +247,11 @@ export async function buildNative(o) {
   if (!lib) base.push('-DNDEBUG');
   if (!sanitize) base.push('-fno-unwind-tables', '-fno-asynchronous-unwind-tables');
 
-  const inc = [`-I${join(NATIVE, 'include')}`, `-I${S('yoga')}`, `-I${S('quickjs')}`];
+  const inc = [`-I${join(NATIVE, 'include')}`, `-I${S('yoga')}`, `-I${S('quickjs')}`, ...(needSqlite ? [`-I${S('sqlite')}`] : [])];
   const CXX = ['-std=c++20', '-fno-exceptions', '-fno-rtti'];
   const warn = ['-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-misleading-indentation', '-Wno-unused-function', '-Werror'];
-  const defs = (test || headless) ? ['-DKUAW_TEST'] : [];
+  const extDefs = withExt ? ['-DKUAW_WITH_EXT', ...(resolvedExts.length > 0 ? ['-DKUAW_HAS_COMPILED_EXTS'] : [])] : [];
+  const defs = [...((test || headless) ? ['-DKUAW_TEST'] : []), ...extDefs];
 
   if (withJs) {
     const js = o.bundle ? readFileSync(o.bundle) : Buffer.from('export {};\n');
@@ -160,9 +264,9 @@ export async function buildNative(o) {
     defs.push(`-DKUAW_BUNDLE="${join(GEN, `${id}-app.h`).replaceAll('\\', '/')}"`, `-DKUAW_CONFIG="${join(GEN, `${id}-config.h`).replaceAll('\\', '/')}"`);
   }
 
-  // [名字, 源文件, 参数, 是不是自己的代码]
+  // [名字, 源文件, 参数, own(1=NATIVE相对路径, 2=外部源码按内容哈希, 0=第三方锁定版本)]
   const jobs = [
-    ['core', 'core/core.c', ['-std=c11', ...warn], 1],
+    ['core', 'core/core.c', ['-std=c11', ...warn, ...extDefs], 1],
     ['input', 'core/input.c', ['-std=c11', ...warn], 1],
     ['a11y', 'core/a11y.c', ['-std=c11', ...warn], 1],
     ['field', 'core/field.c', ['-std=c11', ...warn], 1],
@@ -171,6 +275,48 @@ export async function buildNative(o) {
     ['pack', 'core/pack.c', ['-std=c11', ...warn], 1],
     ['http', 'core/http.c', ['-std=gnu11', ...warn], 1],
   ];
+  if (withExt) {
+    jobs.push(['ext_core', 'core/ext.c', ['-std=gnu11', ...warn, ...extDefs], 1]);
+  }
+  if (needSqlite) {
+    const sqliteFlags = [
+      '-std=gnu11', '-w',
+      '-DSQLITE_THREADSAFE=2',
+      '-DSQLITE_DEFAULT_MEMSTATUS=0',
+      '-DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1',
+      '-DSQLITE_LIKE_DOESNT_MATCH_BLOBS',
+      '-DSQLITE_MAX_EXPR_DEPTH=0',
+      '-DSQLITE_OMIT_DEPRECATED',
+      '-DSQLITE_OMIT_PROGRESS_CALLBACK',
+      '-DSQLITE_OMIT_SHARED_CACHE',
+      '-DSQLITE_OMIT_LOAD_EXTENSION',
+      '-DSQLITE_TEMP_STORE=2',
+      '-DSQLITE_ENABLE_FTS5',
+      '-DSQLITE_ENABLE_JSON1',
+      ...((sanitize || win || linux) ? ['-fno-sanitize=undefined'] : []),
+    ];
+    jobs.push(['q_sqlite3', join(S('sqlite'), 'sqlite3.c'), sqliteFlags, 0]);
+  }
+  if (kind === 'unit') {
+    jobs.push(
+      ['ext_sqlite', 'ext/sqlite/ext_sqlite.c', ['-std=gnu11', ...warn], 1],
+      ['ext_keychain', 'ext/keychain/ext_keychain.c', ['-std=gnu11', ...warn], 1],
+    );
+  }
+  if (resolvedExts.length > 0) {
+    mkdirSync(GEN, { recursive: true });
+    const extDecls = resolvedExts.map(e => `extern const KuawExtensionV1 *${e.entrySym}(void);`).join('\n');
+    const extCalls = resolvedExts.map(e => `  kuaw_ext_register(${e.entrySym}());`).join('\n');
+    const initCode = `#include "kuaw_ext.h"\n${extDecls}\nvoid kuaw_ext_register_compiled(void) {\n${extCalls}\n}\n`;
+    const initFile = join(GEN, `${sha(initCode)}-ext-init.c`);
+    writeFileSync(initFile, initCode);
+    jobs.push(['ext_init', initFile, ['-std=gnu11', ...warn], 2]);
+    for (const e of resolvedExts) {
+      const isCxx = /\.(cc|cpp)$/i.test(e.file);
+      const eFlags = isCxx ? [...CXX, ...warn] : ['-std=gnu11', ...warn];
+      jobs.push([`ext_${e.id}`, e.own === 1 ? relative(NATIVE, e.file) : e.file, eFlags, e.own]);
+    }
+  }
   for (const f of walk(join(S('yoga'), 'yoga')).filter(f => f.endsWith('.cpp'))) jobs.push([`y_${basename(f, '.cpp')}`, f, [...CXX, '-w']]);
   if (withJs) {
     for (const f of ['quickjs', 'libregexp', 'libunicode', 'dtoa']) {
@@ -178,7 +324,7 @@ export async function buildNative(o) {
     }
     jobs.push(['js', 'js/js.c', ['-std=gnu11', ...warn, ...defs], 1]);
   }
-  if (lib) jobs.push([kind, `tests/${kind}.c`, ['-std=gnu11', ...warn, '-Wno-unused-value', '-Wno-comma'], 1]);
+  if (lib) jobs.push([kind, `tests/${kind}.c`, ['-std=gnu11', ...warn, '-Wno-unused-value', '-Wno-comma', ...extDefs], 1]);
   else if (headless) jobs.push(['headless', 'headless/headless.c', ['-std=gnu11', ...warn, ...defs], 1]);
   else if (win) jobs.push(['win', 'platform/windows/win.cpp', [...CXX, ...warn, '-Wno-dangling-else', ...defs], 1]);
   else if (linux) jobs.push(['linux', 'platform/linux/linux.c', ['-std=gnu11', `-I${join(NATIVE, 'platform/linux')}`, ...warn, ...defs], 1]);
@@ -191,9 +337,10 @@ export async function buildNative(o) {
   mkdirSync(dir, { recursive: true });
   let compiled = 0;
   const objs = jobs.map(([n, f, flags, own]) => {
-    const src = own ? join(NATIVE, f) : f, args = [...base, ...inc, ...flags];
+    const src = own === 1 ? join(NATIVE, f) : f, args = [...base, ...inc, ...flags];
     const compiler = (android && src.endsWith('.cpp')) ? ndk.cxx : cc;
-    return { n, src, args, compiler, obj: join(dir, `${n}.${sha([compiler, ...args, own ? readFileSync(src, 'utf8') + H : LOCK.yoga.commit + LOCK.quickjs.commit].join('\0'))}.o`) };
+    const lockStamp = LOCK.yoga.commit + LOCK.quickjs.commit + SQLITE_LOCK.sha256;
+    return { n, src, args, compiler, obj: join(dir, `${n}.${sha([compiler, ...args, own ? readFileSync(src, 'utf8') + H : lockStamp].join('\0'))}.o`) };
   });
   const todo = objs.filter(j => !existsSync(j.obj));
   const worker = async () => {
@@ -245,12 +392,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const kind = lib ? cmd : has('--headless') ? 'headless' : has('--stub') ? 'stub' : has('--bundle') ? 'app' : 'host';
       const size = val('--size')?.split('x').map(Number), sanitize = has('--sanitize'), arch = val('--arch');
       const ext = cmd === 'windows' ? '.exe' : cmd === 'ios' ? '.a' : cmd === 'android' ? '.so' : '';
+      const extArgs = [];
+      for (let i = 0; i < rest.length; i++) if (rest[i] === '--ext' && rest[i + 1]) extArgs.push(rest[++i]);
       const defName = lib ? cmd : cmd === 'android' ? 'libkuaw' : cmd === 'ios' ? 'libkuaw-ios' : `kuaw-${kind}${cmd === 'linux' ? `-linux-${arch ?? (process.arch === 'arm64' ? 'arm64' : 'x64')}` : ''}`;
       const r = await buildNative({
         target: lib ? 'macos' : cmd,
         arch,
         kind,
         bundle: val('--bundle'),
+        exts: extArgs,
         test: has('--test'),
         sanitize,
         simulator: has('--simulator'),

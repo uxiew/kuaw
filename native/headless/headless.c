@@ -6,6 +6,9 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "kuaw.h"
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+#endif
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -1564,6 +1567,9 @@ int main(int ac, char **av) {
   }
   core_reset();
   core_scale(g_scale);
+#ifdef KUAW_WITH_EXT
+  if (kid) kuaw_ext_init_all();
+#endif
   if (kid) {
 #ifndef _WIN32
     if (!spawn_child_posix(kid)) return 1;
@@ -1606,5 +1612,8 @@ int main(int ac, char **av) {
   free(g_last_http);
   free(g_mem_clip);
   free(g_last_tray);
+#ifdef KUAW_WITH_EXT
+  kuaw_ext_shutdown();
+#endif
   return 0;
 }

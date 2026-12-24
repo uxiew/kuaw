@@ -1,0 +1,193 @@
+// kuaw 原生 C/C++ 扩展插件稳定公共 ABI（kuaw_ext_v1）：
+// - 宿主无关：插件仅依赖标准 C11 头文件与本契约，不耦合 QuickJS、Node N-API 或任何操作系统 GUI 框架头文件；
+// - 异步后台 Worker：耗时 I/O、百万行 SQL 查询与加解密统一在独立 C 工作线程池执行，绝不触碰 UI 主线程（120Hz 滚动零抖动）；
+// - 零拷贝 ArrayBuffer 双向传递：入参直接暴露 JS ArrayBuffer 锁定内存视图，出参通过自定义释放回调零拷贝包装为 JS ArrayBuffer（0 memcpy）；
+// - 生命周期清理契约：on_init 初始化插件上下文，methods 暴露同步/异步/串行方法表，on_cleanup 在宿主退出时逆序确定性释放资源。
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define KUAW_EXT_ABI_V1 1u
+
+/** 零拷贝缓冲区自定义释放函数（当 JS ArrayBuffer 被 GC 回收或宿主销毁结果时回调） */
+typedef void (*KuawExtFreeFn)(void *data, size_t len, void *opaque);
+
+/** 双向零拷贝二进制缓冲区描述符 */
+typedef struct {
+  uint8_t *data;
+  size_t len;
+  KuawExtFreeFn free_fn;
+  void *opaque;
+  bool present;
+} KuawExtBuffer;
+
+/** 插件方法调度标志位 */
+enum {
+  KUAW_EXT_ASYNC = 0u,       // 默认：在独立 C 后台 Worker 线程异步执行，返回 JS Promise
+  KUAW_EXT_SYNC = 1u << 0,   // 轻量同步方法（仅限微秒级内存状态查询，严禁阻塞 I/O）
+  KUAW_EXT_SERIAL = 1u << 1  // 插件级 FIFO 串行约束（同一插件内标记 SERIAL 的异步任务严格按序串行执行）
+};
+
+/** 宿主向插件注入的基础设施能力表 */
+typedef struct KuawExtHostApi {
+  uint32_t abi_version;
+  void *(*alloc)(size_t size);
+  void (*free_mem)(void *ptr);
+  uint64_t (*now_ns)(void);
+  size_t (*data_dir)(const char *app_name, char *out_utf8, size_t cap);
+  void (*log)(const char *msg_utf8);
+  void (*emit_event)(const char *ext_name, const char *event_name, const char *json_utf8, size_t json_len);
+} KuawExtHostApi;
+
+/** 单次方法调用入参上下文 */
+typedef struct {
+  const KuawExtHostApi *host;
+  void *ext_state;
+  const char *text;       // UTF-8 文本或 JSON 参数（恒以 '\0' 结尾，无参数时为 ""）
+  size_t text_len;
+  const uint8_t *input;   // 零拷贝入参二进制视图（调用期间由宿主引用钉住，无二进制入参时为 NULL）
+  size_t input_len;
+} KuawExtCall;
+
+/** 单次方法调用返回结果 */
+typedef struct {
+  bool ok;
+  char *text;             // 成功时为可选 UTF-8 文本/JSON；失败时为错误描述
+  size_t text_len;
+  KuawExtFreeFn text_free;
+  void *text_opaque;
+  KuawExtBuffer output;   // 可选零拷贝二进制输出（直接包装为 JS ArrayBuffer，0 memcpy）
+} KuawExtResult;
+
+typedef void (*KuawExtMethodFn)(KuawExtCall *call, KuawExtResult *res);
+
+typedef struct {
+  const char *name;
+  KuawExtMethodFn fn;
+  uint32_t flags;
+} KuawExtMethod;
+
+/** 插件模块描述符（ABI v1） */
+typedef struct {
+  uint32_t abi_version;   // 必须为 KUAW_EXT_ABI_V1
+  const char *name;       // 插件唯一短名（ASCII，如 "sqlite"、"keychain"）
+  const char *version;    // 插件版本号（如 "1.0.0"）
+  bool (*on_init)(const KuawExtHostApi *host, void **out_state);
+  void (*on_cleanup)(const KuawExtHostApi *host, void *state);
+  const KuawExtMethod *methods;
+  size_t method_count;
+} KuawExtensionV1;
+
+typedef const KuawExtensionV1 *(*KuawExtEntryFn)(void);
+
+// ---------- 插件作者内联辅助函数 ----------
+static inline void kuaw_ext_std_free(void *data, size_t len, void *opaque) {
+  (void)len;
+  const KuawExtHostApi *host = (const KuawExtHostApi *)opaque;
+  if (host && host->free_mem) host->free_mem(data);
+  else free(data);
+}
+
+static inline void kuaw_ext_set_text_copy(KuawExtResult *res, const KuawExtHostApi *host, bool ok, const char *s, size_t len) {
+  char * dst = (char *)(host && host->alloc ? host->alloc(len + 1) : malloc(len + 1));
+  if (!dst) {
+    res->ok = false;
+    res->text = (char *)"内存分配失败";
+    res->text_len = strlen(res->text);
+    res->text_free = NULL;
+    res->text_opaque = NULL;
+    return;
+  }
+  if (len && s) memcpy(dst, s, len);
+  dst[len] = 0;
+  if (res->text && res->text_free) res->text_free(res->text, res->text_len, res->text_opaque);
+  res->ok = ok;
+  res->text = dst;
+  res->text_len = len;
+  res->text_free = kuaw_ext_std_free;
+  res->text_opaque = (void *)host;
+}
+
+static inline void kuaw_ext_ok_text(KuawExtResult *res, const KuawExtHostApi *host, const char *s, size_t len) {
+  kuaw_ext_set_text_copy(res, host, true, s ? s : "", len);
+}
+
+static inline void kuaw_ext_ok_cstr(KuawExtResult *res, const KuawExtHostApi *host, const char *s) {
+  const char *v = s ? s : "";
+  kuaw_ext_set_text_copy(res, host, true, v, strlen(v));
+}
+
+static inline void kuaw_ext_err(KuawExtResult *res, const KuawExtHostApi *host, const char *msg) {
+  const char *v = (msg && msg[0]) ? msg : "扩展调用失败";
+  if (res->output.present && res->output.free_fn && res->output.data) {
+    res->output.free_fn(res->output.data, res->output.len, res->output.opaque);
+  }
+  memset(&res->output, 0, sizeof res->output);
+  kuaw_ext_set_text_copy(res, host, false, v, strlen(v));
+}
+
+static inline void kuaw_ext_ok_buffer(KuawExtResult *res, uint8_t *data, size_t len, KuawExtFreeFn free_fn, void *opaque) {
+  if (res->output.present && res->output.free_fn && res->output.data) {
+    res->output.free_fn(res->output.data, res->output.len, res->output.opaque);
+  }
+  res->ok = true;
+  res->output.data = data;
+  res->output.len = len;
+  res->output.free_fn = free_fn;
+  res->output.opaque = opaque;
+  res->output.present = true;
+}
+
+/** 分配一块将在完成后零拷贝移交 JS ArrayBuffer 的连续输出缓冲区（即使 len == 0 也保证返回非空有效指针） */
+static inline uint8_t *kuaw_ext_ok_alloc_buf(KuawExtResult *res, const KuawExtHostApi *host, size_t len) {
+  size_t alloc_sz = len ? len : 1u;
+  uint8_t *buf = (uint8_t *)(host && host->alloc ? host->alloc(alloc_sz) : malloc(alloc_sz));
+  if (!buf) {
+    kuaw_ext_err(res, host, "输出缓冲区分配失败");
+    return NULL;
+  }
+  if (!len) buf[0] = 0;
+  kuaw_ext_ok_buffer(res, buf, len, kuaw_ext_std_free, (void *)host);
+  return buf;
+}
+
+static inline void kuaw_ext_result_dispose(KuawExtResult *res) {
+  if (!res) return;
+  if (res->text && res->text_free) res->text_free(res->text, res->text_len, res->text_opaque);
+  if (res->output.present && res->output.data && res->output.free_fn) {
+    res->output.free_fn(res->output.data, res->output.len, res->output.opaque);
+  }
+  memset(res, 0, sizeof *res);
+}
+
+// ---------- 微内核扩展宿主运行时接口（native/core/ext.c 实现） ----------
+typedef void (*KuawExtAsyncCb)(uint32_t req_id, KuawExtResult *res, void *cb_ud);
+typedef void (*KuawExtEventSinkFn)(const char *ext_name, const char *event_name, const char *json_utf8, size_t json_len);
+
+bool kuaw_ext_register(const KuawExtensionV1 *ext);
+void kuaw_ext_init_all(void);
+void kuaw_ext_shutdown(void);
+uint32_t kuaw_ext_count(void);
+bool kuaw_ext_has(const char *name);
+size_t kuaw_ext_list_json(char *out, size_t cap);
+void kuaw_ext_set_event_sink(KuawExtEventSinkFn sink);
+bool kuaw_ext_call_sync(const char *ext_name, const char *method_name, const char *text, size_t text_len,
+                        const uint8_t *input, size_t input_len, KuawExtResult *out_res);
+bool kuaw_ext_call_async(uint32_t req_id, const char *ext_name, const char *method_name, const char *text, size_t text_len,
+                         const uint8_t *input, size_t input_len, KuawExtAsyncCb cb, void *cb_ud);
+void kuaw_ext_dispatch_wire(uint32_t req_id, const char *payload, uint32_t len);
+
+// 官方可选社区引擎桥接入口声明（仅在 kuaw build --ext 显式引入时编译链接）
+const KuawExtensionV1 *kuaw_ext_sqlite(void);
+const KuawExtensionV1 *kuaw_ext_keychain(void);
+
+#ifdef __cplusplus
+}
+#endif

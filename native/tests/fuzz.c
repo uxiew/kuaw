@@ -1,5 +1,8 @@
 // 往微内核里灌改坏的帧：只许拒收，不许崩。用法：fuzz <帧数> [种子]
 #include "stubs.h"
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+#endif
 static uint32_t seed = 1;
 static uint32_t rnd(uint32_t n) {
   seed ^= seed << 13;
@@ -116,8 +119,8 @@ int main(int ac, char **av) {
     w[0] = v(KUAW_MAGIC), w[1] = v(KUAW_VERSION << 24 | (i & 0xffffff)), w[2] = v(1), w[3] = v(p * 4);
     uint8_t *b = malloc(n); // 刚好这么大：多读一个字节都会被抓到
     memcpy(b, w, p * 4);
-    static const char *const samples[] = {"M2 2L20 18A6 6 0 1 0 8 4Q12 2 18 9Z", "<svg viewBox='0 0 24 24'><circle cx='9' cy='9' r='5'/><rect x='1' y='2' width='9' height='8' rx='2'/></svg>", "id\t2\t复制\t⌘C\n-\t4\t-", SC_TINY_PNG_URI};
-    const char *sp = samples[i & 3];
+    static const char *const samples[] = {"M2 2L20 18A6 6 0 1 0 8 4Q12 2 18 9Z", "<svg viewBox='0 0 24 24'><circle cx='9' cy='9' r='5'/><rect x='1' y='2' width='9' height='8' rx='2'/></svg>", "id\t2\t复制\t⌘C\n-\t4\t-", SC_TINY_PNG_URI, "__meta__\tlist\n", "sqlite\tquery\tAP+l\nSELECT 1"};
+    const char *sp = samples[i % 6];
     size_t sl = strlen(sp);
     for (uint32_t k = 0; k < pool; k++) b[p * 4 + k] = evil() ? (uint8_t)rnd(256) : (uint8_t)sp[k % sl];
     if (core_apply(b, n, &fi)) no++;
@@ -188,6 +191,9 @@ int main(int ac, char **av) {
     }
   }
   core_reset();
+#ifdef KUAW_WITH_EXT
+  kuaw_ext_shutdown();
+#endif
   free(ed_text);
   free(clip_text);
   ed_text = clip_text = NULL;

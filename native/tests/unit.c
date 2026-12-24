@@ -1,6 +1,11 @@
 // 微内核单元测试：M1 历史遗留项 + M2 新增原语（Split / ScrollView / 可拖拽滚动条 / Input 三态 / 悬停与右键）、100%~150% 像素对齐。
 #include "stubs.h"
+#include "kuaw_ext.h"
 #include "../platform/windows/shim.h"
+#include <dirent.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <unistd.h>
 static int bad, cnt;
 static void ok(const char *name, bool pass) {
   printf("%s %s\n", pass ? "通过" : "失败", name);
@@ -1028,6 +1033,282 @@ static void m7_image_and_modal(void) {
   core_reset();
 }
 
+// ---------- M8 原生 C 扩展插件 ABI (kuaw_ext_v1)、双线程串行/并发调度器与 SQLite / Keychain 引擎单测 ----------
+static int g_ut_cleanup_order[4], g_ut_cleanup_n;
+static bool ut_fail_init(const KuawExtHostApi *h, void **st) { (void)h; (void)st; return false; }
+static bool ut_ok_init_a(const KuawExtHostApi *h, void **st) { *st = h->alloc(4); *(int *)(*st) = 11; return true; }
+static bool ut_ok_init_b(const KuawExtHostApi *h, void **st) { *st = h->alloc(4); *(int *)(*st) = 22; return true; }
+static void ut_cleanup_a(const KuawExtHostApi *h, void *st) {
+  g_ut_cleanup_order[g_ut_cleanup_n++] = st ? *(int *)st : -1;
+  if (st) h->free_mem(st);
+}
+static void ut_cleanup_b(const KuawExtHostApi *h, void *st) {
+  g_ut_cleanup_order[g_ut_cleanup_n++] = st ? *(int *)st : -1;
+  if (st) h->free_mem(st);
+}
+
+static pthread_mutex_t g_ut_ext_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_ut_ext_cv = PTHREAD_COND_INITIALIZER;
+static int g_ut_serial_log[8], g_ut_serial_n, g_ut_done_cnt, g_ut_evt_cnt;
+static char g_ut_evt_buf[128];
+static KuawExtResult g_ut_last_res;
+
+static void ut_on_ext_event(const char *ext, const char *ev, const char *json, size_t jlen) {
+  pthread_mutex_lock(&g_ut_ext_mu);
+  g_ut_evt_cnt++;
+  snprintf(g_ut_evt_buf, sizeof g_ut_evt_buf, "%s:%s:%.*s", ext, ev, (int)jlen, json);
+  pthread_mutex_unlock(&g_ut_ext_mu);
+}
+
+static void ut_m_serial(KuawExtCall *call, KuawExtResult *res) {
+  int step = atoi(call->text);
+  if (step == 1) usleep(12000); // 故意让第 1 个任务耗时更久，验证 KUAW_EXT_SERIAL 仍严格保序 1->2->3->4
+  pthread_mutex_lock(&g_ut_ext_mu);
+  if (g_ut_serial_n < 8) g_ut_serial_log[g_ut_serial_n++] = step;
+  pthread_mutex_unlock(&g_ut_ext_mu);
+  kuaw_ext_ok_cstr(res, call->host, call->text);
+}
+
+static void ut_m_xor(KuawExtCall *call, KuawExtResult *res) {
+  call->host->emit_event("probe", "xor_done", "{\"n\":4}", 7);
+  uint8_t *out = kuaw_ext_ok_alloc_buf(res, call->host, call->input_len);
+  if (!out) return;
+  for (size_t i = 0; i < call->input_len; i++) out[i] = call->input[i] ^ 0x5au;
+}
+
+static void ut_async_collect_cb(uint32_t req_id, KuawExtResult *res, void *ud) {
+  (void)req_id;
+  bool keep = ud != NULL;
+  pthread_mutex_lock(&g_ut_ext_mu);
+  if (keep) {
+    kuaw_ext_result_dispose(&g_ut_last_res);
+    g_ut_last_res = *res;
+    memset(res, 0, sizeof *res);
+  } else {
+    kuaw_ext_result_dispose(res);
+  }
+  g_ut_done_cnt++;
+  pthread_cond_broadcast(&g_ut_ext_cv);
+  pthread_mutex_unlock(&g_ut_ext_mu);
+}
+
+static void ut_wait_done(int want) {
+  pthread_mutex_lock(&g_ut_ext_mu);
+  while (g_ut_done_cnt < want) pthread_cond_wait(&g_ut_ext_cv, &g_ut_ext_mu);
+  pthread_mutex_unlock(&g_ut_ext_mu);
+}
+
+static bool ut_call_async_once(const char *ext, const char *method, const char *text, const uint8_t *in, size_t in_len, KuawExtResult *out) {
+  pthread_mutex_lock(&g_ut_ext_mu);
+  int target = g_ut_done_cnt + 1;
+  pthread_mutex_unlock(&g_ut_ext_mu);
+  if (!kuaw_ext_call_async((uint32_t)target, ext, method, text, text ? strlen(text) : 0u, in, in_len, ut_async_collect_cb, (void *)1)) {
+    return false;
+  }
+  ut_wait_done(target);
+  pthread_mutex_lock(&g_ut_ext_mu);
+  *out = g_ut_last_res;
+  memset(&g_ut_last_res, 0, sizeof g_ut_last_res);
+  pthread_mutex_unlock(&g_ut_ext_mu);
+  return out->ok;
+}
+
+static void m8_ext_abi_and_plugins(void) {
+  kuaw_ext_shutdown();
+
+  // 1. ABI 版本门禁、非法描述符拦截、重复名拒收与 LIFO 逆序确定性清理
+  static const KuawExtensionV1 bad_ver = {99u, "bad_v", "1.0.0", NULL, NULL, NULL, 0};
+  static const KuawExtensionV1 bad_name = {KUAW_EXT_ABI_V1, "", "1.0.0", NULL, NULL, NULL, 0};
+  static const KuawExtensionV1 bad_methods = {KUAW_EXT_ABI_V1, "bad_m", "1.0.0", NULL, NULL, NULL, 2};
+  static const KuawExtensionV1 bad_init = {KUAW_EXT_ABI_V1, "bad_i", "1.0.0", ut_fail_init, NULL, NULL, 0};
+  bool reject_bad = !kuaw_ext_register(NULL) && !kuaw_ext_register(&bad_ver) &&
+                    !kuaw_ext_register(&bad_name) && !kuaw_ext_register(&bad_methods) &&
+                    !kuaw_ext_register(&bad_init);
+
+  g_ut_cleanup_n = 0;
+  static const KuawExtensionV1 ext_a = {KUAW_EXT_ABI_V1, "alpha", "1.0.0", ut_ok_init_a, ut_cleanup_a, NULL, 0};
+  static const KuawExtensionV1 ext_b = {KUAW_EXT_ABI_V1, "beta", "2.1.0", ut_ok_init_b, ut_cleanup_b, NULL, 0};
+  bool reg_ab = kuaw_ext_register(&ext_a) && kuaw_ext_register(&ext_b) && !kuaw_ext_register(&ext_a);
+  char list_json[512] = {0};
+  kuaw_ext_list_json(list_json, sizeof list_json);
+  bool meta_ok = kuaw_ext_count() == 2 && kuaw_ext_has("alpha") && kuaw_ext_has("beta") &&
+                 strstr(list_json, "\"name\":\"alpha\"") && strstr(list_json, "\"version\":\"2.1.0\"");
+  kuaw_ext_shutdown();
+  bool lifo_ok = g_ut_cleanup_n == 2 && g_ut_cleanup_order[0] == 22 && g_ut_cleanup_order[1] == 11 && kuaw_ext_count() == 0;
+  ok("kuaw_ext_v1 ABI 门禁：非法版本/空名/重名严密拒收，生命周期按 LIFO 逆序确定性清理", reject_bad && reg_ab && meta_ok && lifo_ok);
+
+  // 2. 双线程后台池 KUAW_EXT_SERIAL 插件级 FIFO 串行保序、零拷贝二进制返回与异步事件回调
+  static const KuawExtMethod probe_methods[] = {
+    {"serial", ut_m_serial, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
+    {"xor", ut_m_xor, KUAW_EXT_ASYNC},
+  };
+  static const KuawExtensionV1 probe_ext = {
+    KUAW_EXT_ABI_V1, "probe", "1.0.0", NULL, NULL, probe_methods, 2
+  };
+  g_ut_serial_n = 0;
+  g_ut_done_cnt = 0;
+  g_ut_evt_cnt = 0;
+  g_ut_evt_buf[0] = 0;
+  kuaw_ext_set_event_sink(ut_on_ext_event);
+  kuaw_ext_register(&probe_ext);
+  kuaw_ext_call_async(1, "probe", "serial", "1", 1, NULL, 0, ut_async_collect_cb, NULL);
+  kuaw_ext_call_async(2, "probe", "serial", "2", 1, NULL, 0, ut_async_collect_cb, NULL);
+  kuaw_ext_call_async(3, "probe", "serial", "3", 1, NULL, 0, ut_async_collect_cb, NULL);
+  kuaw_ext_call_async(4, "probe", "serial", "4", 1, NULL, 0, ut_async_collect_cb, NULL);
+  ut_wait_done(4);
+  bool fifo_ok = g_ut_serial_n == 4 &&
+                 g_ut_serial_log[0] == 1 && g_ut_serial_log[1] == 2 &&
+                 g_ut_serial_log[2] == 3 && g_ut_serial_log[3] == 4;
+
+  const uint8_t raw_in[4] = {0x00, 0x5a, 0xff, 0xa5};
+  KuawExtResult xor_res = {0};
+  bool xor_ok = ut_call_async_once("probe", "xor", "", raw_in, 4, &xor_res) &&
+                xor_res.output.present && xor_res.output.len == 4 &&
+                xor_res.output.data[0] == 0x5a && xor_res.output.data[1] == 0x00 &&
+                xor_res.output.data[2] == 0xa5 && xor_res.output.data[3] == 0xff &&
+                g_ut_evt_cnt == 1 && !strcmp(g_ut_evt_buf, "probe:xor_done:{\"n\":4}");
+  kuaw_ext_result_dispose(&xor_res);
+  kuaw_ext_set_event_sink(NULL);
+  ok("后台 C 工作池：KUAW_EXT_SERIAL 在双线程池下严格保序 FIFO，零拷贝二进制缓冲与 emit_event 投递无误", fifo_ok && xor_ok);
+
+  // 3. 官方可选插件 ext-sqlite：3.49.1 同步版本查询、FTS5 + JSON1 + KSQLP 参数批量事务与 KSQL 零拷贝二进制结果帧
+  bool sql_reg = kuaw_ext_register(kuaw_ext_sqlite());
+  KuawExtResult vr = {0};
+  bool ver_ok = sql_reg && kuaw_ext_call_sync("sqlite", "version", "", 0, NULL, 0, &vr) &&
+                vr.text && !strncmp(vr.text, "3.49.", 5);
+  kuaw_ext_result_dispose(&vr);
+
+  KuawExtResult open_r = {0};
+  bool open_ok = ut_call_async_once("sqlite", "open", "2\t:memory:", NULL, 0, &open_r) &&
+                 open_r.text && strstr(open_r.text, "\"dbId\":1") != NULL;
+  kuaw_ext_result_dispose(&open_r);
+
+  KuawExtResult ddl_r = {0};
+  bool ddl_ok = ut_call_async_once(
+    "sqlite", "exec",
+    "1\nCREATE TABLE items(id INTEGER PRIMARY KEY, score REAL, meta TEXT, raw BLOB);"
+    "CREATE VIRTUAL TABLE docs_fts USING fts5(title, body);"
+    "INSERT INTO docs_fts(title, body) VALUES('kuaw kernel', 'zero copy native extension bridge');",
+    NULL, 0, &ddl_r);
+  kuaw_ext_result_dispose(&ddl_r);
+
+  // 构造 1 行 4 列 KSQLP 参数包：[id=42 (i64), score=3.5 (f64), meta='{"tag":"快"}' (text), raw={0x00,0xfe,0x88} (blob)]
+  uint8_t sqlp[128];
+  size_t sp = 0;
+  uint32_t pmagic = 0x504c5153u, prows = 1u, pcols = 4u;
+  memcpy(sqlp + sp, &pmagic, 4); sp += 4;
+  memcpy(sqlp + sp, &prows, 4); sp += 4;
+  memcpy(sqlp + sp, &pcols, 4); sp += 4;
+  sqlp[sp++] = 1; int64_t iv = 42; memcpy(sqlp + sp, &iv, 8); sp += 8;
+  sqlp[sp++] = 2; double fv = 3.5; memcpy(sqlp + sp, &fv, 8); sp += 8;
+  const char *jmeta = "{\"tag\":\"快\"}";
+  uint32_t jlen = (uint32_t)strlen(jmeta);
+  sqlp[sp++] = 3; memcpy(sqlp + sp, &jlen, 4); sp += 4; memcpy(sqlp + sp, jmeta, jlen); sp += jlen;
+  const uint8_t blob3[3] = {0x00, 0xfe, 0x88};
+  uint32_t blen = 3u;
+  sqlp[sp++] = 4; memcpy(sqlp + sp, &blen, 4); sp += 4; memcpy(sqlp + sp, blob3, 3); sp += 3;
+
+  KuawExtResult batch_r = {0};
+  bool batch_ok = ut_call_async_once("sqlite", "batch", "1\nINSERT INTO items(id, score, meta, raw) VALUES(?1, ?2, ?3, ?4)", sqlp, sp, &batch_r) &&
+                  batch_r.text && strstr(batch_r.text, "\"changes\":1") != NULL;
+  kuaw_ext_result_dispose(&batch_r);
+
+  KuawExtResult qjson_r = {0};
+  bool fts_json_ok = ut_call_async_once(
+    "sqlite", "query",
+    "1\nSELECT json_extract(i.meta, '$.tag') AS tag, f.title FROM items i, docs_fts f WHERE docs_fts MATCH 'native AND bridge'",
+    NULL, 0, &qjson_r) &&
+    qjson_r.text && strstr(qjson_r.text, "[\"快\",\"kuaw kernel\"]") != NULL;
+  kuaw_ext_result_dispose(&qjson_r);
+
+  KuawExtResult qbin_r = {0};
+  bool qbin_ok = ut_call_async_once("sqlite", "queryBinary", "1\nSELECT id, raw, NULL AS nil FROM items WHERE id = 42", NULL, 0, &qbin_r);
+  if (qbin_ok && qbin_r.output.present && qbin_r.output.len > 24) {
+    uint32_t km = 0, kr = 0, kc = 0;
+    memcpy(&km, qbin_r.output.data, 4);
+    memcpy(&kr, qbin_r.output.data + 4, 4);
+    memcpy(&kc, qbin_r.output.data + 8, 4);
+    qbin_ok = (km == 0x4c51534bu && kr == 1u && kc == 3u);
+    size_t e = qbin_r.output.len;
+    qbin_ok = qbin_ok && qbin_r.output.data[e - 1] == 0u &&
+              qbin_r.output.data[e - 4] == 0x00u && qbin_r.output.data[e - 3] == 0xfeu && qbin_r.output.data[e - 2] == 0x88u;
+  } else qbin_ok = false;
+  kuaw_ext_result_dispose(&qbin_r);
+  ok("ext-sqlite C 插件：SQLite 3.49.1 绑定、FTS5 全文检索、JSON1 提取与 KSQL 零拷贝 BLOB 结果帧全准确",
+     ver_ok && open_ok && ddl_ok && batch_ok && fts_json_ok && qbin_ok);
+
+  // 4. 官方可选插件 ext-keychain：KVLT1 256-bit CSPRNG + HMAC-SHA256 认证加密存取与单比特篡改拒收
+  char vdir[256];
+  snprintf(vdir, sizeof vdir, "/tmp/kuaw-ut-kvlt-%d", (int)getpid());
+  setenv("KUAW_KEYCHAIN_DIR", vdir, 1);
+  bool kc_reg = kuaw_ext_register(kuaw_ext_keychain());
+  KuawExtResult kc_inf = {0};
+  bool kc_info_ok = kc_reg && kuaw_ext_call_sync("keychain", "info", "", 0, NULL, 0, &kc_inf) &&
+                    kc_inf.text && strstr(kc_inf.text, "\"backend\":\"encrypted-vault\"") && strstr(kc_inf.text, "\"isolated\":true");
+  kuaw_ext_result_dispose(&kc_inf);
+
+  const uint8_t bin_sec[5] = {0x00, 0xde, 0xad, 0xff, 0x42};
+  KuawExtResult s1 = {0}, g1 = {0}, s2 = {0}, gb = {0};
+  bool set_txt_ok = ut_call_async_once("keychain", "set", "kuaw.ut\tapi-token\nsk-中文密钥🚀", NULL, 0, &s1);
+  bool get_txt_ok = ut_call_async_once("keychain", "get", "kuaw.ut\tapi-token", NULL, 0, &g1) &&
+                    g1.text && !strcmp(g1.text, "1\nsk-中文密钥🚀");
+  bool set_bin_ok = ut_call_async_once("keychain", "set", "kuaw.ut\traw-key", bin_sec, sizeof bin_sec, &s2);
+  bool get_bin_ok = ut_call_async_once("keychain", "getBytes", "kuaw.ut\traw-key", NULL, 0, &gb) &&
+                    gb.output.present && gb.output.len == 5 && !memcmp(gb.output.data, bin_sec, 5);
+  kuaw_ext_result_dispose(&s1);
+  kuaw_ext_result_dispose(&g1);
+  kuaw_ext_result_dispose(&s2);
+  kuaw_ext_result_dispose(&gb);
+
+  // 在磁盘上定位 .kvlt 密文文件并翻转密文区 1 个比特（offset 24），验证 HMAC-SHA256 认证立即拒收！
+  bool tampered_file = false;
+  DIR *dp = opendir(vdir);
+  if (dp) {
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+      if (strstr(de->d_name, ".kvlt")) {
+        char fp[512];
+        snprintf(fp, sizeof fp, "%s/%s", vdir, de->d_name);
+        FILE *f = fopen(fp, "r+b");
+        if (f) {
+          if (fseek(f, 24, SEEK_SET) == 0) {
+            int ch = fgetc(f);
+            if (ch != EOF && fseek(f, 24, SEEK_SET) == 0) {
+              uint8_t flipped = (uint8_t)ch ^ 0x01u;
+              if (fwrite(&flipped, 1, 1, f) == 1) tampered_file = true;
+            }
+          }
+          fclose(f);
+        }
+      }
+    }
+    closedir(dp);
+  }
+  KuawExtResult bad_g1 = {0}, bad_g2 = {0};
+  bool tamper_rejected = tampered_file &&
+                         !ut_call_async_once("keychain", "get", "kuaw.ut\tapi-token", NULL, 0, &bad_g1) &&
+                         !ut_call_async_once("keychain", "getBytes", "kuaw.ut\traw-key", NULL, 0, &bad_g2);
+  kuaw_ext_result_dispose(&bad_g1);
+  kuaw_ext_result_dispose(&bad_g2);
+
+  dp = opendir(vdir);
+  if (dp) {
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+      if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+      char fp[512];
+      snprintf(fp, sizeof fp, "%s/%s", vdir, de->d_name);
+      unlink(fp);
+    }
+    closedir(dp);
+  }
+  rmdir(vdir);
+  unsetenv("KUAW_KEYCHAIN_DIR");
+  kuaw_ext_shutdown();
+  ok("ext-keychain C 插件：UTF-8/含零字节二进制凭据加密往返准确，且磁盘密文篡改 1 比特立即被 HMAC-SHA256 拒收",
+     kc_info_ok && set_txt_ok && get_txt_ok && set_bin_ok && get_bin_ok && tamper_rejected);
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -1042,6 +1323,7 @@ int main(void) {
   m5_mobile_touch_and_insets();
   m6_float_drag_and_rect();
   m7_image_and_modal();
+  m8_ext_abi_and_plugins();
   shims();
   free(ed_text);
   free(clip_text);

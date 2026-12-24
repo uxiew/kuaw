@@ -11,7 +11,7 @@ import { basename, dirname, extname, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import type * as Esbuild from 'esbuild';
-import { buildNative } from '../../../native/scripts/build-native.mjs';
+import { buildNative, resolveExtensions } from '../../../native/scripts/build-native.mjs';
 import { ALIAS, aliasPlugin, baseOptions, compileVue, esbuild, explain, readApp, withMap, type AppConfig, type Compiled } from './compiler.ts';
 import type { ToChild, ToServer } from './dev-client.ts';
 import { BUILD_DIR, ROOT } from './workspace.ts';
@@ -127,15 +127,18 @@ class Graph {
 }
 
 const freePort = (port: number) => new Promise<boolean>(ok => { const s = createServer().once('error', () => ok(false)).listen(port, '127.0.0.1', () => s.close(() => ok(true))); });
-export async function dev(dir: string, { port = 9229, host: given }: { port?: number; host?: string }) {
+export async function dev(dir: string, { port = 9229, host: given, exts = [] }: { port?: number; host?: string; exts?: readonly string[] }) {
   const app = readApp(dir), id = `${app.name}-${hash(app.dir)}-${process.pid}`, out = join(BUILD_DIR, 'dev', id), t0 = performance.now(), color = process.stderr.isTTY ? (n: number, s: string) => `\x1b[${n}m${s}\x1b[0m` : (_: number, s: string) => s;
   const log = (s: string) => console.error(`${color(36, '[kuaw]')} ${s}`), ms = (n: number) => `${n.toFixed(1)} ms`;
   mkdirSync(out, { recursive: true });
+  const mergedExts = [...app.extensions, ...exts];
+  const resolvedExts = resolveExtensions(mergedExts, app.dir);
+  const extSuffix = resolvedExts.length ? `-ext-${hash(resolvedExts.map(e => e.file).join('|'))}` : '';
   const es = await esbuild(), g = new Graph(es, app, out);
   const hostTarget = process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'macos';
-  const hostBin = process.platform === 'win32' ? 'kuaw-host.exe' : 'kuaw-host';
+  const hostBin = process.platform === 'win32' ? `kuaw-host${extSuffix}.exe` : `kuaw-host${extSuffix}`;
   const [host] = await Promise.all([
-    given ?? buildNative({ target: hostTarget, kind: 'host', out: join(BUILD_DIR, 'bin', hostBin), log }).then(r => { if (r.compiled) log(`原生宿主编译了 ${r.compiled} 个文件，${ms(r.compileMs + r.linkMs)}`); return r.out; }),
+    given ?? buildNative({ target: hostTarget, kind: 'host', exts: mergedExts, extBaseDir: app.dir, out: join(BUILD_DIR, 'bin', hostBin), log }).then(r => { if (r.compiled) log(`原生宿主编译了 ${r.compiled} 个文件，${ms(r.compileMs + r.linkMs)}`); return r.out; }),
     g.vendor(),
   ]);
 

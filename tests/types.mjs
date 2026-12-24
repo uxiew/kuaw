@@ -48,6 +48,9 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['useTray 的 closeToTray 布尔选项类型写错', 'App.vue', 'closeToTray: true', "closeToTray: 'always'"],
     ['useGlobalHotkey 的 enabled 选项类型写错', 'App.vue', "useGlobalHotkey('Mod+Shift+K', () => { void toggleWindow() }, { enabled: true })", "useGlobalHotkey('Mod+Shift+K', () => { void toggleWindow() }, { enabled: 123 })"],
     ['Split 的 persistKey 字符串属性类型写错', 'App.vue', 'persist-key="inspector-main"', ':persist-key="123"'],
+    ['openDatabase 的 readOnly 布尔选项类型写错', 'App.vue', "} from '@kuaw/vue'", "openDatabase } from '@kuaw/vue'; void openDatabase(':memory:', { readOnly: 'yes' })"],
+    ['keychain.set 的 secret 参数类型写错', 'App.vue', "} from '@kuaw/vue'", "keychain } from '@kuaw/vue'; void keychain.set('svc', 'acct', 12345)"],
+    ['callExtension 的 transfer 布尔选项类型写错', 'App.vue', "} from '@kuaw/vue'", "callExtension } from '@kuaw/vue'; void callExtension('sqlite', 'version', '', { transfer: 'yes' })"],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });

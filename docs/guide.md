@@ -15,24 +15,24 @@ node packages/cli/bin/kuaw.mjs doctor
 node packages/cli/bin/kuaw.mjs init ./my-app --title "跨端工作台"
 
 # 3. 开发态：拉起原生窗口 + 单模块 <60ms 状态保持 HMR + 暴露 127.0.0.1:9229 源码断点
-node packages/cli/bin/kuaw.mjs dev ./my-app --port 9229
+node packages/cli/bin/kuaw.mjs dev ./my-app --port 9229 [--ext sqlite,keychain]
 
-# 4. 零 C 编译器秒级单文件封包（省略 --target 时默认当前宿主系统，< 0.45 秒产出独立单文件可执行程序）
+# 4. 零 C 编译器秒级单文件封包（无原生 C 扩展项目专用，< 0.45 秒产出独立单文件可执行程序）
 node packages/cli/bin/kuaw.mjs pack ./my-app
 node packages/cli/bin/kuaw.mjs pack ./my-app --target windows --out ./my-app.exe
 node packages/cli/bin/kuaw.mjs pack ./my-app --target linux --arch arm64
 
-# 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库（省略 --target 时默认当前宿主桌面系统）
-node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|android] [--arch x64|arm64]
+# 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库（支持 --ext 按需静态编入官方或自定义 C/C++ 插件）
+node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain|./native/my_ext.c]
 
 # 6. 运行全套或单项自动化验收门禁
 node packages/cli/bin/kuaw.mjs test
-node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
+node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 hygiene
 ```
 
 ### 1.1 应用配置（`package.json`）与环境变量
 
-应用目录下的 `package.json` 必须保持纯 ESM（`"type": "module"`），通过 `"kuaw"` 字段声明默认窗口标题、初始逻辑宽高（DIP）与可选自定义入口（默认自动查找 `src/main.ts` 或 `src/main.tsx`）：
+应用目录下的 `package.json` 必须保持纯 ESM（`"type": "module"`），通过 `"kuaw"` 字段声明默认窗口标题、初始逻辑宽高（DIP）、可选入口与按需静态编入的原生 C 扩展列表 `extensions`（省略或为空时保持零膨胀微内核，可直接走零编译器 `kuaw pack`）：
 
 ```json
 {
@@ -43,17 +43,20 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
     "title": "跨端工作台",
     "width": 960,
     "height": 640,
-    "entry": "src/main.ts"
+    "entry": "src/main.ts",
+    "extensions": ["sqlite", "keychain"]
   }
 }
 ```
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `KUAW_BUILD_DIR` | macOS/Linux `/tmp/kuaw-build`，Windows `%TEMP%\kuaw-build` | 存放 Yoga/QuickJS 锁定源码、`.o` 缓存、Zig 缓存与 `dist/` 产物（仓库内零构建残留） |
+| `KUAW_BUILD_DIR` | macOS/Linux `/tmp/kuaw-build`，Windows `%TEMP%\kuaw-build` | 存放 Yoga/QuickJS/SQLite 锁定源码、`.o` 缓存、Zig 缓存与 `dist/` 产物（仓库内零构建残留） |
 | `KUAW_STUB_DIR` | `${KUAW_BUILD_DIR}/stub` | 指向 CI 预编译好的 `kuaw-stub-*` 缓存目录，供无编译器的机器直接运行 `kuaw pack` |
 | `KUAW_STUB_URL` | 未设置 | 无编译器机器首次 `kuaw pack` 时的预编译基底拉取镜像地址（支持本地镜像目录、`file:` 或远程地址） |
 | `KUAW_STUB_SHA256` | 未设置 | 配合 `KUAW_STUB_URL` 对拉取的预编译基底执行严格 SHA-256 摘要校验（篡改立即拒收不落盘） |
+| `KUAW_SQLITE_ZIP` | 未设置 | 可选离线镜像路径，指向官方 `sqlite-amalgamation-3490100.zip`（内置 SHA-256 锁死校验） |
+| `KUAW_KEYCHAIN_DIR` | 未设置 | 显式启用 `ext-keychain` 独立目录 `KVLT` v1（256-bit CSPRNG + HMAC-SHA256）认证加密凭据保险库 |
 | `ANDROID_NDK_HOME` | 未设置 | 执行 `kuaw build --target android` 时定位 Android NDK Clang 工具链 |
 | `KUAW_DATA_DIR` | 系统标准应用配置根目录 | 显式覆盖 `fs.dataDir(appName)` 根路径（便携绿色版或自动化跨重启测试隔离） |
 | `KUAW_HIDDEN` | 未设置 | 设为 `1` 时以隐藏窗口模式运行 GUI 自检（`--self-test`） |
@@ -318,6 +321,47 @@ useTray(() => ({
 const bounds = await windowControl.getBounds();
 if (bounds) await windowControl.setBounds({ width: Math.max(960, bounds.width), height: bounds.height });
 ```
+
+### 6.4 按需原生 C/C++ 扩展插件（`kuaw_ext.h`）与官方 `ext-sqlite` / `ext-keychain` 引擎
+
+默认 `kuaw-stub-*` 不包含任何重型可选库（`0` 字节膨胀）。当应用需要百万行离线关系型存储、全文检索、系统级凭据加密或自定义高性能 C/C++ 算法时，可通过 `--ext sqlite,keychain,./native/my_plugin.c`（或在 `package.json` 的 `kuaw.extensions` 中声明）按需静态编入单文件，所有耗时任务自动在后台双线程 C Worker 池执行，UI 主线程 120Hz 滚动零阻塞：
+
+```ts
+import {
+  callExtension, hasExtension, keychain, listExtensionsAsync,
+  onExtensionEvent, openDatabase, sqliteVersion,
+} from '@kuaw/vue';
+
+// 1. 官方可选 SQLite 3.49.1 引擎（WAL 文件持久化、FTS5、JSON1、BigInt 精度与 KSQL 零拷贝 Uint8Array BLOB 视图）
+if (hasExtension('sqlite')) {
+  console.log('SQLite Engine:', sqliteVersion());
+  const db = await openDatabase('./local-cache.db', { wal: true });
+  await db.exec('CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY, tag TEXT, raw BLOB)');
+  await db.batch('INSERT OR REPLACE INTO snapshots(id, tag, raw) VALUES (?1, ?2, ?3)', [
+    [1, 'v1', new Uint8Array([0x00, 0xff, 0x42])],
+    [2, 'v2', new Uint8Array([0xde, 0xad, 0xbe, 0xef])],
+  ]);
+  const rows = await db.query<{ id: number; tag: string; raw: Uint8Array }>('SELECT id, tag, raw FROM snapshots');
+  await db.close();
+  void rows;
+}
+
+// 2. 官方可选系统级凭据加密存储（macOS Keychain / Win32 DPAPI / Linux libsecret / 256-bit HMAC-SHA256 保险库）
+await keychain.set('my-workbench', 'api-token', 'sk_live_secret');
+const token = await keychain.get('my-workbench', 'api-token');
+const rawSeed = await keychain.getBytes('my-workbench', 'binary-seed');
+void token; void rawSeed;
+
+// 3. 调用自定义 C11/C++20 插件（支持 ArrayBuffer 零拷贝直传、transfer:true 所有权移交与异步事件订阅）
+const exts = await listExtensionsAsync();
+const off = onExtensionEvent('custom_cipher', (event, payload) => console.log(event, payload));
+const input = new Uint8Array(65536);
+const res = await callExtension('custom_cipher', 'transform', 'meta', { input, transfer: true });
+off();
+void exts; void res.buffer;
+```
+
+编写自定义 C 插件只需 `#include "kuaw_ext.h"`（不耦合 QuickJS 或任何 OS GUI 头文件）并导出 `const KuawExtensionV1 *kuaw_ext_<文件名>(void)`（亦可通过 `--ext ./my_ext.c:custom_entry_fn` 指定入口符号）。
 
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
 

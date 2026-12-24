@@ -92,13 +92,14 @@ export const aliasPlugin = (): Esbuild.Plugin => ({ name: 'alias', setup(b) {
   b.onLoad({ filter: /./, namespace: 'stub' }, () => ({ contents: 'export const setupDevtoolsPlugin = () => {};' }));
 } });
 
-export interface AppConfig { dir: string; name: string; entry: string; title: string; width: number; height: number }
+export interface AppConfig { dir: string; name: string; entry: string; title: string; width: number; height: number; extensions: string[] }
 export function readApp(dir: string): AppConfig {
   dir = realpathSync(resolve(dir)); // 目录可能是符号链接，esbuild 和文件监听给的都是真实路径
   const file = join(dir, 'package.json'), p = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}, k = p.kuaw ?? {};
   const entry = [k.entry, 'src/main.ts', 'src/main.tsx'].filter(Boolean).map((f: string) => join(dir, f)).find(existsSync);
   if (!entry) throw Error(`${dir} 里没有 src/main.ts`);
-  return { dir, name: basename(dir), entry, title: k.title ?? basename(dir), width: k.width ?? 960, height: k.height ?? 640 };
+  const extensions = Array.isArray(k.extensions) ? k.extensions.map((x: unknown) => String(x).trim()).filter(Boolean) : [];
+  return { dir, name: basename(dir), entry, title: k.title ?? basename(dir), width: k.width ?? 960, height: k.height ?? 640, extensions };
 }
 /** 生产态打包。返回 JS 文件路径和体积构成 */
 export async function bundleApp(app: AppConfig, outfile: string, { dev = false, entry = app.entry } = {}) {
