@@ -1342,6 +1342,16 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     else kuaw_http_async(req_id, a, s, len);
     return;
   }
+  if (cmd == CMD_HTTP_STREAM) {
+    if (st_spy) host_emit(EV_HTTP_STREAM, req_id, 0, "", 0);
+    else kuaw_http_stream(req_id, a, s, len);
+    return;
+  }
+  if (cmd == CMD_HTTP_ABORT) {
+    bool ok = !st_spy && kuaw_http_abort(a);
+    host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+    return;
+  }
   if (cmd == CMD_CLIP_SET) {
     free(g_win_clip);
     g_win_clip = (char *)malloc(len + 1);
@@ -1445,6 +1455,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (g_field) SetFocus(g_edit);
     return 0;
   case WM_LBUTTONDOWN: {
+    core_set_mods(win_mods());
     float x = GET_X_LPARAM(l) / g_scale, y = GET_Y_LPARAM(l) / g_scale + g_scroll;
     uint32_t id = 0;
     bool nl = false;
@@ -1463,8 +1474,10 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   }
   case WM_LBUTTONUP: {
+    core_set_mods(win_mods());
     float x = GET_X_LPARAM(l) / g_scale, y = GET_Y_LPARAM(l) / g_scale + g_scroll;
     core_pointer_up(x, y);
+    core_set_mods(0);
     if (GetCapture() == h) ReleaseCapture();
     InvalidateRect(h, nullptr, FALSE);
     sync_cursor(x, y);

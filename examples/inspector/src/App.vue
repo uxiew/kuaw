@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import {
   Button, clipboard, defineTheme, fs, Icon, Input, openFilesDialog,
   saveFileDialog, Select, setTheme, setWindowTitle, showMenu, Split, Text, useHotkey, useViewport, View, VirtualTable,
-  type Column, type InputHandle, type SelectOption, type VirtualTableHandle,
+  type Column, type InputHandle, type PointerModifiers, type SelectOption, type VirtualTableHandle,
 } from '@kuaw/vue'
 import { append, clear, formatCurl, formatPayload, packets, parseCaptureJson, replacePackets, type Packet } from './packets'
 import { pausedKey } from './keys'
@@ -26,6 +26,7 @@ const vp = useViewport()
 const searchInput = ref<InputHandle | null>(null)
 const tableRef = ref<VirtualTableHandle<Packet> | null>(null)
 const keyword = ref(''), methodFilter = ref<MethodFilter>('ALL'), paused = ref(false), dark = ref(false), picked = ref(-1)
+const selectedRows = ref<number[]>([])
 const splitWidth = ref(600), splitHeight = ref(340), ctxNote = ref(''), onlyErr = ref(false), live = ref(false), sortRev = ref(0)
 const splitSize = computed({
   get: () => (vp.compact ? splitHeight.value : splitWidth.value),
@@ -76,7 +77,7 @@ watch([() => shown.value.length, () => packets.value.length, paused, live], ([m,
 })
 
 const columns: Column<Packet>[] = [
-  { title: '方法', key: 'method', width: 56, minWidth: 44, maxWidth: 140, resizable: true, sortable: true, class: 'text-accent bold' },
+  { title: '方法', key: 'method', pinned: 'left', width: 56, minWidth: 44, maxWidth: 140, resizable: true, sortable: true, class: 'text-accent bold' },
   { title: '请求地址', key: 'url', sortable: true },
   { title: '状态', text: p => String(p.status), width: 52, minWidth: 44, maxWidth: 120, resizable: true, sortable: (a, b) => a.status - b.status, class: 'text-ok text-right', cellClass: p => (p.status >= 400 ? 'text-bad bold' : undefined) },
   { title: '耗时', text: p => `${p.ms} ms`, width: 76, minWidth: 56, maxWidth: 180, resizable: true, sortable: (a, b) => a.ms - b.ms, class: 'text-muted text-right' },
@@ -90,9 +91,18 @@ function flip() {
   dark.value = !dark.value
   setTheme(dark.value ? 'dark' : 'light')
 }
+function clearAll() {
+  picked.value = -1
+  selectedRows.value = []
+  clear()
+}
 async function copyCurl(row: Packet) {
   await clipboard.writeText(formatCurl(row))
   ctxNote.value = `已复制 #${row.id} cURL 到剪贴板`
+}
+async function copyTableSelection(format: 'tsv' | 'csv') {
+  const n = (await tableRef.value?.copySelection(format)) ?? 0
+  if (n > 0) ctxNote.value = `已复制 ${n} 条记录 (${format.toUpperCase()}) 到剪贴板`
 }
 async function exportCapture(rows: readonly Packet[], defaultName: string) {
   const target = await saveFileDialog({ title: '导出抓包记录', defaultName, extensions: ['json'] })
@@ -114,17 +124,29 @@ async function importCapture() {
     merged.push(...parsed)
   }
   picked.value = -1
+  selectedRows.value = []
   replacePackets(merged)
   ctxNote.value = `已导入 ${merged.length} 条抓包记录${files.length > 1 ? `（${files.length} 个文件）` : ''}`
+}
+function onRowPicked(index: number, _row: Packet, mods: PointerModifiers) {
+  if (mods.modKey && !mods.shiftKey && !selectedRows.value.includes(index)) {
+    picked.value = selectedRows.value.at(-1) ?? -1
+  } else {
+    picked.value = index
+  }
+  sortRev.value++
 }
 async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number }) {
   picked.value = index
   sortRev.value++
+  const selCount = Math.max(1, selectedRows.value.length)
   ctxNote.value = `右键菜单 #${index} ${row.method} (${Math.round(pos.x)},${Math.round(pos.y)})`
   const act = await showMenu([
     { id: 'copy-curl', label: '复制 cURL 命令', shortcut: '⌘C' },
     { id: 'copy-url', label: '复制请求 URL' },
     { id: 'copy-json', label: '复制响应载荷 JSON' },
+    { id: 'copy-tsv', label: selCount > 1 ? `复制已选 ${selCount} 行为 TSV` : '复制当前行为 TSV' },
+    { id: 'copy-csv', label: selCount > 1 ? `复制已选 ${selCount} 行为 CSV` : '复制当前行为 CSV' },
     { separator: true },
     { id: 'toggle-errors', label: '仅看 4xx/5xx 异常请求', checked: onlyErr.value },
     { id: 'export-one', label: '导出当前报文 (.json)…' },
@@ -133,6 +155,8 @@ async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number 
   if (act === 'copy-curl') await copyCurl(row)
   else if (act === 'copy-url') { await clipboard.writeText(row.url); ctxNote.value = `已复制 URL ${row.url}` }
   else if (act === 'copy-json') { await clipboard.writeText(formatPayload(row)); ctxNote.value = `已复制 #${row.id} JSON` }
+  else if (act === 'copy-tsv') await copyTableSelection('tsv')
+  else if (act === 'copy-csv') await copyTableSelection('csv')
   else if (act === 'toggle-errors') onlyErr.value = !onlyErr.value
   else if (act === 'export-one') await exportCapture([row], `packet-${row.id}.json`)
   else if (act === 'export-all') await exportCapture(shown.value, 'capture-export.json')
@@ -140,9 +164,10 @@ async function onRowCtx(index: number, row: Packet, pos: { x: number; y: number 
 
 function selectRow(next: number) {
   const len = shown.value.length
-  if (!len) { picked.value = -1; return }
+  if (!len) { picked.value = -1; tableRef.value?.clearSelection(); return }
   const idx = Math.max(0, Math.min(len - 1, next))
   picked.value = idx
+  tableRef.value?.setSelection([idx])
   sortRev.value++
   tableRef.value?.scrollTo(Math.max(0, idx - 3))
 }
@@ -153,7 +178,7 @@ function onFilterEnter() {
   void searchInput.value?.blur()
 }
 
-// 工作台键盘快捷键与 2 万行大表全键盘游标导航（⌘K/Ctrl+K 或 / 聚焦搜索，↑/↓/PgUp/PgDn/Home/End 翻阅，⌘C 复制 cURL，Esc 清除）
+// 工作台键盘快捷键与 2 万行大表全键盘游标导航（⌘K/Ctrl+K 或 / 聚焦搜索，↑/↓/PgUp/PgDn/Home/End 翻阅，⌘A 全选，⌘C 复制 cURL 或多选 TSV，Esc 清除）
 useHotkey(['Mod+K', '/'], () => { void searchInput.value?.focus() })
 useHotkey('ArrowDown', () => selectRow(picked.value < 0 ? 0 : picked.value + 1))
 useHotkey('ArrowUp', () => selectRow(picked.value <= 0 ? 0 : picked.value - 1))
@@ -161,13 +186,24 @@ useHotkey('PageDown', () => selectRow(picked.value < 0 ? 10 : picked.value + 12)
 useHotkey('PageUp', () => selectRow(picked.value < 0 ? 0 : picked.value - 12))
 useHotkey('Home', () => selectRow(0))
 useHotkey('End', () => selectRow(shown.value.length - 1))
+useHotkey('Mod+A', () => {
+  if (!shown.value.length) return
+  tableRef.value?.selectAll()
+  if (picked.value < 0) picked.value = 0
+  ctxNote.value = `已全选 ${shown.value.length} 条记录`
+})
 useHotkey('Mod+C', () => {
+  if (selectedRows.value.length > 1) {
+    void copyTableSelection('tsv')
+    return
+  }
   const row = currentPacket.value
   if (row) void copyCurl(row)
 })
 useHotkey('Escape', () => {
   if (ctxNote.value) ctxNote.value = ''
-  else if (picked.value >= 0) picked.value = -1
+  else if (selectedRows.value.length > 1) tableRef.value?.clearSelection()
+  else if (picked.value >= 0) { picked.value = -1; tableRef.value?.clearSelection() }
 }, { allowInInput: true })
 </script>
 
@@ -188,7 +224,7 @@ useHotkey('Escape', () => {
           />
           <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="toggle">{{ paused ? '继续' : '暂停' }}</Button>
           <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="append(100)">再来 100 条</Button>
-          <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="clear">清空</Button>
+          <Button class="w-72 h-28 rounded-6" hover-class="bg-panel border-accent" @click="clearAll">清空</Button>
           <Button class="h-28 rounded-6" hover-class="bg-panel border-accent" @click="flip">{{ dark ? '浅色' : '深色' }}主题</Button>
         </View>
         <View :class="vp.compact ? 'row wrap items-center gap-6' : 'row items-center gap-6'">
@@ -232,9 +268,11 @@ useHotkey('Escape', () => {
         <VirtualTable
           ref="tableRef"
           class="grow bg-panel"
+          multi-select
+          v-model:selected-rows="selectedRows"
           :columns="columns" :rows="shown" :row-height="26"
           :selected="picked" selected-class="bg-select"
-          @row-click="picked = $event; sortRev++"
+          @row-click="onRowPicked"
           @row-context="onRowCtx"
           @sort-change="sortRev++"
         />

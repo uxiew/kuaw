@@ -345,11 +345,20 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   core_context(p.x, p.y);
 }
+static uint32_t mac_mods(NSEventModifierFlags f) {
+  uint32_t m = 0;
+  if (f & NSEventModifierFlagControl) m |= KMOD_CTRL;
+  if (f & NSEventModifierFlagCommand) m |= KMOD_META | KMOD_PRIMARY;
+  if (f & NSEventModifierFlagOption) m |= KMOD_ALT;
+  if (f & NSEventModifierFlagShift) m |= KMOD_SHIFT;
+  return m;
+}
 - (void)mouseDown:(NSEvent *)e {
   if (e.modifierFlags & NSEventModifierFlagControl) {
     [self rightMouseDown:e];
     return;
   }
+  core_set_mods(mac_mods(e.modifierFlags));
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   uint32_t id = 0;
   bool nl = false;
@@ -364,8 +373,10 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
   [self syncCursor:p];
 }
 - (void)mouseUp:(NSEvent *)e {
+  core_set_mods(mac_mods(e.modifierFlags));
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   core_pointer_up(p.x, p.y);
+  core_set_mods(0);
   mac_render();
   [self syncCursor:p];
 }
@@ -374,14 +385,6 @@ static void paint(CGContextRef c, uint32_t id, NSRect r) {
   float d = e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 20);
   if (core_wheel(p.x, p.y, -d)) mac_render();
   else [super scrollWheel:e];
-}
-static uint32_t mac_mods(NSEventModifierFlags f) {
-  uint32_t m = 0;
-  if (f & NSEventModifierFlagControl) m |= KMOD_CTRL;
-  if (f & NSEventModifierFlagCommand) m |= KMOD_META | KMOD_PRIMARY;
-  if (f & NSEventModifierFlagOption) m |= KMOD_ALT;
-  if (f & NSEventModifierFlagShift) m |= KMOD_SHIFT;
-  return m;
 }
 static const char *mac_key_name(NSEvent *e, char buf[16]) {
   switch (e.keyCode) {
@@ -717,6 +720,20 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       const char *u = out.UTF8String ?: "";
       host_emit(EV_REPLY, req_id, out.length > 0, u, (uint32_t)strlen(u));
     });
+    return;
+  }
+  if (cmd == CMD_HTTP_STREAM) {
+    if (st_spy) {
+      const char *em = "自检模式已拦截网络请求";
+      host_emit(EV_HTTP_STREAM, req_id, 0, em, (uint32_t)strlen(em));
+    } else {
+      kuaw_http_stream(req_id, a, s, len);
+    }
+    return;
+  }
+  if (cmd == CMD_HTTP_ABORT) {
+    bool ok = !st_spy && kuaw_http_abort(a);
+    host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
     return;
   }
   if (cmd == CMD_HTTP) {

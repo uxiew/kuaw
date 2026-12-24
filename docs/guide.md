@@ -82,7 +82,7 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init hygiene
 | `<Svg>` | `K_SVG` | 硬件加速三次贝塞尔矢量图（默认 `16×16` 且 `flexShrink=0` 防挤压，颜色自动跟随 `text-*` 与主题热切）。属性：`d`、`content`、`viewBox`、`strokeWidth`、`fill`、`stroke`、`evenOdd`。 |
 | `<Icon>` | `K_SVG` | 零外部包体积的内置 24×24 工作台图标组件。内置 19 个强类型图标名：`search`、`play`、`pause`、`plus`、`trash`、`sun`、`moon`、`upload`、`download`、`copy`、`filter`、`activity`、`check`、`code`、`file`、`refresh`、`chevronDown`、`chevronUp`、`sliders`。 |
 | `<VirtualList>` | `K_VLIST` | 插槽型虚拟列表（行内可放任意自定义组件）。属性：`items: readonly T[]`、`rowHeight: number`、`overscan?: number`（默认 `8`）。 |
-| `<VirtualTable>` | `K_VLIST` + `OP_VDATA` | **C 主线程托管零白屏万行级数据表**。新增内置同步表头（`Column.title`）、三态列排序（`sortable` / `@sort-change`）与 120Hz 零行重传拖拽调列宽（`resizable` / `@column-resize`）。 |
+| `<VirtualTable>` | `K_VLIST` + `OP_VDATA` | **C 主线程托管零白屏万行级数据表**。支持内置同步表头（`Column.title`）、首尾冻结列（`pinned: 'left' \| 'right'`，自带 `1px` 分隔竖线与 0 行重传横向平移 `v-model:column-offset`）、三态列排序（`sortable` / `@sort-change`）、120Hz 零行重传拖拽调列宽（`resizable` / `@column-resize`）、桌面级多行框选（`multi-select` / `v-model:selected-rows` / `@selection-change`，支持 `Click`、`Shift+Click` 连续区间与 `Mod+Click` 增删切换，排序时自动保持选中对象身份）以及 RFC 4180 CSV / TSV 格式化与剪贴板一键导出。 |
 
 ### 3.1 `<VirtualTable>` 专业列定义与句柄（`VirtualTableHandle<T>`）
 
@@ -97,6 +97,7 @@ export interface Column<T> {
   maxWidth?: number;       // 拖拽最大列宽（默认 640）
   resizable?: boolean;     // 开启 120Hz 零 OP_ROWS 重传列宽拖拽（原地更新可变 sid）
   sortable?: boolean | ((a: T, b: T) => number); // 开启点击表头 asc ↑ → desc ↓ → null 三态排序
+  pinned?: 'left' | 'right'; // 首尾冻结列，自动插入 1px 分隔竖线，横向列偏移时稳固贴边不动
   class?: string;
   cellClass?: (row: T, index: number) => string | undefined;
 }
@@ -110,6 +111,15 @@ export interface VirtualTableHandle<T> {
   sortBy(column: number, order: 'asc' | 'desc' | null): void;
   setColumnWidth(column: number, width: number): void;
   columnWidth(column: number): number;
+  setColumnOffset(offset: number): void; // 0 OP_ROWS 重传横向折叠前序非冻结列
+  columnOffset(): number;
+  selectedIndices(): number[];
+  selectedItems(): T[];
+  setSelection(indices: readonly number[]): void;
+  selectAll(): void;
+  clearSelection(): void;
+  formatDelimited(format?: 'tsv' | 'csv', options?: { includeHeader?: boolean; allRows?: boolean }): string;
+  copySelection(format?: 'tsv' | 'csv', options?: { includeHeader?: boolean; allRows?: boolean }): Promise<number>;
   readonly length: number;
 }
 ```
@@ -198,10 +208,24 @@ useHotkey('Escape', () => { clearSelection(); }, { allowInInput: true });
 
 在 `kuaw dev`（Node 24）与 `kuaw pack` / `kuaw build`（嵌入式 `QuickJS-NG`）下，以下 Web 标准 API 均可直接使用，**无需引入任何 polyfill 或第三方库**：
 
-- **`fetch(url, init)` / `Headers` / `Response`**：底层走 `OP_CMD`（`CMD_HTTP`）系统原生异步传输（macOS / iOS `NSURLSession`、Windows `winhttp.dll`、Linux 系统 `libcurl.so.4` + 纯 C11 POSIX HTTP/1.1 + RFC 9112 `chunked` 解码、Android `HttpURLConnection`），**全程不阻塞 UI 主线程与 QuickJS 工作线程**。支持 `method`、`headers`、`body`（`string` / `URLSearchParams` / `Uint8Array` / `ArrayBuffer`）、`signal`（`AbortController`）与 `timeoutMs`（默认 `30000`），响应对象完整支持 `res.ok`、`res.status`、`res.headers.get(...)`、`await res.text()`、`await res.json()` 与 `await res.arrayBuffer()`。
+- **流式 `fetch(url, init)` / `ReadableStream<Uint8Array>` / `Headers` / `Response`**：底层走 `OP_CMD`（`CMD_HTTP_STREAM = 10` / `CMD_HTTP_ABORT = 11`）系统原生零缓冲流式传输（macOS / iOS `NSURLSessionDataDelegate` 实时分块、Windows `WinHttpQueryDataAvailable` 按包直推、Linux `libcurl` `CURLOPT_WRITEFUNCTION` / 纯 C11 10 态逐字节 RFC 9112 `KuawChunkDecoder`、Android `InputStream.read`），**响应头一到达立即兑现 `Response`**，通过 `res.body`（`ReadableStream<Uint8Array>`，完整支持 `getReader()`、`tee()`、`cancel()` 与 `for await`）增量吐出字节流；调用 `AbortController.abort()` 或提前 `break` 退出流消费循环时，立即触发 `CMD_HTTP_ABORT` 在操作系统层关闭套接字 / `WinHttpCloseHandle` / 中止 `libcurl` 会话。`Response` 同时完整支持 `await res.bytes()`、`await res.text()`、`await res.json()`、`await res.arrayBuffer()` 与 `res.clone()`。
+- **同构流式协议解析器 `parseSse` 与 `parseNdjson<T>`（从 `@kuaw/vue` 或 `@kuaw/runtime` 导入）**：
+  ```ts
+  import { parseNdjson, parseSse } from '@kuaw/vue';
+
+  const ac = new AbortController();
+  const resp = await fetch(streamEndpoint, { signal: ac.signal });
+  for await (const evt of parseSse(resp, { signal: ac.signal })) {
+    // 跨 TCP 分片 3/4 字节中文 UTF-8 与 CRLF 边界零乱码拼接；支持 event / id / retry / 多行 data
+    if (evt.event === 'done') break; // break 自动触发 reader.cancel() 并立即关闭底层原生连接
+  }
+  for await (const row of parseNdjson<{ seq: number; delta: string }>(ndjsonResp)) {
+    console.log(row.seq, row.delta);
+  }
+  ```
 - **`URL` 与 `URLSearchParams`**：支持 RFC 3986 相对路径解析、`origin` / `pathname` / `port` / `hash` 提取，以及 `url.searchParams` 与 `url.href` / `url.search` 实时双向联动。
-- **`TextEncoder` / `TextDecoder`**（完整 UTF-8 编解码）、**`btoa` / `atob`**（RFC 4648 Latin1 Base64 编解码，越界码点抛 `InvalidCharacterError`）、**`structuredClone`**（支持循环引用、`Map`、`Set`、`Date`、`RegExp`、`ArrayBuffer` 与 TypedArray 深拷贝）、**`performance.now()`**（高精度单调时钟）与 **`AbortController` / `AbortSignal`**。
-- 若需直接调用底层结构化请求接口，也可从 `@kuaw/vue` 导入 `httpRequest({ url, method, headers, body, timeoutMs })`。
+- **`TextEncoder` / `TextDecoder`**（支持 `{ stream: true }` 跨分片多字节 UTF-8 状态保持续接）、**`btoa` / `atob`**（RFC 4648 Latin1 Base64 编解码，越界码点抛 `InvalidCharacterError`）、**`structuredClone`**（支持循环引用、`Map`、`Set`、`Date`、`RegExp`、`ArrayBuffer` 与 TypedArray 深拷贝）、**`performance.now()`**（高精度单调时钟）与 **`AbortController` / `AbortSignal`**。
+- 若需直接调用底层回调式流通道或整包接口，也可从 `@kuaw/vue` 导入 `httpStream`、`httpAbort` 与 `httpRequest`。
 
 ### 6.2 动态窗口标题、剪贴板、原生菜单、单/多文件对话框与本地数据目录持久化
 
@@ -267,12 +291,12 @@ C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility
 | --- | --- |
 | `start` / `wait <ms>` / `frame <sec>` | 等待首帧完成并输出耗时、等待指定毫秒排空帧队列、等待下一帧提交 |
 | `dump` / `node <文本>` / `kindbox <kind> <idx>` | 导出可见文本数组（密码框自动圆点脱敏）、当前窗口 `title` 与活跃节点统计；查询节点包围盒、颜色与水平对齐 `align` |
-| `click <文本>` / `clickasync <文本>` / `rclick <文本>` | 鼠标左键点击（同步等帧 / 异步不等帧）、右键触发上下文菜单 |
-| `hover <文本>` / `move <x> <y>` / `leave` / `drag <x0> <y0> <x1> <y1>` | 悬停样式与光标检测、鼠标按住拖拽 `<Split>` 分栏条或滚动条 |
+| `click <文本>` / `clickmod <Shift\|Mod> <文本>` / `clickasync <文本>` / `rclick <文本>` | 鼠标左键点击（普通 / 携带修饰键区间或多选切换 / 异步不等帧）、右键触发上下文菜单 |
+| `hover <文本>` / `move <x> <y>` / `leave` / `drag <x0> <y0> <x1> <y1>` | 悬停样式与光标检测、鼠标按住拖拽 `<Split>` 分栏条、表头列宽手柄或滚动条 |
 | `focus [idx]` / `blur` / `type <文本>` / `mark <拼音>` / `clear` / `field` | 聚焦/收起输入框、输入文本、模拟输入法未上屏拼音预编辑、清空与读取当前编辑器状态 |
-| `key <combo>` | 触发跨平台按键与组合快捷键（如 `key Mod+k`、`key Enter`、`key Escape`、`key ArrowDown`、`key PageDown`、`key Mod+c`） |
+| `key <combo>` | 触发跨平台按键与组合快捷键（如 `key Mod+k`、`key Enter`、`key Escape`、`key ArrowDown`、`key Mod+a`、`key Mod+c`） |
 | `wheel <x> <y> <dy>` / `scroll <step> <n>` | 滚轮滚动（支持嵌套冒泡）、高速连续滚动并统计每步耗时与白屏行数（`worstBlank`） |
 | `size <w> <h>` / `scale <dpi>` / `insets <t> <r> <b> <l>` | 动态改变窗口宽高、DPI 缩放或移动端安全区（实时触发 `EV_VIEWPORT` 与 `useViewport()`） |
 | `touchtap <文本或坐标>` / `touchpan ...` / `touchfling <x> <y> <vy> <frames>` | 移动端触屏轻点、跟手滑动与 120Hz 帧率无关指数衰减惯性飞滚基准压测 |
 | `ax` / `axtree` / `axpress <标签>` | 统计读屏节点分类数量、导出完整无障碍树 JSON、通过读屏标签直接触发控件默认动作 |
-| `mockmenu <id>` / `mockdialog <path1\npath2>` / `mockhttp <code> <body>` | 进程内隔离模拟原生菜单点选、单/多文件对话框返回路径、模拟 HTTP 响应（配合 `lastmenu` / `lasthttp` / `clip` 断言） |
+| `mockmenu <id>` / `mockdialog <path1\npath2>` / `mockhttp[hang] <code> <body>` | 进程内隔离模拟原生菜单点选、单/多文件对话框返回路径、细粒度 Base64 分块流式或长挂起 HTTP 响应（配合 `lastmenu` / `lasthttp` / `clip` 断言） |

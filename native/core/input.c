@@ -7,7 +7,7 @@ enum { TOUCH_IDLE = 0, TOUCH_PENDING = 1, TOUCH_PAN = 2, TOUCH_SPLIT = 3 };
 
 uint32_t g_hot_leaf, g_down_node;
 static int drag_kind, touch_mode, touch_hn, hot_depth;
-static uint32_t drag_id, hot_bar, hot_split, touch_deep, touch_click, touch_pan_id, fling_id;
+static uint32_t drag_id, hot_bar, hot_split, touch_deep, touch_click, touch_pan_id, fling_id, g_ptr_mods;
 static float drag_p0, drag_v0, touch_x0, touch_y0, touch_last_y, fling_v;
 static uint64_t fling_t;
 static bool touch_stopped_fling;
@@ -36,7 +36,7 @@ void core_forget_interaction(uint32_t id) {
 }
 
 void core_reset_interaction(void) {
-  g_hot_leaf = g_down_node = hot_bar = hot_split = drag_id = 0;
+  g_hot_leaf = g_down_node = hot_bar = hot_split = drag_id = g_ptr_mods = 0;
   touch_deep = touch_click = touch_pan_id = fling_id = 0;
   drag_kind = DRAG_NONE;
   touch_mode = TOUCH_IDLE;
@@ -45,6 +45,9 @@ void core_reset_interaction(void) {
   touch_stopped_fling = false;
   hot_depth = 0;
 }
+
+void core_set_mods(uint32_t mods) { g_ptr_mods = mods; }
+uint32_t core_mods(void) { return g_ptr_mods; }
 
 static bool node_captures_point(const Node *n) {
   const KStyle *s = style_of(n);
@@ -121,9 +124,12 @@ uint32_t core_hit(float x, float y, uint32_t *list) {
 }
 
 void core_press(uint32_t id) {
+  char mbuf[16];
+  uint32_t ml = g_ptr_mods ? (uint32_t)snprintf(mbuf, sizeof mbuf, "%u", g_ptr_mods) : 0u;
+  const char *mp = ml ? mbuf : "";
   uint32_t row, table = core_row(id, &row);
-  if (table) host_emit(EV_ROW, table, row, "", 0);
-  else host_emit(EV_PRESS, id, 0, "", 0);
+  if (table) host_emit(EV_ROW, table, row, mp, ml);
+  else host_emit(EV_PRESS, id, 0, mp, ml);
 }
 
 // 检查 (x,y) 是否落在某个可见滚动容器的右侧滚动条热区（11px 宽）

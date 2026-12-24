@@ -420,6 +420,15 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     });
     return;
   }
+  if (cmd == CMD_HTTP_STREAM) {
+    kuaw_http_stream(req_id, a, s, len);
+    return;
+  }
+  if (cmd == CMD_HTTP_ABORT) {
+    bool ok = kuaw_http_abort(a);
+    host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+    return;
+  }
   if (cmd == CMD_HTTP) {
     const char *nl0 = s ? memchr(s, '\n', len) : NULL;
     const char *sp0 = (s && nl0) ? memchr(s, ' ', (size_t)(nl0 - s)) : NULL;

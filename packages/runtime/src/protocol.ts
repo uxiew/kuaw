@@ -8,7 +8,7 @@ export const OP = {
 export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4, SCROLL: 5, SPLIT: 6, SVG: 7 } as const;
 export const EV = {
   PRESS: 1, INPUT: 2, RANGE: 3, ROW: 4, ENTER: 5, LEAVE: 6, CONTEXT: 7, SPLIT: 8, SCROLL: 9, ROW_CTX: 10,
-  REPLY: 11, VIEWPORT: 12, KEY: 13, DRAG: 14,
+  REPLY: 11, VIEWPORT: 12, KEY: 13, DRAG: 14, HTTP_STREAM: 15,
   BLOCK: 91, MEM: 92, TEST: 93,
 } as const;
 export const KMOD = { CTRL: 1, META: 2, ALT: 4, SHIFT: 8, PRIMARY: 16 } as const;
@@ -17,7 +17,10 @@ export const FLAG = {
   FLOAT: 64 << 16, DRAG: 128 << 16,
 } as const;
 export const SVG_MODE = { STROKE: 1, FILL: 2, EVENODD: 4 } as const;
-export const CMD = { CLIP_GET: 1, CLIP_SET: 2, MENU: 3, OPEN_FILE: 4, SAVE_FILE: 5, HTTP: 6, FOCUS: 7, TITLE: 8, RECT: 9 } as const;
+export const CMD = {
+  CLIP_GET: 1, CLIP_SET: 2, MENU: 3, OPEN_FILE: 4, SAVE_FILE: 5, HTTP: 6,
+  FOCUS: 7, TITLE: 8, RECT: 9, HTTP_STREAM: 10, HTTP_ABORT: 11,
+} as const;
 export const MENU_FLAG = { DISABLED: 1, CHECKED: 2, SEP: 4 } as const;
 export const AX_ROLE = { AUTO: 0, NONE: 1, TEXT: 2, BUTTON: 3, INPUT: 4, IMAGE: 5, SPLITTER: 6 } as const;
 export const SLOT = { TEXT: 1, STYLE: 2, STATIC: 4 } as const;

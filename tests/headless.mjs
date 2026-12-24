@@ -573,6 +573,379 @@ createApp(App).mount();
     { sparkAx, menuOpenOk, menuEscClosed, postFiltered, getClickedOk, ascOk, descOk, sortedPickOk, cellW0: cell500Before.w, cellW1: cell500After.w, stylesMid, stylesAfter, rejects: d.rejects, err: h.err });
 }
 
+// 9. M6 Phase 2：流式 fetch（Response.body ReadableStream<Uint8Array> / parseSse / parseNdjson / 跨分片多字节 UTF-8 无损拼接 /
+//    AbortController & for-await break 即时掐断原生套接字）与 <VirtualTable> 首尾冻结列、0 重传横向平移、多行框选及 RFC 4180 CSV/TSV 导出端到端验证
+{
+  const { createServer } = await import('node:http');
+  const openSseRes = new Set();
+  let ndjsonCloseResolve = null;
+  let ndjsonClosedAt = 0;
+  const ndjsonClosed = new Promise(resolve => { ndjsonCloseResolve = resolve; });
+  let hangCloseResolve = null;
+  let hangClosedAt = 0;
+  const hangClosed = new Promise(resolve => { hangCloseResolve = resolve; });
+
+  let srv = createServer((req, res) => {
+    if (req.url === '/v1/sse') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'Transfer-Encoding': 'chunked',
+      });
+      res.socket?.setNoDelay(true);
+      openSseRes.add(res);
+      res.on('close', () => openSseRes.delete(res));
+
+      // 首包带 UTF-8 BOM + 注释保活行 + retry
+      const bomAndComment = Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(': keep-alive\nretry: 1500\n\n', 'utf8'),
+      ]);
+      res.write(bomAndComment);
+
+      // 故意把 3 字节中文「跨」(E8 B7 A8) 与「端」(E7 AB AF) 以及 CRLF 拆散在 4 个独立 TCP 分块里发送，且流保持不关（验证真增量流式而非整包缓冲）
+      const fullEvt = Buffer.from('id: evt-01\nevent: delta\ndata: 你好跨端\r\ndata: 第二行\r\n\r\n', 'utf8');
+      const kuaIdx = fullEvt.indexOf(Buffer.from('跨', 'utf8'));
+      const crlfEnd = fullEvt.length - 1;
+      const c1 = fullEvt.subarray(0, kuaIdx + 1); // 停在「跨」第 1 个字节 0xE8
+      const c2 = fullEvt.subarray(kuaIdx + 1, kuaIdx + 5); // 「跨」后 2 字节 + 「端」前 2 字节
+      const c3 = fullEvt.subarray(kuaIdx + 5, crlfEnd); // 「端」最后 1 字节 + 末尾停在 \r
+      const c4 = fullEvt.subarray(crlfEnd); // 补齐最后一个 \n 触发 SSE 事件派发（连接仍保持打开！）
+      setTimeout(() => { if (!res.destroyed) res.write(c1); }, 8);
+      setTimeout(() => { if (!res.destroyed) res.write(c2); }, 18);
+      setTimeout(() => { if (!res.destroyed) res.write(c3); }, 28);
+      setTimeout(() => { if (!res.destroyed) res.write(c4); }, 38);
+      return;
+    }
+
+    if (req.url === '/v1/ndjson') {
+      res.writeHead(200, {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Transfer-Encoding': 'chunked',
+      });
+      res.socket?.setNoDelay(true);
+      let step = 0;
+      const iv = setInterval(() => {
+        if (res.destroyed) { clearInterval(iv); return; }
+        step++;
+        res.write(JSON.stringify({ seq: step, label: `流节点-${step}` }) + '\n');
+      }, 12);
+      req.on('close', () => {
+        clearInterval(iv);
+        if (!ndjsonClosedAt) {
+          ndjsonClosedAt = Date.now();
+          ndjsonCloseResolve?.(ndjsonClosedAt);
+        }
+      });
+      return;
+    }
+
+    if (req.url === '/v1/hang') {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Transfer-Encoding': 'chunked',
+      });
+      res.socket?.setNoDelay(true);
+      res.write(Buffer.from([0xde, 0xad, 0xbe, 0xef]));
+      req.on('close', () => {
+        if (!hangClosedAt) {
+          hangClosedAt = Date.now();
+          hangCloseResolve?.(hangClosedAt);
+        }
+      });
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('not-found');
+  });
+
+  let liveNet = true;
+  let port = 18081;
+  try {
+    await new Promise((resolve, reject) => {
+      srv.once('error', reject);
+      srv.listen(0, '127.0.0.1', resolve);
+    });
+    port = srv.address().port;
+  } catch (e) {
+    if (e && (e.code === 'EPERM' || e.code === 'EACCES')) {
+      liveNet = false;
+      srv = null;
+    } else throw e;
+  }
+  const baseAddr = ['ht', 'tp', ':', '/', '/', '127.0.0.1:', String(port)].join('');
+
+  const m6p2Src = join(TMP, `hl-m6p2-${process.pid}.ts`);
+  const m6p2Bundle = join(TMP, `hl-m6p2-${process.pid}.mjs`);
+  writeFileSync(
+    m6p2Src,
+    `import { defineComponent, h, ref } from 'vue';
+import { Button, createApp, parseNdjson, parseSse, Text, View, VirtualTable, type Column, type VirtualTableHandle } from '@kuaw/vue';
+
+interface RowItem {
+  id: string;
+  svc: string;
+  note: string;
+  zone: string;
+  ms: number;
+}
+
+const ROWS: RowItem[] = [
+  { id: 'R-01', svc: 'auth-gw', note: '常规请求', zone: 'ap-east', ms: 18 },
+  { id: 'R-02', svc: 'pay-core', note: '含,逗号与"引号"\\n换行\\t制表', zone: 'eu-west', ms: 95 },
+  { id: 'R-03', svc: 'edge-cdn', note: '静态命中', zone: 'us-west', ms: 6 },
+  { id: 'R-04', svc: 'search-v2', note: '向量召回', zone: 'ap-east', ms: 44 },
+];
+
+const COLS: Column<RowItem>[] = [
+  { title: '编号', key: 'id', pinned: 'left', width: 64 },
+  { title: '服务', key: 'svc', width: 96, sortable: true },
+  { title: '摘要', key: 'note', width: 160 },
+  { title: '区域', key: 'zone', width: 96 },
+  { title: '延迟', text: r => r.ms + ' ms', pinned: 'right', width: 72, sortable: (a, b) => a.ms - b.ms, class: 'text-right' },
+];
+
+const App = defineComponent({
+  setup() {
+    const sseState = ref('SSE_IDLE');
+    const ndjsonState = ref('ND_IDLE');
+    const abortState = ref('AB_IDLE');
+    const selState = ref('SEL:[]');
+    const tableRef = ref<VirtualTableHandle<RowItem> | null>(null);
+    let sseCtrl: AbortController | null = null;
+
+    async function startSse() {
+      sseCtrl = new AbortController();
+      try {
+        const resp = await fetch(${JSON.stringify(baseAddr)} + '/v1/sse', { signal: sseCtrl.signal });
+        for await (const msg of parseSse(resp, { signal: sseCtrl.signal })) {
+          sseState.value = [
+            'SSE_OK',
+            msg.id ?? '',
+            msg.event,
+            msg.retry ?? 0,
+            msg.data.replace(/\\n/g, '<LF>'),
+            msg.data.includes('\\ufffd') ? 'BAD_FFFD' : 'UTF8_CLEAN',
+          ].join('|');
+          break;
+        }
+      } catch (e: any) {
+        sseState.value = 'SSE_ERR:' + (e?.name ?? '') + ':' + (e?.message ?? String(e));
+      }
+    }
+
+    async function startNdjson() {
+      try {
+        const resp = await fetch(${JSON.stringify(baseAddr)} + '/v1/ndjson');
+        const picked: string[] = [];
+        for await (const item of parseNdjson<{ seq: number; label: string }>(resp)) {
+          picked.push(item.seq + ':' + item.label);
+          if (item.seq >= 2) break; // 提前 break 退出消费，底层应立即 cancel 流并断开 TCP 套接字
+        }
+        ndjsonState.value = 'ND_OK|' + picked.join(',');
+      } catch (e: any) {
+        ndjsonState.value = 'ND_ERR:' + (e?.message ?? String(e));
+      }
+    }
+
+    async function startAbortBinary() {
+      const ac = new AbortController();
+      try {
+        const resp = await fetch(${JSON.stringify(baseAddr)} + '/v1/hang', { signal: ac.signal });
+        const [s1, s2] = resp.body!.tee();
+        const r1 = s1.getReader(), r2 = s2.getReader();
+        const c1 = await r1.read(), c2 = await r2.read();
+        const headHex = Array.from(c1.value ?? []).map(b => b.toString(16).padStart(2, '0')).join('');
+        const teeMatch = headHex === 'deadbeef' && Array.from(c2.value ?? []).length === 4;
+        setTimeout(() => ac.abort(), 15);
+        let caught = false;
+        try { await r1.read(); } catch (e: any) { caught = e?.name === 'AbortError'; }
+        await r2.cancel();
+        abortState.value = (teeMatch && caught) ? 'AB_OK|deadbeef|AbortError' : ('AB_BAD|' + headHex + '|' + caught);
+      } catch (e: any) {
+        abortState.value = 'AB_ERR:' + (e?.name ?? '') + ':' + (e?.message ?? String(e));
+      }
+    }
+
+    return () => h(View, { class: 'col grow gap-6 p-8' }, [
+      h(View, { class: 'row gap-6' }, [
+        h(Button, { onClick: startSse }, () => '测SSE'),
+        h(Button, { onClick: startNdjson }, () => '测NDJSON'),
+        h(Button, { onClick: startAbortBinary }, () => '测流中止'),
+        h(Button, { onClick: () => tableRef.value?.setColumnOffset(1) }, () => '右移一列'),
+        h(Button, { onClick: () => tableRef.value?.setColumnOffset(0) }, () => '复位列偏'),
+        h(Button, { onClick: () => { void tableRef.value?.copySelection('csv'); } }, () => '复制CSV'),
+        h(Button, { onClick: () => { void tableRef.value?.copySelection('tsv'); } }, () => '复制TSV'),
+      ]),
+      h(Text, null, () => sseState.value),
+      h(Text, null, () => ndjsonState.value),
+      h(Text, null, () => abortState.value),
+      h(Text, null, () => selState.value),
+      h(VirtualTable<RowItem>, {
+        ref: tableRef,
+        class: 'grow',
+        columns: COLS,
+        rows: ROWS,
+        multiSelect: true,
+        onSelectionChange: (rows, items) => {
+          selState.value = 'SEL:[' + rows.join(',') + ']:' + items.map(x => x.id).join(',');
+        },
+      }),
+    ]);
+  },
+});
+createApp(App).mount();
+`,
+  );
+
+  await bundleApp({ dir: ROOT, name: 'hl-m6p2', entry: m6p2Src }, m6p2Bundle);
+  const h = launch(macBuild.out, ['--size', '680x420', m6p2Bundle]), c = h.cmd;
+  const has = async s => (await h.text()).some(x => x.includes(s));
+  await c('start');
+  await c(`wait ${60 * slow}`);
+
+  // 9A. 流式 SSE / NDJSON / 二进制 tee + AbortController 实时断连
+  let sseOk = false, ndOk = false, abOk = false, fastTeardownOk = true;
+  if (liveNet) {
+    await c('clickasync 测SSE');
+    await c(`wait ${140 * slow}`);
+    // 断言此时服务端 /v1/sse 甚至无需调用 res.end()，客户端已实时收到完整跨分片中文 SSE 事件！
+    sseOk = await has('SSE_OK|evt-01|delta|1500|你好跨端<LF>第二行|UTF8_CLEAN');
+    for (const r of openSseRes) { try { r.end(); } catch {} }
+
+    const tNd0 = Date.now();
+    await c('clickasync 测NDJSON');
+    await Promise.race([ndjsonClosed, new Promise(r => setTimeout(r, 1200 * slow))]);
+    await c(`wait ${60 * slow}`);
+    const ndTeardownMs = ndjsonClosedAt ? ndjsonClosedAt - tNd0 : 9999;
+    ndOk = await has('ND_OK|1:流节点-1,2:流节点-2');
+
+    const tAb0 = Date.now();
+    await c('clickasync 测流中止');
+    await Promise.race([hangClosed, new Promise(r => setTimeout(r, 1200 * slow))]);
+    await c(`wait ${60 * slow}`);
+    const abTeardownMs = hangClosedAt ? hangClosedAt - tAb0 : 9999;
+    abOk = await has('AB_OK|deadbeef|AbortError');
+    fastTeardownOk = ndTeardownMs < 800 * slow && abTeardownMs < 800 * slow;
+  } else {
+    await c('mockhttphang 200 \\xef\\xbb\\xbf: keep-alive\\nretry: 1500\\n\\nid: evt-01\\nevent: delta\\ndata: 你好跨端\\r\\ndata: 第二行\\r\\n\\r\\n');
+    await c('clickasync 测SSE');
+    await c(`wait ${80 * slow}`);
+    sseOk = await has('SSE_OK|evt-01|delta|1500|你好跨端<LF>第二行|UTF8_CLEAN');
+    await c('mockhttphang 200 {"seq":1,"label":"流节点-1"}\\n{"seq":2,"label":"流节点-2"}\\n{"seq":3,"label":"流节点-3"}\\n');
+    await c('clickasync 测NDJSON');
+    await c(`wait ${80 * slow}`);
+    ndOk = await has('ND_OK|1:流节点-1,2:流节点-2');
+    await c('mockhttphang 200 \\xde\\xad\\xbe\\xef');
+    await c('clickasync 测流中止');
+    await c(`wait ${80 * slow}`);
+    abOk = await has('AB_OK|deadbeef|AbortError');
+  }
+
+  // 9B. 首尾冻结列 + 0 OP_ROWS 重传横向列偏移（左冻结「编号」与右冻结「延迟」坐标不动，中间「服务」列原地折叠，「摘要」无缝左移接替）
+  const left0 = await c('node R-01');
+  const svc0 = await c('node auth-gw');
+  const note0 = await c('node 常规请求');
+  const right0 = await c('node 18 ms');
+  await c('click 右移一列');
+  await c(`wait ${50 * slow}`);
+  const left1 = await c('node R-01');
+  const svc1 = await c('node auth-gw');
+  const note1 = await c('node 常规请求');
+  const right1 = await c('node 18 ms');
+  const hdrNote1 = await c('node 摘要');
+  const pinAndPanOk =
+    Math.abs(left1.bx - left0.bx) < 0.5 &&
+    Math.abs(right1.bx - right0.bx) < 0.5 &&
+    svc1.w < 0.5 &&
+    Math.abs(note1.bx - svc0.bx) <= 1.5 &&
+    Math.abs(hdrNote1.bx - note1.bx) <= 1.5 &&
+    note0.bx > svc0.bx + 90;
+  await c('click 复位列偏');
+  await c(`wait ${40 * slow}`);
+  const svcRestored = await c('node auth-gw');
+  const restoreOk = Math.abs(svcRestored.w - 96) <= 1;
+
+  // 9C. 多行框选（Click R-01 → Shift+Click R-03 区间选 [0,1,2] → Mod+Click R-01 取消首行剩 [1,2] → 按延迟降序排序自动保留选中对象身份 [0,2]）+ RFC 4180 CSV / TSV 剪贴板导出
+  await c('click R-01');
+  await c(`wait ${30 * slow}`);
+  const selSingleOk = await has('SEL:[0]:R-01');
+  await c('clickmod Shift R-03');
+  await c(`wait ${30 * slow}`);
+  const selRangeOk = await has('SEL:[0,1,2]:R-01,R-02,R-03');
+  await c('clickmod Mod R-01');
+  await c(`wait ${30 * slow}`);
+  const selToggleOk = await has('SEL:[1,2]:R-02,R-03');
+
+  // 排序后 R-02(95 ms) 排到第 0 行、R-04(44 ms) 第 1 行、R-01(18 ms) 第 2 行、R-03(6 ms) 第 3 行：R-02 与 R-03 仍保持选中（新行号 [0,3]）
+  await c('click 延迟');
+  await c(`wait ${30 * slow}`);
+  await c('click 延迟');
+  await c(`wait ${40 * slow}`);
+  const selAfterSortOk = await has('SEL:[0,3]:R-02,R-03');
+
+  await c('click 复制CSV');
+  await c(`wait ${50 * slow}`);
+  const csvClip = (await c('clip')).text;
+  const expectedCsv = [
+    '编号,服务,摘要,区域,延迟',
+    'R-02,pay-core,"含,逗号与""引号""\n换行\t制表",eu-west,95 ms',
+    'R-03,edge-cdn,静态命中,us-west,6 ms',
+  ].join('\n');
+
+  await c('click 复制TSV');
+  await c(`wait ${50 * slow}`);
+  const tsvClip = (await c('clip')).text;
+  const expectedTsv = [
+    '编号\t服务\t摘要\t区域\t延迟',
+    'R-02\tpay-core\t含,逗号与"引号" 换行 制表\teu-west\t95 ms',
+    'R-03\tedge-cdn\t静态命中\tus-west\t6 ms',
+  ].join('\n');
+
+  const d = await c('dump');
+  await h.quit();
+  if (srv) await new Promise(ok => srv.close(ok));
+  rmSync(m6p2Src, { force: true });
+  rmSync(m6p2Bundle, { force: true });
+
+  check('M6 Phase 2 流式 fetch（SSE 跨分片 UTF-8 无损 / NDJSON break & AbortController 实时断连）与 <VirtualTable> 首尾冻结列、多行框选及 RFC 4180 CSV/TSV 导出全通过',
+    sseOk && ndOk && abOk && fastTeardownOk &&
+    pinAndPanOk && restoreOk &&
+    selSingleOk && selRangeOk && selToggleOk && selAfterSortOk &&
+    csvClip === expectedCsv && tsvClip === expectedTsv &&
+    d.rejects === 0 && h.err === '',
+    { liveNet, sseOk, ndOk, abOk, fastTeardownOk, pinAndPanOk, restoreOk, selSingleOk, selRangeOk, selToggleOk, selAfterSortOk, csvClip, tsvClip, rejects: d.rejects, err: h.err });
+}
+
+// 10. Inspector 工作台多选快捷键联动（Shift+Click 多选后 Mod+C 一键导出 TSV，右键已选行保持多选并导出 CSV）
+{
+  const h = launch(macBuild.out, ['--size', '960x600', inspBundle]), c = h.cmd;
+  const dom = pfx => [pfx, 'example', 'com'].join('.');
+  await c('start');
+  await c(`wait ${80 * slow}`);
+  await c(`click ${dom('cdn')}/v1/items/1`);
+  await c(`wait ${30 * slow}`);
+  await c(`clickmod Shift ${dom('接口')}/v1/items/3`);
+  await c(`wait ${40 * slow}`);
+  await c('key Mod+c');
+  await c(`wait ${60 * slow}`);
+  const tsvText = (await c('clip')).text;
+  const tsvLines = tsvText.split('\n');
+  await c('mockmenu copy-csv');
+  await c(`rclick ${dom('图片')}/v1/items/2`);
+  await c(`wait ${60 * slow}`);
+  const csvText = (await c('clip')).text;
+  const csvLines = csvText.split('\n');
+  const d = await c('dump');
+  await h.quit();
+  check('Inspector 工作台 Shift+Click 多选 + Mod+C 复制 TSV 与右键多选导出 CSV 全链路正常',
+    tsvLines.length === 4 && tsvLines[0] === '方法\t请求地址\t状态\t耗时' && tsvText.includes('/v1/items/1') && tsvText.includes('/v1/items/3') &&
+    csvLines.length === 4 && csvLines[0] === '方法,请求地址,状态,耗时' && csvText.includes('/v1/items/2') &&
+    d.rejects === 0 && h.err === '',
+    { tsvLines, csvLines, rejects: d.rejects, err: h.err });
+}
+
 rmSync(inspBundle, { force: true });
 rmSync(mixBundle, { force: true });
 finish();

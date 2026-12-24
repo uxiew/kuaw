@@ -231,7 +231,8 @@ void plat_damage(uint32_t id) { (void)id; }
 
 // ---------- 桌面能力模拟与真实无头异步 HTTP（剪贴板 / 菜单 / 文件对话框完全隔离在进程内）----------
 static char *g_mock_menu, *g_mock_dialog, *g_mock_http, *g_last_menu, *g_last_http, *g_mem_clip;
-static uint32_t g_mock_http_code;
+static uint32_t g_mock_http_code, g_mock_hang_req;
+static bool g_mock_http_hang;
 static void set_str_slot(char **slot, const char *s, uint32_t n) {
   free(*slot);
   *slot = NULL;
@@ -278,6 +279,45 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       host_emit(EV_REPLY, req_id, pl > 0, p, pl);
       free(p);
     } else host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  if (cmd == CMD_HTTP_ABORT) {
+    bool ok = false;
+    if (a && g_mock_hang_req == a) {
+      g_mock_hang_req = 0;
+      ok = true;
+    } else {
+      ok = kuaw_http_abort(a);
+    }
+    host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+    return;
+  }
+  if (cmd == CMD_HTTP_STREAM) {
+    set_str_slot(&g_last_http, s ? s : "", len);
+    if (g_mock_http) {
+      char *m = g_mock_http;
+      uint32_t code = g_mock_http_code;
+      bool hang = g_mock_http_hang;
+      g_mock_http = NULL;
+      g_mock_http_code = 0;
+      g_mock_http_hang = false;
+      const char *sep = strstr(m, "\n\n");
+      size_t hlen = sep ? (size_t)(sep - m) : 0;
+      const char *body = sep ? sep + 2 : m;
+      size_t blen = strlen(body);
+      host_emit(EV_HTTP_STREAM, req_id, code >= 100 ? code : 200u, m, (uint32_t)hlen);
+      for (size_t off = 0; off < blen; off += 5) {
+        size_t part = blen - off < 5 ? blen - off : 5;
+        char b64[16];
+        size_t enc_n = kuaw_base64_encode((const uint8_t *)body + off, part, b64);
+        host_emit(EV_HTTP_STREAM, req_id, 1u, b64, (uint32_t)enc_n);
+      }
+      if (hang) g_mock_hang_req = req_id;
+      else host_emit(EV_HTTP_STREAM, req_id, 2u, "", 0);
+      free(m);
+    } else {
+      kuaw_http_stream(req_id, a, s, len);
+    }
     return;
   }
   if (cmd == CMD_HTTP) {
@@ -636,9 +676,49 @@ static void run_cmd(const char *line) {
     else fputs("{\"ok\":false}\n", stdout);
     goto done;
   }
-  if (!strcmp(cmd, "click") || !strcmp(cmd, "clickasync")) {
-    uint32_t i = hl_find(arg, false);
-    if (!hl_press_node(i)) {
+  if (!strcmp(cmd, "click") || !strcmp(cmd, "clickasync") || !strcmp(cmd, "clickmod")) {
+    uint32_t mods = 0;
+    const char *target = arg;
+    if (!strcmp(cmd, "clickmod")) {
+      if (nw < 2) { fputs("{\"ok\":false}\n", stdout); goto done; }
+      const char *m0 = w[0];
+      for (const char *q = m0; *q;) {
+        const char *pl = strchr(q, '+');
+        size_t ml = pl ? (size_t)(pl - q) : strlen(q);
+        char mb[8] = {0};
+        if (ml < sizeof mb) {
+          for (size_t mi = 0; mi < ml; mi++) mb[mi] = (char)tolower((uint8_t)q[mi]);
+        }
+        if (!strcmp(mb, "shift")) mods |= KMOD_SHIFT;
+        else if (!strcmp(mb, "mod") || !strcmp(mb, "cmd")) {
+#ifdef __APPLE__
+          mods |= KMOD_META | KMOD_PRIMARY;
+#else
+          mods |= KMOD_CTRL | KMOD_PRIMARY;
+#endif
+        } else if (!strcmp(mb, "ctrl")) {
+          mods |= KMOD_CTRL;
+#ifndef __APPLE__
+          mods |= KMOD_PRIMARY;
+#endif
+        } else if (!strcmp(mb, "meta")) {
+          mods |= KMOD_META;
+#ifdef __APPLE__
+          mods |= KMOD_PRIMARY;
+#endif
+        } else if (!strcmp(mb, "alt")) mods |= KMOD_ALT;
+        if (!pl) break;
+        q = pl + 1;
+      }
+      const char *sp1 = strchr(arg, ' ');
+      while (sp1 && *sp1 == ' ') sp1++;
+      target = sp1 ? sp1 : "";
+    }
+    uint32_t i = hl_find(target, false);
+    core_set_mods(mods);
+    bool pressed = hl_press_node(i);
+    core_set_mods(0);
+    if (!pressed) {
       fputs("{\"ok\":false,\"why\":\"没有这段文字，或者看不见\"}\n", stdout);
       goto done;
     }
@@ -924,18 +1004,37 @@ static void run_cmd(const char *line) {
     fputs("{\"ok\":true}\n", stdout);
     goto done;
   }
-  if (!strcmp(cmd, "mockhttp")) {
+  if (!strcmp(cmd, "mockhttp") || !strcmp(cmd, "mockhttphang")) {
+    g_mock_http_hang = !strcmp(cmd, "mockhttphang");
     if (nw >= 1) {
       g_mock_http_code = (uint32_t)atoi(w[0]);
       const char *sp1 = strchr(arg, ' ');
-      const char *body = sp1 ? sp1 + 1 : "";
-      char *env = malloc(strlen(body) + 64);
-      int el = snprintf(env, strlen(body) + 64, "content-type: application/json\nx-trace-id: trace-kuaw-01\n\n%s", body);
-      set_str_slot(&g_mock_http, env, el > 0 ? (uint32_t)el : 0);
+      const char *raw_body = sp1 ? sp1 + 1 : "";
+      char *unesc = strdup(raw_body);
+      size_t uo = 0;
+      for (size_t ui = 0; unesc[ui]; ui++) {
+        if (unesc[ui] == '\\' && unesc[ui + 1] == 'n') { unesc[uo++] = '\n'; ui++; }
+        else if (unesc[ui] == '\\' && unesc[ui + 1] == 'r') { unesc[uo++] = '\r'; ui++; }
+        else if (unesc[ui] == '\\' && unesc[ui + 1] == 'x' && isxdigit((uint8_t)unesc[ui + 2]) && isxdigit((uint8_t)unesc[ui + 3])) {
+          char hx[3] = {unesc[ui + 2], unesc[ui + 3], 0};
+          unesc[uo++] = (char)strtol(hx, NULL, 16);
+          ui += 3;
+        } else unesc[uo++] = unesc[ui];
+      }
+      unesc[uo] = 0;
+      const char *hdr = "content-type: application/json\nx-trace-id: trace-kuaw-01\n\n";
+      size_t hlen = strlen(hdr);
+      char *env = malloc(hlen + uo + 1);
+      memcpy(env, hdr, hlen);
+      if (uo) memcpy(env + hlen, unesc, uo);
+      env[hlen + uo] = 0;
+      set_str_slot(&g_mock_http, env, (uint32_t)(hlen + uo));
       free(env);
+      free(unesc);
     } else {
       set_str_slot(&g_mock_http, NULL, 0);
       g_mock_http_code = 0;
+      g_mock_http_hang = false;
     }
     fputs("{\"ok\":true}\n", stdout);
     goto done;

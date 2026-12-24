@@ -5,8 +5,9 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, drop, EV, f, FLAG, focusNode, hold, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type NodeRect, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, dispatchHttpStream, drop, EV, f, FLAG, focusNode, hold, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, SVG_MODE, type NodeRect, type StyleProps } from '@kuaw/runtime';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
+import type { PointerModifiers } from './primitives.ts';
 import { updateViewportFromNative } from './viewport.ts';
 
 type Handler = ((...a: any[]) => void) | ((...a: any[]) => void)[];
@@ -356,6 +357,17 @@ let onError: (e: unknown) => void = e => { throw e; }, dev = false;
 export const setErrorSink = (f: (e: unknown) => void) => { onError = f; dev = true; };
 function call(h: Handler | null | undefined, ...a: unknown[]) { if (Array.isArray(h)) for (const fn of h) fn(...a); else h?.(...a); }
 const parseXY = (text: string) => { const [a, b] = text.split(','); return { x: +(a ?? 0) || 0, y: +(b ?? 0) || 0 }; };
+const decodeMods = (raw: string): PointerModifiers => {
+  const m = raw ? (+raw || 0) : 0;
+  return {
+    mods: m,
+    ctrlKey: (m & KMOD.CTRL) !== 0,
+    metaKey: (m & KMOD.META) !== 0,
+    altKey: (m & KMOD.ALT) !== 0,
+    shiftKey: (m & KMOD.SHIFT) !== 0,
+    modKey: (m & (KMOD.PRIMARY | KMOD.CTRL | KMOD.META)) !== 0,
+  };
+};
 /** 测试用：宿主发来 EV.TEST 时调 */
 export const testHooks: Record<number, (seq: number, text: string) => void> = {};
 kuaw.onevent = (kind, id, seq, text) => {
@@ -365,7 +377,7 @@ kuaw.onevent = (kind, id, seq, text) => {
     switch (kind) {
       case EV.PRESS: { // 从点中的节点往上找第一个有处理函数的
         let stop = false;
-        const e = { type: 'click' as const, stopPropagation: () => { stop = true; } };
+        const e = { type: 'click' as const, ...decodeMods(text), stopPropagation: () => { stop = true; } };
         for (let t = n; t && !stop; t = t.parent ?? undefined) if (t.on?.onClick) call(t.on.onClick, e);
         return;
       }
@@ -395,7 +407,7 @@ kuaw.onevent = (kind, id, seq, text) => {
         call(n.on?.onInput, text);
         return;
       case EV.RANGE: return call(n?.on?.onRange, seq, +text);
-      case EV.ROW: return call(n?.on?.onRow, seq);
+      case EV.ROW: return call(n?.on?.onRow, seq, decodeMods(text));
       case EV.ROW_CTX: return call(n?.on?.onRowContext, seq, parseXY(text));
       case EV.SPLIT: return call(n?.on?.onSplit, +text);
       case EV.SCROLL: return call(n?.on?.onScroll, +text);
@@ -406,6 +418,7 @@ kuaw.onevent = (kind, id, seq, text) => {
         return;
       }
       case EV.REPLY: return resolveCmdReply(id, seq, text);
+      case EV.HTTP_STREAM: return dispatchHttpStream(id, seq, text);
       case EV.VIEWPORT: return updateViewportFromNative(text);
       case EV.KEY: {
         let stop = false;

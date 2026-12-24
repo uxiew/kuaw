@@ -1,25 +1,92 @@
-// 跨平台原生系统服务：剪贴板、原生弹出菜单、单/多文件及目录选择框、本地 UTF-8 文件读写与系统级异步 HTTP/HTTPS 请求。
+// 跨平台原生系统服务：剪贴板、原生弹出菜单、单/多文件及目录选择框、本地 UTF-8 文件读写、异步整包与实时流式 HTTP/HTTPS 请求（含即时套接字中止）。
 // 所有调用经 OP.CMD 走宿主，在 QuickJS 单文件发布态、kuaw-headless 与 kuaw dev（Node --inspect 子进程）下 100% 同构。
+import { base64ToBytes } from './prelude/encoding.ts';
 import { batch, CMD, EV, f, MENU_FLAG, OP } from './protocol.ts';
 
 let nextReq = 1;
 const pending = new Map<number, (res: { ok: boolean; code: number; text: string }) => void>();
 
-export function resolveCmdReply(reqId: number, seq: number, text: string) {
-  const fn = pending.get(reqId);
-  if (!fn) return;
-  pending.delete(reqId);
-  fn({ ok: seq !== 0, code: seq, text });
+interface ActiveStreamEntry {
+  readonly method: string;
+  readonly url: string;
+  readonly onHeaders: (info: { status: number; ok: boolean; headers: Record<string, string> }) => void;
+  readonly onChunk: (chunk: Uint8Array) => void;
+  readonly onEnd: () => void;
+  readonly onError: (err: unknown) => void;
+  readonly cleanup: () => void;
+}
+const streams = new Map<number, ActiveStreamEntry>();
+
+function allocReqId(): number {
+  const id = nextReq++;
+  if (nextReq > 0x3fffffff) nextReq = 1;
+  return id;
 }
 
-function sendCmd(cmd: number, a: number, b: number, payload: string): Promise<{ ok: boolean; code: number; text: string }> {
+function ensureFallbackEventHook() {
   if (typeof kuaw !== 'undefined' && !kuaw.onevent) {
     kuaw.onevent = (kind, id, seq, text) => {
       if (kind === EV.REPLY) resolveCmdReply(id, seq, text);
+      else if (kind === EV.HTTP_STREAM) dispatchHttpStream(id, seq, text);
     };
   }
-  const id = nextReq++;
-  if (nextReq > 0x3fffffff) nextReq = 1;
+}
+
+export function resolveCmdReply(reqId: number, seq: number, text: string) {
+  const fn = pending.get(reqId);
+  if (fn) {
+    pending.delete(reqId);
+    fn({ ok: seq !== 0, code: seq, text });
+    return;
+  }
+  if (streams.has(reqId)) {
+    dispatchHttpStream(reqId, 0, text || '当前宿主拒绝流式 HTTP 请求');
+  }
+}
+
+function parseRawHeaders(rawHdr: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const line of rawHdr.split('\n')) {
+    const col = line.indexOf(':');
+    if (col > 0) {
+      const k = line.slice(0, col).trim().toLowerCase();
+      const v = line.slice(col + 1).trim();
+      headers[k] = headers[k] ? `${headers[k]}, ${v}` : v;
+    }
+  }
+  return headers;
+}
+
+function makeAbortError(reason?: unknown): unknown {
+  return reason !== undefined ? reason : Object.assign(Error('请求已中止'), { name: 'AbortError' });
+}
+
+export function dispatchHttpStream(reqId: number, seq: number, text: string) {
+  const st = streams.get(reqId);
+  if (!st) return;
+  if (seq >= 100) {
+    st.onHeaders({ status: seq, ok: seq >= 200 && seq < 300, headers: parseRawHeaders(text) });
+    return;
+  }
+  if (seq === 1) {
+    if (text) st.onChunk(base64ToBytes(text));
+    return;
+  }
+  streams.delete(reqId);
+  st.cleanup();
+  if (seq === 2) {
+    st.onEnd();
+  } else {
+    const err = text === 'ABORTED'
+      ? makeAbortError()
+      : TypeError(text || `流式网络请求失败: ${st.method} ${st.url}`);
+    st.onError(err);
+  }
+}
+
+function sendCmd(cmd: number, a: number, b: number, payload: string): Promise<{ ok: boolean; code: number; text: string }> {
+  ensureFallbackEventHook();
+  const id = allocReqId();
   return new Promise(resolve => {
     pending.set(id, resolve);
     batch.words(OP.CMD, [id, cmd, a, b, payload]);
@@ -141,8 +208,9 @@ export interface HttpRequestOptions {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
-  /** 超时毫秒数（默认 30000） */
+  /** 超时毫秒数（默认整包 30000，流式同样支持；传 0 使用底层默认） */
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface HttpResponse {
@@ -152,8 +220,19 @@ export interface HttpResponse {
   readonly text: string;
 }
 
-/** 底层跨平台异步 HTTP/HTTPS 请求（不阻塞 UI 主线程与 QuickJS 工作线程；同时支撑嵌入式 globalThis.fetch） */
-export async function httpRequest(options: HttpRequestOptions): Promise<HttpResponse> {
+export interface HttpStreamCallbacks {
+  onHeaders?: (info: { status: number; ok: boolean; headers: Record<string, string> }) => void;
+  onChunk?: (chunk: Uint8Array) => void;
+  onEnd?: () => void;
+  onError?: (err: unknown) => void;
+}
+
+export interface HttpStreamController {
+  readonly reqId: number;
+  abort(reason?: unknown): void;
+}
+
+function buildHttpEnvelope(options: HttpRequestOptions): { method: string; url: string; timeout: number; envelope: string } {
   const method = (options.method ?? 'GET').trim().toUpperCase() || 'GET';
   const url = String(options.url ?? '').trim();
   if (!url) throw TypeError('httpRequest: url 不能为空');
@@ -166,19 +245,87 @@ export async function httpRequest(options: HttpRequestOptions): Promise<HttpResp
   }
   const envelope = `${method} ${url}\n${hdrLines.join('\n')}${hdrLines.length ? '\n' : ''}\n${options.body ?? ''}`;
   const timeout = Math.max(0, Math.round(options.timeoutMs ?? 30000));
-  const r = await sendCmd(CMD.HTTP, timeout, 0, envelope);
-  if (r.code === 0) throw TypeError(r.text || `网络请求失败: ${method} ${url}`);
+  return { method, url, timeout, envelope };
+}
+
+/** 立即中止底层正在传输的原生 HTTP/HTTPS 连接（触发套接字 shutdown / WinHttpCloseHandle / libcurl 中断） */
+export async function httpAbort(reqId: number): Promise<boolean> {
+  const id = Math.max(0, reqId | 0) >>> 0;
+  if (!id) return false;
+  const r = await sendCmd(CMD.HTTP_ABORT, id, 0, '');
+  return r.ok;
+}
+
+/** 跨平台底层实时分块流式 HTTP/HTTPS 请求（响应头一到达立即回调 onHeaders，分块零缓冲直推 onChunk，abort 即时掐断连接） */
+export function httpStream(options: HttpRequestOptions & HttpStreamCallbacks): HttpStreamController {
+  const { method, url, timeout, envelope } = buildHttpEnvelope(options);
+  ensureFallbackEventHook();
+  const sig = options.signal as any;
+  if (sig?.aborted) {
+    const err = makeAbortError(sig.reason);
+    Promise.resolve().then(() => options.onError?.(err));
+    return { reqId: 0, abort() {} };
+  }
+
+  const reqId = allocReqId();
+  let finished = false;
+  const onSignalAbort = () => abort(sig?.reason);
+  const cleanup = () => {
+    finished = true;
+    sig?.removeEventListener?.('abort', onSignalAbort);
+  };
+  const abort = (reason?: unknown) => {
+    if (finished) return;
+    streams.delete(reqId);
+    cleanup();
+    void httpAbort(reqId);
+    options.onError?.(makeAbortError(reason));
+  };
+
+  sig?.addEventListener?.('abort', onSignalAbort);
+  streams.set(reqId, {
+    method,
+    url,
+    onHeaders: info => { if (!finished) options.onHeaders?.(info); },
+    onChunk: chunk => { if (!finished) options.onChunk?.(chunk); },
+    onEnd: () => options.onEnd?.(),
+    onError: err => options.onError?.(err),
+    cleanup,
+  });
+  batch.words(OP.CMD, [reqId, CMD.HTTP_STREAM, timeout, 0, envelope]);
+  batch.commit();
+  return { reqId, abort };
+}
+
+/** 底层跨平台异步整包 HTTP/HTTPS 请求（支持 AbortSignal 即时断开底层连接） */
+export async function httpRequest(options: HttpRequestOptions): Promise<HttpResponse> {
+  const { method, url, timeout, envelope } = buildHttpEnvelope(options);
+  const sig = options.signal as any;
+  if (sig?.aborted) throw makeAbortError(sig.reason);
+
+  ensureFallbackEventHook();
+  const reqId = allocReqId();
+  const r = await new Promise<{ ok: boolean; code: number; text: string }>((resolve, reject) => {
+    const onAbort = () => {
+      if (!pending.delete(reqId)) return;
+      void httpAbort(reqId);
+      reject(makeAbortError(sig?.reason));
+    };
+    sig?.addEventListener?.('abort', onAbort);
+    pending.set(reqId, res => {
+      sig?.removeEventListener?.('abort', onAbort);
+      resolve(res);
+    });
+    batch.words(OP.CMD, [reqId, CMD.HTTP, timeout, 0, envelope]);
+    batch.commit();
+  });
+
+  if (r.code === 0) {
+    if (r.text === 'ABORTED') throw makeAbortError(sig?.reason);
+    throw TypeError(r.text || `网络请求失败: ${method} ${url}`);
+  }
   const sep = r.text.indexOf('\n\n');
   const rawHdr = sep >= 0 ? r.text.slice(0, sep) : (r.text.startsWith('\n') ? '' : r.text);
   const bodyText = sep >= 0 ? r.text.slice(sep + 2) : (r.text.startsWith('\n') ? r.text.slice(1) : '');
-  const headers: Record<string, string> = {};
-  for (const line of rawHdr.split('\n')) {
-    const col = line.indexOf(':');
-    if (col > 0) {
-      const k = line.slice(0, col).trim().toLowerCase();
-      const v = line.slice(col + 1).trim();
-      headers[k] = headers[k] ? `${headers[k]}, ${v}` : v;
-    }
-  }
-  return { status: r.code, ok: r.code >= 200 && r.code < 300, headers, text: bodyText };
+  return { status: r.code, ok: r.code >= 200 && r.code < 300, headers: parseRawHeaders(rawHdr), text: bodyText };
 }

@@ -33,7 +33,7 @@ enum {
   OP_HOVER,      // id, hover_sid（0 = 清除；C 主线程零延迟切换悬停样式，天然跟随换主题）
   OP_SPLIT,      // id, size_f32, min_a_f32, min_b_f32（K_SPLIT 分栏：size=0 默认对半）
   OP_SVG,        // id, mode_flags, vb_w_f32, vb_h_f32, stroke_w_f32, off, len（SVG 路径或完整 <svg> 片段）
-  OP_CMD,        // req_id, cmd_kind, arg_a, arg_b, off, len（剪贴板 / 原生弹出菜单 / 原生文件对话框）
+  OP_CMD,        // req_id, cmd_kind, arg_a, arg_b, off, len（剪贴板 / 原生弹出菜单 / 原生文件对话框 / 异步与流式 HTTP）
   OP_ARIA,       // id, role, off, len（显式无障碍角色与读屏标签 aria-label）
   OP_MAX
 };
@@ -55,16 +55,17 @@ enum {
   EV_INPUT,
   EV_RANGE,
   EV_ROW,
-  EV_ENTER,   // 鼠标进入节点子树
-  EV_LEAVE,   // 鼠标离开节点子树
-  EV_CONTEXT, // 右键节点：payload 为 "x,y"（窗口布局坐标）
-  EV_SPLIT,   // 拖动分栏条：payload 为新主栏尺寸 "size"
-  EV_SCROLL,  // 用户滚动 ScrollView / 拖动滚动条：payload 为当前滚动偏移 "scroll"
-  EV_ROW_CTX, // 右键 VirtualTable 某一行：seq 为行号，payload 为 "x,y"
-  EV_REPLY,   // OP_CMD 原生桌面能力异步结果：node 为 req_id，seq 为状态（1=成功/选中，0=取消/空），payload 为 UTF-8 结果
-  EV_VIEWPORT,// 视口尺寸 / DPI 缩放 / 安全区变化：payload 为 "w,h,scale,top,right,bottom,left"
-  EV_KEY,     // 键盘快捷键与工作台导航：node 为当前输入框 ID（无则 0），seq 为 KMOD_* 掩码，payload 为标准键名
-  EV_DRAG,    // 拖拽手柄（NF_DRAG）：node 为手柄 ID，seq 为阶段（0=按下，1=移动，2=松开），payload 为 "dx,dy,x,y"
+  EV_ENTER,       // 鼠标进入节点子树
+  EV_LEAVE,       // 鼠标离开节点子树
+  EV_CONTEXT,     // 右键节点：payload 为 "x,y"（窗口布局坐标）
+  EV_SPLIT,       // 拖动分栏条：payload 为新主栏尺寸 "size"
+  EV_SCROLL,      // 用户滚动 ScrollView / 拖动滚动条：payload 为当前滚动偏移 "scroll"
+  EV_ROW_CTX,     // 右键 VirtualTable 某一行：seq 为行号，payload 为 "x,y"
+  EV_REPLY,       // OP_CMD 原生桌面能力异步结果：node 为 req_id，seq 为状态（1=成功/选中，0=取消/空），payload 为 UTF-8 结果
+  EV_VIEWPORT,    // 视口尺寸 / DPI 缩放 / 安全区变化：payload 为 "w,h,scale,top,right,bottom,left"
+  EV_KEY,         // 键盘快捷键与工作台导航：node 为当前输入框 ID（无则 0），seq 为 KMOD_* 掩码，payload 为标准键名
+  EV_DRAG,        // 拖拽手柄（NF_DRAG）：node 为手柄 ID，seq 为阶段（0=按下，1=移动，2=松开），payload 为 "dx,dy,x,y"
+  EV_HTTP_STREAM, // 流式 HTTP 事件：node 为 req_id，seq >= 100 为响应头到达(status)，1=Base64 数据块，2=EOF，0=错误/中止
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
@@ -81,15 +82,17 @@ enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3 };
 enum { SVG_STROKE = 1, SVG_FILL = 2, SVG_EVENODD = 4 };
 enum { SVG_M = 0, SVG_L = 1, SVG_C = 2, SVG_Z = 3 };
 enum {
-  CMD_CLIP_GET = 1,  // 读取系统剪贴板纯文本
-  CMD_CLIP_SET = 2,  // 写入系统剪贴板纯文本
-  CMD_MENU = 3,      // 弹出系统原生上下文菜单（NSMenu / TrackPopupMenuEx）
-  CMD_OPEN_FILE = 4, // 系统原生打开文件/目录对话框（NSOpenPanel / IFileOpenDialog）
-  CMD_SAVE_FILE = 5, // 系统原生保存文件对话框（NSSavePanel / IFileSaveDialog）
-  CMD_HTTP = 6,      // 跨平台系统原生异步 HTTP/HTTPS 请求（驱动嵌入式 QuickJS globalThis.fetch）
-  CMD_FOCUS = 7,     // 编程式输入框焦点控制：arg_a 为目标 K_INPUT 节点 ID（0 = 收起焦点 blur）
-  CMD_TITLE = 8,     // 动态更新原生窗口标题：payload 为 UTF-8 标题字符串
-  CMD_RECT = 9,      // 查询节点在当前视口中的滚动后实际包围盒：arg_a 为节点 ID，EV_REPLY 回传 "x,y,w,h"
+  CMD_CLIP_GET = 1,     // 读取系统剪贴板纯文本
+  CMD_CLIP_SET = 2,     // 写入系统剪贴板纯文本
+  CMD_MENU = 3,         // 弹出系统原生上下文菜单（NSMenu / TrackPopupMenuEx）
+  CMD_OPEN_FILE = 4,    // 系统原生打开文件/目录对话框（NSOpenPanel / IFileOpenDialog）
+  CMD_SAVE_FILE = 5,    // 系统原生保存文件对话框（NSSavePanel / IFileSaveDialog）
+  CMD_HTTP = 6,         // 跨平台系统原生异步 HTTP/HTTPS 请求
+  CMD_FOCUS = 7,        // 编程式输入框焦点控制：arg_a 为目标 K_INPUT 节点 ID（0 = 收起焦点 blur）
+  CMD_TITLE = 8,        // 动态更新原生窗口标题：payload 为 UTF-8 标题字符串
+  CMD_RECT = 9,         // 查询节点在当前视口中的滚动后实际包围盒：arg_a 为节点 ID，EV_REPLY 回传 "x,y,w,h"
+  CMD_HTTP_STREAM = 10, // 跨平台流式 HTTP/HTTPS 请求（ReadableStream / SSE / NDJSON，经 EV_HTTP_STREAM 实时推送分块）
+  CMD_HTTP_ABORT = 11,  // 立即中止正在传输的 CMD_HTTP / CMD_HTTP_STREAM 底层连接：arg_a 为目标 req_id
   CMD_MAX
 };
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
@@ -198,6 +201,13 @@ typedef struct {
   char title[104];
 } PackInfo;
 
+// RFC 9112 增量流式 chunked 解码器状态机（任意粒度字节块输入，零等待即刻回调数据块）
+typedef void (*KuawChunkCb)(const char *data, size_t len, void *ud);
+typedef struct {
+  uint8_t state, hex_digits;
+  size_t chunk_rem, total_out;
+} KuawChunkDecoder;
+
 // ---------- 内核 ----------
 extern Node *g_nodes; // 1 号节点是根，永远在
 extern KStyle *g_styles;
@@ -225,6 +235,8 @@ bool core_touch_up(float x, float y, uint64_t t_ns);                          //
 void core_touch_cancel(void);                                                 // 系统手势打断触屏
 bool core_fling_tick(uint64_t t_ns);                                          // 60/120Hz 帧率无关指数衰减惯性滑行步进；返回 true 表示仍在滑行
 bool core_flinging(void);                                                     // 当前是否处于触屏惯性滑行中
+void core_set_mods(uint32_t mods);                                            // 同步当前指针点击时的修饰键掩码（KMOD_*），随 EV_PRESS/EV_ROW 上报
+uint32_t core_mods(void);                                                     // 读取当前指针修饰键掩码
 uint32_t core_hit(float x, float y, uint32_t *list);                          // 最里面的、能点的节点或输入框
 void core_press(uint32_t id);                                                 // 点中了 id：告诉业务
 uint32_t core_row(uint32_t id, uint32_t *row);                                // id 在数据表的某一行里：返回表，row 是行号
@@ -241,9 +253,15 @@ uint32_t core_ax_collect(AxItem **out);            // 按可见树序生成统�
 void core_ax_free(AxItem *items, uint32_t n);      // 释放读屏节点数组
 bool core_ax_press(uint32_t id);                   // 执行无障碍默认动作（按钮点击 / 输入框获焦）
 const PackInfo *pack_load(void);                   // O(1) 读取 kuaw pack 注入到可执行文件内的 JS 包与窗口元数据；无则返回 NULL
+void kuaw_http_chunk_init(KuawChunkDecoder *d);    // 初始化 RFC 9112 增量流式 chunked 状态机
+bool kuaw_http_chunk_feed(KuawChunkDecoder *d, const char *src, size_t len, KuawChunkCb cb, void *ud); // 增量喂入字节流并实时回调解码块
+bool kuaw_http_chunk_done(const KuawChunkDecoder *d); // chunked 终结块与可选 trailer 是否已完整闭合
+size_t kuaw_base64_encode(const uint8_t *src, size_t len, char *dst); // RFC 4648 Base64 编码（dst 至少 ((len+2)/3)*4+1 字节）
 bool kuaw_http_decode_chunked(const char *src, size_t len, char **out, size_t *out_len); // RFC 9112 chunked 响应体解码
 bool kuaw_http_parse_wire(const char *raw, size_t raw_len, uint32_t *status_out, char **env_out, size_t *env_len_out); // HTTP/1.1 原始响应流解析
-void kuaw_http_async(uint32_t req_id, uint32_t timeout_ms, const char *s, uint32_t len); // 后台线程异步执行 CMD_HTTP 并回调 EV_REPLY
+void kuaw_http_async(uint32_t req_id, uint32_t timeout_ms, const char *s, uint32_t len);  // 后台线程异步执行 CMD_HTTP 并回调 EV_REPLY
+void kuaw_http_stream(uint32_t req_id, uint32_t timeout_ms, const char *s, uint32_t len); // 后台线程流式执行 CMD_HTTP_STREAM 并实时回调 EV_HTTP_STREAM
+bool kuaw_http_abort(uint32_t target_req_id);      // 立即关闭/中断指定 req_id 的底层 HTTP/HTTPS 套接字或会话句柄
 
 static inline uint16_t active_sid(const Node *n) { return n->hot && n->hsid ? n->hsid : n->sid; }
 static inline const KStyle *style_of(const Node *n) { return &g_styles[active_sid(n)]; }

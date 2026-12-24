@@ -38,6 +38,9 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['Select 泛型选项与 v-model 类型不匹配', 'App.vue', 'v-model="methodFilter" :options="METHOD_OPTIONS"', 'v-model="picked" :options="METHOD_OPTIONS"'],
     ['Sparkline 的 data 数值数组类型写错', 'SummaryBar.tsx', 'data={props.latencies}', 'data={["bad"]}'],
     ['View 的 floating 布尔属性类型写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<View :floating="123" class="col grow rounded-6 border-1 border-line bg-panel">'],
+    ['VirtualTable 列的 pinned 冻结方向枚举值写错', 'App.vue', "pinned: 'left'", "pinned: 'middle'"],
+    ['VirtualTable 的 multiSelect 布尔属性类型写错', 'App.vue', 'multi-select', ':multi-select="123"'],
+    ['VirtualTable 的 columnOffset 数值属性类型写错', 'App.vue', ':row-height="26"', ':row-height="26" :column-offset="\'bad\'"'],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });

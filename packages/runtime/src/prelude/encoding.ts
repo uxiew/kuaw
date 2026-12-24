@@ -1,6 +1,11 @@
-// QuickJS-NG 编解码与结构化深拷贝前奏：UTF-8 TextEncoder/TextDecoder、RFC 4648 btoa/atob 与支持循环引用的 structuredClone。
+// QuickJS-NG 编解码与结构化深拷贝前奏：UTF-8 TextEncoder/TextDecoder（支持 stream:true 跨分块多字节续接）、RFC 4648 btoa/atob 与支持循环引用的 structuredClone。
 const g = globalThis as any;
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_LUT = /* @__PURE__ */ (() => {
+  const t = new Int8Array(128).fill(-1);
+  for (let i = 0; i < B64.length; i++) t[B64.charCodeAt(i)] = i;
+  return t;
+})();
 
 export function utf8Encode(str: string): Uint8Array {
   const out: number[] = [];
@@ -27,11 +32,11 @@ export function utf8Decode(bytes: Uint8Array): string {
     const b0 = bytes[i++]!;
     if (b0 < 0x80) {
       out += String.fromCharCode(b0);
-    } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+    } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length && (bytes[i]! & 0xc0) === 0x80) {
       out += String.fromCharCode(((b0 & 0x1f) << 6) | (bytes[i++]! & 0x3f));
-    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length && (bytes[i]! & 0xc0) === 0x80 && (bytes[i + 1]! & 0xc0) === 0x80) {
       out += String.fromCharCode(((b0 & 0x0f) << 12) | ((bytes[i++]! & 0x3f) << 6) | (bytes[i++]! & 0x3f));
-    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length && (bytes[i]! & 0xc0) === 0x80 && (bytes[i + 1]! & 0xc0) === 0x80 && (bytes[i + 2]! & 0xc0) === 0x80) {
       const cp = (((b0 & 0x07) << 18) | ((bytes[i++]! & 0x3f) << 12) | ((bytes[i++]! & 0x3f) << 6) | (bytes[i++]! & 0x3f)) - 0x10000;
       out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
     } else {
@@ -39,6 +44,37 @@ export function utf8Decode(bytes: Uint8Array): string {
     }
   }
   return out;
+}
+
+/** O(N) 查表将 Base64 ASCII 解码为原始 Uint8Array（供流式 HTTP 分块零拷贝还原） */
+export function base64ToBytes(encoded: string): Uint8Array {
+  let end = encoded.length;
+  while (end > 0 && encoded.charCodeAt(end - 1) <= 32) end--;
+  if (!end) return new Uint8Array(0);
+  const pad = encoded.charCodeAt(end - 1) === 61 ? (end > 1 && encoded.charCodeAt(end - 2) === 61 ? 2 : 1) : 0;
+  const bodyEnd = end - pad;
+  const out = new Uint8Array(Math.max(0, ((end >> 2) * 3) - pad));
+  let o = 0, buf = 0, bits = 0;
+  for (let i = 0; i < bodyEnd; i++) {
+    const code = encoded.charCodeAt(i);
+    if (code <= 32) continue;
+    const v = code < 128 ? B64_LUT[code]! : -1;
+    if (v < 0) throw Object.assign(Error('非法的 Base64 字符'), { name: 'InvalidCharacterError' });
+    buf = (buf << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      if (o < out.length) out[o++] = (buf >> bits) & 0xff;
+    }
+  }
+  return o === out.length ? out : out.subarray(0, o);
+}
+
+function utf8ExpectedLen(lead: number): number {
+  if (lead >= 0xc2 && lead <= 0xdf) return 2;
+  if (lead >= 0xe0 && lead <= 0xef) return 3;
+  if (lead >= 0xf0 && lead <= 0xf4) return 4;
+  return 1;
 }
 
 if (!g.TextEncoder) {
@@ -51,12 +87,39 @@ if (!g.TextEncoder) {
 if (!g.TextDecoder) {
   g.TextDecoder = class TextDecoder {
     readonly encoding = 'utf-8';
-    decode(input?: ArrayBuffer | ArrayBufferView): string {
-      if (!input) return '';
-      const u8 = input instanceof ArrayBuffer
-        ? new Uint8Array(input)
-        : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-      return utf8Decode(u8);
+    private carry: Uint8Array | null = null;
+    decode(input?: ArrayBuffer | ArrayBufferView, options?: { stream?: boolean }): string {
+      const incoming = !input
+        ? new Uint8Array(0)
+        : input instanceof ArrayBuffer
+          ? new Uint8Array(input)
+          : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+      let bytes = incoming;
+      if (this.carry && this.carry.length > 0) {
+        if (incoming.length === 0) {
+          bytes = this.carry;
+        } else {
+          bytes = new Uint8Array(this.carry.length + incoming.length);
+          bytes.set(this.carry, 0);
+          bytes.set(incoming, this.carry.length);
+        }
+        this.carry = null;
+      }
+      if (!bytes.length) return '';
+      if (options?.stream) {
+        let cont = 0;
+        while (cont < 3 && cont < bytes.length && (bytes[bytes.length - 1 - cont]! & 0xc0) === 0x80) cont++;
+        const leadIdx = bytes.length - 1 - cont;
+        if (leadIdx >= 0) {
+          const need = utf8ExpectedLen(bytes[leadIdx]!);
+          const have = bytes.length - leadIdx;
+          if (need > 1 && have < need) {
+            this.carry = bytes.slice(leadIdx);
+            bytes = bytes.subarray(0, leadIdx);
+          }
+        }
+      }
+      return bytes.length ? utf8Decode(bytes) : '';
     }
   };
 }
@@ -90,7 +153,8 @@ if (!g.atob) {
     const body = pad ? s.slice(0, -pad) : s;
     let out = '', buf = 0, bits = 0;
     for (let i = 0; i < body.length; i++) {
-      const v = B64.indexOf(body[i]!);
+      const code = body.charCodeAt(i);
+      const v = code < 128 ? B64_LUT[code]! : -1;
       if (v < 0) throw Object.assign(Error('非法的 Base64 字符'), { name: 'InvalidCharacterError' });
       buf = (buf << 6) | v;
       bits += 6;

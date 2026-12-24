@@ -217,6 +217,19 @@ void host_emit(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32
 }
 
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  if (cmd == CMD_HTTP) {
+    kuaw_http_async(req_id, a, s, len);
+    return;
+  }
+  if (cmd == CMD_HTTP_STREAM) {
+    kuaw_http_stream(req_id, a, s, len);
+    return;
+  }
+  if (cmd == CMD_HTTP_ABORT) {
+    bool ok = kuaw_http_abort(a);
+    host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+    return;
+  }
   if (cmd == CMD_CLIP_SET) {
     free(g_and_clip);
     g_and_clip = malloc(len + 1);

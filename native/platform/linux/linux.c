@@ -134,6 +134,7 @@ static bool load_gtk4(void) {
   BIND(gtk_file_dialog_open_multiple); BIND(gtk_file_dialog_open_multiple_finish);
   BIND(gtk_file_dialog_select_folder); BIND(gtk_file_dialog_select_folder_finish);
   BIND(gtk_file_dialog_save); BIND(gtk_file_dialog_save_finish);
+  BIND(gtk_event_controller_get_current_event_state);
   BIND(gtk_file_chooser_native_new); BIND(gtk_native_dialog_show);
   BIND(gtk_file_chooser_get_file); BIND(gtk_file_chooser_set_current_name);
 #undef REQ
@@ -758,6 +759,15 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     kuaw_http_async(req_id, a, s, len);
     return;
   }
+  if (cmd == CMD_HTTP_STREAM) {
+    kuaw_http_stream(req_id, a, s, len);
+    return;
+  }
+  if (cmd == CMD_HTTP_ABORT) {
+    bool ok = kuaw_http_abort(a);
+    host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+    return;
+  }
   MainCmd *mc = malloc(sizeof *mc + len + 1);
   mc->req = req_id; mc->cmd = cmd; mc->a = a; mc->b = b; mc->len = len;
   if (len && s) memcpy(mc->s, s, len);
@@ -798,6 +808,14 @@ static void on_leave(void *ctrl, void *ud) {
   core_pointer_leave();
   G.gtk_widget_queue_draw(g_area);
 }
+static uint32_t gdk_state_to_mods(int state) {
+  uint32_t mods = 0;
+  if (state & GDK_CONTROL_MASK_K) mods |= KMOD_CTRL | KMOD_PRIMARY;
+  if (state & (GDK_SUPER_MASK_K | GDK_META_MASK_K)) mods |= KMOD_META;
+  if (state & GDK_ALT_MASK_K) mods |= KMOD_ALT;
+  if (state & GDK_SHIFT_MASK_K) mods |= KMOD_SHIFT;
+  return mods;
+}
 static void on_pressed(void *gesture, int n_press, double x, double y, void *ud) {
   (void)n_press; (void)ud;
   unsigned int btn = G.gtk_gesture_single_get_current_button(gesture);
@@ -806,6 +824,8 @@ static void on_pressed(void *gesture, int n_press, double x, double y, void *ud)
     return;
   }
   if (btn != 1) return;
+  int st = G.gtk_event_controller_get_current_event_state ? G.gtk_event_controller_get_current_event_state(gesture) : 0;
+  core_set_mods(gdk_state_to_mods(st));
   uint32_t id = 0;
   bool nl = false;
   int act = core_pointer_down((float)x, (float)y, &id, &nl);
@@ -821,7 +841,10 @@ static void on_pressed(void *gesture, int n_press, double x, double y, void *ud)
 static void on_released(void *gesture, int n_press, double x, double y, void *ud) {
   (void)n_press; (void)ud;
   if (G.gtk_gesture_single_get_current_button(gesture) != 1) return;
+  int st = G.gtk_event_controller_get_current_event_state ? G.gtk_event_controller_get_current_event_state(gesture) : 0;
+  core_set_mods(gdk_state_to_mods(st));
   core_pointer_up((float)x, (float)y);
+  core_set_mods(0);
   lx_relayout();
   sync_cursor_gtk((float)x, (float)y);
 }

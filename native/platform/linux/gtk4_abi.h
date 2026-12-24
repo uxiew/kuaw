@@ -153,6 +153,7 @@ typedef struct Gtk4Api {
   void *(*gtk_gesture_click_new)(void);
   void (*gtk_gesture_single_set_button)(void *gesture, unsigned int btn);
   unsigned int (*gtk_gesture_single_get_current_button)(void *gesture);
+  int (*gtk_event_controller_get_current_event_state)(void *controller);
   void *(*gtk_event_controller_scroll_new)(int flags);
   void *(*gtk_event_controller_key_new)(void);
   void *(*gtk_text_new)(void);

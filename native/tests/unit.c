@@ -693,6 +693,19 @@ static void m5_mobile_touch_and_insets(void) {
   core_reset();
 }
 
+static char g_ut_stream_acc[128];
+static size_t g_ut_stream_len;
+static int g_ut_stream_calls;
+static void on_ut_stream_piece(const char *d, size_t n, void *u) {
+  (void)u;
+  if (g_ut_stream_len + n < sizeof g_ut_stream_acc) {
+    memcpy(g_ut_stream_acc + g_ut_stream_len, d, n);
+    g_ut_stream_len += n;
+    g_ut_stream_acc[g_ut_stream_len] = 0;
+  }
+  g_ut_stream_calls++;
+}
+
 static void m6_float_drag_and_rect(void) {
   core_reset();
   scene_m2();
@@ -765,6 +778,56 @@ static void m6_float_drag_and_rect(void) {
   core_pointer_up(gx + 42.f, gy);
   bool p2_ok = ev_last[0] == EV_DRAG && ev_last[1] == 610 && ev_last[2] == 2 && !core_dragging();
   ok("NF_DRAG 可拖拽手柄光标切换与 EV_DRAG 按下/移动/松开三阶段位移派发准确", drag_cur && p0_ok && p1_ok && p2_ok);
+
+  // 4. RFC 9112 增量流式 chunked 解码器（1 字节碎片喂入、终结块前即刻吐块、Trailer 闭合）与 Base64 编码
+  g_ut_stream_len = 0;
+  g_ut_stream_calls = 0;
+  g_ut_stream_acc[0] = 0;
+  const char *cstream = "6;id=1\r\n流" "\xE5\xBC\x8F\r\nb\r\n推送 🚀\r\n0\r\nX-End: ok\r\n\r\n";
+  size_t cslen = strlen(cstream);
+  KuawChunkDecoder dec;
+  kuaw_http_chunk_init(&dec);
+  bool feed_ok = true, early_emit = false;
+  for (size_t i = 0; i < cslen; i++) {
+    feed_ok = feed_ok && kuaw_http_chunk_feed(&dec, cstream + i, 1, on_ut_stream_piece, NULL);
+    if (i == 13 && g_ut_stream_len == 6 && !memcmp(g_ut_stream_acc, "流式", 6) && !kuaw_http_chunk_done(&dec)) {
+      early_emit = true;
+    }
+  }
+  KuawChunkDecoder bad_dec;
+  kuaw_http_chunk_init(&bad_dec);
+  bool bad_rejected = !kuaw_http_chunk_feed(&bad_dec, "2\r\nokBAD\n", 9, NULL, NULL);
+  char b64_0[8] = {0}, b64_1[8] = {0}, b64_2[8] = {0}, b64_3[12] = {0};
+  const uint8_t raw_bin[3] = {0x00, 0xff, 0xa5};
+  bool b64_ok = kuaw_base64_encode((const uint8_t *)"", 0, b64_0) == 0 && !strcmp(b64_0, "") &&
+                kuaw_base64_encode((const uint8_t *)"f", 1, b64_1) == 4 && !strcmp(b64_1, "Zg==") &&
+                kuaw_base64_encode((const uint8_t *)"fo", 2, b64_2) == 4 && !strcmp(b64_2, "Zm8=") &&
+                kuaw_base64_encode(raw_bin, 3, b64_3) == 4 && !strcmp(b64_3, "AP+l");
+  ok("RFC 9112 逐字节流式 chunked 状态机（终结块前零等待即刻吐块 + Trailer 闭合 + 坏块拒收）与 Base64 编码全准确",
+     feed_ok && early_emit && kuaw_http_chunk_done(&dec) && !strcmp(g_ut_stream_acc, "流式推送 🚀") && g_ut_stream_calls == 17 && bad_rejected && b64_ok);
+
+  // 5. CMD_HTTP_STREAM / CMD_HTTP_ABORT 协议透传、kuaw_http_abort 预中止登记与点击修饰键（Shift/Mod）随 EV_ROW/EV_PRESS 上报
+  Fb hsf = {0};
+  sc_cmd(&hsf, 201, CMD_HTTP_STREAM, 15000, 0, "GET /v1/events\naccept: text/event-stream\n\n");
+  bool hs_cmd_ok = !fb_apply(&hsf) && cmd_last[0] == 201 && cmd_last[1] == CMD_HTTP_STREAM && cmd_last[2] == 15000;
+  Fb haf = {0};
+  sc_cmd(&haf, 202, CMD_HTTP_ABORT, 201, 0, "");
+  bool ha_cmd_ok = !fb_apply(&haf) && cmd_last[0] == 202 && cmd_last[1] == CMD_HTTP_ABORT && cmd_last[2] == 201 && kuaw_http_abort(999991);
+
+  core_reset();
+  scene_table();
+  core_layout(640, 480);
+  uint32_t row_cell = core_hit(30.f, 20.f + 26.f * 2.f, &hl);
+  ev_n = 0;
+  core_set_mods(KMOD_SHIFT);
+  core_press(row_cell);
+  bool shift_row_ok = ev_n == 1 && ev_last[0] == EV_ROW && ev_last[1] == SC_LIST && ev_last[2] == 2 && atoi(ev_text) == KMOD_SHIFT;
+  ev_n = 0;
+  core_set_mods(0);
+  core_press(row_cell);
+  bool plain_row_ok = ev_n == 1 && ev_last[0] == EV_ROW && ev_text[0] == 0;
+  ok("CMD_HTTP_STREAM / CMD_HTTP_ABORT 协议派发与表格行 Shift/Mod 点击修饰键透传准确",
+     hs_cmd_ok && ha_cmd_ok && shift_row_ok && plain_row_ok);
   core_reset();
 }
 

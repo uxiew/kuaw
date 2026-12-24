@@ -4,7 +4,17 @@ import type { NodeRect, StyleProps } from '@kuaw/runtime';
 import type { KeyEvent } from './hotkeys.ts';
 
 export type AriaRole = 'none' | 'text' | 'button' | 'input' | 'image' | 'splitter';
-export interface ClickEvent { type: 'click'; stopPropagation(): void }
+export interface PointerModifiers {
+  /** 修饰键位掩码（KMOD.CTRL | KMOD.META | KMOD.ALT | KMOD.SHIFT | KMOD.PRIMARY） */
+  readonly mods: number;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+  /** 平台主修饰键（macOS 为 Command，Windows/Linux 为 Ctrl） */
+  readonly modKey: boolean;
+}
+export interface ClickEvent extends PointerModifiers { type: 'click'; stopPropagation(): void }
 export interface ContextEvent { type: 'contextmenu'; x: number; y: number; stopPropagation(): void }
 export interface DragEvent {
   type: 'drag';
