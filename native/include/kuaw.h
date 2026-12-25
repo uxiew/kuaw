@@ -37,6 +37,7 @@ enum {
   OP_ARIA,       // id, role, off, len（显式无障碍角色与读屏标签 aria-label）
   OP_IMAGE,      // id, fit_mode, fallback_w_f32, fallback_h_f32, off, len（系统原生解码位图：本地路径或 data:image/...;base64,...）
   OP_ANIM,       // id, seq（0 = 播完不用通知）, cfg（见 KANIM_*）, 延迟毫秒, 按通道从低位到高位各一对 {from, to}。同一节点再发一条就整个换掉上一段
+  OP_SPANS,      // id, count, count×{start_byte, byte_len, sid | mask<<16}（内联富文本字节分段样式表；count=0 清空）
   OP_MAX
 };
 enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG, K_IMAGE };
@@ -160,6 +161,20 @@ enum {
 #define KANIM_FORCE (1u << 30)    // 系统开了"减弱动态效果"也照播
 #define KANIM_INERT (1u << 31)    // 节点和子树算已经退场：点击穿过去，读屏、Tab 都跳过
 
+// ---------- 内联富文本分段（OP_SPANS）----------
+enum {
+  KSPAN_FG = 1 << 0,   // 用 g_styles[sid].fg 覆盖文字色
+  KSPAN_BG = 1 << 1,   // 用 g_styles[sid].bg 画内联底色块
+  KSPAN_BOLD = 1 << 2, // 用 (g_styles[sid].flags & S_BOLD) 覆盖粗体
+  KSPAN_MONO = 1 << 3, // 用 (g_styles[sid].flags & S_MONO) 覆盖等宽字体
+  KSPAN_ALL = 0x0fu
+};
+typedef struct {
+  uint32_t start, len; // UTF-8 字节起止（start .. start+len），严格递增不重叠
+  uint16_t sid;
+  uint8_t mask;
+} KSpan;
+
 // 样式固定 12 个字（48 字节）。前 9 个字管布局，后 3 个只管颜色。
 typedef struct {
   uint32_t flags; // 见下
@@ -177,6 +192,7 @@ enum {
   S_BOLD = 1 << 9,
   S_ELLIPSIS = 1 << 10, // 单行，放不下显示省略号
   S_TEXT_ALIGN = 11,    // 位移，2 位：0 默认（按钮居中/其余靠左）1 center 2 right 3 left
+  S_MONO = 1 << 13,     // 等宽字体（font-mono / mono）
   S_BORDER = 16,        // 位移，8 位：边框粗细
   S_RADIUS = 24         // 位移，8 位：圆角
 };
@@ -230,7 +246,9 @@ typedef struct {
   Split *sp;
   Svg *svg;
   Img *img;
-  KAnim *anim; // 没有动画的节点是 NULL，不占内存
+  KAnim *anim;  // 没有动画的节点是 NULL，不占内存
+  KSpan *spans; // 内联富文本分段表；普通文字是 NULL
+  uint32_t nspan;
 } Node;
 struct VList {
   uint32_t total;
@@ -339,6 +357,9 @@ bool core_node_visual_state(uint32_t id, float *alpha, float *tx, float *ty, flo
 bool core_anim_xform(const Node *n, float m[5]);          // 画这个节点之前要套的变形 {中心x, 中心y, 位移x, 位移y, 缩放}；false = 不用
 bool core_anim_unmap(const Node *n, float *x, float *y);  // 把画面上的点换回这个节点排版时的坐标；false = 缩没了，点不到
 bool core_inert(uint32_t id);                             // 自己或祖先正在退场
+bool core_span_clip(const Node *n, const KSpan *sp, uint32_t *start_out, uint32_t *end_out); // 校验并裁剪分段到当前 UTF-8 码点边界；越界或落在续字节返回 false
+void core_span_resolve(const Node *n, const KSpan *sp, uint32_t *fg, uint32_t *bg, bool *bold, bool *mono); // 合并外层样式与分段覆盖属性
+uint32_t core_u8_advance_u16(const char *s, uint32_t n, uint32_t from_b, uint32_t to_b); // 计算 UTF-8 区间 [from_b, to_b) 对应的 UTF-16 码元增量（Emoji 4 字节记 2）
 uint32_t core_modal_root(void);                    // 当前生效的模态焦点陷阱与无障碍隔离根节点 ID（无则 0）
 bool core_in_modal_scope(uint32_t id);             // 节点是否处于当前活跃模态层（或其上方浮层）作用域内
 uint32_t core_ax_collect(AxItem **out);            // 按可见树序生成统一读屏节点数组（调用方 core_ax_free）
@@ -390,6 +411,7 @@ void field_sync(void);         // 布局、滚动、缩放、换主题之后调�
 
 // ---------- 平台层要实现的 ----------
 void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h); // maxw <= 0 不限宽
+void plat_measure_node(const Node *n, float maxw, float *w, float *h); // 算上等宽字体与内联分段的节点文字测量
 void plat_destroy(uint32_t id); // 节点要没了或几何缓存失效：释放 view，忘掉记着的编号
 void plat_damage(uint32_t id);  // 这个节点的内容或样式变了，要重画
 bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle); // 摆到这里；false = 一点都看不见

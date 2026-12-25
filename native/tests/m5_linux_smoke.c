@@ -166,11 +166,11 @@ static void m_gdk_cr_pb(void *cr, const void *pb, double x, double y) { (void)cr
 static void *m_pango_create(void *cr) { (void)cr; return track_obj(30); }
 static void m_pango_show(void *cr, void *lay) { (void)cr; (void)lay; g_pango_shows++; }
 static void *m_font_new(void) { return track_obj(31); }
-static void m_font_fam(void *d, const char *f) { (void)d; (void)f; }
+static void m_font_fam(void *d, const char *f) { ((MockObj *)d)->w = !strcmp(f, "monospace"); } // w：是不是等宽
 static void m_font_sz(void *d, double s) { ((MockObj *)d)->h = (int)(s / PANGO_SCALE_K); }
 static void m_font_wt(void *d, int w) { (void)d; (void)w; }
 static void m_font_free(void *d) { (void)d; }
-static void m_lay_font(void *l, const void *d) { ((MockObj *)l)->h = ((const MockObj *)d)->h > 0 ? ((const MockObj *)d)->h : 13; }
+static void m_lay_font(void *l, const void *d) { ((MockObj *)l)->visible = ((const MockObj *)d)->w; ((MockObj *)l)->h = ((const MockObj *)d)->h > 0 ? ((const MockObj *)d)->h : 13; }
 static void m_lay_text(void *l, const char *t, int len) {
   MockObj *o = (MockObj *)l;
   int c = len >= 0 && len < 255 ? len : 255;
@@ -179,10 +179,45 @@ static void m_lay_text(void *l, const char *t, int len) {
 }
 static void m_lay_w(void *l, int w) { ((MockObj *)l)->maxw_pango = w; }
 static void m_lay_int(void *l, int v) { (void)l; (void)v; }
+typedef struct { PangoAttrHead h; char kind; uint32_t v[3]; } MockAttr; // F 前景 f 前景透明度 B 底色 b 底色透明度 W 字重 M 字体（1 = 等宽）
+static MockAttr g_attrs[64]; // 最近一份排版收到的分段属性
+static int g_nattr, g_attr_live;
+static PangoAttrHead *mk_attr(char kind, uint32_t a, uint32_t b, uint32_t c) {
+  MockAttr *m = calloc(1, sizeof *m);
+  m->kind = kind, m->v[0] = a, m->v[1] = b, m->v[2] = c;
+  g_attr_live++;
+  return &m->h;
+}
+static PangoAttrHead *m_at_fg(uint16_t r, uint16_t g, uint16_t b) { return mk_attr('F', r, g, b); }
+static PangoAttrHead *m_at_fga(uint16_t a) { return mk_attr('f', a, 0, 0); }
+static PangoAttrHead *m_at_bg(uint16_t r, uint16_t g, uint16_t b) { return mk_attr('B', r, g, b); }
+static PangoAttrHead *m_at_bga(uint16_t a) { return mk_attr('b', a, 0, 0); }
+static PangoAttrHead *m_at_wt(int w) { return mk_attr('W', (uint32_t)w, 0, 0); }
+static PangoAttrHead *m_at_fam(const char *f) { return mk_attr('M', !strcmp(f, "monospace"), 0, 0); }
+static void *m_at_list(void) { g_nattr = 0; g_attr_live++; return calloc(1, 1); }
+static void m_at_unref(void *l) { g_attr_live--; free(l); }
+static void m_at_insert(void *l, PangoAttrHead *a) { (void)l; if (g_nattr < 64) g_attrs[g_nattr++] = *(MockAttr *)a; g_attr_live--; free(a); }
+static void m_lay_attrs(void *l, void *list) { (void)list; ((MockObj *)l)->kind = 33; } // 33：套过分段
+static bool has_attr(char kind, uint32_t st, uint32_t ed, uint32_t a, uint32_t b, uint32_t c) {
+  for (int i = 0; i < g_nattr; i++)
+    if (g_attrs[i].kind == kind && g_attrs[i].h.start_index == st && g_attrs[i].h.end_index == ed && g_attrs[i].v[0] == a && g_attrs[i].v[1] == b && g_attrs[i].v[2] == c) return true;
+  return false;
+}
+static char g_css[128];
+static int g_css_provs;
+static void *g_mono_ed; // 正挂着等宽类名的输入控件
+static void *m_display(void) { return &g_css; }
+static void *m_css_new(void) { return track_obj(17); }
+static void m_css_load(void *p, const char *d, ptrdiff_t n) { (void)p; (void)n; snprintf(g_css, sizeof g_css, "%s", d); }
+static void m_css_use(void *d, void *p, unsigned int pr) { (void)d; (void)p; (void)pr; g_css_provs++; }
+static void m_css_add(void *w, const char *c) { if (!strcmp(c, "kuaw-mono")) g_mono_ed = w; }
+static void m_css_del(void *w, const char *c) { if (!strcmp(c, "kuaw-mono") && g_mono_ed == w) g_mono_ed = NULL; }
 static void m_lay_px(void *l, int *w, int *h) {
   MockObj *o = (MockObj *)l;
   int fs = o->h > 0 ? o->h : 13;
-  int raw_w = (int)strlen(o->text) * (fs / 2 + 1);
+  int raw_w = (int)strlen(o->text) * (fs / 2 + 1 + (o->visible ? 2 : 0)); // visible：整段等宽，每个字节多算 2
+  for (int i = 0; o->kind == 33 && i < g_nattr; i++)
+    if (g_attrs[i].kind == 'W' || g_attrs[i].kind == 'M') raw_w += (int)(g_attrs[i].h.end_index - g_attrs[i].h.start_index);
   int lim = o->maxw_pango > 0 ? o->maxw_pango / PANGO_SCALE_K : 0;
   int lines = (lim > 0 && raw_w > lim) ? (raw_w + lim - 1) / lim : 1;
   *w = lim > 0 && raw_w > lim ? lim : raw_w;
@@ -295,6 +330,11 @@ int main(void) {
   api.pango_layout_set_text = m_lay_text; api.pango_layout_set_width = m_lay_w;
   api.pango_layout_set_wrap = m_lay_int; api.pango_layout_set_ellipsize = m_lay_int;
   api.pango_layout_set_alignment = m_lay_int; api.pango_layout_get_pixel_size = m_lay_px;
+  api.pango_attr_list_new = m_at_list; api.pango_attr_list_unref = m_at_unref; api.pango_attr_list_insert = m_at_insert; api.pango_layout_set_attributes = m_lay_attrs;
+  api.pango_attr_foreground_new = m_at_fg; api.pango_attr_foreground_alpha_new = m_at_fga; api.pango_attr_background_new = m_at_bg;
+  api.pango_attr_background_alpha_new = m_at_bga; api.pango_attr_weight_new = m_at_wt; api.pango_attr_family_new = m_at_fam;
+  api.gdk_display_get_default = m_display; api.gtk_css_provider_new = m_css_new; api.gtk_css_provider_load_from_data = m_css_load;
+  api.gtk_style_context_add_provider_for_display = m_css_use; api.gtk_widget_add_css_class = m_css_add; api.gtk_widget_remove_css_class = m_css_del;
   api.gtk_init_check = m_gtk_init; api.g_main_context_default = m_main_ctx; api.g_main_context_iteration = m_main_iter;
   api.gtk_window_new = m_win_new; api.gtk_window_set_title = m_win_title; api.gtk_window_set_default_size = m_win_sz;
   api.gtk_window_set_child = m_win_child; api.gtk_window_present = m_win_noop; api.gtk_window_destroy = m_win_noop;
@@ -459,6 +499,49 @@ int main(void) {
   plat_cmd(710, CMD_WINDOW, WIN_OP_GET, 0, "", 0);
   flush_idle();
   if (g_last_ev[0] != EV_REPLY || g_last_ev[1] != 710 || strcmp(g_last_payload, "210,140,1080,700,1,0") != 0) return 15;
+
+  // 5. 内联富文本：分段原样变成 Pango 属性（字节下标、16 位颜色、乘过不透明度），等宽算进测量，等宽输入框换字体
+  field_leave(true);
+  core_reset();
+  sc_style(&f, 1, 1u << S_ALIGN, 400, 300, 0, 4, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 0, 0, 0, 0, 0, SC_INK);
+  sc_style(&f, 3, S_BOLD, 0, 0, 0, 0, 0xfde04780u, 0xef4444ffu);
+  sc_style(&f, 4, S_MONO, 0, 0, 0, 0, 0, 0x2563ebffu);
+  sc_style(&f, 5, S_MONO | S_BOLD, 200, 30, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 6, 0, 200, 30, 0, 0, SC_WHITE, SC_INK);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  sc_node(&f, 20, K_TEXT, 2, 10, "\xF0\x9F\x9A\x80 状态 OK"); // 🚀 占 0..4，状态 占 5..11，OK 占 12..14
+  sc_node(&f, 21, K_TEXT, 4, 10, "iiii");
+  sc_node(&f, 22, K_TEXT, 2, 10, "iiii");
+  sc_node(&f, 23, K_INPUT, 5, 10, "abc");
+  sc_node(&f, 24, K_INPUT, 6, 10, "abc");
+  if (fb_apply(&f)) return 30;
+  core_layout(960, 640);
+  float plain_w = g_nodes[20].w;
+  FB_OP(&f, OP_SPANS, 20, 2, 5, 6, 3 | ((KSPAN_FG | KSPAN_BG | KSPAN_BOLD) << 16), 12, 2, 4 | ((KSPAN_FG | KSPAN_MONO) << 16));
+  if (fb_apply(&f)) return 30;
+  core_layout(960, 640);
+  if (g_nodes[20].w <= plain_w || g_nodes[21].w <= g_nodes[22].w) {
+    fprintf(stderr, "Linux 分段或等宽没算进测量：%.0f → %.0f，等宽 %.0f 常规 %.0f\n", plain_w, g_nodes[20].w, g_nodes[21].w, g_nodes[22].w);
+    return 31;
+  }
+  SC_ANIM(&f, 10, 0, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_HOLD_END, 0, sc_f(.5f), sc_f(.5f)); // 半透明时分段的颜色也要跟着变淡
+  if (fb_apply(&f)) return 30;
+  bool lay = false;
+  core_anim_tick(1000000000ull, &lay);
+  g_nattr = 0;
+  g_draw_fn(g_draw_area, cr, 960, 640, NULL);
+  if (g_nattr != 8 || !has_attr('F', 5, 11, 0xefef, 0x4444, 0x4444) || !has_attr('f', 5, 11, 0x8080, 0, 0) || !has_attr('B', 5, 11, 0xfdfd, 0xe0e0, 0x4747) ||
+      !has_attr('b', 5, 11, 0x4040, 0, 0) || !has_attr('W', 5, 11, PANGO_WEIGHT_SEMIBOLD_K, 0, 0) || !has_attr('F', 12, 14, 0x2525, 0x6363, 0xebeb) || !has_attr('f', 12, 14, 0x8080, 0, 0) || !has_attr('M', 12, 14, 1, 0, 0)) {
+    for (int i = 0; i < g_nattr; i++) fprintf(stderr, "Pango 属性 %c %u..%u %x %x %x\n", g_attrs[i].kind, g_attrs[i].h.start_index, g_attrs[i].h.end_index, g_attrs[i].v[0], g_attrs[i].v[1], g_attrs[i].v[2]);
+    return 32;
+  }
+  field_enter(23);
+  void *mono_ed = g_mono_ed;
+  field_enter(24);
+  if (!mono_ed || g_mono_ed || g_css_provs != 1 || !strstr(g_css, "monospace")) return 33; // 点进等宽框换字体，换到普通框要换回来
+  field_leave(true);
+  if (g_attr_live) return 34; // 属性或列表没释放
 
   kuaw_linux_shutdown();
   for (int i = 0; i < g_nalloc; i++) free(g_allocated[i]);

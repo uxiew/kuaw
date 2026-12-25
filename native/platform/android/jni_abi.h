@@ -18,6 +18,7 @@ typedef void *jobject;
 typedef jobject jclass;
 typedef jobject jstring;
 typedef jobject jfloatArray;
+typedef jobject jintArray;
 typedef struct _jmethodID *jmethodID;
 typedef const struct JNINativeInterface *JNIEnv;
 typedef const struct JNIInvokeInterface *JavaVM;
@@ -40,6 +41,8 @@ struct JNINativeInterface {
   void (*ReleaseStringUTFChars)(JNIEnv *env, jstring str, const char *utf);
   jfloatArray (*NewFloatArray)(JNIEnv *env, jint length);
   void (*GetFloatArrayRegion)(JNIEnv *env, jfloatArray array, jint start, jint len, jfloat *buf);
+  jintArray (*NewIntArray)(JNIEnv *env, jint length);
+  void (*SetIntArrayRegion)(JNIEnv *env, jintArray array, jint start, jint len, const jint *buf);
   void (*CallVoidMethod)(JNIEnv *env, jobject obj, jmethodID methodID, ...);
   void *(*GetDirectBufferAddress)(JNIEnv *env, jobject buf);
   jlong (*GetDirectBufferCapacity)(JNIEnv *env, jobject buf);
@@ -52,19 +55,22 @@ struct JNIInvokeInterface {
 
 enum {
   KDL_MAGIC = 0x4C44574Bu, // 'KWDL'
-  KDL_VERSION = 2,         // 指令格式变了就加一。KuawView.kt 是拷进业务工程里的，和 .so 不是一个版本时要当场说清楚，而不是画花屏
+  KDL_VERSION = 3,         // 指令格式变了就加一。KuawView.kt 是拷进业务工程里的，和 .so 不是一个版本时要当场说清楚，而不是画花屏
   KDL_END = 0,
   KDL_CLEAR = 1,     // rgba(u32)
   KDL_RRECT = 2,     // x, y, w, h, rad, bw (6×f32), bg(u32), border(u32)
-  KDL_TEXT = 3,      // x, y, w, h, fontSize (5×f32), fg(u32), flags(u32: bit0=bold, bit1=single, bit2=ellipsis, bit3=center, bit4=vcenter), byteLen(u32), utf8 + 4B pad
+  KDL_TEXT = 3,      // x, y, w, h, fontSize (5×f32), fg(u32), flags(u32: bit0=bold, bit1=single, bit2=ellipsis, bit3=center, bit4=vcenter, bit5=right, bit6=mono), byteLen(u32), utf8 + 4B pad, spanCount(u32), spanCount×{u16Start, u16End, fg, bg, KDS_*}(5×u32；fg / bg 为 0 = 没设)
   KDL_SVG = 4,       // ox, oy, scale, strokeW (4×f32), fg(u32), mode(u32), ncmd(u32), ncmd×{op(u32), p[6](6×f32)}
   KDL_CLIP_PUSH = 5, // x, y, w, h, scrollY (5×f32)
   KDL_CLIP_POP = 6,  // 无附加字
-  KDL_EDIT_SYNC = 7, // visible(u32), nodeId(u32), mode(u32: 0=plain,1=pass,2=multi), dirtyText(u32), x,y,w,h,fontSize(5×f32), fg(u32), textLen(u32), hintLen(u32), text+hint+pad
+  KDL_EDIT_SYNC = 7, // visible(u32), nodeId(u32), mode(u32: 低 8 位 0=plain,1=pass,2=multi；bit8=bold，bit9=mono), dirtyText(u32), x,y,w,h,fontSize(5×f32), fg(u32), textLen(u32), hintLen(u32), text+hint+pad
   KDL_IMAGE = 8,     // nodeId(u32), rev(u32), clipX,clipY,clipW,clipH,rad,dstX,dstY,dstW,dstH,alpha(10×f32), hasPayload(u32), [if hasPayload: byteLen(u32)+rawBytes+4B pad]
   KDL_XFORM_PUSH = 9, // cx, cy, tx, ty, scale (5×f32)：以 (cx,cy) 为中心缩放，再平移 (tx,ty)。不透明度已经乘进各条指令的颜色里
   KDL_XFORM_POP = 10  // 无附加字
 };
+
+// 分段的字重和字体。"没设"要和"明确设成常规"分得开：外层是粗体时，前者跟着粗，后者要变回来
+enum { KDS_BOLD = 1, KDS_MONO = 2, KDS_NORMAL = 4, KDS_SANS = 8 };
 
 enum {
   KAX_MAGIC = 0x5841574Bu // 'KWAX'：TalkBack 虚拟无障碍树单缓冲区魔数

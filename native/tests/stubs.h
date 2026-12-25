@@ -15,8 +15,39 @@ void plat_measure(const char *s, uint32_t n, float z, bool bold, float mw, float
     *w = mw;
   }
 }
+void plat_measure_node(const Node *nd, float mw, float *w, float *h) {
+  const KStyle *s = style_of(nd);
+  float z = font_of(s), sum = 0.f;
+  bool base_b = (s->flags & S_BOLD) != 0, base_m = (s->flags & S_MONO) != 0;
+  if (!nd->text || !nd->len) { *w = 0.f; *h = z + 3.f + (base_m ? 1.f : 0.f); return; }
+  volatile char c = 0;
+  uint32_t sp = 0;
+  bool any_m = base_m;
+  for (uint32_t i = 0; i < nd->len; i++) {
+    c ^= nd->text[i];
+    bool b = base_b, m = base_m;
+    while (sp < nd->nspan) {
+      uint32_t st = 0, ed = 0;
+      if (!core_span_clip(nd, &nd->spans[sp], &st, &ed)) { sp++; continue; }
+      if (i < st) break;
+      if (i < ed) { core_span_resolve(nd, &nd->spans[sp], NULL, NULL, &b, &m); break; }
+      sp++;
+    }
+    any_m |= m;
+    sum += m ? z * (b ? 0.62f : 0.60f) : z / (b ? 1.8f : 2.0f);
+  }
+  (void)c;
+  *w = sum;
+  *h = z + 3.f + (any_m ? 1.f : 0.f);
+  if (mw > 0 && *w > mw) {
+    *h *= floorf(fminf(*w / mw, 1e6f)) + 1.f;
+    *w = mw;
+  }
+}
+uint32_t last_damaged;
 void plat_destroy(uint32_t id) { (void)id; }
 void plat_damage(uint32_t id) {
+  last_damaged = id;
   float b[4], c[4];
   if (g_nodes[id].used) core_box(id, b, c);
 }

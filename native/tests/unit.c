@@ -1665,6 +1665,98 @@ static void m10_anim_and_backdrop(void) {
   core_reset();
 }
 
+static void m11_rich_spans(void) {
+  core_reset();
+  Fb f = {0};
+  sc_style(&f, 1, 1u << S_ALIGN, 320, 200, 0, 0, SC_WHITE, SC_INK); // items-start，让文字节点按自身测量宽度排版
+  sc_style(&f, 2, 0, 0, 0, 0, 14, 0, 0x112233ff);                 // 外层普通文字
+  sc_style(&f, 3, S_BOLD, 0, 0, 0, 14, 0xfde047ff, 0xef4444ff);   // 红字 + 黄底 + 粗体
+  sc_style(&f, 4, S_MONO, 0, 0, 0, 14, 0, 0x2563ebff);            // 蓝字 + 等宽
+  sc_style(&f, 5, S_BOLD | S_MONO, 0, 0, 0, 14, 0, 0x10b981ff);   // 绿字 + 粗体等宽
+  // "🚀 状态 OK 🎉" = 4(🚀) + 1( ) + 6(状态) + 1( ) + 2(OK) + 1( ) + 4(🎉) = 19 字节
+  const char *msg = "\xF0\x9F\x9A\x80 \xE7\x8A\xB6\xE6\x80\x81 OK \xF0\x9F\x8E\x89";
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  sc_node(&f, 11, K_TEXT, 2, 10, msg);
+  sc_node(&f, 12, K_INPUT, 2, 10, "abc");
+  ok("M11 富文本基础场景创建成功", !fb_apply(&f));
+  core_layout(320, 200);
+  float w_plain = g_nodes[11].w;
+
+  // UTF-8 → UTF-16 码元增量：4 字节 Emoji 记 2，3 字节汉字记 1，ASCII 记 1
+  ok("UTF-8 转 UTF-16 码元增量：4 字节 Emoji 计 2，汉字与 ASCII 计 1",
+     core_u8_advance_u16(msg, 19, 0, 4) == 2 &&
+     core_u8_advance_u16(msg, 19, 4, 11) == 3 &&
+     core_u8_advance_u16(msg, 19, 0, 19) == 11);
+
+  // 合法分段：状态(5..11, 6B) 用 sid=3(FG|BG|BOLD)，OK(12..14, 2B) 用 sid=4(FG|MONO)
+  FB_OP(&f, OP_SPANS, 11, 2,
+        5, 6, 3 | ((KSPAN_FG | KSPAN_BG | KSPAN_BOLD) << 16),
+        12, 2, 4 | ((KSPAN_FG | KSPAN_MONO) << 16));
+  ok("合法递增不重叠 OP_SPANS 被接受", !fb_apply(&f) && g_nodes[11].nspan == 2);
+  core_layout(320, 200);
+  ok("套上粗体与等宽分段后自动触发重测，宽度更新", g_nodes[11].w != w_plain);
+
+  uint32_t fg = 0, bg = 0;
+  bool bold = false, mono = false;
+  core_span_resolve(&g_nodes[11], &g_nodes[11].spans[0], &fg, &bg, &bold, &mono);
+  ok("第 1 段解析：红字 + 黄底 + 粗体，继承外层非等宽", fg == 0xef4444ff && bg == 0xfde047ff && bold && !mono);
+  core_span_resolve(&g_nodes[11], &g_nodes[11].spans[1], &fg, &bg, &bold, &mono);
+  ok("第 2 段解析：蓝字 + 透明底（未设 KSPAN_BG 不误取盒子底色）+ 等宽，继承外层非粗体", fg == 0x2563ebff && bg == 0 && !bold && mono);
+
+  // 坏帧原子拒收，且原节点已有的 2 段 spans 完好无损
+  FB_OP(&f, OP_SPANS, 10, 0); // K_BOX 不允许
+  bool r_box = fb_apply(&f) != NULL;
+  FB_OP(&f, OP_SPANS, 12, 0); // K_INPUT 不允许
+  bool r_inp = fb_apply(&f) != NULL;
+  FB_OP(&f, OP_SPANS, 11, 2, 5, 6, 3 | (KSPAN_FG << 16), 10, 2, 4 | (KSPAN_FG << 16)); // 重叠 (10 < 11)
+  bool r_ov = fb_apply(&f) != NULL;
+  FB_OP(&f, OP_SPANS, 11, 1, 5, 0, 3 | (KSPAN_FG << 16)); // 零长度
+  bool r_zero = fb_apply(&f) != NULL;
+  FB_OP(&f, OP_SPANS, 11, 1, 5, 2, 999 | (KSPAN_FG << 16)); // 未定义 sid
+  bool r_sid = fb_apply(&f) != NULL;
+  FB_OP(&f, OP_SPANS, 11, 1, 5, 2, 3 | (0x20u << 16)); // 非法 mask 位
+  bool r_mask = fb_apply(&f) != NULL;
+  FB_OP(&f, OP_SPANS, 11, 1, 5, 2, 3); // mask == 0
+  bool r_m0 = fb_apply(&f) != NULL;
+  ok("非文本节点、重叠乱序、零长、未定义 sid、非法 mask 全部拒收且原分段不被破坏",
+     r_box && r_inp && r_ov && r_zero && r_sid && r_mask && r_m0 && g_nodes[11].nspan == 2);
+
+  // 主题热切：原地 OP_DEFSTYLE 改 sid=3 的颜色，flush_redo 必须找到只通过 spans 引用 sid=3 的节点 11
+  last_damaged = 0;
+  sc_style(&f, 3, S_BOLD, 0, 0, 0, 14, 0x334155ff, 0x60a5faff);
+  ok("重定义分段引用的 sid（模拟换主题）被接受并标脏宿主节点", !fb_apply(&f) && last_damaged == 11);
+  core_span_resolve(&g_nodes[11], &g_nodes[11].spans[0], &fg, &bg, &bold, &mono);
+  ok("换主题后无需重发 OP_SPANS，分段前景色与底色即刻同步新值", fg == 0x60a5faff && bg == 0x334155ff);
+
+  // UTF-8 续字节防护与文本缩短裁剪
+  uint32_t st = 0, ed = 0;
+  KSpan bad_cont = {.start = 1, .len = 3, .sid = 3, .mask = KSPAN_FG}; // 落在 🚀 的第 2 个续字节
+  KSpan bad_end = {.start = 0, .len = 2, .sid = 3, .mask = KSPAN_FG};  // 结束在 🚀 中间
+  KSpan over_len = {.start = 12, .len = 999, .sid = 4, .mask = KSPAN_FG}; // 超过末尾应安全裁到 19
+  ok("core_span_clip 拒绝劈开 UTF-8 多字节字符，并安全裁剪超长尾部",
+     !core_span_clip(&g_nodes[11], &bad_cont, &st, &ed) &&
+     !core_span_clip(&g_nodes[11], &bad_end, &st, &ed) &&
+     core_span_clip(&g_nodes[11], &over_len, &st, &ed) && st == 12 && ed == 19);
+
+  // 外层切换 S_MONO 必须触发 Yoga dirty 重新测量（尽管 Yoga 自身样式表无字体字段）
+  sc_node(&f, 13, K_TEXT, 2, 10, "iiiiiiii");
+  fb_apply(&f);
+  core_layout(320, 200);
+  float wi_sans = g_nodes[13].w;
+  FB_OP(&f, OP_STYLE, 13, 4); // 切到 S_MONO
+  fb_apply(&f);
+  core_layout(320, 200);
+  float wi_mono = g_nodes[13].w;
+  ok("仅切换 S_MONO 等宽标志也会触发 Yoga 重新测量宽度", wi_mono != wi_sans);
+
+  // count = 0 清空分段
+  FB_OP(&f, OP_SPANS, 11, 0);
+  ok("OP_SPANS count=0 清空分段并触发恢复测量", !fb_apply(&f) && g_nodes[11].nspan == 0 && g_nodes[11].spans == NULL);
+  core_layout(320, 200);
+  ok("清空分段后宽度恢复为纯文本宽度", near_(g_nodes[11].w, w_plain));
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -1683,6 +1775,7 @@ int main(void) {
   m9_blueprints();
   m9_signed_pe();
   m10_anim_and_backdrop();
+  m11_rich_spans();
   shims();
   free(ed_text);
   free(clip_text);

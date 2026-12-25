@@ -57,6 +57,7 @@ enum {
 
 @interface UIFont : NSObject
 + (UIFont *)systemFontOfSize:(CGFloat)size weight:(UIFontWeight)weight;
++ (UIFont *)monospacedSystemFontOfSize:(CGFloat)fontSize weight:(UIFontWeight)weight;
 @end
 
 @interface UIScreen : NSObject

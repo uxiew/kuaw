@@ -33,7 +33,7 @@ export const baseOptions = (dev: boolean): Esbuild.BuildOptions => ({
   define: { 'process.env.NODE_ENV': dev ? '"development"' : '"production"', __VUE_OPTIONS_API__: 'false', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },
 });
 
-const NATIVE = ['view', 'text', 'button', 'input', 'scroll', 'svg', 'image'], TAGS = new Set([...NATIVE, 'img', 'vlist', 'split', 'View', 'Text', 'Button', 'Input', 'ScrollView', 'Svg', 'Image']);
+const NATIVE = ['view', 'text', 'richtext', 'span', 'button', 'input', 'scroll', 'svg', 'image'], TAGS = new Set([...NATIVE, 'img', 'vlist', 'split', 'View', 'Text', 'RichText', 'Span', 'Button', 'Input', 'ScrollView', 'Svg', 'Image']);
 const idOf = (f: string) => createHash('sha1').update(relative(ROOT, f)).digest('hex').slice(0, 8);
 export interface Compiled { code: string; map: any; template?: () => { code: string; map: any } }
 

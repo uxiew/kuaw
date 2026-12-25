@@ -1,7 +1,7 @@
 # `kuaw` 开发者手册与全量 API 参考
 
-核对日期：2026-12-24
-配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M10 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
+核对日期：2026-12-25
+配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M11 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
 
@@ -170,6 +170,7 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 | --- | --- | --- |
 | `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。支持 `floating?: boolean`（`NF_FLOAT` 顶层绝对定位层，透明空白区点击自动穿透）与 `@drag`（`NF_DRAG` 跨平台鼠标/触屏拖拽手柄）。 |
 | `<Text>` | `K_TEXT` | 原生硬件排版文本（CoreText / DirectWrite / Pango / StaticLayout）。支持多段插值自动合并、`wrap` 中英文折行、`ellipsis` 单行省略号及 `text-left` / `text-center` / `text-right` 水平对齐。 |
+| `<RichText>` / `<Span>` | `K_TEXT` + `OP_SPANS` | 一段文字里混排颜色、底色、粗体、等宽。属性：`text`、`spans`；`<Span>` 有 `color`、`background-color`、`bold`、`mono`。见 [3.4](#34-富文本搜索高亮与代码着色)。 |
 | `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中（可用 `text-left` / `text-right` 显式覆盖）。 |
 | `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`@enter="(v: string) => void"`、`placeholder`、`multiline`、`password`；模板 `ref`（`InputHandle`）提供 `focus()`、`blur()` 与 `measure()`。 |
 | `<ScrollView>` | `K_SCROLL` | 双 Yoga 根通用滚动容器（内部纵向子项绝不被压缩，内置自绘可拖拽滚动条，支持桌面滚轮与移动端触屏嵌套触底冒泡）。属性：`scrollTop?: number`、`@scroll="(top: number) => void"`。 |
@@ -289,6 +290,52 @@ animate.cancel(box);                                                           /
 
 系统打开“减弱动态效果”后，上面这些全部直接到终点，事件和 `await` 照常来，不用另外判断。确实要播的加 `force: true`。
 
+### 3.4 富文本、搜索高亮与代码着色
+
+一段文字里要有几种颜色、粗细，用 `<RichText>` 套 `<Span>`：
+
+```vue
+<RichText class="wrap">
+  状态 <Span bold color="#16a34a">正常</Span>，延迟 <Span mono background-color="#fde047">12ms</Span>
+</RichText>
+```
+
+`<Span>` 可以一层套一层，里层没写的跟着外层走。外层是粗体、里面想变回常规，写 `:bold="false"`。颜色也能用 `class="text-accent bg-control"` 这种主题色，换主题时自动跟着变。`<Text>` 和 `<Button>` 里同样能放 `<Span>`。
+
+文字和高亮位置是算出来的，用 `:text` 加 `:spans`：
+
+```vue
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { highlightMatches } from '@kuaw/vue'
+
+const log = ref('2026-12-25 ERROR 网关超时 error=502'), q = ref('error 超时')
+const spans = computed(() => highlightMatches(log.value, q.value.split(' ')))
+</script>
+<template>
+  <Input v-model="q" class="font-mono" />
+  <RichText class="wrap" :text="log" :spans="spans" />
+</template>
+```
+
+`spans` 是一个数组，每项 `{ start, end, color?, backgroundColor?, bold?, mono?, class?, style? }`。`start` 和 `end` 就是 JavaScript 字符串的下标，`indexOf`、正则的 `index` 可以直接填；几项重叠时，后面的盖过前面的。
+
+两个现成的着色函数，返回值直接给 `:spans`：
+
+| 函数 | 说明 |
+| --- | --- |
+| `highlightMatches(text, query, style?, options?)` | 找出关键词。`query` 是字符串或字符串数组，默认不分大小写（`{ caseSensitive: true }` 改掉），按原样匹配，不当正则。`style` 默认是主题强调色加淡黄底、粗体 |
+| `highlightCode(text, lang, palette?)` | 给代码着色。`lang` 是 `'json'`、`'http'`（请求或响应全文，正文是 JSON 也一起着色）或 `'log'`。`palette` 只写要改的颜色：`key`、`string`、`number`、`keyword`、`punctuation`、`method`、`ok`、`warn`、`error`、`muted` |
+
+代码面板一般这么写：`<RichText class="wrap font-mono" :text="body" :spans="spans" />`。`font-mono` 是等宽字体，`<Text>`、`<Input>` 也能用：macOS / iOS 用 SF Mono，Windows 用 Consolas，Linux 和 Android 用系统设的等宽字体。
+
+用之前要知道的几件事：
+
+- **`spans` 要放进 `computed`。** 直接在模板里写 `:spans="highlightCode(...)"`，组件每次更新都会重算一遍。32 KB 的 JSON（7200 段）着色一次约 80 毫秒。
+- **`<Span>` 只管颜色、底色、粗细、等宽。** 字号、边距、点击事件都不生效；要点击就拆成几个 `<Text>` 放进 `row`。
+- **`<RichText>` 里只能放文字和 `<Span>`。** 放 `<View>`、`<Icon>` 只会取里面的文字，终端会提醒。
+- **底色块的圆角**只有 macOS、iOS、Windows 有，Linux 和 Android 是直角。
+
 ## 4. 原子样式类、`StyleProps` 与零重建主题系统
 
 ### 4.1 支持的原子类速查表（数值单位均为逻辑像素 DIP）
@@ -300,7 +347,7 @@ animate.cancel(box);                                                           /
 | **交叉轴对齐** | `items-stretch`、`items-start`、`items-center`、`items-end` | `alignItems` |
 | **尺寸约束** | `w-<n>`、`h-<n>`、`min-w-<n>`、`min-h-<n>`、`max-w-<n>`、`gap-<n>` | `width`、`height`、`minWidth`、`minHeight`、`maxWidth`、`gap` |
 | **内外边距** | `p-<n>`、`px-<n>`、`py-<n>`、`pl/pr/pt/pb-<n>`；`m-<n>`、`mx-<n>`、`my-<n>`、`ml/mr/mt/mb-<n>`（`0..255`） | `padding*`、`margin*` |
-| **文字排版** | `text-<1..126>`（字号，默认 `13`）、`bold`、`ellipsis` / `truncate`、`text-left`、`text-center`、`text-right` | `fontSize`、`fontWeight`、`textOverflow`、`textAlign` |
+| **文字排版** | `text-<1..126>`（字号，默认 `13`）、`bold` / `font-normal`、`font-mono` / `mono`、`font-sans`、`ellipsis` / `truncate`、`text-left`、`text-center`、`text-right` | `fontSize`、`fontWeight`、`fontFamily`（`'sans'` / `'mono'`）、`textOverflow`、`textAlign` |
 | **颜色与边框** | `bg-<color>`、`text-<color>`、`border`、`border-<0..255>`、`border-<color>`、`rounded-<0..255>` | `backgroundColor`、`color`、`borderWidth`、`borderColor`、`borderRadius` |
 | **零延迟悬停** | `hover-class="..."` / `hover-style="{...}"` | 由 C 主线程在鼠标进出时直接切换预驻留 `hsid`，零跨线程延迟 |
 
@@ -534,6 +581,7 @@ C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility
 | `start` / `wait <ms>` / `frame <sec>` | 等待首帧完成并输出耗时、等待指定毫秒排空帧队列、等待下一帧提交 |
 | `tree` | 逐节点输出整棵树：层级、种类、标记、位置大小、颜色、文字，另带最大节点编号 `top` 和蓝图数 `bps`。不含节点编号和样式编号，两种写法的界面可以直接比 |
 | `dump` / `node <文本>` / `kindbox <kind> <idx>` / `imginfo [idx]` | 导出可见文本数组（密码框自动圆点脱敏）、当前窗口 `title`、当前模态锁定根 `modal` 与活跃节点统计；查询节点包围盒、颜色、水平对齐 `align` 以及 `<Image>` 嗅探格式、固有尺寸与 `fit` 绘制矩形 |
+| `spans <文本>` | 和 `node` 一样，找不到完全相同的文字时再按包含找；两个命令都会列出富文本分段：UTF-8 字节区间、切出来的文字、解析后的颜色、粗体、等宽 |
 | `click <文本>` / `clickmod <Shift\|Mod> <文本>` / `clickasync <文本>` / `rclick <文本>` | 鼠标左键点击（普通 / 携带修饰键区间或多选切换 / 异步不等帧）、右键触发上下文菜单 |
 | `hover <文本>` / `move <x> <y>` / `leave` / `drag <x0> <y0> <x1> <y1>` | 悬停样式与光标检测、鼠标按住拖拽 `<Split>` 分栏条、表头列宽手柄或滚动条 |
 | `focus [idx]` / `blur` / `type <文本>` / `mark <拼音>` / `clear` / `field` | 聚焦/收起输入框、输入文本、模拟输入法未上屏拼音预编辑、清空与读取当前编辑器状态 |

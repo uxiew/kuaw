@@ -18,6 +18,8 @@ const good = run('all', [`${ROOT}/packages/*/src`, `${ROOT}/examples/*/src`]);
 check('vue-tsc 严格检查 packages/* 和 examples/*：0 错误', good.ok, `${good.errors.length} 个错误\n${good.out.slice(0, 6000)}`);
 const m10 = run('m10', [`${ROOT}/tests/fixtures/m10`, `${ROOT}/packages/vue/src/env.d.ts`]);
 check('<Transition> / <KuawTransition>、useAnimate、setWindowBackdrop 的正常写法：0 错误', m10.ok, m10.out.slice(0, 3000));
+const m11 = run('m11', [`${ROOT}/tests/fixtures/m11`, `${ROOT}/packages/vue/src/env.d.ts`]);
+check('<RichText> / <Span>、highlightMatches、highlightCode 的正常写法：0 错误', m11.ok, m11.out.slice(0, 3000));
 if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那一行
   const cases = [
     ['.vue 模板里属性类型写错', 'App.vue', ':matched="shown.length"', ':matched="keyword"'],
@@ -59,6 +61,10 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['useAnimate 的 easing 缓动名写错', 'App.vue', "} from '@kuaw/vue'", "useAnimate } from '@kuaw/vue'; void useAnimate()(null, { to: { x: 1 }, easing: 'bouncy' })"],
     ['setWindowBackdrop 的材质名写错', 'App.vue', "} from '@kuaw/vue'", "setWindowBackdrop } from '@kuaw/vue'; void setWindowBackdrop('glass')"],
     ['callExtension 的 transfer 布尔选项类型写错', 'App.vue', "} from '@kuaw/vue'", "callExtension } from '@kuaw/vue'; void callExtension('sqlite', 'version', '', { transfer: 'yes' })"],
+    ['highlightCode 的语法语言名写错', 'App.vue', "} from '@kuaw/vue'", "highlightCode } from '@kuaw/vue'; void highlightCode('{}', 'python')"],
+    ['RichText 的 spans 属性类型写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<RichText :spans="123" /><View class="col grow rounded-6 border-1 border-line bg-panel">'],
+    ['Span 的 bold 布尔属性类型写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<RichText><Span :bold="123">hi</Span></RichText><View class="col grow rounded-6 border-1 border-line bg-panel">'],
+    ['样式对象 fontFamily 枚举值写错', 'StatusBadge.tsx', '<View class="row', "<View style={{ fontFamily: 'cursive' }} class=\"row"],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });

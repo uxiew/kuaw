@@ -1,6 +1,6 @@
-# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M10）
+# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M11）
 
-核对日期：2026-12-24
+核对日期：2026-12-25
 配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
 
 ## 1. 核心路线辨析：`createRenderer`（V-A）与非 DOM `Vapor IR`（V-B）
@@ -94,25 +94,29 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
 
 `kuaw` 不隶属于任一传统单一流派，而是**「C 微内核 + OS 原生硬件 2D 矢量/文字/位图光栅化 + 单一获焦共享系统原生输入控件 + 双线程二进制帧驱动官方 Vue 3 / TSX」**的混合架构：
 
-| 对比维度 | 流派一：WebView 套壳派（Electron / Tauri） | 流派二：GPU / Skia 全自绘派（Flutter / Freya / Fyne） | 流派三：OS 真原生控件树派（NSH / NSGo / React Native） | 流派四：纯 CPU 即时自绘派（CPUI / Dear ImGui） | `kuaw`（v2.1 第一阶段实测） |
+| 对比维度 | 流派一：WebView 套壳派（Electron / Tauri） | 流派二：GPU / Skia 全自绘派（Flutter / Freya / Fyne） | 流派三：OS 真原生控件树派（NSH / NSGo / React Native） | 流派四：纯 CPU 即时自绘派（CPUI / Dear ImGui） | `kuaw`（v2.1 第二阶段实测） |
 | --- | --- | --- | --- | --- | --- |
-| **桌面单文件体积** | Electron `> 100 MB`；Tauri `3～8 MB`（依赖系统 WebView） | `20～35 MB`（静态捆绑 Skia / Impeller / HarfBuzz / ICU） | Go / Rust 真原生视图树 `8～18 MB` | `2.5～4 MB`（自带字体光栅化） | **macOS `1.10 MB` / Linux `1.08～1.13 MB` / Win11 `1.29 MB`**（0 外部运行时库） |
+| **桌面单文件体积** | Electron `> 100 MB`；Tauri `3～8 MB`（依赖系统 WebView） | `20～35 MB`（静态捆绑 Skia / Impeller / HarfBuzz / ICU） | Go / Rust 真原生视图树 `8～18 MB` | `2.5～4 MB`（自带字体光栅化） | **macOS `1.10 MB` / Linux `1.09～1.14 MB` / Win11 `1.30 MB`**（0 外部运行时库） |
 | **2 万行实时表内存** | `180～500+ MB` | `120～160 MB` | `70～200 MB`（原生视图实例重） | **`25～40 MB`**（无保留树） | **Win11 `37 MB` / macOS `48.6 MB`**（C 主线程槽位直绑，0 白屏） |
 | **中日韩输入法（IME）** | 浏览器引擎原生支持 | 需自研跨平台 IME 桥接，易现候选框错位 | 100% 系统原生控件 | 软肋（多需自绘光标与候选桥） | **获焦挂载共享系统原生输入控件 + `seq/ack` 防吞字，0 px 跳动** |
 | **万行滚动与断点抗卡** | JS 主线程卡顿易出白屏 | 独立光栅线程流畅，但引擎极重 | 原生 `NSTableView` 重且跨端难统一 | 每帧全量 CPU 扫描，静止时有空转 | **JS 停在 VS Code 断点上，C 主线程滚表/拖分栏依然 120Hz 满帧** |
-| **特效上限与富文本** | 完整 CSS3 / WebGL / DOM 富文本 | 任意自定义 Shader、复杂阴影与混排 | 享有系统毛玻璃材质与原生排版控件 | 仅基础几何，高分屏易耗 CPU | 专注高密工具台，内置过渡动画与窗口毛玻璃，暂缺任意 CSS 滤镜与段内混排富文本 |
+| **特效上限与富文本** | 完整 CSS3 / WebGL / DOM 富文本 | 任意自定义 Shader、复杂阴影与混排 | 享有系统毛玻璃材质与原生排版控件 | 仅基础几何，高分屏易耗 CPU | 专注高密工具台，内置过渡动画、窗口毛玻璃和段内富文本（颜色、底色、粗体、等宽），没有任意 CSS 滤镜，段内不能混字号、混图 |
 
 ### 5.2 `v2.1+` 四项高性价比演进储备（严守默认单文件 `< 1.2 / 1.5 MB` 红线）
 
-在不破坏微内核体积与纯粹性的前提下，按需演进以下四项能力。第 1 项已交付：
+在不破坏微内核体积与纯粹性的前提下，按需演进以下四项能力。第 1、2 项已交付：
 
 1. **C 主线程属性插值引擎（`OP_ANIM`）、Vue `<Transition>` 与窗口毛玻璃**（✅ M10 已完成，2026-12-25）：
    - 用法见 [`guide.md` 3.3](./guide.md#33-进出场动画与一次性动画)，内核约定见 [`architecture.md` 第 11 节](./architecture.md#11-m10v21主线程动画引擎与窗口毛玻璃)。
    - 实测（macOS arm64 真窗口）：弹窗 150 毫秒走 14～21 步，每步算动画加重画平均 `0.13～0.21 ms`，最长 `2.1 ms`；静止时帧时钟关闭，400 毫秒里 0 次唤醒。
    - 体积代价：和 v2.0 相比，单文件 macOS `+33.3 KB`、Windows `+19.0 KB`、Linux x64 `+16.6 KB` / arm64 `+15.9 KB`，0 个新增依赖。
    - 还差的：Windows 用系统定时器，约 64 帧，跟不满高刷屏；Windows 11 的毛玻璃，以及 Linux、iOS、Android 的动画都还没上真机看过；`<TransitionGroup>` 没有动画。
-2. **原生内联富文本片段 `<RichText>` / `<Span>`（解决代码高亮与搜索命中染色）**：
-   - 不做 HTML/DOM 解析器；在现有系统排版器（`CTTypesetter` / `IDWriteTextLayout` / `PangoAttrList` / `SpannableStringBuilder`）上暴露紧凑字节区间属性表 `[start, len, fg, bg, bold, monospace]`，覆盖日志关键字高亮、JSON 载荷着色与代码块展示。
+2. **原生内联富文本 `<RichText>` / `<Span>`、搜索高亮、代码着色与等宽字体**（✅ M11 已完成，2026-12-25）：
+   - 用法见 [`guide.md` 3.4](./guide.md#34-富文本搜索高亮与代码着色)，内核约定见 [`architecture.md` 第 12 节](./architecture.md#12-m11v21内联富文本与等宽字体)。
+   - 不解析 HTML，直接用系统自带的排版器；`<Span>` 不占原生节点，换主题不用重发分段。
+   - 体积代价：和 M10 相比，单文件 macOS `+1.1 KB`、Windows `+9.5 KB`、Linux x64 `+9.5 KB` / arm64 `+9.4 KB`，0 个新增依赖。
+   - 门禁：新增 `m11` 46 项，全量 30 步 814 项。32 KB 的 JSON（7200 段）在内置引擎里着色加编码约 80 毫秒。
+   - 还差的：Windows 11、Linux、iOS、Android 都还没上真机看过；段内不能改字号，也不能放图标；Linux 和 Android 的底色块是直角。
 3. **细粒度脏矩形裁剪（`plat_damage(rect)`）与多平台黄金像素对比回归（Golden Pixel Diff）**：
    - 在 `core.c` 记录样式、文本、动画或滚动变更节点的旧包围盒与新包围盒并集 `damage_rect`，静止界面局部闪烁光标或刷新单个状态徽章时仅重绘脏区域，大幅降低 4K/5K 屏 GPU 带宽与笔记本待机功耗；同时在 `tests/` 建立跨平台基准像素容差回归。
 4. **按需内嵌系统 WebView 逃生舱插件（`--ext webview`，基于 `kuaw_ext_v1`）**：

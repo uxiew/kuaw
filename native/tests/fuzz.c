@@ -119,6 +119,16 @@ int main(int ac, char **av) {
           w[p++] = v(c == 4 ? rnd(1u << 30) : F(c == 0 ? rnd(100) / 100.f : c < 3 ? (float)(int)(rnd(400) - 200) : c == 3 ? rnd(200) / 100.f : (float)rnd(500)));
       break;
     }
+    case OP_SPANS: {
+      uint32_t tid = live(rnd(5) ? K_TEXT : (rnd(2) ? K_BUTTON : -1)), c = rnd(6) ? rnd(7) : 0, cur = 0;
+      w[p++] = v(tid), w[p++] = v(c);
+      for (uint32_t k = 0; k < c; k++) {
+        uint32_t st = cur + rnd(6), ln = 1 + rnd(8), m = 1 + rnd(KSPAN_ALL);
+        w[p++] = v(st), w[p++] = v(ln), w[p++] = v(sid() | m << 16);
+        cur = st + ln;
+      }
+      break;
+    }
     default:
       for (int k = 0; k < 4; k++) w[p++] = v(rnd(9));
     }

@@ -105,14 +105,31 @@ static uint32_t count_cps(const char *s, uint32_t n) {
   while (i < n) { next_cp(s, n, &i); c++; }
   return c;
 }
-static float glyph_adv(uint32_t cp, float size, bool bold) {
+static float glyph_adv_ex(uint32_t cp, float size, bool bold, bool mono) {
+  if (mono && cp >= 0x20 && cp < 0x80) return size * (bold ? 0.62f : 0.60f);
   if (cp == ' ') return size * 0.34f;
-  if (cp == '\t') return size * 1.36f;
+  if (cp == '\t') return size * (mono ? 2.40f : 1.36f);
   if (cp < 0x80) return size * (bold ? 0.60f : 0.56f);
   if (cp >= 0x2E80 || cp == 0x2022 || cp == 0x25CF || cp == 0x2026) return size * (bold ? 1.03f : 1.0f);
   return size * 0.66f;
 }
-void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+static void hl_style_at(const Node *nd, uint32_t pos, bool base_bold, bool base_mono, uint32_t *sp_idx, bool *out_bold, bool *out_mono) {
+  *out_bold = base_bold;
+  *out_mono = base_mono;
+  if (!nd || !nd->nspan) return;
+  while (*sp_idx < nd->nspan) {
+    const KSpan *sp = &nd->spans[*sp_idx];
+    uint32_t st = 0, ed = 0;
+    if (!core_span_clip(nd, sp, &st, &ed)) { (*sp_idx)++; continue; }
+    if (pos < st) return;
+    if (pos < ed) {
+      core_span_resolve(nd, sp, NULL, NULL, out_bold, out_mono);
+      return;
+    }
+    (*sp_idx)++;
+  }
+}
+static void hl_measure_impl(const Node *nd, const char *s, uint32_t n, float size, bool base_bold, bool base_mono, float maxw, float *w, float *h) {
   float lh = ceilf(size * 1.35f);
   if (!s || !n) {
     *w = 0;
@@ -121,7 +138,7 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
   }
   float cur = 0, best = 0;
   int lines = 1;
-  uint32_t i = 0;
+  uint32_t i = 0, sp_idx = 0;
   while (i < n) {
     uint32_t p0 = i, cp = next_cp(s, n, &i);
     if (cp == '\r') continue;
@@ -131,14 +148,17 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
       lines++;
       continue;
     }
-    // 英文单词整词探测：放不下时优先在空格后换到下一行
+    bool b0 = base_bold, m0 = base_mono;
+    hl_style_at(nd, p0, base_bold, base_mono, &sp_idx, &b0, &m0);
     if (maxw > 0 && cp > ' ' && cp < 0x80 && cur > 0) {
-      float ww = glyph_adv(cp, size, bold);
-      uint32_t j = i;
+      float ww = glyph_adv_ex(cp, size, b0, m0);
+      uint32_t j = i, sp2 = sp_idx;
       while (j < n) {
         uint32_t k = j, c2 = next_cp(s, n, &k);
         if (c2 <= ' ' || c2 >= 0x80) break;
-        ww += glyph_adv(c2, size, bold);
+        bool b2 = base_bold, m2 = base_mono;
+        hl_style_at(nd, j, base_bold, base_mono, &sp2, &b2, &m2);
+        ww += glyph_adv_ex(c2, size, b2, m2);
         j = k;
       }
       if (cur + ww > maxw && ww <= maxw) {
@@ -147,18 +167,25 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
         lines++;
       }
     }
-    float adv = glyph_adv(cp, size, bold);
+    float adv = glyph_adv_ex(cp, size, b0, m0);
     if (maxw > 0 && cur > 0 && cur + adv > maxw) {
       if (cur > best) best = cur;
       cur = 0;
       lines++;
-      if (cp == ' ') { (void)p0; continue; }
+      if (cp == ' ') continue;
     }
     cur += adv;
   }
   if (cur > best) best = cur;
   *w = ceilf(maxw > 0 ? fminf(best, maxw) : best);
   *h = ceilf((float)lines * lh);
+}
+void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+  hl_measure_impl(NULL, s, n, size, bold, false, maxw, w, h);
+}
+void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
+  const KStyle *s = style_of(n);
+  hl_measure_impl(n, n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0, maxw, w, h);
 }
 
 // ---------- 纯内存系统输入框与输入法预编辑状态机 ----------
@@ -1181,18 +1208,36 @@ static void run_cmd(const char *line) {
             foot, peak, rss, child_foot, g_live);
     goto done;
   }
-  if (!strcmp(cmd, "node")) {
+  if (!strcmp(cmd, "node") || !strcmp(cmd, "spans")) {
+    bool fuzzy = !strcmp(cmd, "spans");
     uint32_t i = hl_find(arg, false);
+    if (!i && fuzzy && arg[0]) i = hl_find(arg, true);
     if (!i) { fputs("{\"ok\":false}\n", stdout); goto done; }
     Node *n = &g_nodes[i];
     const KStyle *s = style_of(n);
     float tw = 0, th = 0, fw = 0, fh = 0, b[4] = {0}, cl[4] = {0};
-    plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, 0, &tw, &th);
-    plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, n->w, &fw, &fh);
+    plat_measure_node(n, 0, &tw, &th);
+    plat_measure_node(n, n->w, &fw, &fh);
     core_rest_box(i, b, cl);
     uint32_t pbg = n->parent ? style_of(&g_nodes[n->parent])->bg : 0;
-    fprintf(stdout, "{\"ok\":true,\"id\":%u,\"kind\":%u,\"sid\":%u,\"hsid\":%u,\"hot\":%u,\"align\":%d,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"bx\":%.2f,\"by\":%.2f,\"natural\":%.2f,\"line\":%.2f,\"want\":%.2f,\"fg\":\"%08x\",\"bg\":\"%08x\",\"parentBg\":\"%08x\"}\n",
-            i, n->kind, n->sid, n->hsid, n->hot, text_align_of(n, s), n->x, n->y, n->w, n->h, b[0], b[1], tw, th, fh, s->fg, s->bg, pbg);
+    fprintf(stdout, "{\"ok\":true,\"id\":%u,\"kind\":%u,\"sid\":%u,\"hsid\":%u,\"hot\":%u,\"align\":%d,\"bold\":%s,\"mono\":%s,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"bx\":%.2f,\"by\":%.2f,\"natural\":%.2f,\"line\":%.2f,\"want\":%.2f,\"fg\":\"%08x\",\"bg\":\"%08x\",\"parentBg\":\"%08x\",\"text\":",
+            i, n->kind, n->sid, n->hsid, n->hot, text_align_of(n, s), (s->flags & S_BOLD) ? "true" : "false", (s->flags & S_MONO) ? "true" : "false",
+            n->x, n->y, n->w, n->h, b[0], b[1], tw, th, fh, s->fg, s->bg, pbg);
+    jstr_n(n->text ? n->text : "", n->text ? n->len : 0);
+    fputs(",\"spans\":[", stdout);
+    int scnt = 0;
+    for (uint32_t k = 0; k < n->nspan; k++) {
+      uint32_t st = 0, ed = 0, sfg = 0, sbg = 0;
+      bool sbold = false, smono = false;
+      if (!core_span_clip(n, &n->spans[k], &st, &ed)) continue;
+      core_span_resolve(n, &n->spans[k], &sfg, &sbg, &sbold, &smono);
+      if (scnt++) fputc(',', stdout);
+      fprintf(stdout, "{\"start\":%u,\"len\":%u,\"sid\":%u,\"mask\":%u,\"fg\":\"%08x\",\"bg\":\"%08x\",\"bold\":%s,\"mono\":%s,\"text\":",
+              st, ed - st, n->spans[k].sid, n->spans[k].mask, sfg, sbg, sbold ? "true" : "false", smono ? "true" : "false");
+      jstr_n(n->text + st, ed - st);
+      fputc('}', stdout);
+    }
+    fputs("]}\n", stdout);
     goto done;
   }
   if (!strcmp(cmd, "kindbox")) {

@@ -1,6 +1,6 @@
-// 零运行时组件包装开销的原生宿主标签原语（View / Text / Button / Input / ScrollView / Svg / Image）与公共属性类型契约。
+// 零运行时组件包装开销的原生宿主标签原语（View / Text / RichText / Span / Button / Input / ScrollView / Svg / Image）与公共属性类型契约。
 import type { FunctionalComponent, VNodeChild, VNodeRef } from '@vue/runtime-core';
-import type { NodeRect, StyleProps } from '@kuaw/runtime';
+import type { Color, NodeRect, SpanRange, StyleProps } from '@kuaw/runtime';
 import type { KeyEvent } from './hotkeys.ts';
 
 export type AriaRole = 'none' | 'text' | 'button' | 'input' | 'image' | 'splitter';
@@ -66,6 +66,25 @@ export interface ViewProps extends BaseProps {
   floating?: boolean;
 }
 export interface TextProps extends BaseProps {}
+export interface RichTextProps extends BaseProps {
+  /** 数据驱动富文本：整段原文（也可直接用插槽子内容与嵌套 <Span>） */
+  text?: string;
+  /** 数据驱动富文本：按 JavaScript string UTF-16 下标给出的区间着色表（配合 highlightMatches / highlightCode） */
+  spans?: readonly SpanRange[];
+}
+export interface SpanProps {
+  key?: string | number | symbol;
+  class?: string;
+  style?: StyleProps;
+  /** 文字前景色简写（#rgb / #rrggbb / #rrggbbaa 或主题 token 名） */
+  color?: Color;
+  /** 内联高亮底色简写（#rgb / #rrggbb / #rrggbbaa 或主题 token 名） */
+  backgroundColor?: Color;
+  /** 局部加粗（传 false 可在加粗外层中恢复常规字重） */
+  bold?: boolean;
+  /** 局部等宽字体（传 false 可在等宽外层中恢复常规字体） */
+  mono?: boolean;
+}
 export interface ButtonProps extends BaseProps {}
 
 export interface ScrollViewProps extends BaseProps {
@@ -136,6 +155,8 @@ export interface ImageProps extends BaseProps {
 type Native<P> = FunctionalComponent<P, {}, { default?: () => VNodeChild }>;
 export const View = 'view' as unknown as Native<ViewProps>;
 export const Text = 'text' as unknown as Native<TextProps>;
+export const RichText = 'richtext' as unknown as Native<RichTextProps>;
+export const Span = 'span' as unknown as Native<SpanProps>;
 export const Button = 'button' as unknown as Native<ButtonProps>;
 export const ScrollView = 'scroll' as unknown as Native<ScrollViewProps>;
 export const Svg = 'svg' as unknown as FunctionalComponent<SvgProps>;

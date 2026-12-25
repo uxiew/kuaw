@@ -99,15 +99,69 @@ bool core_in_modal_scope(uint32_t id) {
   return false;
 }
 
-// ---------- 文字尺寸 ----------
-static float line_h(const KStyle *s) {
-  static float hs[2][128];
-  int b = (s->flags & S_BOLD) != 0, f = font_of(s) < 127 ? (int)font_of(s) : 127;
-  if (!hs[b][f]) {
-    float w;
-    plat_measure("国", 3, (float)f, b, 0, &w, &hs[b][f]);
+// ---------- 文字尺寸与内联富文本分段 ----------
+static bool u8_cont(uint8_t c) { return (c & 0xc0u) == 0x80u; }
+static uint32_t u8_lead_len(uint8_t c) {
+  if (c < 0x80u) return 1;
+  if ((c & 0xe0u) == 0xc0u) return 2;
+  if ((c & 0xf0u) == 0xe0u) return 3;
+  if ((c & 0xf8u) == 0xf0u) return 4;
+  return 1;
+}
+bool core_span_clip(const Node *n, const KSpan *sp, uint32_t *start_out, uint32_t *end_out) {
+  if (!n || !sp || !n->text || !n->len || !sp->len || !sp->mask) return false;
+  uint32_t st = sp->start;
+  if (st >= n->len || u8_cont((uint8_t)n->text[st])) return false;
+  uint64_t end64 = (uint64_t)st + (uint64_t)sp->len;
+  if (end64 < n->len && u8_cont((uint8_t)n->text[(uint32_t)end64])) return false;
+  uint32_t ed = end64 > n->len ? n->len : (uint32_t)end64;
+  uint32_t back = ed;
+  while (back > st && u8_cont((uint8_t)n->text[back - 1])) back--;
+  if (back > st && back - 1 + u8_lead_len((uint8_t)n->text[back - 1]) > ed) ed = back - 1;
+  if (ed <= st) return false;
+  if (start_out) *start_out = st;
+  if (end_out) *end_out = ed;
+  return true;
+}
+void core_span_resolve(const Node *n, const KSpan *sp, uint32_t *fg, uint32_t *bg, bool *bold, bool *mono) {
+  const KStyle *base = style_of(n);
+  const KStyle *ss = (sp && sp->sid < g_nstyle) ? &g_styles[sp->sid] : base;
+  uint8_t m = sp ? sp->mask : 0;
+  if (fg) *fg = (m & KSPAN_FG) ? ss->fg : base->fg;
+  if (bg) *bg = (m & KSPAN_BG) ? ss->bg : 0u;
+  if (bold) *bold = (((m & KSPAN_BOLD) ? ss->flags : base->flags) & S_BOLD) != 0;
+  if (mono) *mono = (((m & KSPAN_MONO) ? ss->flags : base->flags) & S_MONO) != 0;
+}
+uint32_t core_u8_advance_u16(const char *s, uint32_t n, uint32_t from_b, uint32_t to_b) {
+  if (!s) return 0;
+  if (to_b > n) to_b = n;
+  if (from_b >= to_b) return 0;
+  uint32_t i = from_b, u16 = 0;
+  while (i < to_b) {
+    uint8_t c = (uint8_t)s[i];
+    if (c < 0x80u) { i += 1; u16 += 1; }
+    else if ((c & 0xe0u) == 0xc0u) { i += (i + 2 <= to_b ? 2 : 1); u16 += 1; }
+    else if ((c & 0xf0u) == 0xe0u) { i += (i + 3 <= to_b ? 3 : 1); u16 += 1; }
+    else if ((c & 0xf8u) == 0xf0u) {
+      if (i + 4 <= to_b) { i += 4; u16 += 2; }
+      else { i += 1; u16 += 1; }
+    } else { i += 1; u16 += 1; }
   }
-  return hs[b][f];
+  return u16;
+}
+static float line_h(const KStyle *s) {
+  static float hs[2][2][128];
+  int b = (s->flags & S_BOLD) != 0, m = (s->flags & S_MONO) != 0, f = font_of(s) < 127 ? (int)font_of(s) : 127;
+  if (!hs[b][m][f]) {
+    float w;
+    if (g_styles && s >= g_styles && s < g_styles + g_nstyle) {
+      Node tmp = {.used = 1, .kind = K_TEXT, .sid = (uint16_t)(s - g_styles), .text = "国", .len = 3};
+      plat_measure_node(&tmp, 0, &w, &hs[b][m][f]);
+    } else {
+      plat_measure("国", 3, (float)f, b, 0, &w, &hs[b][m][f]);
+    }
+  }
+  return hs[b][m][f];
 }
 bool core_single(const Node *n) {
   if (is_multi_input(n)) return false;
@@ -120,18 +174,17 @@ static YGSize measure(YGNodeConstRef y, float w, YGMeasureMode wm, float h, YGMe
   (void)h, (void)hm;
   Node *n = &g_nodes[(uintptr_t)YGNodeGetContext(y)];
   const KStyle *s = style_of(n);
-  float ex = button_pad(n, true), ey = button_pad(n, false), size = font_of(s);
-  bool bold = (s->flags & S_BOLD) != 0;
+  float ex = button_pad(n, true), ey = button_pad(n, false);
   if (!n->text) return (YGSize){ex, line_h(s) + ey};
   if (n->tw < 0) {
-    plat_measure(n->text, n->len, size, bold, 0, &n->tw, &n->th);
+    plat_measure_node(n, 0, &n->tw, &n->th);
     g_measured++;
   }
   float nat = n->tw + ex;
   if (wm == YGMeasureModeUndefined) return (YGSize){nat, n->th + ey};
   if (nat <= w || core_single(n)) return (YGSize){wm == YGMeasureModeExactly || nat > w ? w : nat, n->th + ey};
   float rw, rh;
-  plat_measure(n->text, n->len, size, bold, w, &rw, &rh);
+  plat_measure_node(n, w, &rw, &rh);
   g_measured++;
   return (YGSize){wm == YGMeasureModeExactly ? w : rw, rh};
 }
@@ -241,8 +294,9 @@ void core_restyle(uint32_t id) {
     if (!s->h) YGNodeStyleSetPosition(y, YGEdgeBottom, 0);
   }
   if (n->anim) core_anim_sizes(id); // 动画途中换了样式：宽高还归动画管
+  if (YGNodeHasMeasureFunc(y) && n->tw < 0) YGNodeMarkDirty(y);
 }
-static bool same_font(const KStyle *a, const KStyle *b) { return font_of(a) == font_of(b) && !((a->flags ^ b->flags) & S_BOLD); }
+static bool same_font(const KStyle *a, const KStyle *b) { return font_of(a) == font_of(b) && !((a->flags ^ b->flags) & (S_BOLD | S_MONO)); }
 static bool same_layout(const KStyle *a, const KStyle *b) {
   return !((a->flags ^ b->flags) & ~(3u << S_TEXT_ALIGN)) && !memcmp(&a->w, &b->w, KSTYLE_LAYOUT_BYTES - 4);
 }
@@ -250,7 +304,10 @@ void core_apply_visual_style(uint32_t id, uint16_t prev_asid) {
   Node *n = &g_nodes[id];
   uint16_t now_asid = active_sid(n);
   if (prev_asid == now_asid) return;
-  if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) n->tw = -1;
+  if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) {
+    n->tw = -1;
+    if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
+  }
   if (!same_layout(&g_styles[prev_asid], &g_styles[now_asid])) core_restyle(id);
   plat_damage(id);
 }
@@ -261,7 +318,10 @@ static void set_style(uint32_t id, uint32_t sf) {
   n->sid = sf & 0xffff;
   n->flags = (sf >> 16) & NF_ALL;
   uint16_t now_asid = active_sid(n);
-  if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) n->tw = -1;
+  if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) {
+    n->tw = -1;
+    if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
+  }
   bool layout = prev_asid != now_asid && !same_layout(&g_styles[prev_asid], &g_styles[now_asid]);
   bool mode_diff = (was ^ n->flags) & (NF_HIDE | NF_MULTI | NF_PASS | NF_FLOAT);
   if (layout || mode_diff) core_restyle(id);
@@ -332,8 +392,14 @@ static void flush_redo(void) {
   redo_any = false;
   for (uint32_t i = 1; i < g_cap; i++) {
     if (!g_nodes[i].used) continue;
-    if (!redo[g_nodes[i].sid] && !(g_nodes[i].hsid && redo[g_nodes[i].hsid])) continue;
-    g_nodes[i].tw = -1;
+    Node *n = &g_nodes[i];
+    bool hit = redo[n->sid] || (n->hsid && redo[n->hsid]);
+    if (!hit) {
+      for (uint32_t k = 0; k < n->nspan; k++)
+        if (n->spans[k].sid < style_cap && redo[n->spans[k].sid]) { hit = true; break; }
+    }
+    if (!hit) continue;
+    n->tw = -1;
     core_restyle(i);
     plat_damage(i);
   }
@@ -472,6 +538,7 @@ static void drop(uint32_t id) {
   free(n->text);
   free(n->hint);
   free(n->aria);
+  free(n->spans);
   if (n->vl) {
     if (n->vl->row)
       for (uint32_t i = 0; i < n->vl->total; i++) free(n->vl->row[i]);
@@ -1085,6 +1152,43 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       if (!core_anim_valid(mask, p + 4)) return "动画的起止值不合法";
       core_anim_start(id, p[1], cfg, p[3], p + 4);
       p += 4 + nv;
+      break;
+    }
+    case OP_SPANS: {
+      NEED(2);
+      uint32_t id = p[0], c = p[1];
+      if (!core_alive(id) || (g_nodes[id].kind != K_TEXT && g_nodes[id].kind != K_BUTTON)) return "只能给文字或按钮设分段";
+      if (c > 65536) return "富文本分段过多";
+      p += 2;
+      NEED((uint64_t)c * 3);
+      uint32_t prev_end = 0;
+      for (uint32_t k = 0; k < c; k++) {
+        uint32_t st = p[k * 3], ln = p[k * 3 + 1], sm = p[k * 3 + 2];
+        uint32_t sid = sm & 0xffffu, mask = sm >> 16;
+        if (!ln || (uint64_t)st + ln > 0x7fffffffu) return "富文本分段区间不合法";
+        if (st < prev_end) return "富文本分段重叠或乱序";
+        if (!mask || (mask & ~KSPAN_ALL) || !defined(sid)) return "富文本分段样式不合法";
+        prev_end = st + ln;
+      }
+      Node *n = &g_nodes[id];
+      KSpan *sp = NULL;
+      if (c) {
+        sp = malloc(c * sizeof(KSpan));
+        for (uint32_t k = 0; k < c; k++) {
+          uint32_t sm = p[k * 3 + 2];
+          sp[k] = (KSpan){.start = p[k * 3], .len = p[k * 3 + 1], .sid = (uint16_t)(sm & 0xffffu), .mask = (uint8_t)(sm >> 16)};
+        }
+      }
+      bool same = n->nspan == c && (!c || !memcmp(n->spans, sp, c * sizeof(KSpan)));
+      free(n->spans);
+      n->spans = sp;
+      n->nspan = c;
+      if (!same) {
+        n->tw = -1;
+        if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
+        plat_damage(id);
+      }
+      p += c * 3;
       break;
     }
     default:

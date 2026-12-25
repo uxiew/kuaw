@@ -13,6 +13,7 @@ extern "C" {
 
 typedef struct { int x, y, width, height; } GdkRect;
 typedef struct { uint8_t opaque[128]; } GtkTextIterBuf;
+typedef struct { const void *klass; unsigned int start_index, end_index; } PangoAttrHead; // 每种 PangoAttribute 的前三个字段都是这样排的，下标按 UTF-8 字节
 typedef void (*GCallback)(void);
 typedef void (*GAsyncReadyCallback)(void *source_object, void *res, void *user_data);
 typedef void (*GtkDrawingAreaDrawFunc)(void *area, void *cr, int width, int height, void *user_data);
@@ -34,6 +35,7 @@ enum {
   PANGO_ALIGN_CENTER_K = 1,
   PANGO_ALIGN_RIGHT_K = 2,
   GTK_SCROLL_VERTICAL_K = 2,
+  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION_K = 600,
   GTK_FILE_CHOOSER_ACTION_OPEN_K = 0,
   GTK_FILE_CHOOSER_ACTION_SAVE_K = 1,
   GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER_K = 2,
@@ -134,6 +136,16 @@ typedef struct Gtk4Api {
   void (*pango_layout_set_ellipsize)(void *layout, int ellipsize);
   void (*pango_layout_set_alignment)(void *layout, int align);
   void (*pango_layout_get_pixel_size)(void *layout, int *w, int *h);
+  void *(*pango_attr_list_new)(void);
+  void (*pango_attr_list_unref)(void *list);
+  void (*pango_attr_list_insert)(void *list, PangoAttrHead *attr); // 属性归列表所有，不用再释放
+  PangoAttrHead *(*pango_attr_foreground_new)(uint16_t r, uint16_t g, uint16_t b);
+  PangoAttrHead *(*pango_attr_foreground_alpha_new)(uint16_t alpha);
+  PangoAttrHead *(*pango_attr_background_new)(uint16_t r, uint16_t g, uint16_t b);
+  PangoAttrHead *(*pango_attr_background_alpha_new)(uint16_t alpha);
+  PangoAttrHead *(*pango_attr_weight_new)(int weight);
+  PangoAttrHead *(*pango_attr_family_new)(const char *family);
+  void (*pango_layout_set_attributes)(void *layout, void *list);
 
   // GTK4 / GDK4
   int (*gtk_init_check)(void);
@@ -182,6 +194,12 @@ typedef struct Gtk4Api {
   void (*gtk_text_buffer_get_start_iter)(void *buf, GtkTextIterBuf *iter);
   void (*gtk_text_buffer_get_end_iter)(void *buf, GtkTextIterBuf *iter);
   char *(*gtk_text_buffer_get_text)(void *buf, const GtkTextIterBuf *start, const GtkTextIterBuf *end, int hidden);
+  void *(*gdk_display_get_default)(void);
+  void *(*gtk_css_provider_new)(void);
+  void (*gtk_css_provider_load_from_data)(void *provider, const char *data, ptrdiff_t len);
+  void (*gtk_style_context_add_provider_for_display)(void *display, void *provider, unsigned int priority);
+  void (*gtk_widget_add_css_class)(void *w, const char *cls);
+  void (*gtk_widget_remove_css_class)(void *w, const char *cls);
   void *(*gtk_widget_get_clipboard)(void *w);
   void (*gdk_clipboard_set_text)(void *clip, const char *text);
   void (*gdk_clipboard_read_text_async)(void *clip, void *cancellable, GAsyncReadyCallback cb, void *data);

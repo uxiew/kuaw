@@ -22,7 +22,7 @@ if (want('inspector')) {
   note(`点一次按钮：${f.ops} 条指令 ${f.bytes} 字节，业务 ${f.js.toFixed(2)} ms，解码 ${f.decode.toFixed(3)} 布局 ${f.layout.toFixed(3)} 绘制 ${f.draw.toFixed(2)} ms`);
   void c('type 图片'); f = await c('frame 3'); note(`过滤 2 万行：一帧 ${f.bytes} 字节，业务 ${f.js.toFixed(1)} 解码 ${f.decode.toFixed(2)} 布局 ${f.layout.toFixed(2)} 绘制 ${f.draw.toFixed(1)} ms`); await c('wait 100'); check('搜索：中文过滤 2 万行', await has('已匹配 6666 / 共 20000 条'), await h.text());
   await c('mark jie kou'); await c('wait 100'); let v = await c('field'); check('拼音没选字：业务收不到，拼音不断', v.marked && await has('已匹配 6666 / 共 20000 条'), v);
-  await c('clear'); await c('mark jie kou'); await c('type 接口'); await c('wait 150'); check('选字上屏：业务收到最终文字', await has('已匹配 6667 / 共 20000 条'), (await h.text()).slice(0, 8));
+  await c('clear'); await c('mark jie kou'); await c('type 接口'); await c(`wait ${150 * slow}`); check('选字上屏：业务收到最终文字', await has('已匹配 6667 / 共 20000 条'), (await h.text()).slice(0, 8));
   await c('clear'); await c('wait 150');
   await c('click 再来 100 条'); await c('wait 100'); check('追加 100 条', await has('已匹配 20100 / 共 20100 条'), (await h.text()).slice(0, 10));
   await c('click 接口.example.com/v1/items/3'); await c('wait 50'); check('点表格行 → 选中，v-show 的提示出现', await has('选中 接口.example.com/v1/items/3'), (await h.text()).slice(-3));

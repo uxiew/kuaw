@@ -49,6 +49,7 @@ static_assert(sizeof(TRACKMOUSEEVENT) == 24 && sizeof(D2D1_HWND_RENDER_TARGET_PR
 #define MOD_NOREPEAT 0x4000
 #endif
 #define FACE L"Microsoft YaHei UI" // 中英文都有，自绘和 RichEdit 用同一套，切换焦点时字形不跳
+#define FACE_MONO L"Consolas" // 系统自带；里面没有的字（中文、Emoji）由系统回退到别的字体
 template <class T> static void drop(T *&p) {
   if (p) p->Release();
   p = nullptr;
@@ -93,35 +94,77 @@ static char *utf8(const wchar_t *w, int len, uint32_t *n) {
   if (n) *n = k;
   return s;
 }
-static IDWriteTextFormat *format(float size, bool bold) {
-  static IDWriteTextFormat *f[2][128];
+static bool is_bold(const KStyle *s) { return (s->flags & S_BOLD) != 0; }
+static bool is_mono(const KStyle *s) { return (s->flags & S_MONO) != 0; }
+static IDWriteTextFormat *format(float size, bool bold, bool mono) {
+  static IDWriteTextFormat *f[2][2][128];
   int i = lo(127, hi(1, (int)size));
-  if (!f[bold][i]) g_dw->CreateTextFormat(FACE, nullptr, bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, (float)i, L"zh-cn", &f[bold][i]);
-  return f[bold][i];
+  if (!f[bold][mono][i]) g_dw->CreateTextFormat(mono ? FACE_MONO : FACE, nullptr, bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, (float)i, L"zh-cn", &f[bold][mono][i]);
+  return f[bold][mono][i];
 }
-static IDWriteTextLayout *make_layout(const char *s, uint32_t n, float size, bool bold, float w, float h, bool wrap) {
+static IDWriteTextLayout *make_layout(const char *s, uint32_t n, float size, bool bold, bool mono, float w, float h, bool wrap, uint32_t *u16_out = nullptr) {
   Wide t(s, n);
+  if (u16_out) *u16_out = (uint32_t)t.n;
   IDWriteTextLayout *l = nullptr;
-  IDWriteTextFormat *f = format(size, bold);
+  IDWriteTextFormat *f = format(size, bold, mono);
   if (!f || FAILED(g_dw->CreateTextLayout(t.s, t.n, f, w, h, &l))) return nullptr;
   l->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
   return l;
 }
-void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+struct Spans { // 逐个走节点上的富文本分段，把 UTF-8 字节区间换成 DirectWrite 要的 UTF-16 区间
+  const Node *n;
+  const KSpan *sp;
+  DWRITE_TEXT_RANGE r;
+  uint32_t i, b, u, lim;
+  explicit Spans(const Node *node, uint32_t u16_lim = 0xffffffffu) : n(node), sp(nullptr), r(), i(0), b(0), u(0), lim(u16_lim) {}
+  bool next() {
+    for (uint32_t st, ed; i < n->nspan;) {
+      sp = &n->spans[i++];
+      if (!core_span_clip(n, sp, &st, &ed)) continue;
+      uint32_t from = u + core_u8_advance_u16(n->text, n->len, b, st);
+      uint32_t adv = core_u8_advance_u16(n->text, n->len, st, ed);
+      b = ed;
+      u = from + adv;
+      if (from >= lim) return false;
+      r.startPosition = from;
+      r.length = lo(u, lim) - from;
+      if (r.length) return true;
+    }
+    return false;
+  }
+};
+static void span_fonts(const Node *n, IDWriteTextLayout *l, uint32_t u16_len) { // 只有字重和字体影响排版，存进布局；颜色画的时候再套，见 draw_text
+  for (Spans it(n, u16_len); it.next();) {
+    bool bold, mono;
+    core_span_resolve(n, it.sp, nullptr, nullptr, &bold, &mono);
+    if (it.sp->mask & KSPAN_BOLD) l->SetFontWeight(bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL, it.r);
+    if (it.sp->mask & KSPAN_MONO) l->SetFontFamilyName(mono ? FACE_MONO : FACE, it.r);
+  }
+}
+static void measure(IDWriteTextLayout *l, float *w, float *h) { // 量完就释放 l
   DWRITE_TEXT_METRICS m = DWRITE_TEXT_METRICS();
-  IDWriteTextLayout *l = make_layout(s, n, size, bold, maxw > 0 ? maxw : 1e6f, 1e6f, maxw > 0);
   if (l) l->GetMetrics(&m);
   drop(l);
   *w = ceilf(m.widthIncludingTrailingWhitespace);
   *h = ceilf(m.height);
 }
-// 排好的文字挂在节点上，内容没变就不重排；节点文字、占位符、样式一变，core 都会调 plat_damage，在那里作废
+void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+  measure(make_layout(s, n, size, bold, false, maxw > 0 ? maxw : 1e6f, 1e6f, maxw > 0), w, h);
+}
+void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
+  const KStyle *s = style_of(n);
+  uint32_t u16 = 0;
+  IDWriteTextLayout *l = make_layout(n->text, n->len, font_of(s), is_bold(s), is_mono(s), maxw > 0 ? maxw : 1e6f, 1e6f, maxw > 0, &u16);
+  if (l) span_fonts(n, l, u16);
+  measure(l, w, h);
+}
+// 排好的文字挂在节点上，内容没变就不重排；节点文字、占位符、样式、富文本分段（含分段引用的样式）一变，core 都会调 plat_damage，在那里作废
 struct Cache {
   IDWriteTextLayout *l;
   ID2D1PathGeometry *g;
   ID2D1Bitmap *bmp;
   ID2D1RenderTarget *bmp_rt;
-  uint32_t img_rev;
+  uint32_t img_rev, u16_len;
   float w, h, bmp_w, bmp_h;
   bool hint;
 };
@@ -142,12 +185,13 @@ static IDWriteTextLayout *cached(Node *n, float w, float h, bool *is_hint) {
     raw = masked;
   }
   bool wrap = !core_single(n) && (n->kind == K_INPUT || n->tw > w + .5f || memchr(raw, '\n', len));
-  c->l = make_layout(raw ? raw : "", len, font_of(s), (s->flags & S_BOLD) != 0, w, h, wrap);
+  c->l = make_layout(raw ? raw : "", len, font_of(s), is_bold(s), is_mono(s), w, h, wrap, &c->u16_len);
   free(masked);
   c->w = w;
   c->h = h;
   c->hint = show_hint;
   if (!c->l) return nullptr;
+  span_fonts(n, c->l, c->u16_len);
   int ta = text_align_of(n, s);
   if (ta == KTA_CENTER) c->l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
   else if (ta == KTA_RIGHT) c->l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
@@ -155,7 +199,7 @@ static IDWriteTextLayout *cached(Node *n, float w, float h, bool *is_hint) {
   if ((s->flags & S_ELLIPSIS) || (n->kind == K_INPUT && !is_multi_input(n))) {
     DWRITE_TRIMMING t = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
     IDWriteInlineObject *dots = nullptr;
-    if (s->flags & S_ELLIPSIS) g_dw->CreateEllipsisTrimmingSign(format(font_of(s), (s->flags & S_BOLD) != 0), &dots);
+    if (s->flags & S_ELLIPSIS) g_dw->CreateEllipsisTrimmingSign(format(font_of(s), is_bold(s), is_mono(s)), &dots);
     c->l->SetTrimming(&t, dots);
     drop(dots);
   }
@@ -373,13 +417,15 @@ static int g_edit_h; // RichEdit 一行多高（物理像素）
 static void dress_edit(uint32_t id) { // 字号用像素给，避开 RichEdit 自己按哪个 DPI 换算的问题
   const KStyle *s = style_of(&g_nodes[id]);
   HFONT old = g_edit_font;
-  g_edit_font = CreateFontW(-(int)lroundf(font_of(s) * g_scale), 0, 0, 0, s->flags & S_BOLD ? FW_BOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, FACE);
+  g_edit_font = CreateFontW(-(int)lroundf(font_of(s) * g_scale), 0, 0, 0, s->flags & S_BOLD ? FW_BOLD : FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, is_mono(s) ? FACE_MONO : FACE);
   SendMessageW(g_edit, WM_SETFONT, (WPARAM)g_edit_font, FALSE);
   CHARFORMAT2W f;
   memset(&f, 0, sizeof f);
   f.cbSize = sizeof f;
-  f.dwMask = CFM_COLOR;
+  f.dwMask = CFM_COLOR | CFM_FACE | CFM_BOLD; // RichEdit 输入中文回退字体后会记住旧字族，必须连同字族与粗细一并刷回
+  f.dwEffects = (s->flags & S_BOLD) ? CFE_BOLD : 0;
   f.crTextColor = rgb(s->fg);
+  wcsncpy(f.szFaceName, is_mono(s) ? FACE_MONO : FACE, LF_FACESIZE - 1);
   SendMessageW(g_edit, EM_SETCHARFORMAT, SCF_DEFAULT, (LPARAM)&f);
   SendMessageW(g_edit, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&f);
   SendMessageW(g_edit, EM_SETBKGNDCOLOR, 0, rgb(g_edit_bg = edit_bg(id)));
@@ -574,6 +620,53 @@ static void fill(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, D2D1_RECT_F r, 
   }
   if (bw > 0 && line & 255) rt->DrawRoundedRectangle(&rr, ink(b, line), bw);
 }
+// 分段的颜色每次画的时候现套、画完就摘：画刷只能用在建它的那块画布上，而同一份布局既画到窗口也画到截图用的 DC，
+// 留在布局里换块画布就报 D2DERR_WRONG_RESOURCE_DOMAIN；动画里不透明度每帧也都在变
+static void draw_text(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, const Node *n, IDWriteTextLayout *l, float x, float y, float w, float h, uint32_t fg, float al) {
+  uint32_t u16_lim = n->view ? ((const Cache *)n->view)->u16_len : 0xffffffffu;
+  DWRITE_HIT_TEST_METRICS few[8], *m = few;
+  UINT32 cap = 8, cnt = 0;
+  for (Spans it(n, u16_lim); it.next();) { // 底色先铺。折成几行就返回几块
+    uint32_t bg;
+    core_span_resolve(n, it.sp, nullptr, &bg, nullptr, nullptr);
+    if (!((bg = fade(bg, al)) & 255)) continue;
+    HRESULT hr = l->HitTestTextRange(it.r.startPosition, it.r.length, x, y, m, cap, &cnt);
+    if (hr == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)) {
+      if (m != few) free(m);
+      m = (DWRITE_HIT_TEST_METRICS *)malloc((cap = cnt) * sizeof *m);
+      hr = l->HitTestTextRange(it.r.startPosition, it.r.length, x, y, m, cap, &cnt);
+    }
+    for (UINT32 k = 0; SUCCEEDED(hr) && k < cnt; k++) {
+      if (m[k].isTrimmed) continue; // 被省略号代替的部分，画出来会糊在省略号上
+      D2D1_RECT_F r = D2D1::RectF(m[k].left, m[k].top, lo(m[k].left + m[k].width, x + w), lo(m[k].top + m[k].height, y + h));
+      if (r.right > r.left && r.bottom > r.top) fill(rt, b, r, 2, bg, 0, 0);
+    }
+  }
+  if (m != few) free(m);
+  struct { uint32_t c; ID2D1SolidColorBrush *b; } pen[8] = {}; // 一段代码几百个分段，颜色也就几种，同色的共用一支
+  uint32_t turn = 0;
+  DWRITE_TEXT_RANGE dyed = {0, 0};
+  for (Spans it(n, u16_lim); it.next();) {
+    if (!(it.sp->mask & KSPAN_FG)) continue;
+    uint32_t c, k = 0;
+    core_span_resolve(n, it.sp, &c, nullptr, nullptr, nullptr);
+    c = fade(c, al);
+    while (k < 8 && pen[k].b && pen[k].c != c) k++;
+    if (k == 8) drop(pen[k = turn++ & 7].b); // 布局自己还握着一份引用，这里放手不影响已经套上的
+    if (!pen[k].b) {
+      D2D1_COLOR_F v = color(pen[k].c = c);
+      if (FAILED(rt->CreateSolidColorBrush(&v, nullptr, &pen[k].b))) {
+        pen[k].b = nullptr;
+        continue;
+      }
+    }
+    l->SetDrawingEffect(pen[k].b, it.r);
+    dyed.length = it.r.startPosition + it.r.length;
+  }
+  rt->DrawTextLayout(D2D1::Point2F(x, y), l, ink(b, fg), (D2D1_DRAW_TEXT_OPTIONS)(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT));
+  if (dyed.length) l->SetDrawingEffect(nullptr, dyed);
+  for (auto &p : pen) drop(p.b);
+}
 static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float top, float bot, uint32_t editing, float al);
 // top/bot：当前坐标系里看得见的上下边界。al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
 static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float top, float bot, uint32_t editing, float al) {
@@ -607,7 +700,7 @@ static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id
     bool is_hint = false;
     core_inner(n, &x, &y, &w, &h);
     IDWriteTextLayout *l = w > 0 && h > 0 ? cached(n, w, h, &is_hint) : nullptr;
-    if (l) rt->DrawTextLayout(D2D1::Point2F(x, y), l, ink(b, fade(is_hint ? hint_color_of(s) : s->fg, al)), (D2D1_DRAW_TEXT_OPTIONS)(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT));
+    if (l) draw_text(rt, b, n, l, x, y, w, h, fade(is_hint ? hint_color_of(s) : s->fg, al), al);
   }
   if (n->kind == K_SVG && n->svg && (s->fg & 255)) {
     Svg *sv = n->svg;

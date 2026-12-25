@@ -27,6 +27,9 @@ static uint32_t g_and_ev[4];
 static char g_and_payload[256];
 static int g_and_ev_n, g_kotlin_meas_calls, g_frame_reqs;
 static uint32_t g_anim_done[2];
+static char g_meas_sig[64];
+static int g_meas_mono, g_meas_nspan; // 最近一次 measureText 收到的等宽标志、分段数组长度（-1 = null）
+static jint g_meas_spans[12];
 
 void js_start(const char *path) { (void)path; }
 void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
@@ -49,7 +52,8 @@ typedef struct {
 
 static jclass jni_get_cls(JNIEnv *e, jobject o) { (void)e; (void)o; return calloc(1, 4); }
 static jmethodID jni_get_mid(JNIEnv *e, jclass c, const char *n, const char *s) {
-  (void)e; (void)c; (void)s;
+  (void)e; (void)c;
+  if (!strcmp(n, "measureText")) snprintf(g_meas_sig, sizeof g_meas_sig, "%s", s);
   return !strcmp(n, "measureText") ? (jmethodID)(uintptr_t)0x1234 : !strcmp(n, "requestFrame") ? (jmethodID)(uintptr_t)0x5678 : NULL;
 }
 static jobject jni_new_gref(JNIEnv *e, jobject o) { (void)e; return o; }
@@ -63,6 +67,16 @@ static void jni_get_farr(JNIEnv *e, jfloatArray arr, jint st, jint len, jfloat *
   MockFloatArr *fa = (MockFloatArr *)arr;
   for (jint i = 0; i < len && i < 2; i++) buf[i] = fa->v[i];
 }
+typedef struct {
+  jint n, v[];
+} MockIntArr;
+static jintArray jni_new_iarr(JNIEnv *e, jint len) {
+  (void)e;
+  MockIntArr *a = calloc(1, sizeof *a + (size_t)len * sizeof(jint));
+  a->n = len;
+  return a;
+}
+static void jni_set_iarr(JNIEnv *e, jintArray arr, jint st, jint len, const jint *buf) { (void)e; memcpy(((MockIntArr *)arr)->v + st, buf, (size_t)len * sizeof(jint)); }
 static void jni_del_local(JNIEnv *e, jobject ref) { (void)e; free(ref); }
 static void jni_call_void(JNIEnv *e, jobject obj, jmethodID mid, ...) {
   (void)e; (void)obj;
@@ -73,12 +87,17 @@ static void jni_call_void(JNIEnv *e, jobject obj, jmethodID mid, ...) {
   const char *txt = (const char *)va_arg(ap, jstring);
   double sz = va_arg(ap, double);
   int bold = va_arg(ap, int);
+  g_meas_mono = va_arg(ap, int);
   double maxw = va_arg(ap, double);
+  const MockIntArr *spans = (const MockIntArr *)va_arg(ap, jintArray);
   MockFloatArr *out = (MockFloatArr *)va_arg(ap, jfloatArray);
   va_end(ap);
   (void)bold;
   g_kotlin_meas_calls++;
-  float raw_w = (float)strlen(txt ? txt : "") * (float)sz * 0.56f;
+  g_meas_nspan = spans ? spans->n : -1;
+  if (spans && spans->n <= 12) memcpy(g_meas_spans, spans->v, (size_t)spans->n * sizeof(jint));
+  float raw_w = (float)strlen(txt ? txt : "") * (float)sz * (g_meas_mono ? 0.60f : 0.56f);
+  for (jint i = 0; spans && i + 2 < spans->n; i += 3) raw_w += (float)(spans->v[i + 1] - spans->v[i]); // 有分段就宽一点，看得出来算没算
   float lh = ceilf((float)sz * 1.35f);
   if (maxw > 0.0 && raw_w > (float)maxw) {
     int lines = (int)ceilf(raw_w / (float)maxw);
@@ -107,6 +126,8 @@ int main(void) {
     .ReleaseStringUTFChars = jni_rel_utf,
     .NewFloatArray = jni_new_farr,
     .GetFloatArrayRegion = jni_get_farr,
+    .NewIntArray = jni_new_iarr,
+    .SetIntArrayRegion = jni_set_iarr,
     .CallVoidMethod = jni_call_void,
     .GetDirectBufferAddress = jni_buf_addr,
     .GetDirectBufferCapacity = jni_buf_cap,
@@ -167,7 +188,8 @@ int main(void) {
   uint32_t magic = 0, ver = 0;
   memcpy(&magic, dl_mem + p, 4); p += 4;
   memcpy(&ver, dl_mem + p, 4); p += 4;
-  if (magic != KDL_MAGIC || ver != KDL_VERSION || g_frame_reqs != 1) return 3;
+  if (magic != KDL_MAGIC || ver != KDL_VERSION || ver != 3 || g_frame_reqs != 1) return 3;
+  if (strcmp(g_meas_sig, "(Ljava/lang/String;FZZF[I[F)V")) return 29; // 和 KuawView.kt 的 measureText 对得上才行，m5.mjs 会比对那一头
   int n_clear = 0, n_rrect = 0, n_text = 0, n_svg = 0, n_img = 0, n_img_payload = 0, n_clip = 0, n_edit = 0, saw_end = 0;
   while (p + 4 <= (size_t)bytes1) {
     uint32_t op = 0;
@@ -180,6 +202,9 @@ int main(void) {
       uint32_t sl = 0;
       memcpy(&sl, dl_mem + p, 4); p += 4;
       p += sl + ((4u - (sl & 3u)) & 3u);
+      uint32_t nsp = 1;
+      memcpy(&nsp, dl_mem + p, 4); p += 4;
+      if (nsp) return 4; // 这一帧里没有富文本
       n_text++;
     } else if (op == KDL_SVG) {
       uint32_t ncmd = 0;
@@ -266,7 +291,7 @@ int main(void) {
     if (op == KDL_END) break;
     else if (op == KDL_CLEAR) p += 4;
     else if (op == KDL_RRECT) faded |= u[6] == 0x2563eb80u, p += 32; // 按钮底色 #2563eb 的不透明度减半
-    else if (op == KDL_TEXT) memcpy(&sl, dl_mem + p + 28, 4), p += 32 + sl + ((4u - (sl & 3u)) & 3u);
+    else if (op == KDL_TEXT) memcpy(&sl, dl_mem + p + 28, 4), p += 36 + sl + ((4u - (sl & 3u)) & 3u);
     else if (op == KDL_SVG) p += 28 + (size_t)u[6] * 28;
     else if (op == KDL_IMAGE) img |= fabsf(v[11] - .5f) < .01f, p += 52;
     else if (op == KDL_CLIP_PUSH) p += 20;
@@ -301,6 +326,64 @@ int main(void) {
   if (ax_len < 16 || ax_magic != KAX_MAGIC || ax_cnt < 3) return 13;
   g_and_ev_n = 0;
   if (!Java_dev_kuaw_KuawView_nativeAxPress(&env, &dummy_view, 11) || g_and_ev_n != 1 || g_and_ev[0] != EV_PRESS || g_and_ev[1] != 11) return 14;
+
+  // 5. 内联富文本：分段换算成 UTF-16 下标进测量和显示列表，颜色跟着不透明度变淡，等宽输入框把字体带过去
+  core_reset();
+  sc_style(&f, 1, 1u << S_ALIGN, 412, 915, 0, 8, SC_WHITE, SC_INK);
+  sc_style(&f, 2, S_BOLD, 0, 0, 0, 0, 0, SC_INK);
+  sc_style(&f, 3, 0, 0, 0, 0, 0, 0xfde047ffu, 0xef4444ffu);
+  sc_style(&f, 4, S_MONO, 0, 0, 0, 0, 0, 0x00000000u);
+  sc_style(&f, 5, S_MONO, 200, 36, 0, 0, SC_WHITE, SC_INK);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  sc_node(&f, 20, K_TEXT, 2, 10, "\xF0\x9F\x9A\x80 状态 OK 完"); // UTF-16：🚀 占 0..2，状态 占 3..5，OK 占 6..8，完 在 9
+  sc_node(&f, 21, K_INPUT, 5, 10, "abc");
+  if (fb_apply(&f)) return 21;
+  core_layout(412, 915);
+  float plain_w = g_nodes[20].w;
+  int calls = g_kotlin_meas_calls;
+  FB_OP(&f, OP_SPANS, 20, 1, 5, 6, 3 | ((KSPAN_FG | KSPAN_BG) << 16)); // 只改颜色：测量结果还能用原来缓存的
+  if (fb_apply(&f)) return 21;
+  core_layout(412, 915);
+  if (g_kotlin_meas_calls != calls || g_nodes[20].w != plain_w) return 22;
+  FB_OP(&f, OP_SPANS, 20, 3, 5, 6, 3 | ((KSPAN_FG | KSPAN_BG | KSPAN_BOLD) << 16), 12, 2, 4 | ((KSPAN_FG | KSPAN_MONO) << 16), 15, 3, 3 | (KSPAN_MONO << 16));
+  if (fb_apply(&f)) return 21;
+  core_layout(412, 915);
+  static const jint want_meas[9] = {3, 5, KDS_NORMAL, 6, 8, KDS_MONO, 9, 10, KDS_SANS};
+  if (g_nodes[20].w <= plain_w || g_meas_nspan != 9 || memcmp(g_meas_spans, want_meas, sizeof want_meas)) {
+    fprintf(stderr, "Android 分段没算进测量：宽 %.0f → %.0f，分段数组长 %d\n", plain_w, g_nodes[20].w, g_meas_nspan);
+    return 23;
+  }
+  SC_ANIM(&f, 20, 0, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_HOLD_END, 0, sc_f(.5f), sc_f(.5f));
+  if (fb_apply(&f)) return 21;
+  field_enter(21);
+  jint r0 = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 9000000000ll, &db) & 0x3fffffff;
+  static const uint32_t want_dl[15] = {3, 5, 0xef444480u, 0xfde04780u, KDS_NORMAL, 6, 8, 0xffffff00u, 0, KDS_MONO, 9, 10, 0, 0, KDS_SANS};
+  bool rich = false, ed_mono = false;
+  for (p = 8; p + 4 <= (size_t)r0;) {
+    uint32_t op, sl, cnt, mode;
+    memcpy(&op, dl_mem + p, 4), p += 4;
+    if (op == KDL_END) break;
+    else if (op == KDL_CLEAR) p += 4;
+    else if (op == KDL_RRECT) p += 32;
+    else if (op == KDL_TEXT) {
+      memcpy(&sl, dl_mem + p + 28, 4), p += 32 + sl + ((4u - (sl & 3u)) & 3u);
+      memcpy(&cnt, dl_mem + p, 4), p += 4;
+      if (cnt == 3) rich = !memcmp(dl_mem + p, want_dl, sizeof want_dl);
+      p += (size_t)cnt * 20;
+    } else if (op == KDL_EDIT_SYNC) memcpy(&mode, dl_mem + p + 8, 4), ed_mono = mode == 512u, p = (size_t)r0;
+    else if (op != KDL_CLIP_POP) return 24;
+  }
+  if (!rich || !ed_mono) {
+    fprintf(stderr, "Android 显示列表里的分段不对：分段=%d 等宽输入框=%d\n", rich, ed_mono);
+    return 25;
+  }
+  sc_style(&f, 6, S_MONO, 0, 0, 0, 0, 0, SC_INK); // 整段等宽、没有分段
+  FB_OP(&f, OP_CREATE, 22, K_TEXT, 6);
+  FB_OP(&f, OP_INSERT, 10, 22, 0);
+  sc_text(&f, 22, "mono");
+  if (fb_apply(&f)) return 21;
+  core_layout(412, 915);
+  if (g_meas_mono != 1 || g_meas_nspan != -1) return 26;
 
   Java_dev_kuaw_KuawView_nativeDestroy(&env, &dummy_view);
   free(dl_mem);

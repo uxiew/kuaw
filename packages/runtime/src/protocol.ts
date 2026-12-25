@@ -3,7 +3,7 @@ export const MAGIC = 0x5741554b, VERSION = 1;
 export const OP = {
   CREATE: 1, STYLE: 2, INSERT: 3, TEXT: 4, REMOVE: 5, DEFSTYLE: 6, DEFBP: 7, INST: 8,
   STAMP: 9, VLIST: 10, INDEX: 11, VDATA: 12, ROWS: 13, SCROLL: 14, HINT: 15, HOVER: 16, SPLIT: 17,
-  SVG: 18, CMD: 19, ARIA: 20, IMAGE: 21, ANIM: 22,
+  SVG: 18, CMD: 19, ARIA: 20, IMAGE: 21, ANIM: 22, SPANS: 23,
 } as const;
 export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4, SCROLL: 5, SPLIT: 6, SVG: 7, IMAGE: 8 } as const;
 export const EV = {
@@ -36,6 +36,7 @@ export const KANIM = {
   OPACITY: 1, TX: 2, TY: 4, SCALE: 8, BG: 16, W: 32, H: 64,
   HOLD_END: 0x10000000, FROM_CUR: 0x20000000, FORCE: 0x40000000, INERT: 0x80000000,
 } as const;
+export const KSPAN = { FG: 1, BG: 2, BOLD: 4, MONO: 8 } as const;
 export const AX_ROLE = { AUTO: 0, NONE: 1, TEXT: 2, BUTTON: 3, INPUT: 4, IMAGE: 5, SPLITTER: 6 } as const;
 export const SLOT = { TEXT: 1, STYLE: 2, STATIC: 4 } as const;
 export const ACK_FORCE = 0xffffffff, ROOT = 1;

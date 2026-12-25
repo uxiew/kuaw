@@ -5,7 +5,7 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchExtEventFromNative, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, dropAnimation, ensureBlueprint, EV, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, staticBlueprint, SVG_MODE, TAG_STYLE, type NodeRect, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchExtEventFromNative, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, dropAnimation, encodeRichSpans, ensureBlueprint, EV, extractSpanPatch, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, spanRangesToRaw, staticBlueprint, SVG_MODE, TAG_STYLE, type Color, type NodeRect, type RawPatchSpan, type SpanPatch, type SpanRange, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import type { PointerModifiers } from './primitives.ts';
 import type { Motion } from './transition.ts';
@@ -73,18 +73,32 @@ export interface HostNode {
   /** 正在播的动画，和动画开始前的大小 */
   motion?: Motion;
   size?: { width: number; height: number };
+  /** 数据驱动富文本属性（<RichText :text :spans>）与 <Span> 影子属性 */
+  propText?: string;
+  propSpans?: readonly SpanRange[];
+  spanColor?: Color;
+  spanBg?: Color;
+  spanBold?: boolean;
+  spanMono?: boolean;
+  spanPatch?: SpanPatch;
+  spanSig?: string;
+  spanSids?: number[];
   focus(): Promise<boolean>;
   blur(): Promise<boolean>;
   measure(): Promise<NodeRect | null>;
 }
-const STR = -1;
+const STR = -1, SPAN = -2;
 const TAGS: Record<string, number> = {
-  view: KIND.BOX, text: KIND.TEXT, button: KIND.BUTTON, input: KIND.INPUT, vlist: KIND.VLIST, scroll: KIND.SCROLL, split: KIND.SPLIT, svg: KIND.SVG,
+  view: KIND.BOX, text: KIND.TEXT, richtext: KIND.TEXT, span: SPAN, button: KIND.BUTTON, input: KIND.INPUT, vlist: KIND.VLIST, scroll: KIND.SCROLL, split: KIND.SPLIT, svg: KIND.SVG,
   image: KIND.IMAGE, img: KIND.IMAGE,
-  View: KIND.BOX, Text: KIND.TEXT, Button: KIND.BUTTON, Input: KIND.INPUT, ScrollView: KIND.SCROLL, Svg: KIND.SVG, Image: KIND.IMAGE,
+  View: KIND.BOX, Text: KIND.TEXT, RichText: KIND.TEXT, Span: SPAN, Button: KIND.BUTTON, Input: KIND.INPUT, ScrollView: KIND.SCROLL, Svg: KIND.SVG, Image: KIND.IMAGE,
 };
 const leaf = (n: HostNode | null) => !!n && (n.kind === KIND.TEXT || n.kind === KIND.BUTTON);
+const inlineBox = (n: HostNode | null) => !!n && (n.kind === KIND.TEXT || n.kind === KIND.BUTTON || n.kind === SPAN);
 const boolAttr = (v: unknown) => v === '' || (!!v && v !== 'false');
+function refreshSpanPatch(n: HostNode) {
+  n.spanPatch = extractSpanPatch({ class: n.cls, style: n.style, color: n.spanColor, backgroundColor: n.spanBg, bold: n.spanBold, mono: n.spanMono });
+}
 
 const byId: (HostNode | undefined)[] = [];
 const hostProto = {
@@ -127,6 +141,8 @@ function forget(n: HostNode) { // 原生节点没了：编号、样式引用都�
   byId[n.id] = undefined;
   drop(n.sid);
   if (n.hsid) { drop(n.hsid); n.hsid = 0; }
+  if (n.spanSids) { for (const sid of n.spanSids) drop(sid); n.spanSids = undefined; }
+  n.spanSig = undefined;
   n.id = 0;
 }
 function recycle(n: HostNode) {
@@ -179,9 +195,60 @@ function touchSvg(n: HostNode) { dirtySvg.add(n); batch.schedule(); }
 function touchImg(n: HostNode) { dirtyImg.add(n); batch.schedule(); }
 function touchAria(n: HostNode) { dirtyAria.add(n); batch.schedule(); }
 function send(n: HostNode, s: string) { if (s !== n.sent) { n.sent = s; batch.text(n.id, s, ACK_FORCE); } }
-function collect(n: HostNode): string { let s = n.str, k = 0; if (n.bp) for (const [, , , t] of n.bp.nodes) s += t === 0 ? n.bpSlots![k++] : t ?? ''; for (let c = n.first; c; c = c.next) s += collect(c); return s; }
+function hasSpanChild(n: HostNode): boolean {
+  for (let c = n.first; c; c = c.next) if (c.kind === SPAN || hasSpanChild(c)) return true;
+  return false;
+}
+function collectPlain(n: HostNode): string {
+  let s = n.propText ?? n.str, k = 0;
+  if (n.bp) for (const [, , , t] of n.bp.nodes) s += t === 0 ? n.bpSlots![k++] : t ?? '';
+  for (let c = n.first; c; c = c.next) s += collectPlain(c);
+  return s;
+}
+function collectRich(n: HostNode): { text: string; raw: RawPatchSpan[] } {
+  let text = '';
+  const raw: RawPatchSpan[] = [];
+  const walk = (cur: HostNode) => {
+    let slot: RawPatchSpan | null = null;
+    if (cur.kind === SPAN && cur.spanPatch) {
+      slot = { start: text.length, end: 0, patch: cur.spanPatch };
+      raw.push(slot);
+    }
+    text += cur.propText ?? cur.str;
+    let k = 0;
+    if (cur.bp) for (const [, , , t] of cur.bp.nodes) text += t === 0 ? cur.bpSlots![k++] : t ?? '';
+    for (let c = cur.first; c; c = c.next) walk(c);
+    if (slot) slot.end = text.length;
+  };
+  walk(n);
+  if (n.propSpans?.length) raw.push(...spanRangesToRaw(n.propSpans));
+  return { text, raw };
+}
+function flushLeaf(n: HostNode) {
+  if (!n.propSpans?.length && !hasSpanChild(n)) {
+    send(n, collectPlain(n));
+    if (n.spanSig) {
+      if (n.spanSids) { for (const sid of n.spanSids) drop(sid); n.spanSids = undefined; }
+      n.spanSig = '';
+      batch.op(OP.SPANS, n.id, 0);
+    }
+    return;
+  }
+  const { text, raw } = collectRich(n);
+  send(n, text);
+  const enc = raw.length ? encodeRichSpans(text, raw) : null;
+  const nextSig = enc ? enc.sig : '';
+  if (nextSig !== (n.spanSig ?? '')) {
+    if (enc) for (const sid of enc.sids) hold(sid);
+    if (n.spanSids) for (const sid of n.spanSids) drop(sid);
+    n.spanSids = enc && enc.sids.length ? enc.sids : undefined;
+    n.spanSig = nextSig;
+    if (enc && enc.words[0]! > 0) batch.words(OP.SPANS, [n.id, ...enc.words]);
+    else batch.op(OP.SPANS, n.id, 0);
+  }
+}
 batch.beforeCommit.push(() => {
-  for (const n of dirty) if (n.id) send(n, collect(n));
+  for (const n of dirty) if (n.id) flushLeaf(n);
   dirty.clear();
   for (const n of dirtySvg) {
     if (!n.id || !n.svg) continue;
@@ -302,11 +369,19 @@ const options = {
   createElement(tag: string, _ns?: unknown, _is?: unknown, props?: Record<string, any> | null): HostNode {
     if (tag === 'div') return shelf();
     const own = TAGS[tag], bp = own === undefined ? staticBlueprint(tag) : undefined, kind = bp ? KIND.BOX : own; // 蓝图的根一定是 <View>，编译器保证
-    if (kind === undefined) throw Error(`不认识的标签 <${tag}>，能用的有 View Text Button Input ScrollView Split Svg Image Icon Overlay Popover Select Tooltip Dialog VirtualList VirtualTable`);
+    if (kind === undefined) throw Error(`不认识的标签 <${tag}>，能用的有 View Text RichText Span Button Input ScrollView Split Svg Image Icon Overlay Popover Select Tooltip Dialog VirtualList VirtualTable`);
     const n = make(0, kind, bp ? 'View' : tag);
     if (props) { // 样式和标记位在建节点时一起带上，省一条指令
       if (typeof props.class === 'string') n.cls = props.class;
       if (props.style && typeof props.style === 'object') n.style = props.style;
+      if (kind === SPAN) {
+        if (props.color !== undefined) n.spanColor = props.color || undefined;
+        if (props.backgroundColor !== undefined || props['background-color'] !== undefined) n.spanBg = (props.backgroundColor ?? props['background-color']) || undefined;
+        if (props.bold !== undefined) n.spanBold = boolAttr(props.bold);
+        if (props.mono !== undefined) n.spanMono = boolAttr(props.mono);
+        refreshSpanPatch(n);
+        return n;
+      }
       if (props.onClick) n.flags |= FLAG.CLICK;
       if (props.onMouseenter || props.onMouseEnter || props.onMouseleave || props.onMouseLeave) n.flags |= FLAG.HOVER;
       if (props.onContextmenu || props.onContextMenu || props.onRowContext) n.flags |= FLAG.CTX;
@@ -316,6 +391,9 @@ const options = {
         if (boolAttr(props.password) || props.type === 'password') n.flags |= FLAG.PASS;
         if (boolAttr(props.multiline)) n.flags |= FLAG.MULTI;
       }
+    } else if (kind === SPAN) {
+      refreshSpanPatch(n);
+      return n;
     }
     if (bp) {
       n.bp = bp;
@@ -326,6 +404,10 @@ const options = {
     if (kind === KIND.BUTTON) n.flags |= FLAG.CLICK; // 按钮总是接住点击，不会漏给后面的
     n.sid = styleOf(n);
     create(n);
+    if (leaf(n) && props) {
+      if (props.text !== undefined) { n.propText = props.text == null ? '' : String(props.text); touch(n); }
+      if (props.spans !== undefined) { n.propSpans = Array.isArray(props.spans) ? props.spans : undefined; touch(n); }
+    }
     return n;
   },
   createText: (s: string) => make(0, STR, '', s),
@@ -333,40 +415,52 @@ const options = {
   setText(n: HostNode, s: string) {
     if (n.str === s) return;
     n.str = s;
-    if (leaf(n.parent)) changed(n.parent);
+    if (inlineBox(n.parent)) changed(n.parent);
     else if (n.id) send(n, s);
     else materialize(n);
   },
   setElementText(n: HostNode, s: string) {
     while (n.first) options.remove(n.first);
-    if (leaf(n)) { n.str = s; changed(n); } else if (s) options.insert(make(0, STR, '', s), n, null);
+    if (inlineBox(n)) { n.str = s; changed(n); } else if (s) options.insert(make(0, STR, '', s), n, null);
   },
   insert(c: HostNode, p: HostNode, a: HostNode | null = null) {
     const from = c.parent;
     if (from) unlink(c);
     link(c, p, a);
-    if (leaf(p)) {
-      if (c.id || c.bp) { // <Text> 里套 <Text>：v1 没有富文本，只取它的文字
+    if (inlineBox(p)) {
+      if (c.id || c.bp) { // 富文本里只允许套 <Span> 和文字片段，不允许套有独立盒子的原生节点
         console.warn(`[kuaw] <${p.tag}> 里面的 <${c.tag}> 只取文字，样式和事件不生效`);
         if (c.id) batch.op(OP.REMOVE, c.id);
         recycle(c); // 里面各层的编号都要清掉，否则以后更新会往已经删掉的节点发文字，整帧被拒收
       }
       changed(p);
+    } else if (c.kind === SPAN) {
+      console.warn('[kuaw] <Span> 应放在 <RichText>、<Text> 或 <Button> 内部');
     } else if (c.id) attach(c);
     else if (c.bp) stamp(c);
     else materialize(c);
-    if (leaf(from)) changed(from);
+    if (inlineBox(from)) changed(from);
   },
   remove(c: HostNode) {
     const p = c.parent;
     if (c.id && p) batch.op(OP.REMOVE, c.id);
     unlink(c);
     recycle(c);
-    if (leaf(p)) changed(p);
+    if (inlineBox(p)) changed(p);
   },
   parentNode: (n: HostNode) => n.parent,
   nextSibling: (n: HostNode) => n.next,
   patchProp(n: HostNode, key: string, _prev: any, next: any) {
+    if (n.kind === SPAN) {
+      if (key === 'class') { n.cls = next || null; refreshSpanPatch(n); return changed(n); }
+      if (key === 'style') { n.style = next && typeof next === 'object' ? next : null; refreshSpanPatch(n); return changed(n); }
+      if (key === 'color') { n.spanColor = next || undefined; refreshSpanPatch(n); return changed(n); }
+      if (key === 'backgroundColor' || key === 'background-color') { n.spanBg = next || undefined; refreshSpanPatch(n); return changed(n); }
+      if (key === 'bold') { n.spanBold = next === undefined || next === null ? undefined : boolAttr(next); refreshSpanPatch(n); return changed(n); }
+      if (key === 'mono') { n.spanMono = next === undefined || next === null ? undefined : boolAttr(next); refreshSpanPatch(n); return changed(n); }
+      if (next != null && next !== '' && !IGNORED.has(key)) console.warn(`[kuaw] <${n.tag}> 不支持属性 ${key}`);
+      return;
+    }
     if (key === 'bpSlots') return next === n.bpSlots ? undefined : setSlots(n, next);
     if (key === 'class') { n.cls = next || null; return restyle(n); }
     if (key === 'style') { n.style = next && typeof next === 'object' ? next : null; return restyle(n); }
@@ -376,6 +470,10 @@ const options = {
     if (key === 'ariaLabel' || key === 'aria-label') { ensureAria(n).label = next == null ? undefined : String(next); return touchAria(n); }
     if (key === 'ariaHidden' || key === 'aria-hidden') { ensureAria(n).hidden = boolAttr(next); return touchAria(n); }
     if (key === 'role') { ensureAria(n).role = next == null || next === '' ? AX_ROLE.AUTO : (ROLES[String(next)] ?? AX_ROLE.AUTO); return touchAria(n); }
+    if (leaf(n)) {
+      if (key === 'text') { n.propText = next == null ? undefined : String(next); return touch(n); }
+      if (key === 'spans') { n.propSpans = Array.isArray(next) ? next : undefined; return touch(n); }
+    }
     if (key.charCodeAt(0) === 111 && key.charCodeAt(1) === 110) { // onXxx
       (n.on ??= {})[key] = next;
       syncEventFlags(n);

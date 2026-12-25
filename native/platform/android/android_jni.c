@@ -25,7 +25,7 @@ typedef struct {
   uint64_t key;
   uint32_t len;
   float size, maxw, w, h;
-  bool bold, used;
+  bool bold, mono, used;
   char sample[48];
 } MeasSlot;
 static MeasSlot g_mcache[512];
@@ -33,14 +33,41 @@ static uint32_t g_mcache_hits;
 
 uint32_t kuaw_android_measure_cache_hits(void) { return g_mcache_hits; }
 
-static uint64_t fnv1a_meas(const char *s, uint32_t n, float size, bool bold, float maxw) {
+// 逐个走节点上的分段，换算成 Kotlin 要的 UTF-16 下标
+typedef struct {
+  const Node *n;
+  const KSpan *sp;
+  uint32_t i, b, u, st, ed; // st、ed：这一段的 UTF-16 起止
+} SpanIt;
+static bool span_next(SpanIt *it) {
+  for (uint32_t st, ed; it->n && it->i < it->n->nspan;) {
+    it->sp = &it->n->spans[it->i++];
+    if (!core_span_clip(it->n, it->sp, &st, &ed)) continue;
+    it->st = it->u + core_u8_advance_u16(it->n->text, it->n->len, it->b, st);
+    it->u = it->ed = it->st + core_u8_advance_u16(it->n->text, it->n->len, st, ed);
+    it->b = ed;
+    return true;
+  }
+  return false;
+}
+static uint32_t span_font(const SpanIt *it) { // KDS_*；0 = 这一段只改颜色，不影响排版
+  bool bold, mono;
+  core_span_resolve(it->n, it->sp, NULL, NULL, &bold, &mono);
+  return (it->sp->mask & KSPAN_BOLD ? (bold ? KDS_BOLD : KDS_NORMAL) : 0u) | (it->sp->mask & KSPAN_MONO ? (mono ? KDS_MONO : KDS_SANS) : 0u);
+}
+
+static uint64_t fnv1a_meas(const Node *rich, const char *s, uint32_t n, float size, bool bold, bool mono, float maxw) {
   uint64_t h = 14695981039346656037ull;
   for (uint32_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 1099511628211ull;
   uint32_t sq = (uint32_t)lroundf(size * 16.f);
   uint32_t mq = maxw > 0 ? (uint32_t)lroundf(maxw * 4.f) : 0u;
   h = (h ^ sq) * 1099511628211ull;
   h = (h ^ mq) * 1099511628211ull;
-  h = (h ^ (uint32_t)bold) * 1099511628211ull;
+  h = (h ^ (uint32_t)(bold | mono << 1)) * 1099511628211ull;
+  for (SpanIt it = {.n = rich}; span_next(&it);) {
+    uint32_t f = span_font(&it);
+    if (f) h = (((h ^ it.st) * 1099511628211ull ^ it.ed) * 1099511628211ull ^ f) * 1099511628211ull;
+  }
   return h ? h : 1ull;
 }
 
@@ -52,17 +79,23 @@ static uint32_t u8_next(const char *s, uint32_t n, uint32_t *i) {
   while (extra-- > 0 && *i < n && ((uint8_t)s[*i] & 0xc0) == 0x80) cp = (cp << 6) | ((uint8_t)s[(*i)++] & 0x3f);
   return cp;
 }
-static void fallback_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+static void fallback_measure(const Node *rich, const char *s, uint32_t n, float size, bool bold, bool mono, float maxw, float *w, float *h) {
   float lh = ceilf(size * 1.35f);
   if (!s || !n) { *w = 0.f; *h = lh; return; }
   float cur = 0.f, best = 0.f;
   int lines = 1;
-  uint32_t i = 0;
+  uint32_t i = 0, u = 0; // u：走到第几个 UTF-16 码元
+  SpanIt it = {.n = rich};
+  bool in = span_next(&it), b0 = bold, m0 = mono;
   while (i < n) {
+    while (in && u >= it.ed) in = span_next(&it);
+    bold = b0, mono = m0;
+    if (in && u >= it.st) core_span_resolve(rich, it.sp, NULL, NULL, &bold, &mono);
     uint32_t cp = u8_next(s, n, &i);
+    u += cp > 0xffff ? 2 : 1;
     if (cp == '\r') continue;
     if (cp == '\n') { if (cur > best) best = cur; cur = 0.f; lines++; continue; }
-    float adv = cp == ' ' ? size * 0.34f : cp < 0x80 ? size * (bold ? 0.60f : 0.56f) : cp >= 0x2E80 ? size * (bold ? 1.03f : 1.0f) : size * 0.66f;
+    float adv = mono && cp < 0x80 ? size * (bold ? 0.62f : 0.60f) : cp == ' ' ? size * 0.34f : cp < 0x80 ? size * (bold ? 0.60f : 0.56f) : cp >= 0x2E80 ? size * (bold ? 1.03f : 1.0f) : size * 0.66f;
     if (maxw > 0 && cur > 0 && cur + adv > maxw) {
       if (cur > best) best = cur;
       cur = 0.f;
@@ -76,16 +109,16 @@ static void fallback_measure(const char *s, uint32_t n, float size, bool bold, f
   *h = ceilf((float)lines * lh);
 }
 
-void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+static void measure(const Node *rich, const char *s, uint32_t n, float size, bool bold, bool mono, float maxw, float *w, float *h) {
   if (!s || !n) {
     *w = 0.f;
     *h = ceilf(size * 1.35f);
     return;
   }
-  uint64_t key = fnv1a_meas(s, n, size, bold, maxw);
+  uint64_t key = fnv1a_meas(rich, s, n, size, bold, mono, maxw);
   MeasSlot *sl = &g_mcache[key & 511u];
   uint32_t cmp_len = n < sizeof sl->sample ? n : (uint32_t)sizeof sl->sample;
-  if (sl->used && sl->key == key && sl->len == n && sl->bold == bold &&
+  if (sl->used && sl->key == key && sl->len == n && sl->bold == bold && sl->mono == mono &&
       fabsf(sl->size - size) < 0.05f && fabsf(sl->maxw - (maxw > 0 ? maxw : 0.f)) < 0.25f &&
       !memcmp(sl->sample, s, cmp_len)) {
     g_mcache_hits++;
@@ -101,7 +134,18 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
     jstring jstr = (*env)->NewStringUTF(env, tmp);
     free(tmp);
     jfloatArray jout = (*env)->NewFloatArray(env, 2);
-    (*env)->CallVoidMethod(env, g_view_ref, g_mid_measure, jstr, size, (jboolean)(bold ? JNI_TRUE : JNI_FALSE), maxw, jout);
+    jintArray jspans = NULL; // 影响排版的分段，三个一组 {起, 止, KDS_*}；一个都没有就给 null
+    if (rich && rich->nspan) {
+      jint *sp = malloc(rich->nspan * 3 * sizeof *sp), c = 0;
+      for (SpanIt it = {.n = rich}; span_next(&it);) {
+        uint32_t f = span_font(&it);
+        if (f) sp[c++] = (jint)it.st, sp[c++] = (jint)it.ed, sp[c++] = (jint)f;
+      }
+      if (c && (jspans = (*env)->NewIntArray(env, c))) (*env)->SetIntArrayRegion(env, jspans, 0, c, sp);
+      free(sp);
+    }
+    (*env)->CallVoidMethod(env, g_view_ref, g_mid_measure, jstr, size, (jboolean)(bold ? JNI_TRUE : JNI_FALSE), (jboolean)(mono ? JNI_TRUE : JNI_FALSE), maxw, jspans, jout);
+    if (jspans) (*env)->DeleteLocalRef(env, jspans);
     jfloat pair[2] = {0.f, 0.f};
     (*env)->GetFloatArrayRegion(env, jout, 0, 2, pair);
     (*env)->DeleteLocalRef(env, jout);
@@ -109,7 +153,7 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
     *w = ceilf(pair[0]);
     *h = ceilf(pair[1] > 0 ? pair[1] : size * 1.35f);
   } else {
-    fallback_measure(s, n, size, bold, maxw, w, h);
+    fallback_measure(rich, s, n, size, bold, mono, maxw, w, h);
   }
   sl->used = true;
   sl->key = key;
@@ -117,9 +161,17 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
   sl->size = size;
   sl->maxw = maxw > 0 ? maxw : 0.f;
   sl->bold = bold;
+  sl->mono = mono;
   sl->w = *w;
   sl->h = *h;
   memcpy(sl->sample, s, cmp_len);
+}
+void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+  measure(NULL, s, n, size, bold, false, maxw, w, h);
+}
+void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
+  const KStyle *s = style_of(n);
+  measure(n, n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0, maxw, w, h);
 }
 
 // ---------- 三态共享 EditText 同步状态机 ----------
@@ -169,7 +221,7 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   g_ed_shown = true;
   g_ed_veiled = false;
   g_ed_node = id;
-  g_ed_mode = is_pass_input(n) ? 1u : is_multi_input(n) ? 2u : 0u;
+  g_ed_mode = (is_pass_input(n) ? 1u : is_multi_input(n) ? 2u : 0u) | (s->flags & S_BOLD ? 256u : 0u) | (s->flags & S_MONO ? 512u : 0u);
   g_ed_box[0] = ix;
   g_ed_box[1] = iy + (box[1] - n->y);
   g_ed_box[2] = iw;
@@ -343,8 +395,8 @@ static void dl_emit_rrect(DlBuf *d, float x, float y, float w, float h, float ra
   dl_f32(d, x); dl_f32(d, y); dl_f32(d, w); dl_f32(d, h); dl_f32(d, rad); dl_f32(d, bw);
   dl_u32(d, bg); dl_u32(d, border);
 }
-static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align) {
-  if (!s_ptr || !s_len || !(fg & 255u)) return;
+static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align, float al) { // fg 已经乘过 al，al 只给分段的颜色用
+  if (!s_ptr || !s_len || (!(fg & 255u) && !n->nspan)) return;
   const KStyle *s = style_of(n);
   float x, y, w, h;
   core_inner(n, &x, &y, &w, &h);
@@ -354,11 +406,26 @@ static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, ui
                  | ((s->flags & S_ELLIPSIS) ? 4u : 0u)
                  | ((align == KTA_CENTER) ? 8u : 0u)
                  | ((n->kind != K_TEXT && !is_multi_input(n)) ? 16u : 0u)
-                 | ((align == KTA_RIGHT) ? 32u : 0u);
+                 | ((align == KTA_RIGHT) ? 32u : 0u)
+                 | ((s->flags & S_MONO) ? 64u : 0u);
   dl_u32(d, KDL_TEXT);
   dl_f32(d, x); dl_f32(d, y); dl_f32(d, w); dl_f32(d, h); dl_f32(d, font_of(s));
   dl_u32(d, fg); dl_u32(d, flags);
   dl_bytes(d, s_ptr, s_len);
+  size_t at = d->len; // 有几段要走完才知道，先占个位
+  uint32_t cnt = 0;
+  dl_u32(d, 0);
+  for (SpanIt it = {.n = n}; span_next(&it); cnt++) {
+    uint32_t c, bg;
+    core_span_resolve(n, it.sp, &c, &bg, NULL, NULL);
+    c = fade(c, al), bg = fade(bg, al);
+    dl_u32(d, it.st);
+    dl_u32(d, it.ed);
+    dl_u32(d, it.sp->mask & KSPAN_FG ? (c ? c : 0xffffff00u) : 0u); // 设成了全透明的黑正好也是 0，换一个同样看不见的值，别当成没设
+    dl_u32(d, (bg & 255u) ? bg : 0u);
+    dl_u32(d, span_font(&it));
+  }
+  if (cnt && !d->oom) memcpy(d->b + at, &cnt, 4);
 }
 static void dl_emit_svg(DlBuf *d, Node *n, float al) {
   Svg *sv = n->svg;
@@ -409,17 +476,17 @@ static void dl_walk_in(DlBuf *d, uint32_t id, float top, float bot, float al) {
     dl_f32(d, n->x); dl_f32(d, n->y); dl_f32(d, n->w); dl_f32(d, n->h); dl_f32(d, 0.f);
   }
   if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    dl_emit_str(d, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s));
+    dl_emit_str(d, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s), al);
   } else if (n->kind == K_INPUT && !field_native(id)) {
     if (n->len > 0) {
       if (is_pass_input(n)) {
         uint32_t ml = 0;
         char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-        dl_emit_str(d, n, m, ml, fade(s->fg, al), KTA_LEFT);
+        dl_emit_str(d, n, m, ml, fade(s->fg, al), KTA_LEFT, al);
         free(m);
-      } else dl_emit_str(d, n, n->text, n->len, fade(s->fg, al), KTA_LEFT);
+      } else dl_emit_str(d, n, n->text, n->len, fade(s->fg, al), KTA_LEFT, al);
     } else if (n->hlen > 0) {
-      dl_emit_str(d, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT);
+      dl_emit_str(d, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT, al);
     }
   }
   if (n->kind == K_SVG) dl_emit_svg(d, n, al);
@@ -543,7 +610,7 @@ static void bind_view(JNIEnv *env, jobject thiz) {
   if (!g_view_ref) {
     g_view_ref = (*env)->NewGlobalRef(env, thiz);
     jclass cls = (*env)->GetObjectClass(env, thiz);
-    g_mid_measure = cls ? (*env)->GetMethodID(env, cls, "measureText", "(Ljava/lang/String;FZF[F)V") : NULL;
+    g_mid_measure = cls ? (*env)->GetMethodID(env, cls, "measureText", "(Ljava/lang/String;FZZF[I[F)V") : NULL;
     g_mid_frame = cls ? (*env)->GetMethodID(env, cls, "requestFrame", "()V") : NULL;
     if (cls) (*env)->DeleteLocalRef(env, cls);
   }

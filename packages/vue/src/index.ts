@@ -1,6 +1,6 @@
 import type { Component } from '@vue/runtime-core';
 import {
-  Button, Dialog, Icon, ICONS, Image, Input, KuawTransition, Overlay, overlayRoot, Popover, ScrollView, Select, Split, Svg, Text, Tooltip, Transition, useAnimate, View, VirtualList, VirtualTable,
+  Button, Dialog, Icon, ICONS, Image, Input, KuawTransition, Overlay, overlayRoot, Popover, RichText, ScrollView, Select, Span, Split, Svg, Text, Tooltip, Transition, useAnimate, View, VirtualList, VirtualTable,
 } from './components.ts';
 import { useHotkey, type HotkeyOptions, type KeyEvent } from './hotkeys.ts';
 import {
@@ -31,15 +31,15 @@ export const createApp = (root: Component, props?: Record<string, unknown> | nul
   );
 export {
   Button, Dialog, flushPersistedState, Icon, ICONS, Image, Input, KuawTransition, Overlay, overlayRoot, Popover,
-  readPersistedValue, ScrollView, Select, Split, Svg, Text, Tooltip, Transition,
+  readPersistedValue, RichText, ScrollView, Select, Span, Split, Svg, Text, Tooltip, Transition,
   useAnimate, useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
   View, VirtualList, VirtualTable, writePersistedValue,
 };
 export type {
   Animate, AnimateTarget, AriaRole, BaseProps, ButtonProps, ClickEvent, Column, ColumnPin, ContextEvent, DelimitedExportOptions, DelimitedFormat,
   DialogProps, DragEvent, IconName, IconProps, ImageFit, ImageProps, ImageSource, InputHandle, InputProps, KuawTransitionProps, NodeHandle,
-  OverlayProps, PointerModifiers, PopoverPlacement, PopoverProps, ScrollViewProps, SelectOption, SelectProps, SortOrder,
-  SortState, SplitProps, SvgProps, TextProps, TooltipPlacement, TooltipProps, TransitionPreset, ViewProps, VirtualTableHandle, VirtualTableProps,
+  OverlayProps, PointerModifiers, PopoverPlacement, PopoverProps, RichTextProps, ScrollViewProps, SelectOption, SelectProps, SortOrder,
+  SortState, SpanProps, SplitProps, SvgProps, TextProps, TooltipPlacement, TooltipProps, TransitionPreset, ViewProps, VirtualTableHandle, VirtualTableProps,
 } from './components.ts';
 export type {
   GlobalHotkeyOptions, HotkeyOptions, KeyEvent, PersistedStateOptions, PersistedWindowState,
@@ -47,16 +47,18 @@ export type {
 };
 export {
   base64ToBytes, blurField, bytesToBase64, callExtension, callExtensionSync, clipboard, currentTheme, defineTheme,
-  encodeSqlParams, focusNode, fs, getWindowBounds, hasExtension, hideWindow, httpAbort, httpRequest, httpStream,
+  encodeRichSpans, encodeSqlParams, focusNode, fs, getWindowBounds, hasExtension, hideWindow, highlightCode, highlightMatches,
+  httpAbort, httpRequest, httpStream,
   keychain, listExtensions, listExtensionsAsync, maximizeWindow, measureNode, minimizeWindow, onExtensionEvent,
   onTrayEvent, openDatabase, openFileDialog, openFilesDialog, parseHotkeyChord, parseNdjson, parseSse, quitApp,
   registerGlobalHotkey, removeTray, restoreWindow, saveFileDialog, setModalRoot, setTheme, setTray, setWindowBounds,
   setWindowBackdrop, setWindowTitle, showMenu, showWindow, SqliteBinaryTable, sqliteVersion, toggleWindow, unregisterAllGlobalHotkeys,
   windowControl,
-  type AnimSpec, type AnimValues, type ByteStreamSource, type Color, type Easing, type ExtensionCallOptions, type ExtensionInfo, type ExtensionResult,
-  type GlobalHotkeyHandle, type GlobalKeyEvent, type HttpRequestOptions, type HttpResponse, type HttpStreamCallbacks,
+  type AnimSpec, type AnimValues, type ByteStreamSource, type CodeLanguage, type CodePalette, type Color, type Easing, type EncodedSpans,
+  type ExtensionCallOptions, type ExtensionInfo, type ExtensionResult,
+  type GlobalHotkeyHandle, type GlobalKeyEvent, type HighlightMatchOptions, type HttpRequestOptions, type HttpResponse, type HttpStreamCallbacks,
   type HttpStreamController, type KeychainBackend, type KeychainBackendInfo, type MenuItem, type NodeRect,
-  type OpenFileOptions, type SaveFileOptions, type SqliteBatchResult, type SqliteDatabase, type SqliteOpenOptions,
+  type OpenFileOptions, type SaveFileOptions, type SpanRange, type SpanStyle, type SqliteBatchResult, type SqliteDatabase, type SqliteOpenOptions,
   type SqliteRunResult, type SqlValue, type SseMessage, type StyleProps, type Theme, type TrayAction,
   type TrayEvent, type TrayOptions, type WindowBackdrop, type WindowBounds, type WindowBoundsPatch,
 } from '@kuaw/runtime';

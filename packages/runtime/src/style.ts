@@ -1,6 +1,6 @@
 // 样式：原子类字符串、类型化对象 → KStyle 的 12 个字 → 16 位编号。
 // 内容相同的样式只分配一个编号、只发一次；颜色写成 token 的，换主题时对同一个编号重发，不用重建组件树。
-import { batch, f, KIND, OP } from './protocol.ts';
+import { batch, f, KIND, KSPAN, OP } from './protocol.ts';
 
 export type Token = 'text' | 'muted' | 'surface' | 'panel' | 'control' | 'field' | 'line' | 'accent' | (string & {});
 /** `#rgb`、`#rrggbb`、`#rrggbbaa`，或主题 token 名 */
@@ -12,6 +12,7 @@ export interface StyleProps {
   justifyContent?: keyof typeof JUSTIFY;
   alignItems?: keyof typeof ALIGN;
   fontWeight?: 'bold' | 'normal';
+  fontFamily?: 'sans' | 'mono' | 'monospace';
   textOverflow?: 'ellipsis' | 'clip';
   textAlign?: 'left' | 'center' | 'right';
   width?: number; height?: number; minWidth?: number; minHeight?: number; maxWidth?: number;
@@ -73,7 +74,9 @@ const edges = (a: number[], side: string, v: number) => { for (const i of SIDES[
 
 const WORDS: Record<string, (s: Spec) => void> = {
   row: s => bits(s, 0, 1, 1), col: s => bits(s, 0, 1, 0), column: s => bits(s, 0, 1, 0), wrap: s => bits(s, 1, 1, 1), grow: s => bits(s, 2, 1, 1),
-  bold: s => bits(s, 9, 1, 1), ellipsis: s => bits(s, 10, 1, 1), truncate: s => bits(s, 10, 1, 1),
+  bold: s => bits(s, 9, 1, 1), 'font-normal': s => bits(s, 9, 1, 0),
+  'font-mono': s => bits(s, 13, 1, 1), mono: s => bits(s, 13, 1, 1), 'font-sans': s => bits(s, 13, 1, 0),
+  ellipsis: s => bits(s, 10, 1, 1), truncate: s => bits(s, 10, 1, 1),
   'text-left': s => bits(s, 11, 2, 3), 'text-center': s => bits(s, 11, 2, 1), 'text-right': s => bits(s, 11, 2, 2),
   border: s => { s.bw = 1; },
 };
@@ -113,6 +116,7 @@ const PROPS: { [K in keyof Required<StyleProps>]: (s: Spec, v: never) => void } 
   justifyContent: (s, v: keyof typeof JUSTIFY) => bits(s, 3, 3, JUSTIFY[v] ?? 0),
   alignItems: (s, v: keyof typeof ALIGN) => bits(s, 6, 3, ALIGN[v] ?? 0),
   fontWeight: (s, v: string) => bits(s, 9, 1, v === 'bold' ? 1 : 0),
+  fontFamily: (s, v: string) => bits(s, 13, 1, v === 'mono' || v === 'monospace' ? 1 : 0),
   textOverflow: (s, v: string) => bits(s, 10, 1, v === 'ellipsis' ? 1 : 0),
   textAlign: (s, v: keyof typeof TEXT_ALIGN) => bits(s, 11, 2, TEXT_ALIGN[v] ?? 0),
   width: (s, v) => { s.w = size(px(v), 'width'); }, height: (s, v) => { s.h = size(px(v), 'height'); },
@@ -235,3 +239,75 @@ function retheme() {
   }
 }
 export const styleStats = () => ({ total: bySid.length, idle: free.size });
+
+/** 内联富文本 <Span> 的显式覆盖属性集合（未显式指定的字段继承外层文本样式） */
+export interface SpanPatch {
+  fg?: number | string;
+  bg?: number | string;
+  bold?: boolean;
+  mono?: boolean;
+}
+export interface SpanShorthand {
+  class?: string | null;
+  style?: StyleProps | null;
+  color?: Color;
+  backgroundColor?: Color;
+  bold?: boolean;
+  mono?: boolean;
+}
+/** 从 <Span> 的 class / style / 简写属性提取显式覆盖项，不把 blank().fg 默认值误算为覆盖 */
+export function extractSpanPatch(src: SpanShorthand): SpanPatch {
+  const p: SpanPatch = {};
+  if (src.class) {
+    const dummy = blank();
+    for (const c of src.class.split(/\s+/)) {
+      if (!c) continue;
+      if (c === 'bold') { p.bold = true; continue; }
+      if (c === 'font-normal') { p.bold = false; continue; }
+      if (c === 'font-mono' || c === 'mono') { p.mono = true; continue; }
+      if (c === 'font-sans') { p.mono = false; continue; }
+      if (c.startsWith('bg-') && c.length > 3) { p.bg = color(c.slice(3)); continue; }
+      if (c.startsWith('text-') && c.length > 5) {
+        const v = c.slice(5);
+        if (v !== 'left' && v !== 'center' && v !== 'right' && Number.isNaN(+v)) { p.fg = color(v); continue; }
+      }
+      atom(dummy, c);
+    }
+  }
+  if (src.style) {
+    if (src.style.color != null) p.fg = color(src.style.color);
+    if (src.style.backgroundColor != null) p.bg = color(src.style.backgroundColor);
+    if (src.style.fontWeight != null) p.bold = src.style.fontWeight === 'bold';
+    if (src.style.fontFamily != null) p.mono = src.style.fontFamily === 'mono' || src.style.fontFamily === 'monospace';
+  }
+  if (src.color != null) p.fg = color(src.color);
+  if (src.backgroundColor != null) p.bg = color(src.backgroundColor);
+  if (src.bold !== undefined) p.bold = !!src.bold;
+  if (src.mono !== undefined) p.mono = !!src.mono;
+  return p;
+}
+export function mergeSpanPatch(base: SpanPatch | null | undefined, over: SpanPatch | undefined): SpanPatch | null {
+  if (!over || (over.fg === undefined && over.bg === undefined && over.bold === undefined && over.mono === undefined)) {
+    return base ? { ...base } : null;
+  }
+  return base
+    ? {
+        fg: over.fg !== undefined ? over.fg : base.fg,
+        bg: over.bg !== undefined ? over.bg : base.bg,
+        bold: over.bold !== undefined ? over.bold : base.bold,
+        mono: over.mono !== undefined ? over.mono : base.mono,
+      }
+    : { ...over };
+}
+/** 将 SpanPatch 驻留到全局样式表并返回 { sid, mask }，自动享受 setTheme 零重绘颜色热切与引用计数回收 */
+export function internSpanPatch(p: SpanPatch): { sid: number; mask: number } {
+  ensureZeroSid();
+  let mask = 0;
+  const s = blank();
+  if (p.fg !== undefined) { s.fg = p.fg; mask |= KSPAN.FG; }
+  if (p.bg !== undefined) { s.bg = p.bg; mask |= KSPAN.BG; }
+  if (p.bold !== undefined) { bits(s, 9, 1, p.bold ? 1 : 0); mask |= KSPAN.BOLD; }
+  if (p.mono !== undefined) { bits(s, 13, 1, p.mono ? 1 : 0); mask |= KSPAN.MONO; }
+  if (!mask) return { sid: 0, mask: 0 };
+  return { sid: intern(s).sid, mask };
+}

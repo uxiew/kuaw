@@ -22,10 +22,15 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.MetricAffectingSpan
 import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
@@ -58,7 +63,7 @@ class KuawView(
     }
 
     private const val KDL_MAGIC = 0x4C44574B
-    private const val KDL_VERSION = 2
+    private const val KDL_VERSION = 3
     private const val KDL_END = 0
     private const val KDL_CLEAR = 1
     private const val KDL_RRECT = 2
@@ -71,6 +76,22 @@ class KuawView(
     private const val KDL_XFORM_PUSH = 9
     private const val KDL_XFORM_POP = 10
     private const val KAX_MAGIC = 0x5841574B
+    private const val KDS_BOLD = 1
+    private const val KDS_MONO = 2
+    private const val KDS_NORMAL = 4
+    private const val KDS_SANS = 8
+    private val MONO_BOLD: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+
+    private fun typefaceOf(bold: Boolean, mono: Boolean): Typeface = when {
+      mono -> if (bold) MONO_BOLD else Typeface.MONOSPACE
+      else -> if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+    }
+  }
+
+  /** 直接指定字体。系统的 StyleSpan 只会加粗、不会变回常规，外层是粗体时 `<Span :bold="false">` 就不生效 */
+  private class FontSpan(private val face: Typeface) : MetricAffectingSpan() {
+    override fun updateMeasureState(p: TextPaint) { p.typeface = face }
+    override fun updateDrawState(p: TextPaint) { p.typeface = face }
   }
 
   fun interface FileDialogHandler {
@@ -195,13 +216,16 @@ class KuawView(
   }
 
   @Suppress("unused")
-  fun measureText(text: String, fontSizeDip: Float, bold: Boolean, maxWidthDip: Float, out: FloatArray) {
+  fun measureText(raw: String, fontSizeDip: Float, bold: Boolean, mono: Boolean, maxWidthDip: Float, spans: IntArray?, out: FloatArray) {
     textPaint.textSize = fontSizeDip * density
-    textPaint.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-    val single = maxWidthDip <= 0f && !text.contains('\n')
-    if (single) {
+    textPaint.typeface = typefaceOf(bold, mono)
+    val text: CharSequence = if (spans == null) raw else SpannableString(raw).also {
+      for (i in 0 until spans.size / 3) setFontSpan(it, spans[i * 3], spans[i * 3 + 1], spans[i * 3 + 2], bold, mono)
+    }
+    val single = maxWidthDip <= 0f && !raw.contains('\n')
+    if (single && spans == null) {
       val fm = textPaint.fontMetrics
-      out[0] = ceil(textPaint.measureText(text) / density)
+      out[0] = ceil(textPaint.measureText(raw) / density)
       out[1] = ceil((fm.descent - fm.ascent) / density)
       return
     }
@@ -216,6 +240,19 @@ class KuawView(
     }
     out[0] = ceil(maxLine / density)
     out[1] = ceil(layout.height / density)
+  }
+
+  /** kds 是 KDS_*。没写明的那一半跟着外层走 */
+  private fun setFontSpan(s: SpannableString, start: Int, end: Int, kds: Int, bold: Boolean, mono: Boolean) {
+    val b = if ((kds and KDS_BOLD) != 0) true else if ((kds and KDS_NORMAL) != 0) false else bold
+    val m = if ((kds and KDS_MONO) != 0) true else if ((kds and KDS_SANS) != 0) false else mono
+    setSpan(s, FontSpan(typefaceOf(b, m)), start, end)
+  }
+
+  private fun setSpan(s: SpannableString, what: Any, start: Int, end: Int) {
+    val from = start.coerceIn(0, s.length)
+    val to = end.coerceIn(from, s.length)
+    if (to > from) s.setSpan(what, from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
   }
 
   private fun rgbaToArgb(rgba: Int): Int {
@@ -290,16 +327,29 @@ class KuawView(
         KDL_TEXT -> {
           val x = b.float; val y = b.float; val w = b.float; val h = b.float; val fs = b.float
           val fg = b.int; val flags = b.int
-          val str = readBytesUtf8(b)
+          val raw = readBytesUtf8(b)
+          val bold = (flags and 1) != 0
+          val mono = (flags and 64) != 0
+          val spanCount = b.int
+          var str: CharSequence = raw
+          if (spanCount > 0) {
+            val rich = SpannableString(raw)
+            for (i in 0 until spanCount) {
+              val st = b.int; val ed = b.int; val sfg = b.int; val sbg = b.int; val kds = b.int
+              if (sfg != 0) setSpan(rich, ForegroundColorSpan(rgbaToArgb(sfg)), st, ed)
+              if (sbg != 0) setSpan(rich, BackgroundColorSpan(rgbaToArgb(sbg)), st, ed)
+              if (kds != 0) setFontSpan(rich, st, ed, kds, bold, mono)
+            }
+            str = rich
+          }
           if (str.isNotEmpty() && w > 0f && h > 0f) {
-            val bold = (flags and 1) != 0
             val single = (flags and 2) != 0
             val ellip = (flags and 4) != 0
             val center = (flags and 8) != 0
             val vcenter = (flags and 16) != 0
             val right = (flags and 32) != 0
             textPaint.textSize = fs * density
-            textPaint.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            textPaint.typeface = typefaceOf(bold, mono)
             textPaint.color = rgbaToArgb(fg)
             val widthPx = ceil(w * density).toInt().coerceAtLeast(1)
             val builder = StaticLayout.Builder.obtain(str, 0, str.length, textPaint, widthPx)
@@ -374,7 +424,7 @@ class KuawView(
           val fg = b.int
           val txt = readBytesUtf8(b)
           val hint = readBytesUtf8(b)
-          syncSharedEdit(vis, mode, dirty, x, y, w, h, fs, fg, txt, hint)
+          syncSharedEdit(vis, mode and 0xff, typefaceOf((mode and 256) != 0, (mode and 512) != 0), dirty, x, y, w, h, fs, fg, txt, hint)
         }
         KDL_IMAGE -> {
           val nodeId = b.int
@@ -421,7 +471,7 @@ class KuawView(
   }
 
   private fun syncSharedEdit(
-    vis: Boolean, mode: Int, dirty: Boolean,
+    vis: Boolean, mode: Int, face: Typeface, dirty: Boolean,
     x: Float, y: Float, w: Float, h: Float, fs: Float, fg: Int,
     txt: String, hint: String,
   ) {
@@ -445,6 +495,7 @@ class KuawView(
       sharedEdit.gravity = if (mode == 2) (Gravity.TOP or Gravity.START) else (Gravity.CENTER_VERTICAL or Gravity.START)
       suppressWatcher = false
     }
+    sharedEdit.typeface = face // 要在 inputType 之后设：切到密码框时系统会自己换成等宽
     sharedEdit.setTextSize(TypedValue.COMPLEX_UNIT_DIP, fs)
     sharedEdit.setTextColor(rgbaToArgb(fg))
     sharedEdit.hint = hint

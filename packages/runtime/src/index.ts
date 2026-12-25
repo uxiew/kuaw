@@ -1,5 +1,6 @@
 export * from './protocol.ts';
 export * from './style.ts';
+export * from './rich.ts';
 export * from './blueprint.ts';
 export * from './anim.ts';
 export * from './desktop.ts';

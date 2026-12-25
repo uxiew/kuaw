@@ -1,6 +1,6 @@
 // 给编辑器（Volar）和 vue-tsc 看的类型：模板里不 import 也能直接写的组件、小写原生标签。
 import type {
-  Button, Dialog, Icon, Image, Input, KuawTransition, Overlay, Popover, ScrollView, Select, Split, Svg, Text, Tooltip, Transition, View, VirtualList, VirtualTable,
+  Button, Dialog, Icon, Image, Input, KuawTransition, Overlay, Popover, RichText, ScrollView, Select, Span, Split, Svg, Text, Tooltip, Transition, View, VirtualList, VirtualTable,
 } from './components.ts';
 import type { JSX } from './jsx-runtime.ts';
 import type { KuawTransitionProps } from './transition.ts';
@@ -9,6 +9,8 @@ declare module 'vue' {
   interface GlobalComponents {
     View: typeof View;
     Text: typeof Text;
+    RichText: typeof RichText;
+    Span: typeof Span;
     Button: typeof Button;
     Input: typeof Input;
     ScrollView: typeof ScrollView;

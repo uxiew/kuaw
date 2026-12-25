@@ -158,6 +158,9 @@ static bool load_gtk4(void) {
   REQ(pango_font_description_set_weight); REQ(pango_font_description_free);
   REQ(pango_layout_set_font_description); REQ(pango_layout_set_text); REQ(pango_layout_set_width);
   REQ(pango_layout_set_wrap); REQ(pango_layout_set_ellipsize); REQ(pango_layout_set_alignment); REQ(pango_layout_get_pixel_size);
+  REQ(pango_attr_list_new); REQ(pango_attr_list_unref); REQ(pango_attr_list_insert); REQ(pango_layout_set_attributes);
+  REQ(pango_attr_foreground_new); REQ(pango_attr_foreground_alpha_new); REQ(pango_attr_background_new); REQ(pango_attr_background_alpha_new);
+  REQ(pango_attr_weight_new); REQ(pango_attr_family_new);
 
   REQ(gtk_init_check); REQ(g_main_context_default); REQ(g_main_context_iteration);
   REQ(gtk_window_new); REQ(gtk_window_set_title); REQ(gtk_window_set_default_size);
@@ -181,6 +184,8 @@ static bool load_gtk4(void) {
   REQ(gtk_popover_menu_new_from_model); REQ(gtk_popover_set_pointing_to);
   REQ(gtk_popover_set_has_arrow); REQ(gtk_popover_popup);
 
+  BIND(gdk_display_get_default); BIND(gtk_css_provider_new); BIND(gtk_css_provider_load_from_data);
+  BIND(gtk_style_context_add_provider_for_display); BIND(gtk_widget_add_css_class); BIND(gtk_widget_remove_css_class);
   BIND(gtk_file_dialog_new); BIND(gtk_file_dialog_set_title); BIND(gtk_file_dialog_set_initial_name);
   BIND(gtk_file_dialog_open); BIND(gtk_file_dialog_open_finish);
   BIND(gtk_file_dialog_open_multiple); BIND(gtk_file_dialog_open_multiple_finish);
@@ -203,16 +208,18 @@ static bool load_gtk4(void) {
 }
 
 // ---------- Pango 文字测量与 Cairo 自绘 ----------
+#define SANS_FAMILY "Sans"
+#define MONO_FAMILY "monospace"
 static void ensure_measure_cr(void) {
   if (!g_meas_cr && g_gtk_loaded) {
     g_meas_surf = G.cairo_image_surface_create(CAIRO_FORMAT_ARGB32_K, 1, 1);
     g_meas_cr = G.cairo_create(g_meas_surf);
   }
 }
-static void *build_pango(void *cr, const char *s, uint32_t n, float size, bool bold, float maxw, bool wrap, bool ellip, int align) {
+static void *build_pango(void *cr, const char *s, uint32_t n, float size, bool bold, bool mono, float maxw, bool wrap, bool ellip, int align) {
   void *lay = G.pango_cairo_create_layout(cr);
   void *desc = G.pango_font_description_new();
-  G.pango_font_description_set_family(desc, "Sans");
+  G.pango_font_description_set_family(desc, mono ? MONO_FAMILY : SANS_FAMILY);
   G.pango_font_description_set_absolute_size(desc, (double)size * PANGO_SCALE_K);
   G.pango_font_description_set_weight(desc, bold ? PANGO_WEIGHT_SEMIBOLD_K : PANGO_WEIGHT_NORMAL_K);
   G.pango_layout_set_font_description(lay, desc);
@@ -228,7 +235,37 @@ static void *build_pango(void *cr, const char *s, uint32_t n, float size, bool b
   G.pango_layout_set_alignment(lay, align == KTA_CENTER ? PANGO_ALIGN_CENTER_K : align == KTA_RIGHT ? PANGO_ALIGN_RIGHT_K : PANGO_ALIGN_LEFT_K);
   return lay;
 }
-void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+static void add_attr(void *list, PangoAttrHead *a, uint32_t st, uint32_t ed) {
+  a->start_index = st;
+  a->end_index = ed;
+  G.pango_attr_list_insert(list, a);
+}
+// 分段样式。Pango 的下标就是 UTF-8 字节，和 KSpan 一样，不用换算
+static void apply_spans(void *lay, const Node *n, float al) {
+  if (!n->nspan) return;
+  void *list = G.pango_attr_list_new();
+  uint32_t st, ed, fg, bg;
+  bool bold, mono;
+  for (uint32_t i = 0; i < n->nspan; i++) {
+    const KSpan *sp = &n->spans[i];
+    if (!core_span_clip(n, sp, &st, &ed)) continue;
+    core_span_resolve(n, sp, &fg, &bg, &bold, &mono);
+    if (sp->mask & KSPAN_FG) {
+      fg = fade(fg, al);
+      add_attr(list, G.pango_attr_foreground_new((uint16_t)((fg >> 24) * 257u), (uint16_t)((fg >> 16 & 255u) * 257u), (uint16_t)((fg >> 8 & 255u) * 257u)), st, ed);
+      add_attr(list, G.pango_attr_foreground_alpha_new(fg & 255u ? (uint16_t)((fg & 255u) * 257u) : 1), st, ed); // 0 在 Pango 里是"没设"，会画成不透明
+    }
+    if ((bg = fade(bg, al)) & 255u) {
+      add_attr(list, G.pango_attr_background_new((uint16_t)((bg >> 24) * 257u), (uint16_t)((bg >> 16 & 255u) * 257u), (uint16_t)((bg >> 8 & 255u) * 257u)), st, ed);
+      add_attr(list, G.pango_attr_background_alpha_new((uint16_t)((bg & 255u) * 257u)), st, ed);
+    }
+    if (sp->mask & KSPAN_BOLD) add_attr(list, G.pango_attr_weight_new(bold ? PANGO_WEIGHT_SEMIBOLD_K : PANGO_WEIGHT_NORMAL_K), st, ed);
+    if (sp->mask & KSPAN_MONO) add_attr(list, G.pango_attr_family_new(mono ? MONO_FAMILY : SANS_FAMILY), st, ed);
+  }
+  G.pango_layout_set_attributes(lay, list);
+  G.pango_attr_list_unref(list);
+}
+static void measure(const Node *rich, const char *s, uint32_t n, float size, bool bold, bool mono, float maxw, float *w, float *h) {
   ensure_measure_cr();
   if (!g_meas_cr) {
     *w = ceilf((float)n * size * 0.55f);
@@ -236,12 +273,20 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
     return;
   }
   bool has_nl = s && n && memchr(s, '\n', n) != NULL;
-  void *lay = build_pango(g_meas_cr, s, n, size, bold, maxw, maxw > 0 || has_nl, false, KTA_LEFT);
+  void *lay = build_pango(g_meas_cr, s, n, size, bold, mono, maxw, maxw > 0 || has_nl, false, KTA_LEFT);
+  if (rich) apply_spans(lay, rich, 1.f);
   int pw = 0, ph = 0;
   G.pango_layout_get_pixel_size(lay, &pw, &ph);
   G.g_object_unref(lay);
   *w = (float)pw;
   *h = (float)(ph > 0 ? ph : (int)ceilf(size * 1.35f));
+}
+void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
+  measure(NULL, s, n, size, bold, false, maxw, w, h);
+}
+void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
+  const KStyle *s = style_of(n);
+  measure(n, n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0, maxw, w, h);
 }
 
 static void set_rgba(void *cr, uint32_t c) {
@@ -278,14 +323,15 @@ static void fill_box(void *cr, double x, double y, double w, double h, double ra
     G.cairo_stroke(cr);
   }
 }
-static void draw_str_cairo(void *cr, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align) {
+static void draw_str_cairo(void *cr, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align, float al) { // fg 已经乘过 al，al 只给分段的颜色用
   const KStyle *s = style_of(n);
   float x, y, w, h;
   core_inner(n, &x, &y, &w, &h);
   if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
   bool single = core_single(n);
   bool ellip = (s->flags & S_ELLIPSIS) != 0;
-  void *lay = build_pango(cr, s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, w, !single, ellip, align);
+  void *lay = build_pango(cr, s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0, w, !single, ellip, align);
+  apply_spans(lay, n, al);
   int pw = 0, ph = 0;
   G.pango_layout_get_pixel_size(lay, &pw, &ph);
   float top = (n->kind == K_TEXT || is_multi_input(n)) ? 0.f : fmaxf(0.f, roundf((h - (float)ph) * 0.5f));
@@ -425,17 +471,17 @@ static void paint_in(void *cr, uint32_t id, float top, float bot, float al) {
     G.cairo_clip(cr);
   }
   if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    draw_str_cairo(cr, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s));
+    draw_str_cairo(cr, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s), al);
   } else if (n->kind == K_INPUT && !field_native(id)) {
     if (n->len > 0) {
       if (is_pass_input(n)) {
         uint32_t ml = 0;
         char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-        draw_str_cairo(cr, n, m, ml, fade(s->fg, al), KTA_LEFT);
+        draw_str_cairo(cr, n, m, ml, fade(s->fg, al), KTA_LEFT, al);
         free(m);
-      } else draw_str_cairo(cr, n, n->text, n->len, fade(s->fg, al), KTA_LEFT);
+      } else draw_str_cairo(cr, n, n->text, n->len, fade(s->fg, al), KTA_LEFT, al);
     } else if (n->hlen > 0) {
-      draw_str_cairo(cr, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT);
+      draw_str_cairo(cr, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT, al);
     }
   }
   if (n->kind == K_SVG) draw_svg_cairo(cr, n, al);
@@ -508,6 +554,24 @@ void plat_edit_set(const char *s, uint32_t n) {
   else G.gtk_editable_set_text(g_active_ed, tmp);
   free(tmp);
 }
+static void edit_mono(bool on) { // GTK4 的输入控件只能用 CSS 换字体。样式表整个进程装一份，之后只加减类名
+  static bool ready;
+  static void *worn; // 正穿着等宽类名的控件
+  if (!on && !worn) return;
+  if (!G.gdk_display_get_default || !G.gtk_css_provider_new || !G.gtk_css_provider_load_from_data || !G.gtk_style_context_add_provider_for_display || !G.gtk_widget_add_css_class || !G.gtk_widget_remove_css_class) return;
+  if (!ready) {
+    void *p = G.gtk_css_provider_new();
+    G.gtk_css_provider_load_from_data(p, ".kuaw-mono{font-family:" MONO_FAMILY ";}", -1);
+    G.gtk_style_context_add_provider_for_display(G.gdk_display_get_default(), p, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION_K);
+    G.g_object_unref(p);
+    ready = true;
+  }
+  void *want = on ? g_active_ed : NULL;
+  if (worn == want) return;
+  if (worn) G.gtk_widget_remove_css_class(worn, "kuaw-mono");
+  if (want) G.gtk_widget_add_css_class(want, "kuaw-mono");
+  worn = want;
+}
 bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle) {
   (void)restyle;
   if (!g_fixed) return false;
@@ -521,6 +585,7 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
     if (g_active_ed) G.gtk_widget_set_visible(g_active_ed, 0);
     g_active_ed = want;
   }
+  edit_mono((style_of(n)->flags & S_MONO) != 0);
   if (g_active_ed != g_ed_multi) G.gtk_text_set_placeholder_text(g_active_ed, n->hlen ? n->hint : "");
   float ix, iy, iw, ih;
   core_inner(n, &ix, &iy, &iw, &ih);

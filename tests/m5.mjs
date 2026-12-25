@@ -147,6 +147,16 @@ const allJniMatched = ktExternals.length >= 11 && ktExternals.every(fn => jniTxt
 check('Android CMake 强制 16KB 页对齐（max-page-size=16384）且 KuawView.kt 全部 external 方法与 C JNI 1:1 对齐',
   cmakeTxt.includes('max-page-size=16384') && allJniMatched,
   { ktExternals });
+// 这台机器上没有 Kotlin 编译器，签名和版本号两头对不上的话，编译、冒烟都发现不了，要到手机上才崩
+const JTYPE = { String: 'Ljava/lang/String;', Float: 'F', Boolean: 'Z', Int: 'I', 'IntArray?': '[I', FloatArray: '[F' };
+const ktMeasure = /fun measureText\(([^)]*)\)/.exec(ktTxt)?.[1].split(',').map(x => JTYPE[x.split(':')[1].trim()]).join('');
+const cMeasure = /"measureText", "\(([^)]*)\)V"/.exec(jniTxt)?.[1];
+const abiTxt = readFileSync(join(ROOT, 'native/platform/android/jni_abi.h'), 'utf8');
+const ktConst = Object.fromEntries([...ktTxt.matchAll(/const val (K(?:DL|DS|AX)_\w+) = (0x[0-9A-Fa-f]+|\d+)/g)].map(m => [m[1], +m[2]]));
+const cConst = Object.fromEntries([...abiTxt.matchAll(/\b(K(?:DL|DS|AX)_\w+) = (0x[0-9A-Fa-f]+|\d+)u?/g)].map(m => [m[1], +m[2]]));
+check('KuawView.kt 与 jni_abi.h 的指令编号、版本号（3）一致，measureText 的 JNI 签名两头相同',
+  !!ktMeasure && ktMeasure === cMeasure && ktConst.KDL_VERSION === 3 && Object.keys(cConst).length > 15 && Object.entries(cConst).every(([k, v]) => ktConst[k] === v),
+  { ktMeasure, cMeasure, diff: Object.entries(cConst).filter(([k, v]) => ktConst[k] !== v) });
 
 // ---------- 4. 同一套 examples/inspector 移动端无 JIT 冷启动 (< 200 ms)、自适应布局与 2 万行 120Hz 惯性满帧 ----------
 const appMeta = readApp(APP);

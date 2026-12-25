@@ -32,6 +32,10 @@ void KuawIOSSetTestContext(CGContextRef ctx) { g_test_cg = ctx; }
   if (!ct) ct = CTFontCreateWithName(CFSTR("Helvetica"), size, NULL);
   return (__bridge_transfer UIFont *)ct;
 }
++ (UIFont *)monospacedSystemFontOfSize:(CGFloat)size weight:(UIFontWeight)weight {
+  (void)weight;
+  return (__bridge_transfer UIFont *)CTFontCreateWithName(CFSTR("Menlo"), size, NULL);
+}
 @end
 
 @implementation UIScreen
@@ -367,9 +371,70 @@ int main(void) {
     pump_main_queue();
     if (g_ios_ev[0] != EV_REPLY || g_ios_ev[1] != 802 || strcmp(g_ios_payload, "iOS剪贴板测试") != 0) return 9;
 
+    // 6. 内联富文本：分段和等宽都要算进测量；底色铺在每一行字的下面，截断的那行不能糊到省略号上
+    const size_t ax_count = ax.count;
+    core_reset();
+    sc_style(&f, 1, 1u << S_ALIGN, 390, 844, 0, 8, SC_WHITE, SC_INK);
+    sc_style(&f, 2, S_WRAP, 100, 0, 0, 0, 0, SC_INK);
+    sc_style(&f, 3, 0, 0, 0, 0, 0, 0xfde047ffu, 0xef4444ffu);
+    sc_style(&f, 4, S_ELLIPSIS, 100, 0, 0, 0, 0, SC_INK);
+    sc_style(&f, 5, S_MONO, 0, 0, 0, 0, 0, SC_INK);
+    sc_style(&f, 6, 0, 0, 0, 0, 0, 0, SC_INK);
+    sc_style(&f, 7, S_MONO | (1u << S_BORDER), 200, 30, 4, 0, SC_WHITE, SC_INK);
+    sc_node(&f, 10, K_BOX, 1, 1, NULL);
+    sc_node(&f, 11, K_TEXT, 2, 10, "延迟偏高请检查上游网关连接池"); // 14 个字，每行放得下 7 个
+    FB_OP(&f, OP_SPANS, 11, 1, 0, 42, 3 | ((KSPAN_FG | KSPAN_BG) << 16));
+    sc_node(&f, 12, K_TEXT, 4, 10, "延迟偏高请检查上游网关连接池");
+    FB_OP(&f, OP_SPANS, 12, 1, 6, 36, 3 | (KSPAN_BG << 16)); // 从第 3 个字开始，一直盖过截断点
+    sc_node(&f, 13, K_TEXT, 5, 10, "iiiiiiii");
+    sc_node(&f, 14, K_TEXT, 5, 10, "mmmmmmmm");
+    sc_node(&f, 15, K_TEXT, 6, 10, "iiiiiiii");
+    sc_node(&f, 16, K_TEXT, 6, 10, "iiiiiiii");
+    FB_OP(&f, OP_SPANS, 16, 1, 0, 8, 5 | (KSPAN_MONO << 16));
+    sc_node(&f, 17, K_INPUT, 7, 10, "abc");
+    if (fb_apply(&f)) return 12;
+    core_layout(390, 844);
+    float mw, mh, sw, sh;
+    plat_measure_node(&g_nodes[13], 0, &mw, &mh);
+    plat_measure_node(&g_nodes[15], 0, &sw, &sh);
+    if (g_nodes[13].w != g_nodes[14].w || mw <= sw * 1.5f || g_nodes[16].w != g_nodes[13].w || mh <= 0) {
+      fprintf(stderr, "iOS 等宽测量不对：i=%.1f m=%.1f 常规 i=%.1f 分段 i=%.1f\n", g_nodes[13].w, g_nodes[14].w, g_nodes[15].w, g_nodes[16].w);
+      return 13;
+    }
+    uint8_t *px = calloc((size_t)(pw * ph * 4), 1);
+    CGColorSpaceRef sp = CGColorSpaceCreateDeviceRGB();
+    CGContextRef g = CGBitmapContextCreate(px, (size_t)pw, (size_t)ph, 8, (size_t)(pw * 4), sp, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(sp);
+    CGContextTranslateCTM(g, 0, ph);
+    CGContextScaleCTM(g, 1, -1);
+    KuawIOSSetTestContext(g);
+    [view drawRect:CGRectMake(0, 0, 390, 844)];
+    KuawIOSSetTestContext(NULL);
+    int yellow[4] = {0}, red = 0, last = 0; // 第一行、第二行、截断行的底色像素；截断行底色最右到哪
+    for (int i = 11; i <= 12; i++) {
+      Node *nd = &g_nodes[i];
+      for (int y = (int)nd->y; y < (int)(nd->y + nd->h); y++)
+        for (int x = 0; x < 110; x++) {
+          const uint8_t *q = px + (y * pw + x) * 4;
+          bool ye = abs(q[0] - 0xfd) < 12 && abs(q[1] - 0xe0) < 12 && abs(q[2] - 0x47) < 24;
+          if (i == 11) yellow[y >= nd->y + nd->h / 2] += ye, red += q[0] > 0xd0 && q[1] < 0x90 && q[2] < 0x70;
+          else if (ye) yellow[2]++, last = x > last ? x : last;
+        }
+    }
+    CGContextRelease(g);
+    free(px);
+    if (yellow[0] < 200 || yellow[1] < 200 || red < 20 || yellow[2] < 100 || last < 60 || last > 88) {
+      fprintf(stderr, "iOS 分段绘制不对：两行底色 %d / %d，红字 %d，截断行底色 %d 右边到 %d\n", yellow[0], yellow[1], red, yellow[2], last);
+      return 14;
+    }
+    field_enter(17);
+    CTFontRef ef = (__bridge CTFontRef)((UITextField *)view.subviews.firstObject.subviews.firstObject).font;
+    if (!ef || !(CTFontGetSymbolicTraits(ef) & kCTFontTraitMonoSpace)) return 15; // 点进去之后系统输入框也得是等宽的，不然字会跳
+    field_leave(true);
+
     core_reset();
     printf("iOS UIKit/CoreText/CoreGraphics 宿主 ASan+UBSan 全路径自检通过（光栅化像素=%zu, VoiceOver 节点=%lu）\n",
-           painted_px, (unsigned long)ax.count);
+           painted_px, (unsigned long)ax_count);
   }
   return 0;
 }

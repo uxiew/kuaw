@@ -217,8 +217,8 @@ static NSDictionary *run(NSString *line) {
     Node *n = &g_nodes[i];
     const KStyle *s = style_of(n);
     float tw, th, fw, fh, b[4] = {0}, cl[4] = {0};
-    plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, 0, &tw, &th);
-    plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, n->w, &fw, &fh);
+    plat_measure_node(n, 0, &tw, &th);
+    plat_measure_node(n, n->w, &fw, &fh);
     core_rest_box(i, b, cl);
     return @{
       @"ok" : @YES, @"id" : @(i), @"kind" : @(n->kind), @"sid" : @(n->sid), @"hsid" : @(n->hsid), @"hot" : @(n->hot),
@@ -294,6 +294,30 @@ static NSDictionary *run(NSString *line) {
     return NO_;
   }
   if ([c isEqual:@"shot"]) return @{@"ok" : @([[snapshot() representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:a atomically:YES])};
+  if ([c isEqual:@"colorhits"]) { // colorhits <x> <y> <w> <h> <rrggbb> [容差]：窗口截图的这块区域里，有多少物理像素是这个颜色
+    if (w.count < 5) return NO_;
+    NSBitmapImageRep *b = snapshot();
+    size_t pw = (size_t)b.pixelsWide, ph = (size_t)b.pixelsHigh;
+    uint8_t *px = calloc(pw * ph, 4);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); // 截图带的是显示器的色彩空间，先统一画进 sRGB，不然同一个颜色在不同屏幕上数值不同
+    CGContextRef g = CGBitmapContextCreate(px, pw, ph, 8, pw * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGContextDrawImage(g, CGRectMake(0, 0, pw, ph), b.CGImage);
+    double k = pw / g_win.contentView.bounds.size.width;
+    size_t x0 = MIN(pw, (size_t)MAX(0, w[0].doubleValue * k)), y0 = MIN(ph, (size_t)MAX(0, w[1].doubleValue * k));
+    size_t x1 = MIN(pw, (size_t)MAX(0, (w[0].doubleValue + w[2].doubleValue) * k)), y1 = MIN(ph, (size_t)MAX(0, (w[1].doubleValue + w[3].doubleValue) * k));
+    uint32_t want = (uint32_t)strtoul(w[4].UTF8String, NULL, 16);
+    int tol = w.count > 5 ? w[5].intValue : 24;
+    size_t hits = 0, total = 0;
+    for (size_t y = y0; y < y1; y++)
+      for (size_t x = x0; x < x1; x++, total++) {
+        const uint8_t *q = px + (y * pw + x) * 4;
+        hits += abs(q[0] - (int)(want >> 16 & 255)) <= tol && abs(q[1] - (int)(want >> 8 & 255)) <= tol && abs(q[2] - (int)(want & 255)) <= tol;
+      }
+    CGContextRelease(g);
+    CGColorSpaceRelease(cs);
+    free(px);
+    return @{@"ok" : @YES, @"hits" : @(hits), @"total" : @(total)};
+  }
   if ([c isEqual:@"size"]) {
     [g_win setContentSize:NSMakeSize(w[0].intValue, w[1].intValue)];
     st_pump(20);
