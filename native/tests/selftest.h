@@ -42,6 +42,7 @@ static bool st_shot(const char *name, bool own, struct StLook *look); // 截图�
 static void st_relayout(void);                  // 排版并立刻画出来
 static void st_scale(float s);                  // 切缩放比例，0 = 恢复
 static float st_ratio(void);                    // 窗口现在的缩放比例
+static void st_reset(void) { core_reset(); core_scale(st_ratio()); }
 static const char *st_draw_error(void);         // 绘图接口有没有报错
 static FILE *st_open(const char *name);         // 在结果目录里建文件
 extern bool st_spy;                             // 打开后事件不发给业务，只记下来
@@ -194,7 +195,7 @@ static bool st_aligned(float s) {
   return true;
 }
 static void st_m2(void) { // M2 新原语双端真窗口 + 150% DPI 对齐验收
-  core_reset();
+  st_reset();
   const char *e = scene_m2();
   st_relayout();
   st_check("M2 综合交互场景被接受并画出", !e && !st_draw_error(), "%s", e ? e : "正常");
@@ -264,7 +265,7 @@ static void st_m2(void) { // M2 新原语双端真窗口 + 150% DPI 对齐验收
 }
 static void st_scenes(void) { // 后半段：不经过业务的自检界面
   st_spy = true;
-  core_reset();
+  st_reset();
   st_check("节点被删时系统输入框跟着收起", st_hidden(), "焦点节点 %u", g_field);
   const char *e = scene_wrap();
   st_relayout();
@@ -284,7 +285,7 @@ static void st_scenes(void) { // 后半段：不经过业务的自检界面
   st_wrap("150%");
   st_scale(0);
 
-  core_reset();
+  st_reset();
   scene_stack();
   st_relayout();
   uint32_t l, before = core_hit(10, 10, &l);
@@ -294,7 +295,7 @@ static void st_scenes(void) { // 后半段：不经过业务的自检界面
   uint32_t late = core_hit(10, 10, &l);
   st_check("v-show 隐藏的节点点不到", before == SC_OVER && early == SC_UNDER && late == SC_UNDER, "隐藏前点中 %u，隐藏后重排前 %u、重排后 %u（%u 是下面那层）", before, early, late, SC_UNDER);
 
-  core_reset();
+  st_reset();
   e = scene_theme(false);
   st_relayout();
   int bad = e ? -1 : scene_theme_wrong(false, st_ratio());
@@ -305,7 +306,7 @@ static void st_scenes(void) { // 后半段：不经过业务的自检界面
   int bad2 = e ? -1 : scene_theme_wrong(true, st_ratio());
   st_check("1000 个样式 + 换主题", !bad && !bad2, "%s 换之前错 %d 个 换之后错 %d 个 整批换完并画好 %.2f ms", e ? e : "", bad, bad2, d);
 
-  core_reset();
+  st_reset();
   e = scene_table();
   st_relayout();
   int blank = e ? -1 : core_blank(SC_LIST), wrong = e ? -1 : scene_wrong_rows();
@@ -328,7 +329,7 @@ static void st_scenes(void) { // 后半段：不经过业务的自检界面
 
   st_m2();
 
-  core_reset();
+  st_reset();
   e = scene_m3();
   st_relayout();
   Svg *sv1 = g_nodes[SC_M3_SVG_PATH].svg, *sv2 = g_nodes[SC_M3_SVG_DOC].svg;
@@ -347,7 +348,7 @@ static void st_scenes(void) { // 后半段：不经过业务的自检界面
   }
   st_check("M3 原生桌面服务协议 OP_CMD 往返", !e && st_ev[0] == 2 && st_ev[1] == EV_REPLY && st_ev[2] == 78 && st_ev[3] == 1, "回调次数 %u 状态 %u", st_ev[0], st_ev[3]);
 
-  core_reset();
+  st_reset();
   e = scene_m4();
   st_relayout();
   AxItem *ax = NULL;

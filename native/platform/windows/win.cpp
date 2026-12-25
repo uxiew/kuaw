@@ -67,8 +67,14 @@ static FrameInfo g_fi;
 static HRESULT g_hr;
 static ID2D1Factory *g_d2d;
 static IDWriteFactory *g_dw;
-static ID2D1HwndRenderTarget *g_rt;
+static ID2D1DCRenderTarget *g_rt;
 static ID2D1SolidColorBrush *g_brush;
+static HDC g_buf_dc;
+static HBITMAP g_buf_bm;
+static HGDIOBJ g_buf_old;
+static uint32_t *g_buf_px;
+static int g_buf_w, g_buf_h;
+static bool ensure_buf(int w, int h);
 static ID2D1StrokeStyle *g_svg_stroke;
 static IWICImagingFactory *g_wic;
 static bool g_comp; // 正在拼音预编辑
@@ -165,7 +171,7 @@ struct Cache {
   ID2D1Bitmap *bmp;
   ID2D1RenderTarget *bmp_rt;
   uint32_t img_rev, u16_len;
-  float w, h, bmp_w, bmp_h;
+  float w, h, bmp_w, bmp_h, dots_w;
   bool hint;
 };
 static IDWriteTextLayout *cached(Node *n, float w, float h, bool *is_hint) {
@@ -196,10 +202,15 @@ static IDWriteTextLayout *cached(Node *n, float w, float h, bool *is_hint) {
   if (ta == KTA_CENTER) c->l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
   else if (ta == KTA_RIGHT) c->l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
   if (n->kind != K_TEXT && !is_multi_input(n)) c->l->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+  c->dots_w = 0.f;
   if ((s->flags & S_ELLIPSIS) || (n->kind == K_INPUT && !is_multi_input(n))) {
     DWRITE_TRIMMING t = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
     IDWriteInlineObject *dots = nullptr;
-    if (s->flags & S_ELLIPSIS) g_dw->CreateEllipsisTrimmingSign(format(font_of(s), is_bold(s), is_mono(s)), &dots);
+    if (s->flags & S_ELLIPSIS) {
+      g_dw->CreateEllipsisTrimmingSign(format(font_of(s), is_bold(s), is_mono(s)), &dots);
+      DWRITE_INLINE_OBJECT_METRICS im = DWRITE_INLINE_OBJECT_METRICS();
+      if (dots && SUCCEEDED(dots->GetMetrics(&im))) c->dots_w = im.width;
+    }
     c->l->SetTrimming(&t, dots);
     drop(dots);
   }
@@ -538,6 +549,28 @@ static const char *win_vk_name(WPARAM w, char buf[16]) {
   return nullptr;
 }
 static void relayout(void);
+// 开着云母/亚克力时客户区按预乘 Alpha 交给 DWM，而 RichEdit 走 GDI 画出来的像素 Alpha 全是 0，
+// 会把底下材质叠进输入框（深色泛白，浅色黑字直接隐身）；画完把 Alpha 刷回 255，RGB 一位不动
+static void opaque_edit(HWND h) {
+  if (g_backdrop == WIN_BACKDROP_NONE || !IsWindowVisible(h)) return;
+  RECT rc;
+  GetClientRect(h, &rc);
+  int ew = rc.right, eh = rc.bottom;
+  if (ew <= 0 || eh <= 0) return;
+  if ((!g_buf_dc || ew > g_buf_w || eh > g_buf_h) && !ensure_buf(hi(g_buf_w, ew), hi(g_buf_h, eh))) return;
+  HDC dc = GetDC(h);
+  if (!dc) return;
+  GdiFlush();
+  if (BitBlt(g_buf_dc, 0, 0, ew, eh, dc, 0, 0, SRCCOPY)) {
+    GdiFlush();
+    for (int y = 0; y < eh; y++) {
+      uint32_t *row = g_buf_px + (size_t)y * g_buf_w;
+      for (int x = 0; x < ew; x++) row[x] |= 0xff000000u;
+    }
+    BitBlt(dc, 0, 0, ew, eh, g_buf_dc, 0, 0, SRCCOPY);
+  }
+  ReleaseDC(h, dc);
+}
 static WNDPROC g_edit_proc;
 static bool g_swallow_char;
 static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -551,6 +584,7 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     g_comp = false;
     field_changed();
     if (g_field && g_nodes[g_field].hlen) InvalidateRect(h, nullptr, FALSE);
+    opaque_edit(h);
     return r;
   }
   case WM_KEYDOWN: {
@@ -592,11 +626,15 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       SelectObject(dc, oldf);
       ReleaseDC(h, dc);
     }
+    opaque_edit(h);
     return r;
   }
   case WM_MOUSEWHEEL: return SendMessageW(g_win, m, w, l);
   }
-  return CallWindowProcW(g_edit_proc, h, m, w, l);
+  LRESULT r = CallWindowProcW(g_edit_proc, h, m, w, l);
+  if (g_backdrop != WIN_BACKDROP_NONE && (m == 0x0118 || m == WM_TIMER || m == WM_KEYDOWN || m == WM_KEYUP || m == WM_CHAR || m == WM_IME_COMPOSITION || m == WM_SETFOCUS || m == WM_KILLFOCUS || m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK || m == WM_LBUTTONUP || (m == WM_MOUSEMOVE && (w & MK_LBUTTON)) || m == WM_PASTE || m == WM_CUT || m == WM_CLEAR || m == WM_UNDO || m == EM_SETSEL || m == EM_EXSETSEL || m == EM_REPLACESEL))
+    opaque_edit(h);
+  return r;
 }
 
 // ---------- 绘制 ----------
@@ -623,7 +661,17 @@ static void fill(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, D2D1_RECT_F r, 
 // 分段的颜色每次画的时候现套、画完就摘：画刷只能用在建它的那块画布上，而同一份布局既画到窗口也画到截图用的 DC，
 // 留在布局里换块画布就报 D2DERR_WRONG_RESOURCE_DOMAIN；动画里不透明度每帧也都在变
 static void draw_text(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, const Node *n, IDWriteTextLayout *l, float x, float y, float w, float h, uint32_t fg, float al) {
-  uint32_t u16_lim = n->view ? ((const Cache *)n->view)->u16_len : 0xffffffffu;
+  const Cache *cc = (const Cache *)n->view;
+  uint32_t u16_lim = cc ? cc->u16_len : 0xffffffffu;
+  float bg_max_x = x + w;
+  if (n->nspan && cc && cc->dots_w > 0.f) {
+    DWRITE_LINE_METRICS lm = DWRITE_LINE_METRICS();
+    UINT32 nline = 0;
+    if (SUCCEEDED(l->GetLineMetrics(&lm, 1, &nline)) && nline == 1 && lm.isTrimmed) {
+      DWRITE_TEXT_METRICS tm = DWRITE_TEXT_METRICS();
+      if (SUCCEEDED(l->GetMetrics(&tm))) bg_max_x = lo(bg_max_x, x + tm.left + tm.width - cc->dots_w);
+    }
+  }
   DWRITE_HIT_TEST_METRICS few[8], *m = few;
   UINT32 cap = 8, cnt = 0;
   for (Spans it(n, u16_lim); it.next();) { // 底色先铺。折成几行就返回几块
@@ -637,8 +685,8 @@ static void draw_text(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, const Node
       hr = l->HitTestTextRange(it.r.startPosition, it.r.length, x, y, m, cap, &cnt);
     }
     for (UINT32 k = 0; SUCCEEDED(hr) && k < cnt; k++) {
-      if (m[k].isTrimmed) continue; // 被省略号代替的部分，画出来会糊在省略号上
-      D2D1_RECT_F r = D2D1::RectF(m[k].left, m[k].top, lo(m[k].left + m[k].width, x + w), lo(m[k].top + m[k].height, y + h));
+      if (m[k].isTrimmed || !m[k].isText) continue; // 被省略号代替的部分与省略号内联对象本身都不铺底色
+      D2D1_RECT_F r = D2D1::RectF(m[k].left, m[k].top, lo(m[k].left + m[k].width, bg_max_x), lo(m[k].top + m[k].height, y + h));
       if (r.right > r.left && r.bottom > r.top) fill(rt, b, r, 2, bg, 0, 0);
     }
   }
@@ -816,6 +864,39 @@ static bool paint_dc(HDC dc, uint32_t editing) {
   drop(rt);
   return ok;
 }
+static void drop_buf() {
+  if (g_buf_dc) {
+    if (g_buf_old) SelectObject(g_buf_dc, g_buf_old);
+    DeleteDC(g_buf_dc);
+  }
+  if (g_buf_bm) DeleteObject(g_buf_bm);
+  g_buf_dc = nullptr;
+  g_buf_bm = nullptr;
+  g_buf_old = nullptr;
+  g_buf_px = nullptr;
+  g_buf_w = g_buf_h = 0;
+}
+static bool ensure_buf(int w, int h) {
+  if (g_buf_dc && g_buf_w == w && g_buf_h == h) return true;
+  drop_buf();
+  BITMAPINFO bi;
+  memset(&bi, 0, sizeof bi);
+  bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+  bi.bmiHeader.biWidth = w;
+  bi.bmiHeader.biHeight = -h;
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  g_buf_dc = CreateCompatibleDC(nullptr);
+  g_buf_bm = g_buf_dc ? CreateDIBSection(g_buf_dc, &bi, DIB_RGB_COLORS, (void **)&g_buf_px, nullptr, 0) : nullptr;
+  if (!g_buf_bm) {
+    drop_buf();
+    return false;
+  }
+  g_buf_old = SelectObject(g_buf_dc, g_buf_bm);
+  g_buf_w = w;
+  g_buf_h = h;
+  return true;
+}
 static void drop_target() {
   for (uint32_t i = 1; i < g_cap; i++) {
     Cache *cc = g_nodes[i].used ? (Cache *)g_nodes[i].view : nullptr;
@@ -824,60 +905,59 @@ static void drop_target() {
   drop(g_brush);
   drop(g_rt);
 }
-static void render_failed(HRESULT hr) { // Direct2D 用不了时说清楚，不能给用户一个黑窗口
+static void render_failed(HDC out_dc, HRESULT hr) { // Direct2D 用不了时说清楚，不能给用户一个黑窗口
   if (g_hr != hr) fprintf(stderr, "Direct2D 绘制失败: %08lx\n", (unsigned long)hr);
   g_hr = hr;
   wchar_t t[96];
   int n = swprintf(t, 96, L"无法绘制界面：Direct2D 错误 %08lX", (unsigned long)hr);
-  HDC dc = GetDC(g_win);
   RECT r;
   GetClientRect(g_win, &r);
-  FillRect(dc, &r, (HBRUSH)(COLOR_WINDOW + 1));
-  TextOutW(dc, 16, r.bottom / 2, t, n);
-  ReleaseDC(g_win, dc);
+  FillRect(out_dc, &r, (HBRUSH)(COLOR_WINDOW + 1));
+  TextOutW(out_dc, 16, r.bottom / 2, t, n);
 }
 static bool g_rt_glass; // 画布真的带透明通道
-static void render() {
+// 用 ID2D1DCRenderTarget + 32 位预乘 DIB 双缓冲：ID2D1HwndRenderTarget 一是不支持 PREMULTIPLIED 透明通道（云母材质透不出来），
+// 二是在多显卡 + 虚拟显示器（IddCx）上跨适配器呈现会整窗泛白；走 DIB 再 BitBlt 既保留硬件加速，又原样把 Alpha 交给 DWM 合成
+static void render(HDC out_dc) {
   RECT r;
   GetClientRect(g_win, &r);
-  if (r.right <= 0 || r.bottom <= 0) return;
+  if (r.right <= 0 || r.bottom <= 0 || !ensure_buf(r.right, r.bottom)) return;
   uint64_t t = kuaw_now();
-  D2D1_SIZE_U px = D2D1::SizeU(r.right, r.bottom);
-  static D2D1_SIZE_U was;
-  if (!g_rt) { // IMMEDIATELY：不等垂直同步。合成由系统做，不会撕裂；等的话每画一次主线程最多停 16 ms
-    D2D1_RENDER_TARGET_PROPERTIES p = D2D1::RenderTargetProperties();
-    D2D1_HWND_RENDER_TARGET_PROPERTIES q = D2D1::HwndRenderTargetProperties(g_win, px, D2D1_PRESENT_OPTIONS_IMMEDIATELY);
+  if (!g_rt) {
     D2D1_COLOR_F c = color(255);
     g_rt_glass = g_backdrop != WIN_BACKDROP_NONE;
-    if (g_rt_glass) p.pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
-    HRESULT hr = g_d2d->CreateHwndRenderTarget(&p, &q, &g_rt);
-    if (FAILED(hr) && g_rt_glass) { // 显卡不给带透明的画布：退回不透明，界面照常能用
+    D2D1_RENDER_TARGET_PROPERTIES p = D2D1::RenderTargetProperties(
+      D2D1_RENDER_TARGET_TYPE_DEFAULT,
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, g_rt_glass ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE));
+    HRESULT hr = g_d2d->CreateDCRenderTarget(&p, &g_rt);
+    if (FAILED(hr) && g_rt_glass) {
       g_rt_glass = false;
-      p = D2D1::RenderTargetProperties();
-      hr = g_d2d->CreateHwndRenderTarget(&p, &q, &g_rt);
+      p.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
+      hr = g_d2d->CreateDCRenderTarget(&p, &g_rt);
     }
     if (SUCCEEDED(hr)) hr = g_rt->CreateSolidColorBrush(&c, nullptr, &g_brush);
     else g_rt = nullptr;
     if (FAILED(hr)) {
       drop_target();
-      render_failed(hr);
+      render_failed(out_dc, hr);
       return;
     }
-    was = px;
   }
-  if (px.width != was.width || px.height != was.height) g_rt->Resize(&px);
-  was = px;
-  g_rt->SetDpi(96 * g_scale, 96 * g_scale);
-  g_rt->BeginDraw();
-  paint_all(g_rt, g_brush, g_field, g_rt_glass);
-  HRESULT hr = g_rt->EndDraw();
+  HRESULT hr = g_rt->BindDC(g_buf_dc, &r);
   if (SUCCEEDED(hr)) {
+    g_rt->SetDpi(96 * g_scale, 96 * g_scale);
+    g_rt->BeginDraw();
+    paint_all(g_rt, g_brush, g_field, g_rt_glass);
+    hr = g_rt->EndDraw();
+  }
+  if (SUCCEEDED(hr)) {
+    BitBlt(out_dc, 0, 0, r.right, r.bottom, g_buf_dc, 0, 0, SRCCOPY);
     g_hr = hr;
     g_draws++;
   } else {
     drop_target();
-    if (hr == (HRESULT)D2DERR_RECREATE_TARGET) InvalidateRect(g_win, nullptr, FALSE); // 显卡重置、远程桌面切换时画布会丢，下次重建
-    else render_failed(hr);
+    if (hr == (HRESULT)D2DERR_RECREATE_TARGET) InvalidateRect(g_win, nullptr, FALSE);
+    else render_failed(out_dc, hr);
   }
   g_fi.draw_ms = (kuaw_now() - t) / 1e6;
 }
@@ -911,6 +991,7 @@ static bool set_backdrop(uint32_t kind) { // 返回 false = 这个系统没有�
     g_backdrop = kind;
   }
   match_theme();
+  if (g_field && g_edit) InvalidateRect(g_edit, nullptr, FALSE);
   InvalidateRect(g_win, nullptr, FALSE);
   return ok;
 }
@@ -1962,7 +2043,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   case WM_PAINT: {
     PAINTSTRUCT p;
     BeginPaint(h, &p);
-    render();
+    render(p.hdc);
     EndPaint(h, &p);
     return 0;
   }
@@ -2136,6 +2217,8 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     free(g_tray_menu_spec);
     g_tray_menu_spec = nullptr;
+    drop_target();
+    drop_buf();
     PostQuitMessage(0);
     return 0;
   }

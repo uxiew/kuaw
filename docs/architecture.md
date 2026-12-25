@@ -308,7 +308,7 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 5. **退场（`KANIM_INERT`）从第一帧起就等于不在了**：命中、`Tab`、读屏、模态根、`CMD_FOCUS` 都要用 `node_gone()` 判断，不能只看 `NF_HIDE`。
 6. **系统输入框没法跟着淡入缩放，所以先遮住**：`plat_edit_hide()` 被调用时如果 `g_field` 还在，意思是“只是遮一下”，平台必须让控件看不见、但**不能丢焦点**，否则弹窗打开那 150 毫秒里敲的字和没上屏的拼音就没了。遮着的时候文字由内核自己画。
 7. **时钟按需开**：`core_animating() || core_flinging()` 才开，停下就关，静止时一次都不唤醒。计时从第一次步进算起（`t0`），保证起点那一帧真的画出来过。各端时钟：macOS 14+ 与 iOS 用 `CADisplayLink`，macOS 13 用 120Hz 定时器，Linux 用 GTK 帧时钟，Android 用 `postInvalidateOnAnimation`，Windows 用 `SetTimer`。**Windows 的系统定时器最快约 15.6 毫秒一次，也就是约 64 帧，不是 120 帧**；要跟满高刷屏得另起线程等 `DwmFlush`，还没做。
-8. **毛玻璃（`WIN_OP_SET_BACKDROP = 8`）**：macOS 是垫在内容后面的 `NSVisualEffectView`；Windows 走 `dwmapi`，全部运行时取函数地址，不新增导入。不支持的系统回 `0`，不算错误。
+8. **毛玻璃（`WIN_OP_SET_BACKDROP = 8`）**：macOS 是垫在内容后面的 `NSVisualEffectView`；Windows 走 `dwmapi`，全部运行时取函数地址，不新增导入。不支持的系统回 `0`，不算错误。Windows 客户区统一走 `ID2D1DCRenderTarget` + 32 位预乘 DIB 双缓冲再 `BitBlt`（`ID2D1HwndRenderTarget` 既不支持 `PREMULTIPLIED` 透明通道导致云母透不出来，又会在多显卡加 `IddCx` 虚拟显示器环境下跨适配器呈现整窗泛白）；同时 `RichEdit` 走 GDI 画出的像素 Alpha 全是 `0`，开启材质后绘制完必须把 Alpha 刷回 `255`（`opaque_edit`），否则 DWM 会把底层材质叠进输入框（深色泛白，浅色黑字直接隐身）。
 
 ## 12. M11（v2.1）：内联富文本与等宽字体
 
@@ -329,7 +329,7 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
    | Linux | `PangoAttrList` | Pango 自己画，直角 |
    | Android | `SpannableString`，`KDL_TEXT` 尾部带分段 | `BackgroundColorSpan`，直角 |
 
-   - **截断的行，底色只能铺到省略号前面**。CoreText 里 `CTLineGetStringRange` 对截断过的行仍然返回整串，截断点之后的 offset 又全是 0，只能从省略号那个 run 的起点取截断位置（`ct_cut`）；Windows 看 `isTrimmed`。
+   - **截断的行，底色只能铺到省略号前面**。CoreText 里 `CTLineGetStringRange` 对截断过的行仍然返回整串，截断点之后的 offset 又全是 0，只能从省略号那个 run 的起点取截断位置（`ct_cut`）；Windows 除了跳过 `isTrimmed` 和非正文内联对象（`!isText`），还要在行被截断（`lm.isTrimmed`）时从行尾扣掉省略号宽度（`dots_w`），否则底色会垫到 `…` 底下。
    - **Windows 的画刷不能留在布局缓存里**：画刷只认建它的那块画布，同一份布局既画到窗口也画到截图用的 DC，换块画布就报 `D2DERR_WRONG_RESOURCE_DOMAIN`；动画里不透明度每帧也在变。
    - **Pango 的透明度 0 是“没设”**，会画成不透明，全透明要传 1。
    - **Android 不用系统的 `StyleSpan`**：它只会加粗，不会变回常规，外层是粗体时 `:bold="false"` 就没效果。指令格式变了，`KDL_VERSION` 从 2 升到 3：`KuawView.kt` 是拷进业务工程的，和 `.so` 版本对不上会当场报错，不会画花屏。
@@ -341,7 +341,7 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 
 1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、托盘/全局热键/窗口命令契约、OS 原生位图（`OP_IMAGE` / `K_IMAGE`）、模态焦点陷阱（`CMD_MODAL`）、实时流式 HTTP 与触屏物理全覆盖**：`unit` 微内核单测 **208/208 全过**（含蓝图编号到 `65535` 的扩容与重置、签名后 PE 的载荷定位、 `kuaw_ext_v1` ABI 版本门禁与 LIFO 逆序清理、双线程池 `KUAW_EXT_SERIAL` FIFO 保序与零拷贝缓冲、`ext-sqlite` 3.49.1 FTS5/JSON1/`KSQL` 二进制帧及 `ext-keychain` `KVLT` 单比特篡改拒收）；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
 2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 全栈联调及三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **46/46** 全过（含 `openDatabase`、`keychain.set`、`callExtension`、`highlightCode` 与 `<Span>` 负向类型反查）；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **26/26**（`ASan` **24/24**）全过；`m8` 扩展专项门禁 **12/12** 全过（不带 `--ext` 时四端 `kuaw-stub-*` 里没有扩展代码、自定义用户 `.c` 插件 64KB `ArrayBuffer` `transfer:true` 零拷贝与 `on_cleanup`、1,000,000 行 SQLite 并发 120Hz UI 滚动增量 **`0.0914 ms < 0.2 ms`**、`--child node` 管道同构、三端 `kuaw build --ext` 二进制审计与 `kuaw pack` 护栏）；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过。
-3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.10 MB`** (`1,156,464 B`)、Linux arm64 **`1.09 MB`** (`1,143,960 B`)、Linux x64 **`1.14 MB`** (`1,197,640 B`)（`< 1.2 MB`），Windows x64 **`1.30 MB`** (`1,360,384 B`，`< 1.5 MB`)；移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT 冷启动中位数 **`33.45 ms`**（`< 200 ms`）、2 万行 120Hz 触屏惯性飞滚平均 **`0.005 ms`/帧** 且 **0 白屏行**；40 万帧 `ASan + UBSan` Fuzz（覆盖全部 23 条指令与 16 类命令）**0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.10 MB`** (`1,156,464 B`)、Linux arm64 **`1.09 MB`** (`1,143,960 B`)、Linux x64 **`1.14 MB`** (`1,197,640 B`)（`< 1.2 MB`），Windows x64 **`1.30 MB`** (`1,362,336 B`，`< 1.5 MB`)；移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT 冷启动中位数 **`33.45 ms`**（`< 200 ms`）、2 万行 120Hz 触屏惯性飞滚平均 **`0.005 ms`/帧** 且 **0 白屏行**；40 万帧 `ASan + UBSan` Fuzz（覆盖全部 23 条指令与 16 类命令）**0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
 4. **静态下沉、npm 包与发布包（`m9`，57 项）**：同一界面下沉开、关两种产物跑同一套操作，每步逐节点比整棵树，`ASan + UBSan` 下重跑一遍；`v-if` 装拆 50 轮节点和编号零泄漏；5 个 npm 包解到仓库外、在没有编译器的 `PATH` 里封包、开发、类型检查；五个平台的发布包逐个拆开核对，macOS 的真的启动，Windows 的模拟签名后确认载荷还在。
 5. **动画与毛玻璃（`m10`，70 项）**：无头宿主用虚拟时钟逐毫秒推进，进场、退场、中途反向、折叠面板、弹窗焦点、业务线程卡死、减弱动态效果逐项核对，`ASan + UBSan` 下重跑一遍；三种过渡同时连点 200 次，节点一个不漏、最大编号不涨；macOS 真窗口上确认帧时钟播完就停。
 6. **富文本与等宽（`m11`，46 项）**：20 个嵌套 `<Span>` 只多 1 个原生节点；中英 Emoji 混排的字节区间逐字节核对；换主题、分段增删 400 次、1200 种样式同时在用时编号不涨也不串色，`ASan + UBSan` 下重跑一遍；macOS 真窗口上数像素，确认折行的两行都有底色、截断行的底色停在省略号前、等宽输入框点进去字不跳。Linux、iOS、Android 的分段绘制由 `m5` 的三端冒烟核对。

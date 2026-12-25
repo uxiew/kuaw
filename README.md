@@ -20,7 +20,7 @@ npm run dev        # 开窗口，改代码立刻生效
 
 | 指标 | macOS arm64 | Windows 11 x64 | Linux x64 / arm64 | iOS / Android 移动端（无 JIT） |
 | --- | --- | --- | --- | --- |
-| **单文件发布体积** | **`1.10 MB`** (`1,156,464 B`) | **`1.30 MB`** (`1,360,384 B`) | x64 **`1.14 MB`** (`1,197,640 B`) / arm64 **`1.09 MB`** (`1,143,960 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
+| **单文件发布体积** | **`1.10 MB`** (`1,156,464 B`) | **`1.30 MB`** (`1,362,336 B`) | x64 **`1.14 MB`** (`1,197,640 B`) / arm64 **`1.09 MB`** (`1,143,960 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
 | **系统库依赖** | 仅系统 AppKit / CoreText / ImageIO（Carbon 按需 `dlopen`） | 仅 Win10+ 系统自带 DLL（`Shell_NotifyIconW` / WIC COM） | 仅 `glibc 2.28`（GTK4 / GdkPixbuf 运行时 `dlopen`） | 仅系统 UIKit / ImageIO / Android NDK `liblog` |
 | **零 C 编译器秒级封包（`kuaw pack`）** | **`0.27～0.35 秒`**（纯 JS SHA-256 重签） | **`0.27～0.42 秒`**（PE Overlay） | **`0.27～0.61 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
 | **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`12.9 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`33.5 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |

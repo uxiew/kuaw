@@ -85,7 +85,7 @@
 M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需要外部条件的几件事：
 
 1. **正式签名与公证**：代码路径都在，但需要 Apple Developer ID 证书和 Windows 代码签名证书才能实测。
-2. **Windows 11 真机复核发布包**：图标在资源管理器、标题栏、任务栏的显示，以及签名后能否启动。
+2. **Windows 11 真机已复核发布包**：已在 Windows 11 25H2（Build 26200，150% DPI）真机核验 `100% / 125% / 150% / 200%` 四档 32 位图标精确选档与 `--self-test` `36/36` 全绿；带真实商业证书的 `signtool` 签名待接入证书后补测。
 3. **首次发布 npm 包**：打 `v2.0.0` 标签前先在仓库里配好 `NPM_TOKEN`；不配的话 CI 只把 `.tgz` 传到 GitHub Release。
 
 ## 5. 与跨端四大流派的边界对比及 `v2.1+` 演进储备
@@ -109,14 +109,16 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
 1. **C 主线程属性插值引擎（`OP_ANIM`）、Vue `<Transition>` 与窗口毛玻璃**（✅ M10 已完成，2026-12-25）：
    - 用法见 [`guide.md` 3.3](./guide.md#33-进出场动画与一次性动画)，内核约定见 [`architecture.md` 第 11 节](./architecture.md#11-m10v21主线程动画引擎与窗口毛玻璃)。
    - 实测（macOS arm64 真窗口）：弹窗 150 毫秒走 14～21 步，每步算动画加重画平均 `0.13～0.21 ms`，最长 `2.1 ms`；静止时帧时钟关闭，400 毫秒里 0 次唤醒。
+   - 实测（Windows 11 25H2 Build 26200 真机，150% DPI）：`mica` / `acrylic` / `tabbed` 三种 DWM 系统材质切换、半透明卡片上的 `RichEdit` 输入框不透底与 `<Transition>` / `useAnimate` 半透明衰减均已通过。
    - 体积代价：和 v2.0 相比，单文件 macOS `+33.3 KB`、Windows `+19.0 KB`、Linux x64 `+16.6 KB` / arm64 `+15.9 KB`，0 个新增依赖。
-   - 还差的：Windows 用系统定时器，约 64 帧，跟不满高刷屏；Windows 11 的毛玻璃，以及 Linux、iOS、Android 的动画都还没上真机看过；`<TransitionGroup>` 没有动画。
+   - 还差的：Windows 用系统定时器，约 64 帧，跟不满高刷屏；Linux、iOS、Android 的动画还没上真机看过；`<TransitionGroup>` 没有动画。
 2. **原生内联富文本 `<RichText>` / `<Span>`、搜索高亮、代码着色与等宽字体**（✅ M11 已完成，2026-12-25）：
    - 用法见 [`guide.md` 3.4](./guide.md#34-富文本搜索高亮与代码着色)，内核约定见 [`architecture.md` 第 12 节](./architecture.md#12-m11v21内联富文本与等宽字体)。
    - 不解析 HTML，直接用系统自带的排版器；`<Span>` 不占原生节点，换主题不用重发分段。
    - 体积代价：和 M10 相比，单文件 macOS `+1.1 KB`、Windows `+9.5 KB`、Linux x64 `+9.5 KB` / arm64 `+9.4 KB`，0 个新增依赖。
    - 门禁：新增 `m11` 46 项，全量 30 步 814 项。32 KB 的 JSON（7200 段）在内置引擎里着色加编码约 80 毫秒。
-   - 还差的：Windows 11、Linux、iOS、Android 都还没上真机看过；段内不能改字号，也不能放图标；Linux 和 Android 的底色块是直角。
+   - 实测（Windows 11 25H2 Build 26200 真机，150% DPI）：DirectWrite 跨行底色、单行截断省略号前止边界（省略号尾部黄底 `0` 像素）、`Consolas` 等宽宽度一致（`i` / `m` 同宽）及深浅主题 Token 换色均已通过。
+   - 还差的：Linux、iOS、Android 还没上真机看过；段内不能改字号，也不能放图标；Linux 和 Android 的底色块是直角。
 3. **细粒度脏矩形裁剪（`plat_damage(rect)`）与多平台黄金像素对比回归（Golden Pixel Diff）**：
    - 在 `core.c` 记录样式、文本、动画或滚动变更节点的旧包围盒与新包围盒并集 `damage_rect`，静止界面局部闪烁光标或刷新单个状态徽章时仅重绘脏区域，大幅降低 4K/5K 屏 GPU 带宽与笔记本待机功耗；同时在 `tests/` 建立跨平台基准像素容差回归。
 4. **按需内嵌系统 WebView 逃生舱插件（`--ext webview`，基于 `kuaw_ext_v1`）**：
