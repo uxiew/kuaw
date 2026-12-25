@@ -14,7 +14,7 @@ npm run dev        # 开窗口，改代码立刻生效
 
 `npm run pack` 打成一个约 1 MB 的单文件程序，`npm run release` 出带图标和版本信息的正式安装包（`.dmg` / `.exe` / `.deb`……）。
 
-## 多端实测指标（v2.1 M13）
+## 多端实测指标（v2.1.0 / M13）
 
 所有数据均基于同一套 **20,000+ 行 50 条/秒实时抓包流 + 详情面板静态文字零控件划词复制（`<ScrollView selectable>`）+ 外部抓包文件直接拖入窗口导入（`useFileDrop`）+ 系统状态栏托盘菜单常驻与关闭隐藏拦截（`useTray`）+ 全局热键后台唤醒（`useGlobalHotkey`）+ 跨重启窗口几何与 `<Split>` 分栏比例零闪烁自动恢复（`useWindowPersist` / `persist-key`）+ `<Dialog>` 微内核模态焦点陷阱 + `<Tooltip>` 悬停提示 + OS 原生 `<Image>` 固有纵横比位图 + 顶层浮动 `<Select>` 筛选 + `<VirtualTable>` 首尾冻结列/三态排序/零泄漏拖拽列宽/多行框选 CSV&TSV 导出 + `@kuaw/charts` 实时耗时 `<Sparkline>` + 原生菜单/文件批量导入导出 + 跨平台统一无障碍树 + `.vue` / `.tsx` 混写界面** 示例应用 `examples/inspector` 实测：
 
@@ -46,7 +46,7 @@ npm run dev        # 开窗口，改代码立刻生效
   - **系统原生服务、实时流式 `fetch`（SSE / NDJSON）与本地数据目录持久化（`OP_CMD` / `EV_REPLY` / `EV_HTTP_STREAM` 统一通道）**：单文件发布态内置与 Node 24 开发态 100% 同构的流式 `fetch`（响应头到达即兑现 `Response.body` `ReadableStream<Uint8Array>`，支持 `getReader()` / `tee()` / `for await`、跨 TCP 分片多字节 UTF-8 无损拼接、`parseSse` 与 `parseNdjson<T>` 流式解析，以及 `AbortController.abort()` / `break` 即时关闭底层系统套接字 / `WinHTTP` 句柄 / `libcurl` 会话），完整配备 `Headers`、`URL` / `URLSearchParams`、`TextEncoder` / `TextDecoder`（`{ stream: true }`）、`btoa` / `atob`、`base64ToBytes` / `bytesToBase64`、`structuredClone`、`performance.now()`、`windowControl`、`setTray`、`registerGlobalHotkey`、`setWindowTitle`、`setModalRoot`、`clipboard.readText/writeText`、`showMenu`、`openFileDialog`、`openFilesDialog`、`saveFileDialog`、`focusNode`/`blurField` 以及 `fs.{readText, writeText, exists, mkdir, remove, dataDir}`。
   - **零默认膨胀原生 C 扩展插件 ABI（`native/include/kuaw_ext.h`，`KUAW_EXT_ABI_V1`）与可选社区引擎桥（`ext-sqlite` / `ext-keychain`）**：插件仅依赖纯 C11 公开头文件，不耦合 QuickJS 或 OS GUI 头文件，由双线程后台 C 工作池（支持 `KUAW_EXT_SERIAL` 插件级 FIFO 串行保序）、零拷贝 `ArrayBuffer` 双向直通桥（支持 `{ transfer: true }` 原地移交与 `0 memcpy` 自定义释放输出缓冲）、`emit_event`（`EV_EXT = 18`）与 LIFO 逆序 `on_cleanup` 驱动；不传 `--ext` 时四端 `kuaw-stub-*` 严格保持 **`0` 字节增长**。按需传入 `--ext sqlite,keychain`（或 `package.json` `kuaw.extensions` / 自定义 `./plugin.c`）即可静态编入官方 **SQLite 3.49.1**（WAL 并发文件库、FTS5、JSON1、`KSQLP`/`KSQL` 二进制绑定与零拷贝 BLOB 视图，后台 C 线程扫描 **1,000,000 行**本地数据时 UI 主线程 120Hz 虚拟表滚动帧耗时增量仅 **`0.09 ms` `< 0.2 ms`**、**0 白屏**）与系统级加密凭据库 **`ext-keychain`**（macOS/iOS `dlopen` `Security.framework`、Win32 `crypt32.dll` DPAPI、Linux `dlopen` `libsecret` 与 256-bit CSPRNG + HMAC-SHA256 认证加密本地保险库，磁盘密文篡改 1 比特立即拒收），且 `kuaw dev --ext`（`--child node` `CMD_EXT = 16`）与单文件发布态 100% 同构。
   - **零 sysroot Linux 双架构交叉编译、Android 单缓冲 JNI 与零编译器秒级封包**：Linux 宿主通过类型化 `dlopen` 绑定系统 GTK4 / PangoCairo / GdkPixbuf，在 macOS 或 Windows 上仅用 `zig 0.17`（自动裁剪非调试展开表）即可直接交叉编译出 **`1.09～1.14 MB`** 的 `linux-arm64` 与 `linux-x64` 单文件 ELF64 程序；Android 宿主将整帧绘制指令一次性编码进单块 `DirectByteBuffer`（**每帧仅 1 次 JNI 调用** + `KDL_IMAGE` 按 `rev` 门控仅首帧传字节 + C 侧 512 槽位文字测量缓存 + Android 15–17 `16 KB` 页对齐）；`kuaw pack` 支持在无任何 C 编译器的机器上 `< 0.65 秒` 生成 macOS / Windows / Linux 单文件应用（支持 `KUAW_STUB_URL` 镜像自动拉取与 `KUAW_STUB_SHA256` 校验）。
-- **双线程二进制帧协议（`KUAW` v1，23 条指令 + 16 类系统/扩展命令）**：40 万帧 `ASan + UBSan` 畸形帧（覆盖全部 23 条指令与 16 类系统服务/托盘/全局热键/窗口几何/流式网络/模态焦点陷阱/按需扩展管道命令、触屏手势、惯性步进、安全区与无障碍树遍历）模糊测试 **0 崩溃、0 越界、0 泄漏**。
+- **双线程二进制帧协议（`KUAW` v1，23 条指令 + 17 类系统/扩展命令）**：40 万帧 `ASan + UBSan` 畸形帧（覆盖全部 23 条指令与 17 类系统服务/选区/文件拖放/托盘/全局热键/窗口几何/流式网络/模态焦点陷阱/按需扩展管道命令、触屏手势、惯性步进、安全区与无障碍树遍历）模糊测试 **0 崩溃、0 越界、0 泄漏**。
 - **构建缓存与产物 100% 仓外隔离**：第三方源码（`Yoga`、`QuickJS-NG`）、`.o` 目标文件、Zig 交叉编译缓存与打包产物统一放置在 `${KUAW_BUILD_DIR:-/tmp/kuaw-build}`；仓库保持 **零 Rust/Cargo、零 CommonJS、零二进制构建残留**。
 
 ## 快速上手

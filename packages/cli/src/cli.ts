@@ -66,9 +66,11 @@ export async function main(argv: string[]) {
       'prebuilt-ios': { type: 'string' },
       'prebuilt-android': { type: 'string' },
       ext: { type: 'string', multiple: true },
+      version: { type: 'boolean', short: 'v' },
       help: { type: 'boolean', short: 'h' },
     },
   });
+  if (v.version) return console.log(CLI_VERSION);
   if (v.help || !cmd) return console.log(HELP);
   if (cmd === 'doctor') return doctor();
   if ((cmd === 'test' || cmd === 'npm-pack') && !IN_REPO) throw Error(`kuaw ${cmd} 只能在 kuaw 仓库里用`);

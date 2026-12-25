@@ -99,7 +99,7 @@
 
 完成 P0（M12）与 P1（M13）后，框架内核与桌面生产力交互即达到完整商业交付水准，进入首次公网发布闭环：
 
-1. **包版本号统一对齐 `2.1.0`**：将 `packages/{runtime,vue,charts,cli,create-kuaw}/package.json` 版本号统一升至 `2.1.0`，运行 `kuaw npm-pack` 验证 5 个 `.tgz` 构建产物与类型声明零错误。
+1. **包版本号统一对齐 `2.1.0`**（✅ 已完成）：已将 `packages/{runtime,vue,charts,cli,create-kuaw}/package.json` 与 `examples/inspector/package.json` 统一升至 `2.1.0`（补齐 `kuaw --version` / `create-kuaw -v` 与 CI 标签-包版本-标杆应用三方一致性门禁，消除发版安装包回落 `0.1.0` 隐患），`kuaw npm-pack` 5 个 `.tgz`、五端预编译 `kuaw-stub-*` 及桌面发布安装包本地全链路预演通过。
 2. **Linux Wayland 真机与 Windows 11 真机终验**：
    - 在 Ubuntu 24.04（Wayland + GTK4 + Fcitx5/IBus 中文输入法）真机安装 `kuaw release` 产出的 `.deb`：核验应用菜单图标、Wayland `StartupWMClass` 任务栏归组、中文预编辑上屏、`<RichText>` Pango 着色、局部脏区刷新、静态文字划词复制与外部文件拖入。
    - 在 Windows 11 25H2（150% DPI）真机复验 M12 局部重绘 `--self-test`、M13 划词复制、`WM_DROPFILES` 文件拖入与 `DwmFlush` 高刷动画。

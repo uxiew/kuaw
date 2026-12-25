@@ -8,10 +8,11 @@ import { initProject } from '../../cli/src/init.ts';
 const HELP = '用法：npm create kuaw@latest <目录> -- [--title 窗口标题]';
 
 export function main(argv: string[]): void {
-  const { values: v, positionals: [dir] } = parseArgs({ args: argv, allowPositionals: true, options: { title: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  const { values: v, positionals: [dir] } = parseArgs({ args: argv, allowPositionals: true, options: { title: { type: 'string' }, version: { type: 'boolean', short: 'v' }, help: { type: 'boolean', short: 'h' } } });
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  if (v.version) return console.log(version);
   if (v.help) return console.log(HELP);
   if (!dir) throw Error(`要给一个目录名。\n${HELP}`);
-  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const r = initProject({ dir, title: v.title, version });
   const cd = relative(process.cwd(), r.dir);
   console.log(`已生成 ${r.dir}（${r.files.length} 个文件）。接下来：${cd ? `\n  cd ${cd}` : ''}\n  npm install\n  npm run dev      打开窗口，改代码立刻生效\n  npm run pack     打成单文件程序，不需要 C 编译器`);

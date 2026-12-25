@@ -231,7 +231,9 @@ async function npmPart() {
     (async () => {
       const r = await sh(node, [inst, 'init', 'second'], { cwd: home, env }), a = JSON.parse(readFileSync(join(home, 'second/package.json'), 'utf8'));
       const s = await kuaw(['init', join(home, 'third'), '--standalone']), b = JSON.parse(readFileSync(join(home, 'third/package.json'), 'utf8')), t = await sh(node, [inst, 'npm-pack'], { env });
-      check('kuaw init --standalone 与装好的 CLI 直接 init，都生成独立项目；仓库专用命令明确拒绝', r.code === 0 && s.code === 0 && a.dependencies['@kuaw/cli'] === `^${CLI_VERSION}` && b.dependencies['@kuaw/cli'] === `^${CLI_VERSION}` && t.code !== 0 && t.out.includes('只能在 kuaw 仓库里用'), [r.out, s.out, t.out]);
+      const verCli = await sh(node, [inst, '--version'], { env }), verCreate = await sh(node, [join(x, 'create-kuaw/package/bin/create-kuaw.mjs'), '-v'], { env });
+      const inspVer = JSON.parse(readFileSync(join(APP, 'package.json'), 'utf8')).version;
+      check('kuaw init --standalone 与装好的 CLI 直接 init，都生成独立项目；--version 与标杆应用版本对齐，仓库专用命令明确拒绝', r.code === 0 && s.code === 0 && a.dependencies['@kuaw/cli'] === `^${CLI_VERSION}` && b.dependencies['@kuaw/cli'] === `^${CLI_VERSION}` && verCli.out.trim() === CLI_VERSION && verCreate.out.trim() === CLI_VERSION && inspVer === CLI_VERSION && t.code !== 0 && t.out.includes('只能在 kuaw 仓库里用'), [r.out, s.out, verCli.out, verCreate.out, inspVer, t.out]);
     })(),
   ]);
 }
