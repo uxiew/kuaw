@@ -126,13 +126,31 @@ static void *m_list_item(void *l, unsigned int pos) {
   return o;
 }
 
-static void *m_surf_create(int fmt, int w, int h) { (void)fmt; (void)w; (void)h; return track_obj(20); }
+static double g_last_rect[4], g_clip_area;
+static int g_clip_calls, g_src_surf_calls;
+static void *g_watch_back_cr;
+static void *m_surf_create(int fmt, int w, int h) { (void)fmt; MockObj *o = track_obj(20); o->w = w; o->h = h; return o; }
 static void m_surf_destroy(void *s) { (void)s; }
-static void *m_cr_create(void *s) { (void)s; return track_obj(21); }
+static void m_surf_dev_scale(void *s, double sx, double sy) { (void)s; (void)sx; (void)sy; }
+static void *m_cr_create(void *s) {
+  void *c = track_obj(21);
+  if (s && ((MockObj *)s)->w > 1) g_watch_back_cr = c;
+  return c;
+}
 static void m_cr_destroy(void *c) { (void)c; }
 static void m_cr_noop(void *c) { (void)c; }
+static void m_cr_clip(void *c) {
+  if (c == g_watch_back_cr) {
+    g_clip_calls++;
+    g_clip_area += g_last_rect[2] * g_last_rect[3];
+  }
+}
+static void m_cr_src_surf(void *c, void *s, double x, double y) { (void)c; (void)s; (void)x; (void)y; g_src_surf_calls++; }
 static void m_cr_tr(void *c, double x, double y) { (void)c; (void)x; (void)y; }
-static void m_cr_rect(void *c, double x, double y, double w, double h) { (void)c; (void)x; (void)y; (void)w; (void)h; }
+static void m_cr_rect(void *c, double x, double y, double w, double h) {
+  (void)c;
+  g_last_rect[0] = x; g_last_rect[1] = y; g_last_rect[2] = w; g_last_rect[3] = h;
+}
 static void m_cr_pt(void *c, double x, double y) { (void)c; (void)x; (void)y; }
 static void m_cr_curve(void *c, double x1, double y1, double x2, double y2, double x3, double y3) {
   (void)c; (void)x1; (void)y1; (void)x2; (void)y2; (void)x3; (void)y3;
@@ -315,7 +333,7 @@ int main(void) {
   api.cairo_image_surface_create = m_surf_create; api.cairo_surface_destroy = m_surf_destroy;
   api.cairo_create = m_cr_create; api.cairo_destroy = m_cr_destroy;
   api.cairo_save = m_cr_noop; api.cairo_restore = m_cr_noop; api.cairo_translate = m_cr_tr; api.cairo_scale = m_cr_scale;
-  api.cairo_rectangle = m_cr_rect; api.cairo_clip = m_cr_noop; api.cairo_new_path = m_cr_noop; api.cairo_new_sub_path = m_cr_noop;
+  api.cairo_rectangle = m_cr_rect; api.cairo_clip = m_cr_clip; api.cairo_new_path = m_cr_noop; api.cairo_new_sub_path = m_cr_noop;
   api.cairo_move_to = m_cr_pt; api.cairo_line_to = m_cr_pt; api.cairo_curve_to = m_cr_curve; api.cairo_arc = m_cr_arc;
   api.cairo_close_path = m_cr_noop; api.cairo_set_source_rgba = m_cr_rgba; api.cairo_set_line_width = m_cr_lw;
   api.cairo_set_line_cap = m_cr_int; api.cairo_set_line_join = m_cr_int; api.cairo_set_fill_rule = m_cr_int;
@@ -543,9 +561,66 @@ int main(void) {
   field_leave(true);
   if (g_attr_live) return 34; // 属性或列表没释放
 
+  // 6. M12 细粒度脏矩形 Cairo 持久后备缓冲局部重绘与 2D X/Y 剔除
+  api.cairo_surface_set_device_scale = m_surf_dev_scale;
+  api.cairo_set_source_surface = m_cr_src_surf;
+  kuaw_linux_inject_gtk(&api);
+  core_reset();
+  core_scale(2.0f);
+  sc_style(&f, 1, S_ROW | S_WRAP, 960, 640, 16, 16, 0xf8fafcffu, SC_INK);
+  sc_style(&f, 2, (1u << S_BORDER) | (8u << S_RADIUS), 170, 110, 10, 6, SC_WHITE, SC_INK);
+  sc_style(&f, 3, S_BOLD, 0, 0, 0, 0, 0, 0x2563ebffu);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  for (uint32_t i = 0; i < 10; i++) {
+    char lbl[32];
+    snprintf(lbl, sizeof lbl, "节点 #%u 正常", i + 1);
+    sc_node(&f, 30 + i, K_BOX, 2, 10, NULL);
+    sc_node(&f, 50 + i, K_TEXT, 3, 30 + i, lbl);
+  }
+  if (fb_apply(&f)) return 35;
+  core_layout(960, 640);
+  int p0 = g_pango_shows;
+  g_src_surf_calls = 0;
+  g_draw_fn(g_draw_area, cr, 960, 640, NULL);
+  if (g_pango_shows - p0 != 10 || g_src_surf_calls != 1) {
+    fprintf(stderr, "Linux M12 首帧应全量绘制 10 个卡片并合成 1 次: pango=%d surf=%d\n", g_pango_shows - p0, g_src_surf_calls);
+    return 36;
+  }
+  // 仅更新左上角第 1 张卡片徽章：2D 裁剪应只重画这 1 个文本节点（其余 9 张卡片零 Pango 调用）
+  sc_text(&f, 50, "节点 #1 告警");
+  if (fb_apply(&f)) return 35;
+  core_layout(960, 640);
+  p0 = g_pango_shows;
+  g_clip_calls = 0;
+  g_clip_area = 0.0;
+  g_draw_fn(g_draw_area, cr, 960, 640, NULL);
+  if (g_pango_shows - p0 != 1 || g_clip_calls < 1 || g_clip_area > 960.0 * 640.0 * 0.05) {
+    fprintf(stderr, "Linux M12 单卡片增量重绘未精确裁剪: pango=%d clips=%d area=%.1f\n", g_pango_shows - p0, g_clip_calls, g_clip_area);
+    return 37;
+  }
+  // 同时更新左上第 1 张与右下第 10 张卡片：保持 2 个不相交脏矩形，仅重画 2 个文本节点
+  sc_text(&f, 50, "节点 #1 恢复");
+  sc_text(&f, 59, "节点 #10 告警");
+  if (fb_apply(&f)) return 35;
+  core_layout(960, 640);
+  p0 = g_pango_shows;
+  g_draw_fn(g_draw_area, cr, 960, 640, NULL);
+  if (g_pango_shows - p0 != 2) {
+    fprintf(stderr, "Linux M12 双角增量重绘应只画 2 个文本节点: got=%d\n", g_pango_shows - p0);
+    return 38;
+  }
+  // 无任何业务变更时的窗口暴露（expose）：0 节点遍历、0 Pango 排版，O(1) 后备缓冲直拷
+  p0 = g_pango_shows;
+  g_src_surf_calls = 0;
+  g_draw_fn(g_draw_area, cr, 960, 640, NULL);
+  if (g_pango_shows - p0 != 0 || g_src_surf_calls != 1) {
+    fprintf(stderr, "Linux M12 静止暴露应 0 Pango 重绘: pango=%d surf=%d\n", g_pango_shows - p0, g_src_surf_calls);
+    return 39;
+  }
+
   kuaw_linux_shutdown();
   for (int i = 0; i < g_nalloc; i++) free(g_allocated[i]);
-  printf("Linux GTK4 宿主 ASan+UBSan 全路径自检通过（Cairo fills=%d, curves=%d, Pango layouts=%d）\n",
+  printf("Linux GTK4 宿主 ASan+UBSan 全路径自检通过（Cairo fills=%d, curves=%d, Pango layouts=%d, M12 局部裁剪通过）\n",
          g_cairo_fills, g_cairo_curves, g_pango_shows);
   return 0;
 }

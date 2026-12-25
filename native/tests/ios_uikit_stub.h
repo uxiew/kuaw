@@ -123,6 +123,7 @@ enum {
 - (void)addSubview:(UIView *)view;
 - (void)addGestureRecognizer:(UIGestureRecognizer *)gr;
 - (void)setNeedsDisplay;
+- (void)setNeedsDisplayInRect:(CGRect)rect;
 - (void)layoutSubviews;
 - (void)safeAreaInsetsDidChange;
 - (void)drawRect:(CGRect)rect;

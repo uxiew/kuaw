@@ -1,0 +1,43 @@
+{
+  "viewport": { "width": 960, "height": 640, "colorSpace": "sRGB" },
+  "tolerances": {
+    "meanRgb": 4.5,
+    "meanA": 0.5,
+    "inkRatio": 0.045,
+    "edgeEnergyRatio": 0.45
+  },
+  "regions": {
+    "richCard": {
+      "meanR": 237.18,
+      "meanG": 232.53,
+      "meanB": 221.36,
+      "meanA": 255.0,
+      "inkRatio": 0.2133,
+      "edgeEnergy": 10.55
+    },
+    "vectorSvg": {
+      "meanR": 220.67,
+      "meanG": 238.73,
+      "meanB": 235.45,
+      "meanA": 255.0,
+      "inkRatio": 0.1594,
+      "edgeEnergy": 9.52
+    },
+    "roundedImage": {
+      "meanR": 147.07,
+      "meanG": 141.80,
+      "meanB": 128.01,
+      "meanA": 255.0,
+      "inkRatio": 0.9609,
+      "edgeEnergy": 8.41
+    },
+    "tableHeader": {
+      "meanR": 240.64,
+      "meanG": 242.30,
+      "meanB": 244.43,
+      "meanA": 255.0,
+      "inkRatio": 0.7047,
+      "edgeEnergy": 8.66
+    }
+  }
+}

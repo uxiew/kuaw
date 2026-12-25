@@ -293,6 +293,67 @@ static NSDictionary *run(NSString *line) {
     }
     return NO_;
   }
+  if ([c isEqual:@"damage"]) {
+    MacDamageStats st;
+    mac_damage_stats(&st, [a isEqual:@"reset"]);
+    NSSize ds = g_doc ? g_doc.bounds.size : NSMakeSize(0, 0);
+    double vp = ds.width * ds.height, area = 0.0;
+    NSMutableArray *rs = [NSMutableArray array];
+    for (uint32_t i = 0; i < st.last.count; i++) {
+      area += (double)st.last.rects[i][2] * st.last.rects[i][3];
+      [rs addObject:@[@(st.last.rects[i][0]), @(st.last.rects[i][1]), @(st.last.rects[i][2]), @(st.last.rects[i][3])]];
+    }
+    double ratio = vp > 0.0 ? area / vp : 0.0;
+    double saved = st.vp_sum > 0.0 ? MAX(0.0, 1.0 - st.area_sum / st.vp_sum) : 0.0;
+    return @{
+      @"ok" : @YES,
+      @"full" : @(st.last.full),
+      @"count" : @(st.last.count),
+      @"area" : @(area),
+      @"vpArea" : @(vp),
+      @"ratio" : @(ratio),
+      @"batches" : @(st.batches),
+      @"fullBatches" : @(st.full_batches),
+      @"savedRatio" : @(saved),
+      @"bounds" : @[@(st.last.bounds[0]), @(st.last.bounds[1]), @(st.last.bounds[2]), @(st.last.bounds[3])],
+      @"rects" : rs
+    };
+  }
+  if ([c isEqual:@"pixdiff"]) {
+    if ([a isEqual:@"on"]) { mac_pixdiff_enable(true); return OK; }
+    if ([a isEqual:@"off"]) { mac_pixdiff_enable(false); return OK; }
+    MacPixDiff pd;
+    if (!mac_pixdiff_check(&pd)) return NO_;
+    return @{
+      @"ok" : @YES,
+      @"pw" : @(pd.pw),
+      @"ph" : @(pd.ph),
+      @"scale" : @(pd.scale),
+      @"diffExact" : @(pd.diff_exact),
+      @"diffOver1" : @(pd.diff_over1),
+      @"maxDiff" : @(pd.max_diff),
+      @"firstX" : @(pd.first_x),
+      @"firstY" : @(pd.first_y)
+    };
+  }
+  if ([c isEqual:@"golden"]) { // golden <x> <y> <w> <h> [corrupt_dx]
+    if (w.count < 4) return NO_;
+    MacGoldenRegion gr;
+    int cdx = w.count > 4 ? w[4].intValue : 0;
+    if (!mac_golden_region(w[0].floatValue, w[1].floatValue, w[2].floatValue, w[3].floatValue, cdx, &gr)) return NO_;
+    return @{
+      @"ok" : @YES,
+      @"meanR" : @(gr.mean_r),
+      @"meanG" : @(gr.mean_g),
+      @"meanB" : @(gr.mean_b),
+      @"meanA" : @(gr.mean_a),
+      @"inkRatio" : @(gr.ink_ratio),
+      @"edgeEnergy" : @(gr.edge_energy),
+      @"widthPx" : @(gr.width_px),
+      @"heightPx" : @(gr.height_px),
+      @"fnv1a" : [NSString stringWithFormat:@"%08x", gr.fnv1a]
+    };
+  }
   if ([c isEqual:@"shot"]) return @{@"ok" : @([[snapshot() representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:a atomically:YES])};
   if ([c isEqual:@"colorhits"]) { // colorhits <x> <y> <w> <h> <rrggbb> [容差]：窗口截图的这块区域里，有多少物理像素是这个颜色
     if (w.count < 5) return NO_;

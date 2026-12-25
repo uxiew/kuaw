@@ -69,12 +69,14 @@ static ID2D1Factory *g_d2d;
 static IDWriteFactory *g_dw;
 static ID2D1DCRenderTarget *g_rt;
 static ID2D1SolidColorBrush *g_brush;
-static HDC g_buf_dc;
-static HBITMAP g_buf_bm;
-static HGDIOBJ g_buf_old;
-static uint32_t *g_buf_px;
-static int g_buf_w, g_buf_h;
+static HDC g_buf_dc, g_ed_dc;
+static HBITMAP g_buf_bm, g_ed_bm;
+static HGDIOBJ g_buf_old, g_ed_old;
+static uint32_t *g_buf_px, *g_ed_px;
+static int g_buf_w, g_buf_h, g_ed_w, g_ed_h;
+static bool g_buf_fresh = true;
 static bool ensure_buf(int w, int h);
+static void flush_damage(void);
 static ID2D1StrokeStyle *g_svg_stroke;
 static IWICImagingFactory *g_wic;
 static bool g_comp; // 正在拼音预编辑
@@ -332,7 +334,6 @@ void plat_destroy(uint32_t id) {
 void plat_damage(uint32_t id) {
   Cache *c = (Cache *)g_nodes[id].view;
   if (c) drop(c->l);
-  if (g_win) InvalidateRect(g_win, nullptr, FALSE);
 }
 
 // ---------- 共享原生输入框（单行 / 多行 / 密码）。进出与版本号由 core/field.c 统一决定 ----------
@@ -551,23 +552,50 @@ static const char *win_vk_name(WPARAM w, char buf[16]) {
 static void relayout(void);
 // 开着云母/亚克力时客户区按预乘 Alpha 交给 DWM，而 RichEdit 走 GDI 画出来的像素 Alpha 全是 0，
 // 会把底下材质叠进输入框（深色泛白，浅色黑字直接隐身）；画完把 Alpha 刷回 255，RGB 一位不动
+static bool ensure_ed_buf(int w, int h) {
+  if (g_ed_dc && w <= g_ed_w && h <= g_ed_h) return true;
+  int nw = hi(g_ed_w, hi(w, 64)), nh = hi(g_ed_h, hi(h, 32));
+  if (g_ed_dc) {
+    if (g_ed_old) SelectObject(g_ed_dc, g_ed_old);
+    DeleteDC(g_ed_dc);
+  }
+  if (g_ed_bm) DeleteObject(g_ed_bm);
+  g_ed_dc = nullptr; g_ed_bm = nullptr; g_ed_old = nullptr; g_ed_px = nullptr; g_ed_w = g_ed_h = 0;
+  BITMAPINFO bi;
+  memset(&bi, 0, sizeof bi);
+  bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+  bi.bmiHeader.biWidth = nw;
+  bi.bmiHeader.biHeight = -nh;
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  g_ed_dc = CreateCompatibleDC(nullptr);
+  g_ed_bm = g_ed_dc ? CreateDIBSection(g_ed_dc, &bi, DIB_RGB_COLORS, (void **)&g_ed_px, nullptr, 0) : nullptr;
+  if (!g_ed_bm) {
+    if (g_ed_dc) DeleteDC(g_ed_dc);
+    g_ed_dc = nullptr;
+    return false;
+  }
+  g_ed_old = SelectObject(g_ed_dc, g_ed_bm);
+  g_ed_w = nw;
+  g_ed_h = nh;
+  return true;
+}
 static void opaque_edit(HWND h) {
   if (g_backdrop == WIN_BACKDROP_NONE || !IsWindowVisible(h)) return;
   RECT rc;
   GetClientRect(h, &rc);
   int ew = rc.right, eh = rc.bottom;
-  if (ew <= 0 || eh <= 0) return;
-  if ((!g_buf_dc || ew > g_buf_w || eh > g_buf_h) && !ensure_buf(hi(g_buf_w, ew), hi(g_buf_h, eh))) return;
+  if (ew <= 0 || eh <= 0 || !ensure_ed_buf(ew, eh)) return;
   HDC dc = GetDC(h);
   if (!dc) return;
   GdiFlush();
-  if (BitBlt(g_buf_dc, 0, 0, ew, eh, dc, 0, 0, SRCCOPY)) {
+  if (BitBlt(g_ed_dc, 0, 0, ew, eh, dc, 0, 0, SRCCOPY)) {
     GdiFlush();
     for (int y = 0; y < eh; y++) {
-      uint32_t *row = g_buf_px + (size_t)y * g_buf_w;
+      uint32_t *row = g_ed_px + (size_t)y * g_ed_w;
       for (int x = 0; x < ew; x++) row[x] |= 0xff000000u;
     }
-    BitBlt(dc, 0, 0, ew, eh, g_buf_dc, 0, 0, SRCCOPY);
+    BitBlt(dc, 0, 0, ew, eh, g_ed_dc, 0, 0, SRCCOPY);
   }
   ReleaseDC(h, dc);
 }
@@ -583,6 +611,7 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     LRESULT r = CallWindowProcW(g_edit_proc, h, m, w, l);
     g_comp = false;
     field_changed();
+    if (g_field_veiled) flush_damage();
     if (g_field && g_nodes[g_field].hlen) InvalidateRect(h, nullptr, FALSE);
     opaque_edit(h);
     return r;
@@ -715,91 +744,99 @@ static void draw_text(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, const Node
   if (dyed.length) l->SetDrawingEffect(nullptr, dyed);
   for (auto &p : pen) drop(p.b);
 }
-static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float top, float bot, uint32_t editing, float al);
-// top/bot：当前坐标系里看得见的上下边界。al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
-static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float top, float bot, uint32_t editing, float al) {
+static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float left, float top, float right, float bot, uint32_t editing, float al);
+// left/top/right/bot：当前坐标系里看得见的矩形边界。al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
+static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float left, float top, float right, float bot, uint32_t editing, float al) {
   Node *n = &g_nodes[id];
   if (n->flags & NF_HIDE || (al *= alpha_of(n)) < .002f) return;
   float m[5];
-  if (!core_anim_xform(n, m)) return paint_in(rt, b, id, top, bot, editing, al);
+  if (!core_anim_xform(n, m)) return paint_in(rt, b, id, left, top, right, bot, editing, al);
   if (m[4] < 1e-3f) return;
   D2D1_MATRIX_3X2_F was;
   rt->GetTransform(&was);
   D2D1_MATRIX_3X2_F now = D2D1::Matrix3x2F::Translation(-m[0], -m[1]) * D2D1::Matrix3x2F::Scale(m[4], m[4]) * D2D1::Matrix3x2F::Translation(m[0] + m[2], m[1] + m[3]) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
   rt->SetTransform(&now);
-  paint_in(rt, b, id, m[1] + (top - m[1] - m[3]) / m[4], m[1] + (bot - m[1] - m[3]) / m[4], editing, al); // 可见范围换到变形前的坐标，里面照常比
+  paint_in(rt, b, id,
+           m[0] + (left - m[0] - m[2]) / m[4], m[1] + (top - m[1] - m[3]) / m[4],
+           m[0] + (right - m[0] - m[2]) / m[4], m[1] + (bot - m[1] - m[3]) / m[4],
+           editing, al);
   rt->SetTransform(&was);
 }
-static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float top, float bot, uint32_t editing, float al) {
+static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float left, float top, float right, float bot, uint32_t editing, float al) {
   Node *n = &g_nodes[id];
-  if (n->y >= bot || n->y + n->h <= top) return; // 看不见的整棵跳过
+  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
+  bool self_vis = n->x < right + 2.f && n->x + n->w > left - 2.f && n->y < bot + 2.f && n->y + n->h > top - 2.f;
+  if (!self_vis && (scrollable || clip || !n->first)) return;
   const KStyle *s = style_of(n);
   D2D1_RECT_F f = D2D1::RectF(n->x, n->y, n->x + n->w, n->y + n->h);
   float rad = radius_of(s), bw = border_of(s);
-  fill(rt, b, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == editing ? 0x0067c0ff : s->border, al));
-  if (n->kind == K_BUTTON && n->hot) {
-    if (id == g_down_node) fill(rt, b, f, rad, fade(0x00000024, al), 0, 0);
-    else if (!n->hsid) fill(rt, b, f, rad, fade(0x00000010, al), 0, 0);
-  }
-  bool clip = !n->vl && !n->sc && anim_clips(n);
-  if (clip) rt->PushAxisAlignedClip(&f, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-  if ((id != editing || g_field_veiled) && ((n->text && n->len) || (n->kind == K_INPUT && n->hlen))) { // 正在编辑的由 RichEdit 显示
-    float x, y, w, h;
-    bool is_hint = false;
-    core_inner(n, &x, &y, &w, &h);
-    IDWriteTextLayout *l = w > 0 && h > 0 ? cached(n, w, h, &is_hint) : nullptr;
-    if (l) draw_text(rt, b, n, l, x, y, w, h, fade(is_hint ? hint_color_of(s) : s->fg, al), al);
-  }
-  if (n->kind == K_SVG && n->svg && (s->fg & 255)) {
-    Svg *sv = n->svg;
-    float x, y, w, h;
-    core_inner(n, &x, &y, &w, &h);
-    ID2D1PathGeometry *g = w > 0 && h > 0 && sv->vw > 0 && sv->vh > 0 ? svg_geom(n) : nullptr;
-    if (g) {
-      float sc = lo(w / sv->vw, h / sv->vh);
-      float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc, oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
-      D2D1_MATRIX_3X2_F was;
-      rt->GetTransform(&was);
-      D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(ox, oy) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
-      rt->SetTransform(&m);
-      if (sv->mode & SVG_FILL) rt->FillGeometry(g, ink(b, fade(s->fg, al)));
-      if (sv->mode & SVG_STROKE) rt->DrawGeometry(g, ink(b, fade(s->fg, al)), hi(0.75f / hi(sc, 0.01f), sv->sw), g_svg_stroke);
-      rt->SetTransform(&was);
+  if (self_vis) {
+    fill(rt, b, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == editing ? 0x0067c0ff : s->border, al));
+    if (n->kind == K_BUTTON && n->hot) {
+      if (id == g_down_node) fill(rt, b, f, rad, fade(0x00000024, al), 0, 0);
+      else if (!n->hsid) fill(rt, b, f, rad, fade(0x00000010, al), 0, 0);
     }
   }
-  if (n->kind == K_IMAGE && n->img) {
-    float x, y, w, h, iw = 0.f, ih = 0.f;
-    core_inner(n, &x, &y, &w, &h);
-    ID2D1Bitmap *bmp = (w > 0.f && h > 0.f) ? wic_bitmap(rt, n, &iw, &ih) : nullptr;
-    if (bmp && iw > 0.f && ih > 0.f) {
-      float dst[4], ir = hi(0.f, rad - bw);
-      core_image_fit_rect(n->img->fit, w, h, iw, ih, dst);
-      D2D1_RECT_F dr = D2D1::RectF(x + dst[0], y + dst[1], x + dst[0] + dst[2], y + dst[1] + dst[3]);
-      D2D1_RECT_F cr = D2D1::RectF(x, y, x + w, y + h);
-      if (ir > 0.f) {
-        float rr_r = lo(ir, lo(w, h) * 0.5f);
-        D2D1_ROUNDED_RECT rr = {cr, rr_r, rr_r};
-        ID2D1RoundedRectangleGeometry *rg = nullptr;
-        ID2D1Layer *ly = nullptr;
-        if (SUCCEEDED(g_d2d->CreateRoundedRectangleGeometry(&rr, &rg)) && rg && SUCCEEDED(rt->CreateLayer(nullptr, &ly)) && ly) {
-          D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(cr, rg);
-          rt->PushLayer(&lp, ly);
+  if (clip) rt->PushAxisAlignedClip(&f, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  if (self_vis) {
+    if ((id != editing || g_field_veiled) && ((n->text && n->len) || (n->kind == K_INPUT && n->hlen))) { // 正在编辑的由 RichEdit 显示
+      float x, y, w, h;
+      bool is_hint = false;
+      core_inner(n, &x, &y, &w, &h);
+      IDWriteTextLayout *l = w > 0 && h > 0 ? cached(n, w, h, &is_hint) : nullptr;
+      if (l) draw_text(rt, b, n, l, x, y, w, h, fade(is_hint ? hint_color_of(s) : s->fg, al), al);
+    }
+    if (n->kind == K_SVG && n->svg && (s->fg & 255)) {
+      Svg *sv = n->svg;
+      float x, y, w, h;
+      core_inner(n, &x, &y, &w, &h);
+      ID2D1PathGeometry *g = w > 0 && h > 0 && sv->vw > 0 && sv->vh > 0 ? svg_geom(n) : nullptr;
+      if (g) {
+        float sc = lo(w / sv->vw, h / sv->vh);
+        float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc, oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
+        D2D1_MATRIX_3X2_F was;
+        rt->GetTransform(&was);
+        D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(ox, oy) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
+        rt->SetTransform(&m);
+        if (sv->mode & SVG_FILL) rt->FillGeometry(g, ink(b, fade(s->fg, al)));
+        if (sv->mode & SVG_STROKE) rt->DrawGeometry(g, ink(b, fade(s->fg, al)), hi(0.75f / hi(sc, 0.01f), sv->sw), g_svg_stroke);
+        rt->SetTransform(&was);
+      }
+    }
+    if (n->kind == K_IMAGE && n->img) {
+      float x, y, w, h, iw = 0.f, ih = 0.f;
+      core_inner(n, &x, &y, &w, &h);
+      ID2D1Bitmap *bmp = (w > 0.f && h > 0.f) ? wic_bitmap(rt, n, &iw, &ih) : nullptr;
+      if (bmp && iw > 0.f && ih > 0.f) {
+        float dst[4], ir = hi(0.f, rad - bw);
+        core_image_fit_rect(n->img->fit, w, h, iw, ih, dst);
+        D2D1_RECT_F dr = D2D1::RectF(x + dst[0], y + dst[1], x + dst[0] + dst[2], y + dst[1] + dst[3]);
+        D2D1_RECT_F cr = D2D1::RectF(x, y, x + w, y + h);
+        if (ir > 0.f) {
+          float rr_r = lo(ir, lo(w, h) * 0.5f);
+          D2D1_ROUNDED_RECT rr = {cr, rr_r, rr_r};
+          ID2D1RoundedRectangleGeometry *rg = nullptr;
+          ID2D1Layer *ly = nullptr;
+          if (SUCCEEDED(g_d2d->CreateRoundedRectangleGeometry(&rr, &rg)) && rg && SUCCEEDED(rt->CreateLayer(nullptr, &ly)) && ly) {
+            D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(cr, rg);
+            rt->PushLayer(&lp, ly);
+            rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+            rt->PopLayer();
+          }
+          drop(ly);
+          drop(rg);
+        } else if (n->img->fit == IMG_FIT_COVER) {
+          rt->PushAxisAlignedClip(&cr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
           rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
-          rt->PopLayer();
+          rt->PopAxisAlignedClip();
+        } else {
+          rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
         }
-        drop(ly);
-        drop(rg);
-      } else if (n->img->fit == IMG_FIT_COVER) {
-        rt->PushAxisAlignedClip(&cr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
-        rt->PopAxisAlignedClip();
-      } else {
-        rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
       }
     }
   }
-  if (!n->vl && !n->sc) {
-    for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, top, bot, editing, al);
+  if (!scrollable) {
+    for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, left, top, right, bot, editing, al);
     if (clip) rt->PopAxisAlignedClip();
     return;
   }
@@ -807,40 +844,56 @@ static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id
   float sc = roundf(raw_sc * g_scale) / g_scale;
   float inset = n->sc ? bw : 0;
   D2D1_RECT_F cf = D2D1::RectF(f.left + inset, f.top + inset, f.right - inset, f.bottom - inset);
-  D2D1_MATRIX_3X2_F was;
-  rt->GetTransform(&was);
-  D2D1_MATRIX_3X2_F now = D2D1::Matrix3x2F::Translation(0, -sc) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
-  rt->PushAxisAlignedClip(&cf, D2D1_ANTIALIAS_MODE_ALIASED);
-  rt->SetTransform(&now);
-  for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, hi(top, cf.top) + sc, lo(bot, cf.bottom) + sc, editing, al);
-  rt->SetTransform(&was);
-  rt->PopAxisAlignedClip();
+  float cl = hi(left, cf.left), cr_r = lo(right, cf.right), ct = hi(top, cf.top), cb = lo(bot, cf.bottom);
+  if (cr_r > cl && cb > ct) {
+    D2D1_MATRIX_3X2_F was;
+    rt->GetTransform(&was);
+    D2D1_MATRIX_3X2_F now = D2D1::Matrix3x2F::Translation(0, -sc) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
+    rt->PushAxisAlignedClip(&cf, D2D1_ANTIALIAS_MODE_ALIASED);
+    rt->SetTransform(&now);
+    for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, cl, ct + sc, cr_r, cb + sc, editing, al);
+    rt->SetTransform(&was);
+    rt->PopAxisAlignedClip();
+  }
   float th[4];
   bool act = false;
-  if (core_bar_geom(id, nullptr, nullptr, nullptr, th, &act)) {
+  if (self_vis && core_bar_geom(id, nullptr, nullptr, nullptr, th, &act)) {
     fill(rt, b, D2D1::RectF(th[0], th[1], th[0] + th[2], th[1] + th[3]), th[2] / 2, fade(act ? 0x808080c8 : 0x80808080, al), 0, 0);
   }
 }
 static uint32_t page_color(void) { // 标题栏、窗口底色跟着页面走
-  uint32_t c = 0;
-  for (uint32_t k = g_nodes[1].first; k && !(c & 255); k = g_nodes[k].next) c = style_of(&g_nodes[k])->bg;
+  uint32_t c = bg_of(&g_nodes[1]);
+  for (uint32_t k = g_nodes[1].first; k && !(c & 255); k = g_nodes[k].next)
+    if (!(g_nodes[k].flags & NF_HIDE)) c = bg_of(&g_nodes[k]);
   return c & 255 ? c | 255 : 0xffffffff;
 }
-static void paint_all(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t editing, bool glass) { // glass：清成全透明，让系统材质从页面底色的透明部分透出来
+static void paint_region(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, float ox, float oy, float rx0, float ry0, float rx1, float ry1, uint32_t editing, bool glass) {
   float w, h;
   client(&w, &h);
   float sc = roundf(g_scroll * g_scale) / g_scale, all = g_nodes[1].h;
   D2D1_COLOR_F back = color(glass ? 0 : page_color());
   rt->SetTextAntialiasMode(glass ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT); // ClearType 要求底下不透明，否则字边缘是花的
   rt->Clear(&back);
-  D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Translation(0, -sc);
+  D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Translation(-ox, -oy - sc);
   rt->SetTransform(&m);
-  paint(rt, b, 1, sc, sc + h, editing, 1.f);
+  paint(rt, b, 1, rx0, ry0 + sc, rx1, ry1 + sc, editing, 1.f);
+  if (all <= h + 1) {
+    m = D2D1::Matrix3x2F::Identity();
+    rt->SetTransform(&m);
+    return;
+  }
+  m = D2D1::Matrix3x2F::Translation(-ox, -oy);
+  rt->SetTransform(&m);
+  float th = hi(24.f, h * h / all), ty = (h - th) * sc / (all - h);
+  if (rx1 > w - 9.f && ry1 > ty - 2.f && ry0 < ty + th + 2.f)
+    fill(rt, b, D2D1::RectF(w - 7, ty, w - 3, ty + th), 2, 0x80808080, 0, 0);
   m = D2D1::Matrix3x2F::Identity();
   rt->SetTransform(&m);
-  if (all <= h + 1) return;
-  float th = hi(24.f, h * h / all), ty = (h - th) * sc / (all - h);
-  fill(rt, b, D2D1::RectF(w - 7, ty, w - 3, ty + th), 2, 0x80808080, 0, 0);
+}
+static void paint_all(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t editing, bool glass) {
+  float w, h;
+  client(&w, &h);
+  paint_region(rt, b, 0.f, 0.f, 0.f, 0.f, w, h, editing, glass);
 }
 static bool paint_dc(HDC dc, uint32_t editing) {
   RECT r;
@@ -875,6 +928,17 @@ static void drop_buf() {
   g_buf_old = nullptr;
   g_buf_px = nullptr;
   g_buf_w = g_buf_h = 0;
+  g_buf_fresh = true;
+  if (g_ed_dc) {
+    if (g_ed_old) SelectObject(g_ed_dc, g_ed_old);
+    DeleteDC(g_ed_dc);
+  }
+  if (g_ed_bm) DeleteObject(g_ed_bm);
+  g_ed_dc = nullptr;
+  g_ed_bm = nullptr;
+  g_ed_old = nullptr;
+  g_ed_px = nullptr;
+  g_ed_w = g_ed_h = 0;
 }
 static bool ensure_buf(int w, int h) {
   if (g_buf_dc && g_buf_w == w && g_buf_h == h) return true;
@@ -895,6 +959,7 @@ static bool ensure_buf(int w, int h) {
   g_buf_old = SelectObject(g_buf_dc, g_buf_bm);
   g_buf_w = w;
   g_buf_h = h;
+  g_buf_fresh = true;
   return true;
 }
 static void drop_target() {
@@ -904,6 +969,7 @@ static void drop_target() {
   }
   drop(g_brush);
   drop(g_rt);
+  g_buf_fresh = true;
 }
 static void render_failed(HDC out_dc, HRESULT hr) { // Direct2D 用不了时说清楚，不能给用户一个黑窗口
   if (g_hr != hr) fprintf(stderr, "Direct2D 绘制失败: %08lx\n", (unsigned long)hr);
@@ -916,13 +982,30 @@ static void render_failed(HDC out_dc, HRESULT hr) { // Direct2D 用不了时说�
   TextOutW(out_dc, 16, r.bottom / 2, t, n);
 }
 static bool g_rt_glass; // 画布真的带透明通道
+static RECT snap_dirty_rect(RECT rc, float scale, LONG max_w, LONG max_h) {
+  // 向外对齐 4 DIP 网格：100%/125%/150%/175%/200%/250%/300% 下物理像素均为精确整数，子矩形平移零浮点尾数误差
+  float s = scale > 0.f ? scale : 1.f;
+  float lx0 = floorf((rc.left / s) * 0.25f) * 4.f;
+  float ly0 = floorf((rc.top / s) * 0.25f) * 4.f;
+  float lx1 = ceilf((rc.right / s) * 0.25f) * 4.f;
+  float ly1 = ceilf((rc.bottom / s) * 0.25f) * 4.f;
+  RECT out = {
+    hi(0L, (LONG)lroundf(lx0 * s)),
+    hi(0L, (LONG)lroundf(ly0 * s)),
+    lo(max_w, (LONG)lroundf(lx1 * s)),
+    lo(max_h, (LONG)lroundf(ly1 * s)),
+  };
+  return out;
+}
 // 用 ID2D1DCRenderTarget + 32 位预乘 DIB 双缓冲：ID2D1HwndRenderTarget 一是不支持 PREMULTIPLIED 透明通道（云母材质透不出来），
-// 二是在多显卡 + 虚拟显示器（IddCx）上跨适配器呈现会整窗泛白；走 DIB 再 BitBlt 既保留硬件加速，又原样把 Alpha 交给 DWM 合成
-static void render(HDC out_dc) {
+// 二是在多显卡 + 虚拟显示器（IddCx）上跨适配器呈现会整窗泛白；按脏子矩形 BindDC + BitBlt 既避免整窗过度绘制，又零像素残影
+static void render(HDC out_dc, const RECT *dirty, int ndirty) {
   RECT r;
   GetClientRect(g_win, &r);
   if (r.right <= 0 || r.bottom <= 0 || !ensure_buf(r.right, r.bottom)) return;
   uint64_t t = kuaw_now();
+  KDamage rem;
+  if (core_take_damage(r.right / g_scale, r.bottom / g_scale, &rem)) g_buf_fresh = true;
   if (!g_rt) {
     D2D1_COLOR_F c = color(255);
     g_rt_glass = g_backdrop != WIN_BACKDROP_NONE;
@@ -942,16 +1025,43 @@ static void render(HDC out_dc) {
       render_failed(out_dc, hr);
       return;
     }
+    g_buf_fresh = true;
   }
-  HRESULT hr = g_rt->BindDC(g_buf_dc, &r);
-  if (SUCCEEDED(hr)) {
-    g_rt->SetDpi(96 * g_scale, 96 * g_scale);
-    g_rt->BeginDraw();
-    paint_all(g_rt, g_brush, g_field, g_rt_glass);
-    hr = g_rt->EndDraw();
+  RECT boxes[8];
+  int nbox = 0;
+  if (!g_buf_fresh && dirty && ndirty > 0 && ndirty <= 8) {
+    long long area = 0, full_area = (long long)r.right * (long long)r.bottom;
+    for (int i = 0; i < ndirty; i++) {
+      RECT rc = snap_dirty_rect(dirty[i], g_scale, r.right, r.bottom);
+      if (rc.right <= rc.left || rc.bottom <= rc.top) continue;
+      boxes[nbox++] = rc;
+      area += (long long)(rc.right - rc.left) * (long long)(rc.bottom - rc.top);
+    }
+    if (!nbox || area >= full_area * 85 / 100) nbox = 0;
+  }
+  if (!nbox) {
+    boxes[0] = r;
+    nbox = 1;
+  }
+  g_rt->SetDpi(96 * g_scale, 96 * g_scale);
+  HRESULT hr = S_OK;
+  for (int i = 0; i < nbox && SUCCEEDED(hr); i++) {
+    RECT rc = boxes[i];
+    hr = g_rt->BindDC(g_buf_dc, &rc);
+    if (SUCCEEDED(hr)) {
+      float ox = rc.left / g_scale, oy = rc.top / g_scale;
+      float rx1 = rc.right / g_scale, ry1 = rc.bottom / g_scale;
+      g_rt->BeginDraw();
+      paint_region(g_rt, g_brush, ox, oy, ox, oy, rx1, ry1, g_field, g_rt_glass);
+      hr = g_rt->EndDraw();
+    }
   }
   if (SUCCEEDED(hr)) {
-    BitBlt(out_dc, 0, 0, r.right, r.bottom, g_buf_dc, 0, 0, SRCCOPY);
+    g_buf_fresh = false;
+    for (int i = 0; i < nbox; i++) {
+      const RECT &rc = boxes[i];
+      BitBlt(out_dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, g_buf_dc, rc.left, rc.top, SRCCOPY);
+    }
     g_hr = hr;
     g_draws++;
   } else {
@@ -960,6 +1070,31 @@ static void render(HDC out_dc) {
     else render_failed(out_dc, hr);
   }
   g_fi.draw_ms = (kuaw_now() - t) / 1e6;
+}
+static void flush_damage(void) {
+  if (!g_win) return;
+  float cw, ch;
+  client(&cw, &ch);
+  if (cw < 1.f || ch < 1.f) return;
+  KDamage dmg;
+  if (!core_take_damage(cw, ch, &dmg)) return;
+  if (dmg.full) {
+    g_buf_fresh = true;
+    InvalidateRect(g_win, nullptr, FALSE);
+    return;
+  }
+  RECT cli;
+  GetClientRect(g_win, &cli);
+  for (uint32_t i = 0; i < dmg.count; i++) {
+    const float *d = dmg.rects[i];
+    RECT rc = {
+      hi(0L, (LONG)floorf(d[0] * g_scale)),
+      hi(0L, (LONG)floorf((d[1] - g_scroll) * g_scale)),
+      lo(cli.right, (LONG)ceilf((d[0] + d[2]) * g_scale)),
+      lo(cli.bottom, (LONG)ceilf((d[1] + d[3] - g_scroll) * g_scale)),
+    };
+    if (rc.right > rc.left && rc.bottom > rc.top) InvalidateRect(g_win, &rc, FALSE);
+  }
 }
 static void *dwm(const char *name) { return (void *)GetProcAddress(LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), name); } // 按需加载：老系统没有的函数和属性会失败，不影响别的
 static bool dwm_set(DWORD attr, const void *v, DWORD n) {
@@ -990,6 +1125,7 @@ static bool set_backdrop(uint32_t kind) { // 返回 false = 这个系统没有�
     if (!kind != !g_backdrop) drop_target(); // 画布要不要透明通道变了，下次画的时候重建
     g_backdrop = kind;
   }
+  g_buf_fresh = true;
   match_theme();
   if (g_field && g_edit) InvalidateRect(g_edit, nullptr, FALSE);
   InvalidateRect(g_win, nullptr, FALSE);
@@ -1004,10 +1140,12 @@ static void relayout() {
   g_fi.laid = core_layout(w, h);
   g_fi.measured = g_measured;
   g_fi.layout_ms = (kuaw_now() - t) / 1e6;
+  float prev_scroll = g_scroll;
   g_scroll = hi(0.f, lo(g_scroll, g_nodes[1].h - h));
+  if (fabsf(g_scroll - prev_scroll) > 0.01f) core_damage_all();
   field_sync();
   match_theme();
-  InvalidateRect(g_win, nullptr, FALSE);
+  flush_damage();
 }
 // 有动画才开定时器，播完就关，平时一次都不唤醒。系统最快约 15.6 毫秒给一次，走到哪按实际时间算，慢了也不会变形
 static void anim_clock() {
@@ -1024,7 +1162,7 @@ static void anim_step() {
   if (nl || !more) relayout();
   else { // 只有合成通道在动：不用重排
     field_sync();
-    InvalidateRect(g_win, nullptr, FALSE);
+    flush_damage();
   }
   UpdateWindow(g_win);
   anim_clock();
@@ -1217,6 +1355,7 @@ struct KuawAcc final : public IAccessible {
     const AxItem *it = at(v);
     if (it && (flags & SELFLAG_TAKEFOCUS) && it->role == AX_INPUT) {
       enter(it->id, nullptr);
+      flush_damage();
       return S_OK;
     }
     return S_FALSE;
@@ -1286,10 +1425,13 @@ struct KuawAcc final : public IAccessible {
     if (!it) return E_INVALIDARG;
     if (it->role == AX_INPUT) {
       enter(it->id, nullptr);
+      flush_damage();
       return S_OK;
     }
     uint32_t id = it->id;
-    return core_ax_press(id) ? S_OK : S_FALSE;
+    bool ok = core_ax_press(id);
+    flush_damage();
+    return ok ? S_OK : S_FALSE;
   }
   HRESULT STDMETHODCALLTYPE put_accName(VARIANT, BSTR) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE put_accValue(VARIANT, BSTR) override { return E_NOTIMPL; }
@@ -2041,13 +2183,46 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   }
   case WM_PAINT: {
+    RECT rects[8];
+    int nrect = 0;
+    HRGN rgn = CreateRectRgn(0, 0, 0, 0);
+    if (rgn) {
+      int rt = GetUpdateRgn(h, rgn, FALSE);
+      if (rt == SIMPLEREGION) {
+        if (GetRgnBox(rgn, &rects[0]) != NULLREGION && rects[0].right > rects[0].left && rects[0].bottom > rects[0].top) nrect = 1;
+      } else if (rt == COMPLEXREGION) {
+        DWORD bytes = GetRegionData(rgn, 0, nullptr);
+        if (bytes > 0 && bytes <= 4096) {
+          RGNDATA *rd = (RGNDATA *)malloc(bytes);
+          if (rd && GetRegionData(rgn, bytes, rd) == bytes && rd->rdh.nCount > 0 && rd->rdh.nCount <= 8) {
+            const RECT *src = (const RECT *)rd->Buffer;
+            for (DWORD i = 0; i < rd->rdh.nCount; i++)
+              if (src[i].right > src[i].left && src[i].bottom > src[i].top) rects[nrect++] = src[i];
+          }
+          free(rd);
+        }
+      }
+      DeleteObject(rgn);
+    }
     PAINTSTRUCT p;
     BeginPaint(h, &p);
-    render(p.hdc);
+    if (!nrect && p.rcPaint.right > p.rcPaint.left && p.rcPaint.bottom > p.rcPaint.top) {
+      rects[0] = p.rcPaint;
+      nrect = 1;
+    }
+    render(p.hdc, rects, nrect);
     EndPaint(h, &p);
     return 0;
   }
-  case WM_PRINTCLIENT: paint_dc((HDC)w, g_field); return 0;
+  case WM_PRINTCLIENT: {
+    UpdateWindow(h);
+    RECT cr;
+    GetClientRect(h, &cr);
+    if (!g_buf_fresh && g_buf_dc && !g_rt_glass && cr.right == g_buf_w && cr.bottom == g_buf_h)
+      BitBlt((HDC)w, 0, 0, cr.right, cr.bottom, g_buf_dc, 0, 0, SRCCOPY);
+    else paint_dc((HDC)w, g_field);
+    return 0;
+  }
   case WM_TIMER:
     if (w != 1) break;
     anim_step();
@@ -2073,6 +2248,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   case WM_COMMAND:
     if ((HWND)l == g_edit && HIWORD(w) == EN_CHANGE) {
       field_changed();
+      if (g_field_veiled) flush_damage();
       if (g_field && g_nodes[g_field].hlen) InvalidateRect(g_edit, nullptr, FALSE);
       return 0;
     }
@@ -2089,12 +2265,13 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (act == DOWN_INPUT) {
       POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
       enter(id, &p);
+      flush_damage();
       return 0;
     }
     SetFocus(h);
     if (act == DOWN_DRAG || act == DOWN_PRESS) SetCapture(h);
     if (nl) relayout();
-    else InvalidateRect(h, nullptr, FALSE);
+    else flush_damage();
     UpdateWindow(h);
     sync_cursor(x, y);
     return 0;
@@ -2105,7 +2282,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     core_pointer_up(x, y);
     core_set_mods(0);
     if (GetCapture() == h) ReleaseCapture();
-    InvalidateRect(h, nullptr, FALSE);
+    flush_damage();
     sync_cursor(x, y);
     return 0;
   }
@@ -2117,7 +2294,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   case WM_CAPTURECHANGED:
     if ((HWND)l != h && (g_down_node || core_dragging())) {
       core_pointer_up(-1e9f, -1e9f);
-      InvalidateRect(h, nullptr, FALSE);
+      flush_damage();
     }
     return 0;
   case WM_MOUSEMOVE: {
@@ -2128,7 +2305,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       relayout();
       UpdateWindow(h);
     } else if (dirty) {
-      InvalidateRect(h, nullptr, FALSE);
+      flush_damage();
       UpdateWindow(h);
     }
     TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
@@ -2138,7 +2315,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   case WM_MOUSELEAVE:
     core_pointer_leave();
-    InvalidateRect(h, nullptr, FALSE);
+    flush_damage();
     return 0;
   case WM_SETCURSOR: {
     if (LOWORD(l) != HTCLIENT) break;

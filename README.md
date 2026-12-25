@@ -14,13 +14,13 @@ npm run dev        # 开窗口，改代码立刻生效
 
 `npm run pack` 打成一个约 1 MB 的单文件程序，`npm run release` 出带图标和版本信息的正式安装包（`.dmg` / `.exe` / `.deb`……）。
 
-## 多端实测指标（v2.1 M11）
+## 多端实测指标（v2.1 M12）
 
 所有数据均基于同一套 **20,000+ 行 50 条/秒实时抓包流 + 系统状态栏托盘菜单常驻与关闭隐藏拦截（`useTray`）+ 全局热键后台唤醒（`useGlobalHotkey`）+ 跨重启窗口几何与 `<Split>` 分栏比例零闪烁自动恢复（`useWindowPersist` / `persist-key`）+ `<Dialog>` 微内核模态焦点陷阱 + `<Tooltip>` 悬停提示 + OS 原生 `<Image>` 固有纵横比位图 + 顶层浮动 `<Select>` 筛选 + `<VirtualTable>` 首尾冻结列/三态排序/零泄漏拖拽列宽/多行框选 CSV&TSV 导出 + `@kuaw/charts` 实时耗时 `<Sparkline>` + 原生菜单/文件批量导入导出 + 跨平台统一无障碍树 + `.vue` / `.tsx` 混写界面** 示例应用 `examples/inspector` 实测：
 
 | 指标 | macOS arm64 | Windows 11 x64 | Linux x64 / arm64 | iOS / Android 移动端（无 JIT） |
 | --- | --- | --- | --- | --- |
-| **单文件发布体积** | **`1.10 MB`** (`1,156,464 B`) | **`1.30 MB`** (`1,362,336 B`) | x64 **`1.14 MB`** (`1,197,640 B`) / arm64 **`1.09 MB`** (`1,143,960 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
+| **单文件发布体积** | **`1.12 MB`** (`1,173,984 B`) | **`1.31 MB`** (`1,373,696 B`) | x64 **`1.15 MB`** (`1,204,920 B`) / arm64 **`1.10 MB`** (`1,149,848 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
 | **系统库依赖** | 仅系统 AppKit / CoreText / ImageIO（Carbon 按需 `dlopen`） | 仅 Win10+ 系统自带 DLL（`Shell_NotifyIconW` / WIC COM） | 仅 `glibc 2.28`（GTK4 / GdkPixbuf 运行时 `dlopen`） | 仅系统 UIKit / ImageIO / Android NDK `liblog` |
 | **零 C 编译器秒级封包（`kuaw pack`）** | **`0.27～0.35 秒`**（纯 JS SHA-256 重签） | **`0.27～0.42 秒`**（PE Overlay） | **`0.27～0.61 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
 | **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`12.9 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`33.5 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |
@@ -34,6 +34,7 @@ npm run dev        # 开窗口，改代码立刻生效
 - **静态子树自动下沉**：编译时把模板里结构和样式写死的一片收成蓝图，挂载时一条指令建好整片。100 张卡片（707 个原生节点）首帧指令 `1927` → `128` 条，挂载耗时 `6.5` → `1.8 ms`，不用改代码，界面逐节点不变（[哪些写法会下沉](./docs/guide.md#21-静态子树自动下沉不用改代码)）。
 - **进出场动画（`<Transition>`）和窗口毛玻璃（`setWindowBackdrop`）**：弹窗、下拉、提示默认就带过渡；自己的内容套一层 `<Transition preset="scale">`。动画由窗口线程逐帧算，业务代码卡住、停在断点上也照样播完；系统开了“减弱动态效果”会自动跳过（[用法](./docs/guide.md#33-进出场动画与一次性动画)）。
 - **富文本、搜索高亮和代码着色（`<RichText>` / `<Span>`）**：一段文字里混排颜色、底色、粗体、等宽，中英文和 Emoji 混着也不会切坏。`highlightMatches` 标出搜索命中，`highlightCode` 给 JSON、HTTP 报文、日志上色；`font-mono` 等宽字体在文字和输入框里都能用（[用法](./docs/guide.md#34-富文本搜索高亮与代码着色)）。
+- **细粒度脏矩形局部重绘（`KDamage`）与零像素残影回归**：微内核将每帧样式、文本、动画、浮层与滚动变更收敛为至多 4 个互不重叠的物理整像素脏矩形；4K（`3840×2160`）视口单处徽章刷新重绘面积仅 **`0.017%`**、左上+右下对角双更 **`0.034%`**（拒绝对角大外包框膨胀），持久帧缓冲增量绘制与整窗全量绘制逐像素对比 **0 差异**。
 - **一条命令出安装包（`kuaw release`）**：macOS `.app` / `.dmg`（可同时支持 Intel 和 Apple 芯片）、Windows `.exe` / `.zip`、Linux `.deb` / `.tar.gz`、iOS `.xcframework`、Android `.aar`，附 `SHA256SUMS.txt`。Windows 和 Linux 的包在任何系统上都能出，不需要额外工具。
 - **M1–M8 全平台原生组件、宿主无关 C 扩展插件 ABI（`kuaw_ext_v1` / 按需静态编入 `ext-sqlite` & `ext-keychain`）、系统托盘/全局热键/跨重启布局恢复、顶层浮层/模态焦点陷阱、OS 原生位图、零膨胀矢量微图表、触屏物理、读屏无障碍与系统/网络服务矩阵**：
   - **布局、顶层浮动平面（`<Overlay>` / `<Popover>` / `<Select>` / `<Tooltip>` / `<Dialog>`）、文本对齐与工作台键盘引擎（`useHotkey()` / `useGlobalHotkey()`）**：`<View>`（支持 `floating` 顶层绝对定位平面与 `@drag` 跨端拖拽手柄）、`<Overlay>` / `<Popover>` / 泛型 `<Select>` / `<Tooltip>`（可配置悬停延迟、自动翻转钳制与 `backdrop=false` 全点击穿透）/ `<Dialog>`（基于 LIFO 模态栈与微内核 `CMD_MODAL = 12` 锁定 `Tab` / `Shift+Tab` 键盘焦点陷阱、自动聚焦首个 `<Input>`、关闭自动归还 `returnFocus`，并将读屏树严格隔离至当前模态框及模态内打开的顶层 `<Select>` / `<Popover>` 浮层）、`<Text>`（`text-left` / `text-center` / `text-right` 零重排对齐）、`<RichText>` / `<Span>`、`<Button>`、`<Input>`（`placeholder`、`multiline`、`password` UTF-8 码点脱敏、拼音安全 `@enter` 与 `focus()/blur()`），在 `100%..300%` 缩放下全树严格对齐物理整像素。
@@ -85,7 +86,7 @@ node packages/cli/bin/kuaw.mjs build ./my-workbench --ext sqlite,keychain
 node packages/cli/bin/kuaw.mjs release ./my-workbench --target macos --arch universal
 node packages/cli/bin/kuaw.mjs npm-pack
 
-# 5. 运行全套自动化验收门禁（30 步 814 项，约 3 分钟；CI 跑其中 18 步 536 项）
+# 5. 运行全套自动化验收门禁（31 步 851 项，约 3 分钟；CI 跑其中 19 步 573 项）
 pnpm test
 ```
 
@@ -147,19 +148,21 @@ kuaw/
 │   └── create-kuaw/         # create-kuaw：npm create kuaw 用的零依赖脚手架
 ├── examples/
 │   └── inspector/           # 跨桌面与移动端自适应报文检视工作台（50/s 实时流、系统托盘与全局热键唤醒、跨重启窗口/分栏恢复、Dialog 模态新建、Tooltip、Image、顶层 Select、冻结列/多选导出/排序/调列宽 VirtualTable、Sparkline 趋势）
-├── tests/                   # 端到端自动化门禁套件（单测、40 万帧 Fuzz、类型反查、无头回归、封包、脚手架、移动端、C 扩展、静态下沉与发布包、动画与毛玻璃、富文本、仓库洁癖）
+├── tests/                   # 端到端自动化门禁套件（单测、40 万帧 Fuzz、类型反查、无头回归、封包、脚手架、移动端、C 扩展、静态下沉与发布包、动画与毛玻璃、富文本、脏矩形与黄金像素、仓库洁癖）
 └── docs/
     ├── guide.md             # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport/useHotkey、fetch/系统服务、C 扩展与 SQLite/Keychain、无障碍与无头 REPL）
-    ├── architecture.md      # 微内核 v1 工程化分层设计、模块边界与 M2–M11 架构约束
+    ├── architecture.md      # 微内核 v1 工程化分层设计、模块边界与 M2–M12 架构约束
+    ├── production-plan.md   # 走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）
     ├── m9-report.md         # M9（v2.0）实施方案、五项避坑契约与全平台验收报告
     ├── m1-report.md         # M1 正式建仓与 macOS / Windows 11 双端真机实测报告
-    └── roadmap.md           # Vue 接入路线辨析、社区轮子复用边界、M0–M11 演进与后续储备
+    └── roadmap.md           # Vue 接入路线辨析、社区轮子复用边界、M0–M12 演进与后续储备
 ```
 
 ## 深入文档
 
 - [开发者手册与全量 API 参考（组件 / 样式 / 主题 / `useViewport` / `fetch` / C 扩展 / CLI / 无头测试）](./docs/guide.md)
-- [微内核 v1 架构规范与 M2–M11 全平台能力契约](./docs/architecture.md)
+- [微内核 v1 架构规范与 M2–M12 全平台能力契约](./docs/architecture.md)
+- [走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）](./docs/production-plan.md)
 - [M9（v2.0）实施方案、五项避坑契约与全平台验收报告](./docs/m9-report.md)
 - [M1 双端（macOS arm64 & Windows 11 真机）工程化实测报告](./docs/m1-report.md)
-- [Vue 接入路线辨析、四大流派边界对比与 M0–M11 路线图](./docs/roadmap.md)
+- [Vue 接入路线辨析、四大流派边界对比与 M0–M12 路线图](./docs/roadmap.md)

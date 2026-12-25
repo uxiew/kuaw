@@ -96,9 +96,25 @@ void KuawIOSSetTestContext(CGContextRef ctx) { g_test_cg = ctx; }
   _frame = frame;
   _bounds = CGRectMake(0, 0, frame.size.width, frame.size.height);
 }
+static bool g_stub_full_dirty;
+static CGRect g_stub_dirty_rects[16];
+static int g_stub_dirty_n;
+static void stub_reset_dirty(void) {
+  g_stub_full_dirty = false;
+  g_stub_dirty_n = 0;
+}
+
 - (void)addSubview:(UIView *)view { if (view) [_subviews addObject:view]; }
 - (void)addGestureRecognizer:(UIGestureRecognizer *)gr { if (gr) [_gestureRecognizers addObject:gr]; }
-- (void)setNeedsDisplay {}
+- (void)setNeedsDisplay {
+  g_stub_full_dirty = true;
+  g_stub_dirty_n = 0;
+}
+- (void)setNeedsDisplayInRect:(CGRect)rect {
+  if (g_stub_full_dirty || CGRectIsEmpty(rect)) return;
+  if (g_stub_dirty_n < 16) g_stub_dirty_rects[g_stub_dirty_n++] = rect;
+  else g_stub_full_dirty = true;
+}
 - (void)layoutSubviews {}
 - (void)safeAreaInsetsDidChange {}
 - (void)drawRect:(CGRect)rect { (void)rect; }
@@ -432,8 +448,114 @@ int main(void) {
     if (!ef || !(CTFontGetSymbolicTraits(ef) & kCTFontTraitMonoSpace)) return 15; // 点进去之后系统输入框也得是等宽的，不然字会跳
     field_leave(true);
 
+    // 7. M12 细粒度脏矩形增量光栅化 vs 全帧重绘零像素误差（390×844 @3x Retina = 1170×2532）
     core_reset();
-    printf("iOS UIKit/CoreText/CoreGraphics 宿主 ASan+UBSan 全路径自检通过（光栅化像素=%zu, VoiceOver 节点=%lu）\n",
+    core_scale(3.0f);
+    view.safeAreaInsets = UIEdgeInsetsZero;
+    int rpw = pw * 3, rph = ph * 3;
+    size_t rbytes = (size_t)rpw * (size_t)rph * 4u;
+    uint8_t *inc_px = calloc(rbytes, 1), *ref_px = calloc(rbytes, 1);
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef inc_cg = CGBitmapContextCreate(inc_px, (size_t)rpw, (size_t)rph, 8, (size_t)(rpw * 4), srgb, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGContextRef ref_cg = CGBitmapContextCreate(ref_px, (size_t)rpw, (size_t)rph, 8, (size_t)(rpw * 4), srgb, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(srgb);
+    CGContextTranslateCTM(inc_cg, 0, rph);
+    CGContextScaleCTM(inc_cg, 3.0, -3.0);
+    CGContextTranslateCTM(ref_cg, 0, rph);
+    CGContextScaleCTM(ref_cg, 3.0, -3.0);
+
+    sc_style(&f, 1, 0, 390, 844, 16, 12, 0xf8fafcffu, SC_INK);
+    sc_style(&f, 2, (1u << S_BORDER) | (10u << S_RADIUS), 358, 120, 12, 8, SC_WHITE, SC_INK);
+    sc_style(&f, 3, S_BOLD | (6u << S_RADIUS), 96, 28, 8, 0, 0x2563ebffu, SC_WHITE);
+    sc_style(&f, 4, S_WRAP, 320, 0, 0, 0, 0, SC_INK);
+    sc_style(&f, 5, S_BOLD, 0, 0, 0, 0, 0xfef08affu, 0xb91c1cffu);
+    sc_style(&f, 6, 0, 28, 28, 0, 0, 0, 0x059669ffu);
+    sc_style(&f, 7, S_BOLD | (8u << S_RADIUS), 180, 40, 12, 0, 0x0f172affu, SC_WHITE);
+    sc_node(&f, 10, K_BOX, 1, 1, NULL);
+    sc_node(&f, 11, K_BOX, 2, 10, NULL);
+    sc_node(&f, 12, K_TEXT, 3, 11, "在线 12");
+    sc_node(&f, 13, K_TEXT, 4, 11, "网关状态正常 🚀 延迟 4.2ms");
+    FB_OP(&f, OP_SPANS, 13, 1, 21, 5, 5 | ((KSPAN_FG | KSPAN_BG | KSPAN_BOLD) << 16));
+    FB_OP(&f, OP_CREATE, 14, K_SVG, 6);
+    FB_OP(&f, OP_INSERT, 10, 14, 0);
+    sc_svg(&f, 14, SVG_STROKE, 24.f, 24.f, 2.f, "M4 12L10 18L20 6");
+    sc_node(&f, 15, K_BOX, 2, 10, NULL);
+    FB_OP(&f, OP_CREATE, 16, K_BUTTON, 7 | (NF_CLICK << 16));
+    FB_OP(&f, OP_INSERT, 15, 16, 0);
+    sc_text(&f, 16, "刷新视图");
+    if (fb_apply(&f)) return 16;
+
+    #define IOS_VERIFY_PIXDIFF(stage_tag, max_ratio, want_rects) do { \
+      stub_reset_dirty(); \
+      [view renderNow]; \
+      double d_area = 0.0; \
+      int d_cnt = g_stub_full_dirty ? 1 : g_stub_dirty_n; \
+      KuawIOSSetTestContext(inc_cg); \
+      if (g_stub_full_dirty) { \
+        d_area = 390.0 * 844.0; \
+        [view drawRect:CGRectMake(0, 0, 390, 844)]; \
+      } else { \
+        for (int di = 0; di < g_stub_dirty_n; di++) { \
+          CGRect dr = g_stub_dirty_rects[di]; \
+          d_area += dr.size.width * dr.size.height; \
+          [view drawRect:dr]; \
+        } \
+      } \
+      memset(ref_px, 0, rbytes); \
+      KuawIOSSetTestContext(ref_cg); \
+      [view drawRect:CGRectMake(0, 0, 390, 844)]; \
+      KuawIOSSetTestContext(NULL); \
+      if ((want_rects) > 0 && (g_stub_full_dirty || d_cnt < 1 || d_cnt > (want_rects))) { \
+        fprintf(stderr, "iOS M12 [%s] 脏矩形数量不符: full=%d cnt=%d max_want=%d\n", (stage_tag), g_stub_full_dirty, d_cnt, (want_rects)); \
+        return 17; \
+      } \
+      double ratio = d_area / (390.0 * 844.0); \
+      if (ratio > (max_ratio)) { \
+        fprintf(stderr, "iOS M12 [%s] 脏区面积占比超限: %.4f > %.4f\n", (stage_tag), ratio, (max_ratio)); \
+        return 18; \
+      } \
+      if (memcmp(inc_px, ref_px, rbytes) != 0) { \
+        size_t diff_n = 0; \
+        for (size_t pi = 0; pi < rbytes; pi += 4) \
+          if (memcmp(inc_px + pi, ref_px + pi, 4) != 0) diff_n++; \
+        fprintf(stderr, "iOS M12 [%s] 增量重绘与全帧重绘像素不一致: diff=%zu / %d\n", (stage_tag), diff_n, rpw * rph); \
+        return 19; \
+      } \
+    } while (0)
+
+    IOS_VERIFY_PIXDIFF("init", 1.01, 0);
+    sc_text(&f, 12, "在线 13");
+    if (fb_apply(&f)) return 16;
+    IOS_VERIFY_PIXDIFF("single-badge", 0.03, 1);
+
+    sc_text(&f, 12, "在线 99");
+    sc_text(&f, 16, "立即同步");
+    if (fb_apply(&f)) return 16;
+    IOS_VERIFY_PIXDIFF("dual-disjoint", 0.08, 2);
+
+    SC_ANIM(&f, 15, 0, 100, KEASE_LINEAR, KANIM_OPACITY | KANIM_SCALE | KANIM_TX, 0, sc_f(1.f), sc_f(0.45f), sc_f(24.f), sc_f(0.f), sc_f(0.85f), sc_f(1.f));
+    if (fb_apply(&f)) return 16;
+    bool nl_ios = false;
+    core_anim_tick(1000000000ull, &nl_ios);
+    core_anim_tick(1050000000ull, &nl_ios);
+    IOS_VERIFY_PIXDIFF("anim-mid", 0.25, 1);
+    core_anim_tick(1120000000ull, &nl_ios);
+    IOS_VERIFY_PIXDIFF("anim-done", 0.25, 1);
+
+    FB_OP(&f, OP_STYLE, 14, 6 | (NF_HIDE << 16));
+    if (fb_apply(&f)) return 16;
+    IOS_VERIFY_PIXDIFF("hide-svg", 0.30, 2);
+    FB_OP(&f, OP_STYLE, 14, 6);
+    if (fb_apply(&f)) return 16;
+    IOS_VERIFY_PIXDIFF("show-svg", 0.30, 2);
+    #undef IOS_VERIFY_PIXDIFF
+
+    CGContextRelease(inc_cg);
+    CGContextRelease(ref_cg);
+    free(inc_px);
+    free(ref_px);
+    core_reset();
+    printf("iOS UIKit/CoreText/CoreGraphics 宿主 ASan+UBSan 全路径自检通过（光栅化像素=%zu, VoiceOver 节点=%lu, M12 Retina 增量像素误差=0）\n",
            painted_px, (unsigned long)ax_count);
   }
   return 0;

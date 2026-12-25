@@ -35,6 +35,9 @@ void core_apply_visual_style(uint32_t id, uint16_t prev_asid);
 float core_split_clamp(const Node *n, float want);
 void core_emit_scroll(uint32_t id);
 void core_restyle(uint32_t id);
+void core_notify_damage(uint32_t id);
+void core_notify_subtree_damage(uint32_t id);
+void core_damage_paint_now(uint32_t id);
 
 // anim.c
 bool core_anim_valid(uint32_t mask, const uint32_t *v);

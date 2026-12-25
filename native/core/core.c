@@ -36,6 +36,14 @@ typedef struct {
 static Blueprint *bps;
 static uint32_t bp_cap;
 
+enum { DMG_SELF = 1, DMG_SUBTREE = 2 };
+static float dmg_r[KDAMAGE_MAX][4]; // {x0, y0, x1, y1}，保持两两不相交
+static uint32_t dmg_n, dmg_page_bg = 0xffffffffu, *dirty_ids, dirty_n, dirty_cap;
+static bool dmg_full = true;
+static void dmg_before(uint32_t id, uint8_t mode);
+static void dmg_queue(uint32_t id, uint8_t mode);
+static void dmg_node(uint32_t id, uint8_t mode);
+
 #ifdef _WIN32
 uint64_t kuaw_now(void) {
   static LARGE_INTEGER f;
@@ -309,24 +317,29 @@ void core_apply_visual_style(uint32_t id, uint16_t prev_asid) {
     if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
   }
   if (!same_layout(&g_styles[prev_asid], &g_styles[now_asid])) core_restyle(id);
-  plat_damage(id);
+  core_notify_damage(id);
 }
 static void set_style(uint32_t id, uint32_t sf) {
   Node *n = &g_nodes[id];
-  uint16_t prev_asid = active_sid(n), old_sid = n->sid;
-  uint8_t was = n->flags;
-  n->sid = sf & 0xffff;
-  n->flags = (sf >> 16) & NF_ALL;
+  uint16_t prev_asid = active_sid(n), old_sid = n->sid, next_sid = sf & 0xffff;
+  uint8_t was = n->flags, next_flags = (sf >> 16) & NF_ALL;
+  uint8_t mode_diff = (was ^ next_flags) & (NF_HIDE | NF_MULTI | NF_PASS | NF_FLOAT);
+  uint8_t dmg_mode = ((was ^ next_flags) & (NF_HIDE | NF_FLOAT)) ? DMG_SUBTREE : DMG_SELF;
+  if (old_sid != next_sid || was != next_flags) dmg_before(id, dmg_mode);
+  n->sid = next_sid;
+  n->flags = next_flags;
   uint16_t now_asid = active_sid(n);
   if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) {
     n->tw = -1;
     if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
   }
   bool layout = prev_asid != now_asid && !same_layout(&g_styles[prev_asid], &g_styles[now_asid]);
-  bool mode_diff = (was ^ n->flags) & (NF_HIDE | NF_MULTI | NF_PASS | NF_FLOAT);
   if (layout || mode_diff) core_restyle(id);
   if ((was ^ n->flags) & (NF_MULTI | NF_PASS)) field_hint(id);
-  if (old_sid != n->sid || prev_asid != now_asid || was != n->flags) plat_damage(id);
+  if (old_sid != n->sid || prev_asid != now_asid || was != n->flags) {
+    dmg_queue(id, dmg_mode);
+    plat_damage(id);
+  }
 }
 static bool grow_styles(uint32_t sid) {
   if (sid > 0xffff) return false;
@@ -401,7 +414,7 @@ static void flush_redo(void) {
     if (!hit) continue;
     n->tw = -1;
     core_restyle(i);
-    plat_damage(i);
+    core_notify_damage(i);
   }
   memset(redo, 0, style_cap * sizeof *redo);
 }
@@ -422,7 +435,7 @@ static void set_text(uint32_t id, const char *s, uint32_t len, uint32_t ack) {
   n->len = len;
   n->tw = -1;
   if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
-  plat_damage(id);
+  core_notify_damage(id);
 }
 static void set_hint(uint32_t id, const char *s, uint32_t len) {
   Node *n = &g_nodes[id];
@@ -434,7 +447,7 @@ static void set_hint(uint32_t id, const char *s, uint32_t len) {
   n->hint = t;
   n->hlen = len;
   field_hint(id);
-  plat_damage(id);
+  core_notify_damage(id);
 }
 static void set_aria(uint32_t id, uint32_t role, const char *s, uint32_t len) {
   Node *n = &g_nodes[id];
@@ -502,6 +515,7 @@ static bool insert(uint32_t p, uint32_t c, uint32_t before) {
   if (before && g_nodes[before].parent != p) return false;
   if (before == c) return true;
   if (!boxy(p)) return false;
+  if (g_nodes[c].parent) dmg_before(c, DMG_SUBTREE);
   unlink_node(c);
   Node *P = &g_nodes[p], *C = &g_nodes[c];
   YGNodeRef py = parent_yg(P);
@@ -520,6 +534,7 @@ static bool insert(uint32_t p, uint32_t c, uint32_t before) {
     P->sp->actual = -1;
   }
   core_restyle(c);
+  dmg_queue(c, DMG_SUBTREE);
   return true;
 }
 static void drop(uint32_t id) {
@@ -558,7 +573,7 @@ static void drop(uint32_t id) {
   g_live--;
 }
 static void remove_node(uint32_t id) {
-  plat_damage(id);
+  core_notify_subtree_damage(id);
   unlink_node(id);
   drop(id);
 }
@@ -591,6 +606,12 @@ void core_reset(void) {
   last_w = last_h = vp_w = vp_h = vp_scale = -1.f;
   memset(safe_pad, 0, sizeof safe_pad);
   memset(vp_pad, 0, sizeof vp_pad);
+  dmg_full = true;
+  dmg_n = 0;
+  for (uint32_t i = 0; i < dirty_n; i++)
+    if (dirty_ids[i] < g_cap) g_nodes[dirty_ids[i]].damaged = 0;
+  dirty_n = 0;
+  dmg_page_bg = 0xffffffffu;
   static const uint32_t none[KSTYLE_WORDS];
   grow_styles(0);
   define_style(0, none);
@@ -600,6 +621,7 @@ void core_scale(float s) {
   cur_scale = s > 0.f ? s : 1.f;
   YGConfigSetPointScaleFactor(cfg, cur_scale);
   last_w = -1;
+  core_damage_all();
   for (uint32_t i = 1; i < g_cap; i++) {
     if (!g_nodes[i].used) continue;
     if (g_nodes[i].sc) g_nodes[i].sc->last_w = -1;
@@ -620,6 +642,7 @@ void core_safe_insets(float top, float right, float bottom, float left) {
   for (int i = 0; i < 4; i++) diff |= fabsf(safe_pad[i] - v[i]) > 0.01f;
   if (!diff) return;
   memcpy(safe_pad, v, sizeof safe_pad);
+  core_damage_all();
   if (core_alive(1)) {
     YGNodeRef y = g_nodes[1].yg;
     YGNodeStyleSetPadding(y, YGEdgeTop, safe_pad[0]);
@@ -692,8 +715,9 @@ static bool bind_rows(uint32_t list) {
 }
 static void visible(uint32_t id) {
   VList *v = g_nodes[id].vl;
-  float h = g_nodes[id].h, max = fmaxf(0, v->total * v->rowh - h);
+  float h = g_nodes[id].h, max = fmaxf(0, v->total * v->rowh - h), was = v->scroll;
   v->scroll = fminf(fmaxf(0, v->scroll), max);
+  if (v->scroll != was) dmg_node(id, DMG_SELF);
   uint32_t f = (uint32_t)(v->scroll / v->rowh), c = (uint32_t)ceilf(h / v->rowh) + 1;
   if (f + c > v->total) c = v->total > f ? v->total - f : 0;
   if (f == v->first && c == v->count) return;
@@ -718,7 +742,7 @@ bool core_scroll(uint32_t id, float to) {
     float was = v->scroll;
     v->scroll = to;
     visible(id);
-    if (v->scroll != was) plat_damage(id);
+    if (v->scroll != was) core_notify_damage(id);
     return v->scroll != was;
   }
   Scroll *sc = g_nodes[id].sc;
@@ -726,7 +750,7 @@ bool core_scroll(uint32_t id, float to) {
     Node *n = &g_nodes[id];
     float max = fmaxf(0, sc->content_h - n->h), was = sc->scroll;
     sc->scroll = fminf(fmaxf(0, to), max);
-    if (sc->scroll != was) plat_damage(id);
+    if (sc->scroll != was) core_notify_damage(id);
     return sc->scroll != was;
   }
   return false;
@@ -928,7 +952,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       else v->total = p[1];
       if (rh)
         for (uint32_t c = g_nodes[p[0]].first; c; c = g_nodes[c].next) core_restyle(c);
-      plat_damage(p[0]);
+      core_notify_damage(p[0]);
       if (g_nodes[p[0]].h) {
         visible(p[0]);
         if (!bind_rows(p[0])) return "槽位编号冲突";
@@ -959,6 +983,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       resize_table(v, total);
       for (uint32_t k = 0; k < bps[v->bp].n; k++) v->cols += (bps[v->bp].v[k].slots & BP_TEXT) != 0;
       v->first = v->count = 0;
+      core_notify_damage(p[0]);
       if (g_nodes[p[0]].h) visible(p[0]);
       p += 4;
       break;
@@ -1031,12 +1056,18 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       NEED(4);
       if (!core_alive(p[0]) || !g_nodes[p[0]].sp || !size_ok(p[1]) || !size_ok(p[2]) || !size_ok(p[3])) return "分栏参数不对";
       Split *sp = g_nodes[p[0]].sp;
-      memcpy(&sp->size, p + 1, 4);
-      memcpy(&sp->min_a, p + 2, 4);
-      memcpy(&sp->min_b, p + 3, 4);
-      sp->dirty = true;
-      sp->actual = -1;
-      plat_damage(p[0]);
+      float sz, ma, mb;
+      memcpy(&sz, p + 1, 4);
+      memcpy(&ma, p + 2, 4);
+      memcpy(&mb, p + 3, 4);
+      if (sp->size != sz || sp->min_a != ma || sp->min_b != mb) {
+        sp->size = sz;
+        sp->min_a = ma;
+        sp->min_b = mb;
+        sp->dirty = true;
+        sp->actual = -1;
+        core_notify_damage(p[0]);
+      }
       p += 4;
       break;
     }
@@ -1051,7 +1082,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       plat_destroy(p[0]);
       svg_free(g_nodes[p[0]].svg);
       g_nodes[p[0]].svg = svg_compile(pool + p[5], p[6], p[1], vw, vh, sw);
-      plat_damage(p[0]);
+      core_notify_damage(p[0]);
       p += 7;
       break;
     }
@@ -1139,7 +1170,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       n->img = image_load(pool + p[4], p[5], (uint8_t)p[1], fbw, fbh, old_rev);
       uint16_t new_w = n->img ? n->img->nat_w : 0, new_h = n->img ? n->img->nat_h : 0;
       if (new_w != old_w || new_h != old_h || (!old_rev && n->img)) core_restyle(p[0]);
-      plat_damage(p[0]);
+      core_notify_damage(p[0]);
       p += 6;
       break;
     }
@@ -1186,7 +1217,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       if (!same) {
         n->tw = -1;
         if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
-        plat_damage(id);
+        core_notify_damage(id);
       }
       p += c * 3;
       break;
@@ -1216,16 +1247,29 @@ const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi) {
 
 // ---------- 布局与可见包围盒 ----------
 static float num(float v) { return isfinite(v) ? v : 0; }
+static bool node_draws_or_clips(const Node *n) {
+  if (n->kind != K_BOX && n->kind != K_SPLIT) return true;
+  if (n->vl || n->sc || n->anim || n->hsid) return true;
+  const KStyle *s = style_of(n);
+  return (s->bg & 0xffu) != 0 || (border_of(s) > 0.f && (s->border & 0xffu) != 0);
+}
 static void place(uint32_t id, float ox, float oy, bool moved) {
   Node *n = &g_nodes[id];
   if (!moved && !YGNodeGetHasNewLayout(n->yg)) return;
   YGNodeSetHasNewLayout(n->yg, false);
   float x = ox + num(YGNodeLayoutGetLeft(n->yg)), y = oy + num(YGNodeLayoutGetTop(n->yg));
+  float nw = num(YGNodeLayoutGetWidth(n->yg)), nh = num(YGNodeLayoutGetHeight(n->yg));
+  bool geo_diff = fabsf(x - n->x) > 0.01f || fabsf(y - n->y) > 0.01f || fabsf(nw - n->w) > 0.01f || fabsf(nh - n->h) > 0.01f;
+  if (!dmg_full && id != 1 && geo_diff && node_draws_or_clips(n)) {
+    uint8_t mode = n->anim ? DMG_SUBTREE : DMG_SELF;
+    if (n->w > 0.f && n->h > 0.f) dmg_node(id, mode);
+    dmg_queue(id, mode);
+  }
   moved = moved || x != n->x || y != n->y;
   n->x = x;
   n->y = y;
-  n->w = num(YGNodeLayoutGetWidth(n->yg));
-  n->h = num(YGNodeLayoutGetHeight(n->yg));
+  n->w = nw;
+  n->h = nh;
   uint32_t first = n->first;
   for (uint32_t c = first; c; c = g_nodes[c].next) place(c, x, y, moved);
   if (g_nodes[id].kind == K_VLIST) visible(id);
@@ -1291,7 +1335,10 @@ static bool sync_scrolls(uint32_t id) {
       sc->last_w = iw;
       sc->content_h = num(YGNodeLayoutGetHeight(sc->yg));
       float max_s = fmaxf(0.f, sc->content_h - nh);
-      if (sc->scroll > max_s) sc->scroll = max_s;
+      if (sc->scroll > max_s) {
+        sc->scroll = max_s;
+        dmg_node(id, DMG_SELF);
+      }
       for (uint32_t c = first; c; c = g_nodes[c].next) place(c, cx, cy, true);
       changed = true;
     }
@@ -1306,6 +1353,7 @@ bool core_layout(float w, float h) {
   for (int i = 0; i < 4; i++) {
     bool step = false;
     if (YGNodeIsDirty(r) || w != last_w || h != last_h) {
+      if (w != last_w || h != last_h) core_damage_all();
       YGNodeStyleSetMinHeight(r, h);
       YGNodeStyleSetWidth(r, w);
       YGNodeCalculateLayout(r, w, YGUndefined, YGDirectionLTR);
@@ -1387,13 +1435,282 @@ static void spread(uint32_t id, float r[4]) {
   r[2] = fmaxf(r[2], n->x + n->w);
   r[3] = fmaxf(r[3], n->y + n->h);
   if (n->vl || n->sc || anim_clips(n)) return; // 裁掉了，里面的伸不出来
-  for (uint32_t k = n->first; k; k = g_nodes[k].next)
-    if (!(g_nodes[k].flags & NF_HIDE)) spread(k, r);
+  for (uint32_t k = n->first; k; k = g_nodes[k].next) {
+    if (g_nodes[k].flags & NF_HIDE) continue;
+    float sub[4] = {1e9f, 1e9f, -1e9f, -1e9f}, m[5];
+    spread(k, sub);
+    if (sub[2] <= sub[0] || sub[3] <= sub[1]) continue;
+    if (core_anim_xform(&g_nodes[k], m))
+      for (int i = 0; i < 4; i++) sub[i] = m[i & 1] + (sub[i] - m[i & 1]) * m[4] + m[2 + (i & 1)];
+    r[0] = fminf(r[0], sub[0]);
+    r[1] = fminf(r[1], sub[1]);
+    r[2] = fmaxf(r[2], sub[2]);
+    r[3] = fmaxf(r[3], sub[3]);
+  }
 }
 bool core_paint_box(uint32_t id, float box[4], float clip[4]) {
-  float r[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+  if (!core_alive(id)) return false;
+  float r[4] = {1e9f, 1e9f, -1e9f, -1e9f}, c[4];
   spread(id, r);
-  boxed(id, r, box, clip, true); // 节点自己没有大小、只有子节点伸出来时它回 false，所以看下面的面积
-  float c[4];
-  return climb(id, r, c, true) && r[2] > r[0] && r[3] > r[1];
+  if (!climb(id, r, c, true)) return false;
+  box[0] = r[0];
+  box[1] = r[1];
+  box[2] = r[2] - r[0];
+  box[3] = r[3] - r[1];
+  clip[0] = c[0];
+  clip[1] = c[1];
+  clip[2] = fmaxf(0.f, c[2] - c[0]);
+  clip[3] = fmaxf(0.f, c[3] - c[1]);
+  return box[2] > 0.f && box[3] > 0.f;
+}
+
+// ---------- 细粒度脏矩形累加器（最多 KDAMAGE_MAX=4 个两两不相交物理整像素子矩形） ----------
+static float rect_area(const float r[4]) { return fmaxf(0.f, r[2] - r[0]) * fmaxf(0.f, r[3] - r[1]); }
+static void rect_union(const float a[4], const float b[4], float out[4]) {
+  out[0] = fminf(a[0], b[0]);
+  out[1] = fminf(a[1], b[1]);
+  out[2] = fmaxf(a[2], b[2]);
+  out[3] = fmaxf(a[3], b[3]);
+}
+static bool rect_overlaps(const float a[4], const float b[4]) {
+  return a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+}
+static bool rect_contains(const float a[4], const float b[4]) {
+  return a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3];
+}
+static void dmg_insert(float a[4]) {
+  if (dmg_full || a[2] <= a[0] || a[3] <= a[1]) return;
+restart:
+  for (uint32_t i = 0; i < dmg_n; i++) {
+    float *b = dmg_r[i];
+    if (rect_contains(b, a)) return;
+    if (rect_contains(a, b)) {
+      memcpy(b, dmg_r[--dmg_n], sizeof(float[4]));
+      goto restart;
+    }
+    if (!rect_overlaps(a, b)) continue;
+    // 单边三侧被 b 覆盖时直接削掉重叠条，避免 L/T 形交叉膨胀为整窗外包框
+    if (a[0] >= b[0] && a[2] <= b[2]) {
+      if (a[1] < b[1] && a[3] <= b[3]) { a[3] = b[1]; if (a[3] <= a[1]) return; goto restart; }
+      if (a[1] >= b[1] && a[3] > b[3]) { a[1] = b[3]; if (a[3] <= a[1]) return; goto restart; }
+    }
+    if (a[1] >= b[1] && a[3] <= b[3]) {
+      if (a[0] < b[0] && a[2] <= b[2]) { a[2] = b[0]; if (a[2] <= a[0]) return; goto restart; }
+      if (a[0] >= b[0] && a[2] > b[2]) { a[0] = b[2]; if (a[2] <= a[0]) return; goto restart; }
+    }
+    float u[4];
+    rect_union(a, b, u);
+    memcpy(a, u, sizeof(float[4]));
+    memcpy(b, dmg_r[--dmg_n], sizeof(float[4]));
+    goto restart;
+  }
+  if (dmg_n < KDAMAGE_MAX) {
+    memcpy(dmg_r[dmg_n++], a, sizeof(float[4]));
+    return;
+  }
+  // 已有 4 个互不重叠槽位且新来第 5 个：挑选合并后新增空白面积最小的一对做并集，再重新走不相交归并
+  float cand[KDAMAGE_MAX + 1][4];
+  for (uint32_t i = 0; i < KDAMAGE_MAX; i++) memcpy(cand[i], dmg_r[i], sizeof(float[4]));
+  memcpy(cand[KDAMAGE_MAX], a, sizeof(float[4]));
+  uint32_t best_p = 0, best_q = 1;
+  float best_waste = 1e30f;
+  for (uint32_t p = 0; p < KDAMAGE_MAX + 1; p++) {
+    float ap = rect_area(cand[p]);
+    for (uint32_t q = p + 1; q < KDAMAGE_MAX + 1; q++) {
+      float u[4];
+      rect_union(cand[p], cand[q], u);
+      float waste = rect_area(u) - ap - rect_area(cand[q]);
+      if (waste < best_waste) {
+        best_waste = waste;
+        best_p = p;
+        best_q = q;
+      }
+    }
+  }
+  float merged[4];
+  rect_union(cand[best_p], cand[best_q], merged);
+  dmg_n = 0;
+  for (uint32_t i = 0; i < KDAMAGE_MAX + 1; i++) {
+    if (i == best_p || i == best_q) continue;
+    memcpy(dmg_r[dmg_n++], cand[i], sizeof(float[4]));
+  }
+  memcpy(a, merged, sizeof(float[4]));
+  goto restart;
+}
+static void dmg_add_clipped(const float box[4], const float clip[4]) {
+  if (dmg_full) return;
+  float x0 = fmaxf(box[0], clip[0]), y0 = fmaxf(box[1], clip[1]);
+  float x1 = fminf(box[0] + box[2], clip[0] + clip[2]);
+  float y1 = fminf(box[1] + box[3], clip[1] + clip[3]);
+  if (!isfinite(x0) || !isfinite(y0) || !isfinite(x1) || !isfinite(y1) || x1 <= x0 || y1 <= y0) return;
+  float s = cur_scale > 0.f ? cur_scale : 1.f;
+  float a[4] = {
+    floorf((x0 - 2.f) * s) / s,
+    floorf((y0 - 2.f) * s) / s,
+    ceilf((x1 + 2.f) * s) / s,
+    ceilf((y1 + 2.f) * s) / s,
+  };
+  dmg_insert(a);
+}
+static void dmg_subtree_walk(uint32_t id) {
+  if (dmg_full || !core_alive(id) || (g_nodes[id].flags & NF_HIDE)) return;
+  if (id == 1) {
+    core_damage_all();
+    return;
+  }
+  if (node_draws_or_clips(&g_nodes[id])) {
+    float box[4], clip[4];
+    if (core_paint_box(id, box, clip)) dmg_add_clipped(box, clip);
+    return;
+  }
+  for (uint32_t c = g_nodes[id].first; c; c = g_nodes[c].next) dmg_subtree_walk(c);
+}
+static void dmg_node(uint32_t id, uint8_t mode) {
+  if (dmg_full || !core_alive(id)) return;
+  if (id == 1) {
+    core_damage_all();
+    return;
+  }
+  if (mode == DMG_SUBTREE) {
+    dmg_subtree_walk(id);
+    return;
+  }
+  float box[4], clip[4];
+  if ((g_nodes[id].anim ? core_paint_box : core_box)(id, box, clip)) dmg_add_clipped(box, clip);
+}
+static void dmg_before(uint32_t id, uint8_t mode) {
+  dmg_node(id, mode);
+}
+static void dmg_queue(uint32_t id, uint8_t mode) {
+  if (dmg_full || !core_alive(id)) return;
+  if (id == 1) {
+    core_damage_all();
+    return;
+  }
+  Node *n = &g_nodes[id];
+  if (n->damaged >= mode) return;
+  if (!n->damaged) {
+    if (dirty_n == dirty_cap) {
+      dirty_cap = dirty_cap ? dirty_cap * 2 : 64;
+      dirty_ids = realloc(dirty_ids, dirty_cap * sizeof *dirty_ids);
+    }
+    dirty_ids[dirty_n++] = id;
+  }
+  n->damaged = mode;
+}
+static void dmg_flush_pending(void) {
+  uint32_t bg = core_alive(1) ? bg_of(&g_nodes[1]) : 0u;
+  for (uint32_t k = core_alive(1) ? g_nodes[1].first : 0; k && !(bg & 255u); k = g_nodes[k].next)
+    if (!(g_nodes[k].flags & NF_HIDE)) bg = bg_of(&g_nodes[k]);
+  if (bg != dmg_page_bg) {
+    dmg_page_bg = bg;
+    if (!dmg_full) core_damage_all();
+  }
+  if (dmg_full) {
+    for (uint32_t i = 0; i < dirty_n; i++)
+      if (dirty_ids[i] < g_cap) g_nodes[dirty_ids[i]].damaged = 0;
+    dirty_n = 0;
+    dmg_n = 0;
+    return;
+  }
+  for (uint32_t i = 0; i < dirty_n; i++) {
+    uint32_t id = dirty_ids[i];
+    if (!core_alive(id)) continue;
+    uint8_t m = g_nodes[id].damaged;
+    g_nodes[id].damaged = 0;
+    if (m) dmg_node(id, m);
+  }
+  dirty_n = 0;
+}
+void core_damage_all(void) {
+  dmg_full = true;
+  dmg_n = 0;
+  for (uint32_t i = 0; i < dirty_n; i++)
+    if (dirty_ids[i] < g_cap) g_nodes[dirty_ids[i]].damaged = 0;
+  dirty_n = 0;
+}
+void core_damage_node(uint32_t id) {
+  dmg_before(id, DMG_SELF);
+  dmg_queue(id, DMG_SELF);
+}
+void core_notify_damage(uint32_t id) {
+  dmg_before(id, DMG_SELF);
+  dmg_queue(id, DMG_SELF);
+  plat_damage(id);
+}
+void core_notify_subtree_damage(uint32_t id) {
+  dmg_before(id, DMG_SUBTREE);
+  dmg_queue(id, DMG_SUBTREE);
+  plat_damage(id);
+}
+void core_damage_paint_now(uint32_t id) {
+  if (dmg_full || !core_alive(id)) return;
+  if (id == 1) {
+    core_damage_all();
+    return;
+  }
+  float box[4], clip[4];
+  if (core_paint_box(id, box, clip)) dmg_add_clipped(box, clip);
+}
+bool core_peek_damage(float w, float h, KDamage *out) {
+  if (out) memset(out, 0, sizeof *out);
+  if (!(w > 0.f && h > 0.f)) return false;
+  dmg_flush_pending();
+  if (dmg_full) {
+    if (out) {
+      out->full = true;
+      out->count = 1;
+      out->rects[0][2] = out->bounds[2] = w;
+      out->rects[0][3] = out->bounds[3] = h;
+    }
+    return true;
+  }
+  float s = cur_scale > 0.f ? cur_scale : 1.f;
+  float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f, area = 0.f;
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < dmg_n; i++) {
+    float x0 = fmaxf(0.f, floorf(dmg_r[i][0] * s) / s);
+    float y0 = fmaxf(0.f, floorf(dmg_r[i][1] * s) / s);
+    float x1 = fminf(w, ceilf(dmg_r[i][2] * s) / s);
+    float y1 = fminf(h, ceilf(dmg_r[i][3] * s) / s);
+    if (x1 <= x0 || y1 <= y0) continue;
+    if (out) {
+      out->rects[n][0] = x0;
+      out->rects[n][1] = y0;
+      out->rects[n][2] = x1 - x0;
+      out->rects[n][3] = y1 - y0;
+    }
+    bx0 = fminf(bx0, x0);
+    by0 = fminf(by0, y0);
+    bx1 = fmaxf(bx1, x1);
+    by1 = fmaxf(by1, y1);
+    area += (x1 - x0) * (y1 - y0);
+    n++;
+  }
+  if (!n) return false;
+  if (area >= w * h * 0.85f) {
+    if (out) {
+      memset(out, 0, sizeof *out);
+      out->full = true;
+      out->count = 1;
+      out->rects[0][2] = out->bounds[2] = w;
+      out->rects[0][3] = out->bounds[3] = h;
+    }
+    return true;
+  }
+  if (out) {
+    out->full = false;
+    out->count = n;
+    out->bounds[0] = bx0;
+    out->bounds[1] = by0;
+    out->bounds[2] = bx1 - bx0;
+    out->bounds[3] = by1 - by0;
+  }
+  return true;
+}
+bool core_take_damage(float w, float h, KDamage *out) {
+  bool any = core_peek_damage(w, h, out);
+  dmg_full = false;
+  dmg_n = 0;
+  return any;
 }

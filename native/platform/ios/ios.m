@@ -274,50 +274,58 @@ static void ios_paint(CGContextRef c, uint32_t id, CGRect r, float al) {
 static void ios_paint_in(CGContextRef c, uint32_t id, CGRect r, float al) {
   Node *n = &g_nodes[id];
   CGRect f = CGRectMake(n->x, n->y, n->w, n->h);
-  if (!CGRectIntersectsRect(f, r)) return;
+  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
+  bool self_vis = CGRectIntersectsRect(f, CGRectInset(r, -2.0, -2.0));
+  if (!self_vis && (scrollable || clip || !n->first)) return;
   const KStyle *s = style_of(n);
   float bw = border_of(s), rad = radius_of(s);
-  ios_fill(c, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == g_field ? 0x0067c0ffu : s->border, al));
-  if (n->kind == K_BUTTON && id == g_down_node) ios_fill(c, f, rad, fade(0x00000020u, al), 0, 0);
-  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
+  if (self_vis) {
+    ios_fill(c, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == g_field ? 0x0067c0ffu : s->border, al));
+    if (n->kind == K_BUTTON && id == g_down_node) ios_fill(c, f, rad, fade(0x00000020u, al), 0, 0);
+  }
   if (clip) {
     CGContextSaveGState(c);
     CGContextClipToRect(c, f);
   }
-  if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    ios_draw_str(c, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s), al);
-  } else if (n->kind == K_INPUT && !field_native(id)) {
-    if (n->len > 0) {
-      if (is_pass_input(n)) {
-        uint32_t ml = 0;
-        char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-        ios_draw_str(c, n, m, ml, fade(s->fg, al), KTA_LEFT, al);
-        free(m);
-      } else ios_draw_str(c, n, n->text, n->len, fade(s->fg, al), KTA_LEFT, al);
-    } else if (n->hlen > 0) {
-      ios_draw_str(c, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT, al);
+  if (self_vis) {
+    if (n->kind == K_TEXT || n->kind == K_BUTTON) {
+      ios_draw_str(c, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s), al);
+    } else if (n->kind == K_INPUT && !field_native(id)) {
+      if (n->len > 0) {
+        if (is_pass_input(n)) {
+          uint32_t ml = 0;
+          char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
+          ios_draw_str(c, n, m, ml, fade(s->fg, al), KTA_LEFT, al);
+          free(m);
+        } else ios_draw_str(c, n, n->text, n->len, fade(s->fg, al), KTA_LEFT, al);
+      } else if (n->hlen > 0) {
+        ios_draw_str(c, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT, al);
+      }
     }
+    if (n->kind == K_SVG) ios_draw_svg(c, n, al);
+    if (n->kind == K_IMAGE) ios_draw_image(c, n, rad, al);
   }
-  if (n->kind == K_SVG) ios_draw_svg(c, n, al);
-  if (n->kind == K_IMAGE) ios_draw_image(c, n, rad, al);
   if (scrollable) {
     float sc = n->vl ? n->vl->scroll : n->sc->scroll;
     float inset = n->sc ? bw : 0.f;
-    CGRect cf = CGRectInset(f, inset, inset);
-    CGContextSaveGState(c);
-    CGContextClipToRect(c, cf);
-    CGContextTranslateCTM(c, 0, -sc);
-    r = CGRectOffset(CGRectIntersection(r, cf), 0, sc);
+    CGRect cf = CGRectInset(f, inset, inset), vis = CGRectIntersection(r, cf);
+    if (!CGRectIsEmpty(vis)) {
+      CGContextSaveGState(c);
+      CGContextClipToRect(c, cf);
+      CGContextTranslateCTM(c, 0, -sc);
+      CGRect sr = CGRectOffset(vis, 0, sc);
+      for (uint32_t k = n->first; k; k = g_nodes[k].next) ios_paint(c, k, sr, al);
+      CGContextRestoreGState(c);
+    }
+    float th[4];
+    bool act = false;
+    if (self_vis && core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
+      ios_fill(c, CGRectMake(th[0], th[1], th[2], th[3]), th[2] * 0.5f, fade(0x80808090u, al), 0, 0);
+    }
+    return;
   }
   for (uint32_t k = n->first; k; k = g_nodes[k].next) ios_paint(c, k, r, al);
   if (clip) CGContextRestoreGState(c);
-  if (!scrollable) return;
-  CGContextRestoreGState(c);
-  float th[4];
-  bool act = false;
-  if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
-    ios_fill(c, CGRectMake(th[0], th[1], th[2], th[3]), th[2] * 0.5f, fade(0x80808090u, al), 0, 0);
-  }
 }
 
 // ---------- 三态原生输入与 UIAccessibility ----------
@@ -410,10 +418,7 @@ void plat_destroy(uint32_t id) {
   free(c);
   g_nodes[id].view = NULL;
 }
-void plat_damage(uint32_t id) {
-  (void)id;
-  [g_ios_view setNeedsDisplay];
-}
+void plat_damage(uint32_t id) { (void)id; }
 
 // ---------- 业务帧队列与平台命令（UIPasteboard / UIAlertController ActionSheet）----------
 typedef struct Q {
@@ -668,6 +673,19 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   }
   if (_link) _link.paused = !on;
 }
+- (void)flushDamage {
+  CGRect b = self.bounds;
+  KDamage dmg;
+  if (!core_take_damage((float)b.size.width, (float)b.size.height, &dmg)) return;
+  if (dmg.full) {
+    [self setNeedsDisplay];
+    return;
+  }
+  for (uint32_t i = 0; i < dmg.count; i++) {
+    const float *r = dmg.rects[i];
+    [self setNeedsDisplayInRect:CGRectMake(r[0], r[1], r[2], r[3])];
+  }
+}
 - (void)onDisplayLink:(CADisplayLink *)link {
   uint64_t ts = (uint64_t)(link.timestamp * 1e9);
   if (!ts) ts = kuaw_now();
@@ -676,7 +694,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   if (nl || was || !anim) [self renderNow];
   else { // 只有合成通道在动：不用重排
     field_sync();
-    [self setNeedsDisplay];
+    [self flushDamage];
   }
 }
 - (void)safeAreaInsetsDidChange {
@@ -706,17 +724,21 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   field_sync();
   g_fi.layout_ms = (kuaw_now() - t) / 1e6;
   _axCache = nil;
-  [self setNeedsDisplay];
+  [self flushDamage];
   if (core_animating()) [self ensureDisplayLink:YES];
 }
 - (void)drawRect:(CGRect)rect {
-  if (!g_cap) return;
+  if (!g_cap || CGRectIsEmpty(rect)) return;
   uint64_t t = kuaw_now();
   CGContextRef c = UIGraphicsGetCurrentContext();
   uint32_t bg = 0;
-  for (uint32_t k = g_nodes[1].first; k && !(bg & 255); k = g_nodes[k].next) bg = style_of(&g_nodes[k])->bg;
+  for (uint32_t k = g_nodes[1].first; k && !(bg & 255); k = g_nodes[k].next)
+    if (!(g_nodes[k].flags & NF_HIDE)) bg = bg_of(&g_nodes[k]);
+  CGContextSaveGState(c);
+  CGContextClipToRect(c, rect);
   ios_fill(c, rect, 0, (bg & 255) ? (bg | 255u) : 0xffffffffu, 0, 0);
   ios_paint(c, 1, rect, 1.f);
+  CGContextRestoreGState(c);
   g_fi.draw_ms = (kuaw_now() - t) / 1e6;
   g_draws++;
 }
@@ -730,7 +752,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   CGPoint p = [t locationInView:self];
   uint64_t ts = t.timestamp > 0 ? (uint64_t)(t.timestamp * 1e9) : kuaw_now();
   core_touch_down((float)p.x, (float)p.y, ts, NULL);
-  [self setNeedsDisplay];
+  [self flushDamage];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
   (void)event;
@@ -755,14 +777,14 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   (void)touches; (void)event;
   core_touch_cancel();
   if (!core_animating()) [self ensureDisplayLink:NO];
-  [self setNeedsDisplay];
+  [self flushDamage];
 }
 - (void)onLongPress:(UILongPressGestureRecognizer *)gr {
   if (gr.state == UIGestureRecognizerStateBegan) {
     CGPoint p = [gr locationInView:self];
     core_touch_cancel();
     core_context((float)p.x, (float)p.y);
-    [self setNeedsDisplay];
+    [self flushDamage];
   }
 }
 
@@ -770,6 +792,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
 - (void)onTextFieldChanged:(UITextField *)tf {
   (void)tf;
   field_changed();
+  if (g_field_veiled) [self flushDamage];
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)tf {
   (void)tf;
@@ -781,6 +804,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
 - (void)textViewDidChange:(UITextView *)tv {
   (void)tv;
   field_changed();
+  if (g_field_veiled) [self flushDamage];
 }
 
 // ---------- VoiceOver 无障碍 ----------

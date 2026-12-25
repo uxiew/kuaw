@@ -108,6 +108,8 @@ typedef struct Gtk4Api {
   void (*cairo_stroke)(void *cr);
   void (*cairo_paint)(void *cr);
   void (*cairo_paint_with_alpha)(void *cr, double alpha);
+  void (*cairo_surface_set_device_scale)(void *surface, double x_scale, double y_scale);
+  void (*cairo_set_source_surface)(void *cr, void *surface, double x, double y);
   void *(*gtk_settings_get_default)(void);
   void (*g_object_get)(void *obj, const char *first, ...);
   unsigned int (*g_timeout_add)(unsigned int ms, int (*fn)(void *), void *data);

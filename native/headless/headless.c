@@ -610,6 +610,20 @@ static bool spawn_child_posix(char **argv) {
 }
 #endif
 
+static KDamage g_last_dmg;
+static uint32_t g_dmg_batches, g_dmg_fulls;
+static double g_dmg_area_sum, g_dmg_vp_sum;
+static void hl_flush_damage(void) {
+  KDamage dmg;
+  if (!core_take_damage(g_win_w, g_win_h, &dmg)) return;
+  g_last_dmg = dmg;
+  g_dmg_batches++;
+  if (dmg.full) g_dmg_fulls++;
+  double a = 0.0;
+  for (uint32_t i = 0; i < dmg.count; i++) a += (double)dmg.rects[i][2] * dmg.rects[i][3];
+  g_dmg_area_sum += a;
+  g_dmg_vp_sum += (double)g_win_w * g_win_h;
+}
 static double elapsed_ms(uint64_t t0) { return (double)(kuaw_now() - t0) / 1e6; }
 static void hl_render(void) {
   uint64_t t = kuaw_now();
@@ -617,6 +631,7 @@ static void hl_render(void) {
   g_fi.laid = core_layout(g_win_w, g_win_h);
   g_fi.measured = g_measured;
   field_sync();
+  hl_flush_damage();
   g_fi.layout_ms = elapsed_ms(t);
   g_fi.draw_ms = 0.0;
   g_draws++;
@@ -629,7 +644,10 @@ static void hl_advance(uint64_t to) {
     g_vclock = to - g_vclock > frame ? g_vclock + frame : to;
     core_anim_tick(g_vclock, &nl);
     if (nl) hl_render();
-    else field_sync();
+    else {
+      field_sync();
+      hl_flush_damage();
+    }
   }
   g_vclock = to;
 }
@@ -1037,6 +1055,26 @@ static void run_cmd(const char *line) {
     uint32_t done0 = g_anim_done;
     hl_advance(g_vclock + (uint64_t)(fmax(0, atof(arg)) * 1e6));
     fprintf(stdout, "{\"ok\":true,\"animating\":%s,\"done\":%u}\n", core_animating() ? "true" : "false", g_anim_done - done0);
+    goto done;
+  }
+  if (!strcmp(cmd, "damage")) {
+    hl_flush_damage();
+    if (nw > 0 && !strcmp(w[0], "reset")) {
+      memset(&g_last_dmg, 0, sizeof g_last_dmg);
+      g_dmg_batches = g_dmg_fulls = 0;
+      g_dmg_area_sum = g_dmg_vp_sum = 0.0;
+    }
+    double vp = (double)g_win_w * g_win_h, area = 0.0;
+    for (uint32_t i = 0; i < g_last_dmg.count; i++) area += (double)g_last_dmg.rects[i][2] * g_last_dmg.rects[i][3];
+    double ratio = vp > 0.0 ? area / vp : 0.0;
+    double saved = g_dmg_vp_sum > 0.0 ? fmax(0.0, 1.0 - g_dmg_area_sum / g_dmg_vp_sum) : 0.0;
+    fprintf(stdout, "{\"ok\":true,\"full\":%s,\"count\":%u,\"area\":%.2f,\"vpArea\":%.2f,\"ratio\":%.6f,\"batches\":%u,\"fullBatches\":%u,\"savedRatio\":%.6f,\"bounds\":[%.2f,%.2f,%.2f,%.2f],\"rects\":[",
+            g_last_dmg.full ? "true" : "false", g_last_dmg.count, area, vp, ratio, g_dmg_batches, g_dmg_fulls, saved,
+            g_last_dmg.bounds[0], g_last_dmg.bounds[1], g_last_dmg.bounds[2], g_last_dmg.bounds[3]);
+    for (uint32_t i = 0; i < g_last_dmg.count; i++) {
+      fprintf(stdout, "%s[%.2f,%.2f,%.2f,%.2f]", i ? "," : "", g_last_dmg.rects[i][0], g_last_dmg.rects[i][1], g_last_dmg.rects[i][2], g_last_dmg.rects[i][3]);
+    }
+    fputs("]}\n", stdout);
     goto done;
   }
   if (!strcmp(cmd, "anim")) { // 每个带动画状态的节点一行。box 是此刻画在哪，rest 是落定后在哪

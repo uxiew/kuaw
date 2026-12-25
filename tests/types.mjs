@@ -20,6 +20,8 @@ const m10 = run('m10', [`${ROOT}/tests/fixtures/m10`, `${ROOT}/packages/vue/src/
 check('<Transition> / <KuawTransition>、useAnimate、setWindowBackdrop 的正常写法：0 错误', m10.ok, m10.out.slice(0, 3000));
 const m11 = run('m11', [`${ROOT}/tests/fixtures/m11`, `${ROOT}/packages/vue/src/env.d.ts`]);
 check('<RichText> / <Span>、highlightMatches、highlightCode 的正常写法：0 错误', m11.ok, m11.out.slice(0, 3000));
+const m12 = run('m12', [`${ROOT}/tests/fixtures/m12`, `${ROOT}/packages/vue/src/env.d.ts`]);
+check('M12 黄金像素工作台 Golden.vue 严格模板类型检查：0 错误', m12.ok, m12.out.slice(0, 3000));
 if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那一行
   const cases = [
     ['.vue 模板里属性类型写错', 'App.vue', ':matched="shown.length"', ':matched="keyword"'],

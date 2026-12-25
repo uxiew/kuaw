@@ -1,7 +1,7 @@
 # `kuaw` 微内核 v1 工程化与 Vue/TSX 开发体验架构规范
 
 核对日期：2026-12-25
-配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M11 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
+配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M12 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
 
 ## 1. M0 双关收官基线与 M1 守门红线
 
@@ -62,9 +62,10 @@ kuaw/
 ├── docs/
 │   ├── guide.md                 # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport、fetch/系统服务、无障碍与无头 REPL）
 │   ├── architecture.md          # 微内核 v1 架构契约、正交模块边界与 DX 设计规范（本文档）
+│   ├── production-plan.md       # 走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）
 │   ├── m9-report.md             # M9（v2.0）实施方案、五项避坑契约与全平台验收报告
 │   ├── m1-report.md             # macOS arm64 与 Windows 11 x64 双端实测报告
-│   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用、M0–M11 演进与后续储备
+│   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用、M0–M12 演进与后续储备
 ├── native/                      # 原生微内核与跨平台宿主（零 Rust，C11 + C++20）
 │   ├── include/
 │   │   ├── kuaw.h               # 跨平台微内核公共 ABI、KUAW v1 二进制协议（23 条指令）、16 类系统/扩展命令与封包契约
@@ -95,7 +96,7 @@ kuaw/
 │   │   ├── ios/                 # ios.h + ios.m（免 JIT QuickJS-NG + UIKit + CoreText/CoreGraphics/ImageIO + 120Hz CADisplayLink + VoiceOver + NSURLSession 流式）
 │   │   └── android/             # jni_abi.h + android_jni.c + KuawView.kt + CMakeLists.txt（单 DirectByteBuffer JNI + StaticLayout + BitmapFactory LRU + 16KB 页对齐 + TalkBack）
 │   ├── tests/
-│   │   ├── unit.c               # 微内核与原生扩展 ABI 全子系统单元测试（208 项）
+│   │   ├── unit.c               # 微内核与原生扩展 ABI 全子系统单元测试（217 项）
 │   │   ├── fuzz.c               # 协议畸形帧模糊测试器（40 万帧 ASan+UBSan 覆盖全部 23 条指令、16 类命令、触屏、键盘与无障碍树）
 │   │   ├── m5_linux_smoke.c     # Linux GTK4 + PangoCairo + Wayland IME + Portal ASan+UBSan 全路径自检
 │   │   ├── m5_ios_smoke.m       # iOS UIKit + 真 CoreGraphics/CoreText 光栅化 + 120Hz 惯性 + VoiceOver ASan+UBSan 自检
@@ -335,13 +336,27 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
    - **Android 不用系统的 `StyleSpan`**：它只会加粗，不会变回常规，外层是粗体时 `:bold="false"` 就没效果。指令格式变了，`KDL_VERSION` 从 2 升到 3：`KuawView.kt` 是拷进业务工程的，和 `.so` 版本对不上会当场报错，不会画花屏。
 6. **输入框获焦前后字体要一致**：`font-mono` 的 `<Input>`，自己画的和系统控件画的必须是同一个字体，否则点进去字会跳。Linux 的 GTK 控件只能用 CSS 换字体，整个进程装一份样式表，之后只加减类名。
 
-## 13. M1–M11 量化验收门禁
+## 13. M12（v2.1）：细粒度脏矩形裁剪与多平台黄金像素对比回归
 
-所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 30 步 814 项，CI 跑其中 18 步 536 项。
+无头与真窗口诊断命令（`damage`、`pixdiff`、`golden`）见 [`guide.md` 第 8 节](./guide.md)，这里只记改内核或各平台绘制层时不能破坏的约定。
 
-1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、托盘/全局热键/窗口命令契约、OS 原生位图（`OP_IMAGE` / `K_IMAGE`）、模态焦点陷阱（`CMD_MODAL`）、实时流式 HTTP 与触屏物理全覆盖**：`unit` 微内核单测 **208/208 全过**（含蓝图编号到 `65535` 的扩容与重置、签名后 PE 的载荷定位、 `kuaw_ext_v1` ABI 版本门禁与 LIFO 逆序清理、双线程池 `KUAW_EXT_SERIAL` FIFO 保序与零拷贝缓冲、`ext-sqlite` 3.49.1 FTS5/JSON1/`KSQL` 二进制帧及 `ext-keychain` `KVLT` 单比特篡改拒收）；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
-2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 全栈联调及三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **46/46** 全过（含 `openDatabase`、`keychain.set`、`callExtension`、`highlightCode` 与 `<Span>` 负向类型反查）；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **26/26**（`ASan` **24/24**）全过；`m8` 扩展专项门禁 **12/12** 全过（不带 `--ext` 时四端 `kuaw-stub-*` 里没有扩展代码、自定义用户 `.c` 插件 64KB `ArrayBuffer` `transfer:true` 零拷贝与 `on_cleanup`、1,000,000 行 SQLite 并发 120Hz UI 滚动增量 **`0.0914 ms < 0.2 ms`**、`--child node` 管道同构、三端 `kuaw build --ext` 二进制审计与 `kuaw pack` 护栏）；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过。
-3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.10 MB`** (`1,156,464 B`)、Linux arm64 **`1.09 MB`** (`1,143,960 B`)、Linux x64 **`1.14 MB`** (`1,197,640 B`)（`< 1.2 MB`），Windows x64 **`1.30 MB`** (`1,362,336 B`，`< 1.5 MB`)；移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT 冷启动中位数 **`33.45 ms`**（`< 200 ms`）、2 万行 120Hz 触屏惯性飞滚平均 **`0.005 ms`/帧** 且 **0 白屏行**；40 万帧 `ASan + UBSan` Fuzz（覆盖全部 23 条指令与 16 类命令）**0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+1. **4 槽两两不相交脏区累加器（`KDamage`，`KDAMAGE_MAX = 4`）**：
+   - `core_notify_damage(id)` 同时记录节点变更前的旧绘制包围盒（`core_paint_box`，含溢出子节点与祖先嵌套 `OP_ANIM` 位移/缩放变形）并打上 `NF_SNAP_NEW` 在布局完成后补记新包围盒；每个脏框外扩 `+2 DIP` 抗锯齿/焦点环边距后向外对齐到物理整像素网格。
+   - 累加器通过单边 L/T 重叠削边与超过 4 槽时的**最小空白死区面积对归并**，保证吐出的 `rects[0..count-1]` **严格两两不相交**（避免同一半透明像素在同帧被两个裁剪框重复叠画导致残影加深，也避免左上与右下同时更新退化为全屏包围盒）；当累计脏面积达到视口 `85%`、视口尺寸/缩放/安全区变化或根节点页面底色切换时自动升级为 `full = true`。
+2. **`OP_SPLIT` 幂等防误标脏**：`<Split>` 内部插槽刷新时若 `size / min_a / min_b` 未变，渲染器与 `core.c` 均保持幂等跳过，绝不误标脏整个分栏容器而冲掉局部裁剪。
+3. **五端持久帧缓冲与系统控件物理隔离**：
+   - **macOS（`mac.m`）与 iOS（`ios.m`）**：按 `KDamage.rects` 逐块调用 `setNeedsDisplayInRect:`，在 `drawRect:` 内读取系统合并后的 `getRectsBeingDrawn:count:`（iOS 持久离屏画布逐矩形 `CGContextClipToRect`），配合二维 `self_vis` `+2 DIP` 节点快速剔除。
+   - **Windows（`win.cpp`）**：持久 `g_buf_dc`（32 位预乘 DIB）仅在 `GetUpdateRgn` 拆出的脏矩形（对齐 `4 DIP` 网格避开 ClearType 亚像素跨缝偏移）上 `BindDC` 重绘并局部 `BitBlt`；**`opaque_edit` 必须使用独立 `g_ed_dc` 临时位图**修正 `RichEdit` GDI Alpha 通道，严禁借用持久 `g_buf_dc` 左上角造成残影污染。
+   - **Linux（`linux.c`）**：维护 HiDPI 物理分辨率 `cairo_image_surface_t` 持久后备缓冲，仅对脏矩形做 `cairo_clip` 光栅化，窗口纯曝光直接整幅贴回（`0` 次 Pango 重排版）。
+
+## 14. M1–M12 量化验收门禁
+
+所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 31 步 851 项，CI 跑其中 19 步 573 项。
+
+1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、托盘/全局热键/窗口命令契约、OS 原生位图（`OP_IMAGE` / `K_IMAGE`）、模态焦点陷阱（`CMD_MODAL`）、实时流式 HTTP、触屏物理与 4K 脏矩形归并全覆盖**：`unit` 微内核单测 **217/217 全过**（含 `KDamage` 4K 单角/对角双更/5 点归并、`NF_FLOAT` 浮层装拆、`OP_ANIM` 新旧双框、`OP_SPLIT` 幂等零脏区、蓝图编号到 `65535` 扩容、签名 PE 载荷定位、`kuaw_ext_v1` ABI 与 `ext-sqlite` / `ext-keychain` 单比特篡改拒收）；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
+2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 全栈联调及三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **47/47** 全过；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **26/26**（`ASan` **24/24**）全过；`m8` 扩展专项门禁 **12/12** 全过；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过。
+3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.12 MB`** (`1,173,984 B`)、Linux arm64 **`1.10 MB`** (`1,149,848 B`)、Linux x64 **`1.15 MB`** (`1,204,920 B`)（均 `< 1.2 MB`），Windows x64 **`1.31 MB`** (`1,373,696 B`，`< 1.5 MB`)；移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT 冷启动中位数 **`33～46 ms`**（`< 200 ms`）、2 万行 120Hz 触屏惯性飞滚平均 **`0.004～0.005 ms`/帧** 且 **0 白屏行**；40 万帧 `ASan + UBSan` Fuzz（覆盖全部 23 条指令与 16 类命令）**0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
 4. **静态下沉、npm 包与发布包（`m9`，57 项）**：同一界面下沉开、关两种产物跑同一套操作，每步逐节点比整棵树，`ASan + UBSan` 下重跑一遍；`v-if` 装拆 50 轮节点和编号零泄漏；5 个 npm 包解到仓库外、在没有编译器的 `PATH` 里封包、开发、类型检查；五个平台的发布包逐个拆开核对，macOS 的真的启动，Windows 的模拟签名后确认载荷还在。
 5. **动画与毛玻璃（`m10`，70 项）**：无头宿主用虚拟时钟逐毫秒推进，进场、退场、中途反向、折叠面板、弹窗焦点、业务线程卡死、减弱动态效果逐项核对，`ASan + UBSan` 下重跑一遍；三种过渡同时连点 200 次，节点一个不漏、最大编号不涨；macOS 真窗口上确认帧时钟播完就停。
-6. **富文本与等宽（`m11`，46 项）**：20 个嵌套 `<Span>` 只多 1 个原生节点；中英 Emoji 混排的字节区间逐字节核对；换主题、分段增删 400 次、1200 种样式同时在用时编号不涨也不串色，`ASan + UBSan` 下重跑一遍；macOS 真窗口上数像素，确认折行的两行都有底色、截断行的底色停在省略号前、等宽输入框点进去字不跳。Linux、iOS、Android 的分段绘制由 `m5` 的三端冒烟核对。
+6. **富文本与等宽（`m11`，46 项）**：20 个嵌套 `<Span>` 只多 1 个原生节点；中英 Emoji 混排的字节区间逐字节核对；换主题、分段增删 400 次、1200 种样式同时在用时编号不涨也不串色，`ASan + UBSan` 下重跑一遍；macOS 真窗口上数像素，确认折行的两行都有底色、截断行的底色停在省略号前、等宽输入框点进去字不跳。
+7. **细粒度脏矩形裁剪与黄金像素回归（`m12`，27 项）**：4K（`3840×2160`）视口无头与 `ASan + UBSan` 双宿主核验单角标（`0.0170%`）、左上+右下对角双更（`0.0340%`）与 5 处并发归并（`0.2926%`，累计节省 `99.78%`）；macOS 真窗口开启 `pixdiff on` 走完 16 个交互阶段（悬停、`<Tooltip>`、动画脉冲、`<Select>`、`<Dialog>`、`<Split>` 拖拽、滚动、换主题与毛玻璃局部刷新）持久增量帧缓冲与全新整窗重绘 **0 像素差异**，并核对富文本、矢量、圆角位图、虚拟表 4 块黄金区域特征及 2px 偏移负向防漏检；iOS `3x` Retina 7 阶段、Linux GTK4 HiDPI Cairo 与 Windows `win_m12_selftest` 同步覆盖。

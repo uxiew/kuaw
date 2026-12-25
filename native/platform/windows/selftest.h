@@ -1,7 +1,92 @@
 // Windows 自检的"手和眼"。流程在 native/tests/selftest.h，和 macOS 共用。只被 win.cpp 包含。
 static void win_ax_selftest();
+static void win_m12_selftest();
 #define KUAW_WIN_AX_SELF_TEST win_ax_selftest
+#define KUAW_PLAT_M12_SELF_TEST win_m12_selftest
 #include "../../tests/selftest.h"
+static uint32_t win_compare_buf_vs_full() {
+  UpdateWindow(g_win);
+  RECT r;
+  GetClientRect(g_win, &r);
+  int w = r.right, h = r.bottom;
+  if (w <= 0 || h <= 0 || !g_buf_px || g_buf_w != w || g_buf_h != h) return 0xffffffffu;
+  BITMAPINFO bi;
+  memset(&bi, 0, sizeof bi);
+  bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+  bi.bmiHeader.biWidth = w;
+  bi.bmiHeader.biHeight = -h;
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  uint32_t *ref_px = nullptr;
+  HDC dc = CreateCompatibleDC(nullptr);
+  HBITMAP bm = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&ref_px, nullptr, 0) : nullptr;
+  if (!bm) { if (dc) DeleteDC(dc); return 0xffffffffu; }
+  HGDIOBJ was = SelectObject(dc, bm);
+  bool ok = paint_dc(dc, g_field);
+  GdiFlush();
+  uint32_t diff = ok ? 0u : 0xffffffffu;
+  if (ok) {
+    size_t tot = (size_t)w * (size_t)h;
+    for (size_t i = 0; i < tot; i++)
+      if ((g_buf_px[i] & 0x00ffffffu) != (ref_px[i] & 0x00ffffffu)) diff++;
+  }
+  SelectObject(dc, was);
+  DeleteObject(bm);
+  DeleteDC(dc);
+  return diff;
+}
+static void win_m12_selftest() {
+  st_reset();
+  Fb f = Fb();
+  sc_style(&f, 1, 0, 960, 640, 20, 14, 0xf8fafcffu, SC_INK);
+  sc_style(&f, 2, (1u << S_BORDER) | (10u << S_RADIUS), 420, 110, 14, 8, SC_WHITE, SC_INK);
+  sc_style(&f, 3, S_BOLD | (6u << S_RADIUS), 108, 28, 8, 0, 0x2563ebffu, SC_WHITE);
+  sc_style(&f, 4, S_WRAP, 380, 0, 0, 0, 0, SC_INK);
+  sc_style(&f, 5, S_BOLD, 0, 0, 0, 0, 0xfef08affu, 0xb91c1cffu);
+  sc_style(&f, 6, 0, 28, 28, 0, 0, 0, 0x059669ffu);
+  sc_node(&f, 10, K_BOX, 1, 1, nullptr);
+  sc_node(&f, 11, K_BOX, 2, 10, nullptr);
+  sc_node(&f, 12, K_TEXT, 3, 11, "在线 12");
+  sc_node(&f, 13, K_TEXT, 4, 11, "主干网关稳定运行 延迟 3.8ms");
+  FB_OP(&f, OP_SPANS, 13, 1, 25, 5, 5 | ((KSPAN_FG | KSPAN_BG | KSPAN_BOLD) << 16));
+  FB_OP(&f, OP_CREATE, 14, K_SVG, 6);
+  FB_OP(&f, OP_INSERT, 10, 14, 0);
+  sc_svg(&f, 14, SVG_STROKE, 24.f, 24.f, 2.f, "M4 12L10 18L20 6");
+  sc_node(&f, 15, K_BOX, 2, 10, nullptr);
+  sc_node(&f, 16, K_TEXT, 3, 15, "同步就绪");
+  const char *e = fb_apply(&f);
+  st_relayout();
+  uint32_t d0 = win_compare_buf_vs_full();
+
+  sc_text(&f, 12, "在线 19");
+  e = e ? e : fb_apply(&f);
+  float cw = 960.f, ch = 640.f;
+  client(&cw, &ch);
+  core_layout(cw, ch);
+  KDamage kd1 = KDamage();
+  core_peek_damage(cw, ch, &kd1);
+  bool partial1 = !kd1.full && kd1.count == 1 && (kd1.bounds[2] * kd1.bounds[3]) < cw * ch * 0.05f;
+  st_relayout();
+  uint32_t d1 = win_compare_buf_vs_full();
+
+  sc_text(&f, 12, "在线 42");
+  sc_text(&f, 16, "已刷新");
+  e = e ? e : fb_apply(&f);
+  core_layout(cw, ch);
+  KDamage kd2 = KDamage();
+  core_peek_damage(cw, ch, &kd2);
+  bool partial2 = !kd2.full && kd2.count == 2;
+  st_relayout();
+  uint32_t d2 = win_compare_buf_vs_full();
+
+  FB_OP(&f, OP_STYLE, 14, 6 | (NF_HIDE << 16));
+  e = e ? e : fb_apply(&f);
+  st_relayout();
+  uint32_t d3 = win_compare_buf_vs_full();
+
+  bool ok = !e && partial1 && partial2 && d0 == 0 && d1 == 0 && d2 == 0 && d3 == 0;
+  st_check("M12 Direct2D 子矩形增量重绘与全帧零像素误差", ok, "单徽章局部%d 双角不相交%d 像素差异 %u/%u/%u/%u", partial1, partial2, d0, d1, d2, d3);
+}
 static void win_ax_selftest() {
   LRESULT lr = SendMessageW(g_win, WM_GETOBJECT, 0, (LPARAM)OBJID_CLIENT);
   IAccessible *acc = nullptr;

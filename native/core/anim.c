@@ -126,13 +126,21 @@ void core_anim_reset(void) { // 节点都删完了才调
 }
 static void release(uint32_t id) { // 回到样式本来的样子
   bool geo = g_nodes[id].anim->mask & KANIM_GEO;
+  core_damage_paint_now(id);
   plat_damage(id);
   core_anim_drop(id);
-  if (geo) own_sizes(id);
-  plat_damage(id);
+  if (geo) {
+    own_sizes(id);
+    core_notify_subtree_damage(id);
+  } else {
+    core_damage_paint_now(id);
+    plat_damage(id);
+  }
 }
 static void step_to(uint32_t id, float t) {
   KAnim *a = g_nodes[id].anim;
+  bool moves = (a->mask & (KANIM_TX | KANIM_TY | KANIM_SCALE | KANIM_GEO)) != 0;
+  if (moves) core_damage_paint_now(id);
   plat_damage(id); // 挪动之前、之后占的地方都要重画
   for (int c = 0; c < KANIM_CHANNELS; c++) {
     if (!(a->mask >> c & 1)) continue;
@@ -146,8 +154,13 @@ static void step_to(uint32_t id, float t) {
     else if (c >= C_SCALE) v = fmaxf(0.f, v); // 弹簧会冲过头，宽高和缩放不能变成负数
     a->cur[c].f = v;
   }
-  if (a->mask & KANIM_GEO) core_anim_sizes(id);
-  plat_damage(id);
+  if (a->mask & KANIM_GEO) {
+    core_anim_sizes(id);
+    core_notify_subtree_damage(id);
+  } else {
+    core_damage_paint_now(id);
+    if (moves) plat_damage(id);
+  }
 }
 static void finish(uint32_t id) {
   KAnim *a = g_nodes[id].anim;
@@ -166,6 +179,7 @@ void core_anim_start(uint32_t id, uint32_t seq, uint32_t cfg, uint32_t delay_ms,
     if (n->anim) release(id);
     return;
   }
+  core_damage_paint_now(id);
   KAnim *a = n->anim;
   if (!a) a = n->anim = calloc(1, sizeof *a);
   for (int c = 0; c < KANIM_CHANNELS; c++) {

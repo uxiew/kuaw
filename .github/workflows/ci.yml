@@ -38,12 +38,12 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run full headless, sanitizer, fuzz, cross-compile, pack, m5, init, m8, m9, m10, m11 & hygiene gates
+      - name: Run full headless, sanitizer, fuzz, cross-compile, pack, m5, init, m8, m9, m10, m11, m12 & hygiene gates
         run: |
           node tests/run.mjs \
             build-native build-macos build-windows build-linux \
             unit types fuzz-1 fuzz-2 \
-            headless asan-headless pack m5 init m8 m9 m10 m11 hygiene
+            headless asan-headless pack m5 init m8 m9 m10 m11 m12 hygiene
 
       - name: Build and audit prebuilt zero-compiler stubs (macOS / Windows / Linux)
         run: |

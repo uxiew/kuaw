@@ -1,6 +1,4 @@
-#include "kuaw.h"
-#include <stdlib.h>
-#include <string.h>
+#include "internal.h"
 
 uint32_t g_field;
 bool g_field_veiled;
@@ -30,7 +28,7 @@ void field_changed(void) {
   if (f->len != n || memcmp(f->text ? f->text : "", s, n)) {
     keep(f, s, n);
     host_emit(EV_INPUT, g_field, ++f->seq, s, n);
-    if (g_field_veiled) plat_damage(g_field); // 遮着的时候文字是自己画的
+    if (g_field_veiled) core_notify_damage(g_field); // 遮着的时候文字是自己画的
   }
   free(s);
 }
@@ -54,7 +52,7 @@ void field_text(uint32_t id, const char *s, uint32_t n, uint32_t ack) {
     if (half || m != n || memcmp(now, s, n)) set_control(k->text, n);
     free(now);
   }
-  plat_damage(id);
+  core_notify_damage(id);
 }
 void field_hint(uint32_t id) {
   if (id != g_field) return;
@@ -73,7 +71,7 @@ void field_leave(bool commit) {
   g_field = 0;
   g_field_veiled = false;
   plat_edit_hide();
-  if (commit) plat_damage(id);
+  if (commit) core_notify_damage(id);
 }
 void field_sync(void) {
   if (!g_field) return;
@@ -110,7 +108,7 @@ void field_sync(void) {
   if (veil) plat_edit_hide();
   if (veil != g_field_veiled) {
     g_field_veiled = veil;
-    plat_damage(g_field);
+    core_notify_damage(g_field);
   }
 }
 void field_enter(uint32_t id) {
@@ -124,5 +122,5 @@ void field_enter(uint32_t id) {
   field_sync();
   if (!g_field) return;
   set_control(g_nodes[id].text ? g_nodes[id].text : "", g_nodes[id].len);
-  plat_damage(id);
+  core_notify_damage(id);
 }

@@ -678,6 +678,8 @@ JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject th
   g_fi.laid = core_layout(g_win_w, g_win_h);
   g_fi.measured = g_measured;
   field_sync();
+  KDamage dmg;
+  core_take_damage(g_win_w, g_win_h, &dmg);
   g_fi.layout_ms = (double)(kuaw_now() - t0) / 1e6;
 
   uint8_t *ptr = (uint8_t *)(*env)->GetDirectBufferAddress(env, directBuf);

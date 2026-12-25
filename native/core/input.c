@@ -200,7 +200,7 @@ static bool update_hover_chain(uint32_t leaf, uint32_t extra_hot) {
     g_nodes[id].hot = 0;
     core_apply_visual_style(id, prev);
     if (g_nodes[id].kind == K_BUTTON || g_nodes[id].hsid) {
-      plat_damage(id);
+      core_notify_damage(id);
       dirty = true;
     }
     if (g_nodes[id].flags & NF_HOVER) host_emit(EV_LEAVE, id, 0, "", 0);
@@ -212,7 +212,7 @@ static bool update_hover_chain(uint32_t leaf, uint32_t extra_hot) {
     g_nodes[id].hot = 1;
     core_apply_visual_style(id, prev);
     if (g_nodes[id].kind == K_BUTTON || g_nodes[id].hsid) {
-      plat_damage(id);
+      core_notify_damage(id);
       dirty = true;
     }
     if (g_nodes[id].flags & NF_HOVER) host_emit(EV_ENTER, id, 0, "", 0);
@@ -285,8 +285,8 @@ bool core_pointer_move(float x, float y, bool *need_layout) {
   if (ns && nearest_float(ns) != nearest_float(deep)) ns = bar_node = 0;
   bool dirty = false;
   if (nb != hot_bar) {
-    if (core_alive(hot_bar)) plat_damage(hot_bar);
-    if (core_alive(nb)) plat_damage(nb);
+    if (core_alive(hot_bar)) core_notify_damage(hot_bar);
+    if (core_alive(nb)) core_notify_damage(nb);
     hot_bar = nb;
     dirty = true;
   }
@@ -317,7 +317,7 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
     drag_id = bar_owner;
     drag_p0 = y;
     drag_v0 = sc;
-    plat_damage(bar_owner);
+    core_notify_damage(bar_owner);
     if (out_id) *out_id = bar_owner;
     return DOWN_DRAG;
   }
@@ -353,7 +353,7 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
   g_down_node = click;
   update_hover_chain(deep, 0);
   if (click) {
-    plat_damage(click);
+    core_notify_damage(click);
     if (out_id) *out_id = click;
     return DOWN_PRESS;
   }
@@ -367,7 +367,7 @@ void core_pointer_up(float x, float y) {
     drag_kind = DRAG_NONE;
     drag_id = 0;
     if (was_kind == DRAG_NODE && core_alive(id)) emit_drag(id, 2, x - drag_p0, y - drag_v0, x, y);
-    if (core_alive(id)) plat_damage(id);
+    if (core_alive(id)) core_notify_damage(id);
     bool nl = false;
     core_pointer_move(x, y, &nl);
     return;
@@ -375,14 +375,14 @@ void core_pointer_up(float x, float y) {
   uint32_t was = g_down_node;
   g_down_node = 0;
   if (!core_alive(was)) return;
-  plat_damage(was);
+  core_notify_damage(was);
   uint32_t list, now = core_hit(x, y, &list);
   if (now == was) core_press(was);
 }
 
 void core_pointer_leave(void) {
   if (drag_kind != DRAG_NONE) return;
-  if (core_alive(hot_bar)) plat_damage(hot_bar);
+  if (core_alive(hot_bar)) core_notify_damage(hot_bar);
   hot_bar = hot_split = 0;
   update_hover_chain(0, 0);
 }
@@ -502,7 +502,7 @@ int core_touch_down(float x, float y, uint64_t t_ns, uint32_t *out_id) {
   touch_mode = TOUCH_PENDING;
   if (!touch_stopped_fling && click && g_nodes[click].kind != K_INPUT) {
     g_down_node = click;
-    plat_damage(click);
+    core_notify_damage(click);
   }
   if (out_id) *out_id = click ? click : touch_pan_id;
   return click && g_nodes[click].kind == K_INPUT ? DOWN_INPUT : click ? DOWN_PRESS : DOWN_NONE;
@@ -520,7 +520,7 @@ bool core_touch_move(float x, float y, uint64_t t_ns, bool *need_layout) {
     if (g_down_node) {
       uint32_t was = g_down_node;
       g_down_node = 0;
-      if (core_alive(was)) plat_damage(was);
+      if (core_alive(was)) core_notify_damage(was);
     }
     if (!touch_pan_id) {
       touch_mode = TOUCH_IDLE;
@@ -552,7 +552,7 @@ bool core_touch_up(float x, float y, uint64_t t_ns) {
     touch_mode = TOUCH_IDLE;
     uint32_t was = g_down_node;
     g_down_node = 0;
-    if (core_alive(was)) plat_damage(was);
+    if (core_alive(was)) core_notify_damage(was);
     if (touch_stopped_fling) {
       touch_stopped_fling = false;
       return false;
@@ -598,7 +598,7 @@ void core_touch_cancel(void) {
   }
   uint32_t was = g_down_node;
   g_down_node = 0;
-  if (core_alive(was)) plat_damage(was);
+  if (core_alive(was)) core_notify_damage(was);
   touch_mode = TOUCH_IDLE;
   touch_hn = 0;
   fling_id = 0;

@@ -161,7 +161,55 @@ static bool spawn_child(char **argv) {
 }
 
 // ---------- 自检的手和眼 ----------
+static void mac_m12_selftest(void);
+#define KUAW_PLAT_M12_SELF_TEST mac_m12_selftest
 #include "../../tests/selftest.h"
+static void mac_m12_selftest(void) {
+  st_reset();
+  mac_pixdiff_enable(true);
+  mac_damage_stats(NULL, true);
+  Fb f = {0};
+  sc_style(&f, 1, 0, 960, 640, 20, 14, 0xf8fafcffu, SC_INK);
+  sc_style(&f, 2, (1u << S_BORDER) | (10u << S_RADIUS), 420, 110, 14, 8, SC_WHITE, SC_INK);
+  sc_style(&f, 3, S_BOLD | (6u << S_RADIUS), 108, 28, 8, 0, 0x2563ebffu, SC_WHITE);
+  sc_style(&f, 4, S_WRAP, 380, 0, 0, 0, 0, SC_INK);
+  sc_style(&f, 5, S_BOLD, 0, 0, 0, 0, 0xfef08affu, 0xb91c1cffu);
+  sc_style(&f, 6, 0, 28, 28, 0, 0, 0, 0x059669ffu);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  sc_node(&f, 11, K_BOX, 2, 10, NULL);
+  sc_node(&f, 12, K_TEXT, 3, 11, "在线 12");
+  sc_node(&f, 13, K_TEXT, 4, 11, "主干网关稳定运行 延迟 3.8ms");
+  FB_OP(&f, OP_SPANS, 13, 1, 25, 5, 5 | ((KSPAN_FG | KSPAN_BG | KSPAN_BOLD) << 16));
+  FB_OP(&f, OP_CREATE, 14, K_SVG, 6);
+  FB_OP(&f, OP_INSERT, 10, 14, 0);
+  sc_svg(&f, 14, SVG_STROKE, 24.f, 24.f, 2.f, "M4 12L10 18L20 6");
+  sc_node(&f, 15, K_BOX, 2, 10, NULL);
+  sc_node(&f, 16, K_TEXT, 3, 15, "同步就绪");
+  const char *e = fb_apply(&f);
+  st_relayout();
+  MacPixDiff pd = {0};
+  MacDamageStats ds = {0};
+  bool ok = !e && mac_pixdiff_check(&pd) && pd.diff_exact == 0;
+  sc_text(&f, 12, "在线 19");
+  e = fb_apply(&f);
+  st_relayout();
+  mac_damage_stats(&ds, false);
+  bool partial1 = !ds.last.full && ds.last.count == 1 && (ds.last.bounds[2] * ds.last.bounds[3]) < 960.f * 640.f * 0.04f;
+  ok = ok && !e && partial1 && mac_pixdiff_check(&pd) && pd.diff_exact == 0;
+  sc_text(&f, 12, "在线 42");
+  sc_text(&f, 16, "已刷新");
+  e = fb_apply(&f);
+  st_relayout();
+  mac_damage_stats(&ds, false);
+  bool partial2 = !ds.last.full && ds.last.count == 2;
+  ok = ok && !e && partial2 && mac_pixdiff_check(&pd) && pd.diff_exact == 0;
+  FB_OP(&f, OP_STYLE, 14, 6 | (NF_HIDE << 16));
+  e = fb_apply(&f);
+  st_relayout();
+  ok = ok && !e && mac_pixdiff_check(&pd) && pd.diff_exact == 0;
+  mac_pixdiff_enable(false);
+  st_check("M12 细粒度脏矩形增量光栅化与全帧零像素误差", ok, "单徽章局部%d 双角不相交%d 像素差异 %u", partial1, partial2, pd.diff_exact);
+}
 static void st_pump(int ms) {
   double end = CFAbsoluteTimeGetCurrent() + ms / 1e3, left;
   while ((left = end - CFAbsoluteTimeGetCurrent()) > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, left, true);
@@ -233,6 +281,10 @@ static void self_test(void) {
   st_out("  \"os\": \"macOS %ld.%ld.%ld\", \"scale\": %.2f,\n  \"checks\": [", (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion, g_win.backingScaleFactor);
   pthread_t t;
   pthread_create(&t, NULL, st_watchdog, NULL);
+  if (ST_UNTIL(g_frames > 0 && g_live > 1, 15000) && !g_draws) {
+    st_pump(20);
+    if (!g_draws) (void)snapshot(); // 无 WindowServer 离屏会话下显式驱动一次视图树绘制缓存
+  }
   exit(st_run());
 }
 #ifdef KUAW_TEST

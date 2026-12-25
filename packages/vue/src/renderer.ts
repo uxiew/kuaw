@@ -516,7 +516,10 @@ const options = {
       return;
     }
     if (n.kind === KIND.SPLIT && key === 'splitCfg') {
-      if (Array.isArray(next) && n.id) batch.words(OP.SPLIT, [n.id, f(next[0] ?? 0), f(next[1] ?? 48), f(next[2] ?? 48)]);
+      if (Array.isArray(next) && n.id) {
+        if (Array.isArray(_prev) && next[0] === _prev[0] && next[1] === _prev[1] && next[2] === _prev[2]) return;
+        batch.words(OP.SPLIT, [n.id, f(next[0] ?? 0), f(next[1] ?? 48), f(next[2] ?? 48)]);
+      }
       return;
     }
     if (n.kind === KIND.VLIST) {

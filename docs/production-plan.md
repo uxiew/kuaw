@@ -1,0 +1,153 @@
+# `kuaw` 走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）
+
+核对日期：2026-12-25
+配套文档：[`../README.md`](../README.md)（项目总览）、[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核架构规范）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M12 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 验收报告）
+
+## 1. 当前项目真实状态同步（M0–M12 已收官）
+
+已完成对仓库历史、单文件体积余量与全量自动化门禁的核查：
+
+### 1.1 主线里程碑基线（M0 → M12）
+
+- **里程碑完成度**：M0 至 M12（即下方 P0）均已完成，全量自动化门禁扩展至 **31 步、851 项断言**（CI 子集 19 步 573 项）。
+- **最近四项关键交付**：
+  1. **M9（`7b989eb`，`v2.0`）**：`.vue` 编译期静态子树自动蓝图化（100 张卡片首帧指令 `-93.4%`、内联 `v-for` 挂载提速 `3.7x`）、Pure ESM 1 对 1 转译 `kuaw npm-pack` + `create-kuaw`、五端零重型外部依赖发布打包器 `kuaw release`。
+  2. **M10（`8068e5a`，`v2.1` 第一阶段）**：C 主线程 `OP_ANIM` 属性插值动画引擎（`native/core/anim.c`，合成通道零 Yoga 重排、中途打断无缝折返、静止态 0 唤醒停表）、Vue `<Transition>` / `useAnimate` 与系统原生窗口毛玻璃材质（macOS `NSVisualEffectView` + Windows 11 DWM `mica / acrylic / tabbed`）。
+  3. **M11 + Windows 11 真机闭环（`f443ad9`、`a63cb47`，`v2.1` 第二阶段）**：零额外原生节点的段内富文本 `<RichText>` / `<Span>`（`OP_SPANS = 23`）、等宽字体 `S_MONO`（`font-mono`）、`highlightMatches` / `highlightCode` 五端渲染；并在 **Windows 11 25H2（Build 26200，150% DPI）真机**完成 `ID2D1DCRenderTarget` + 32 位预乘 DIB 双缓冲、`opaque_edit` Alpha=255 防云母透底、单行截断省略号前止高亮裁剪及 `--self-test` 全绿验证。
+  4. **P0 / M12（`v2.1` 第三阶段，✅ 已完成）**：微内核 `KDamage` 4 槽两两不相交脏矩形累加器、`OP_SPLIT` 幂等防误标脏、五端持久帧缓冲局部裁剪（含 `win.cpp` 独立 `g_ed_dc` 与 `g_buf_dc` 物理隔离 + `4 DIP` 网格对齐、Linux HiDPI Cairo 后备缓冲、iOS `3x` Retina 持久离屏画布）及 `tests/m12.mjs` 16 阶段真窗口增量/全量 `0` 像素差异与黄金像素门禁。
+- **M12 交付后默认单文件体积与红线余量（不含 `--ext`，基于完整 `examples/inspector`）**：
+  - **macOS arm64**：`1,173,984 B`（`1.12 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`82.3 KB`**）
+  - **Linux arm64**：`1,149,848 B`（`1.10 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`105.9 KB`**）
+  - **Linux x64**：`1,204,920 B`（`1.15 MB`，距 `< 1.20 MB` 红线余 **`52.1 KB`** —— **最紧约束端，后续 P1 默认内核新增代码必须优先核算 Linux x64 增量**）
+  - **Windows x64**：`1,373,696 B`（`1.31 MB`，距 `< 1.50 MB` / `1,572,864 B` 红线余 **`194.5 KB`**）
+- **发布标签现状**：`git tag -l` 当前为空（**`0` 个标签**），将在完成 P1（M13）桌面高频交互三件套后于 P2 统一打标 `v2.1.0` 上线公网。
+
+## 2. 走向主力生产的按序实施总表（P0 → P6）
+
+严格遵循**「先收口在途半成品 → 再补齐桌面日常高频刚需 → 打标上线公网生态 → 真实业务项目吃狗粮实战 → 按需补外围模块」**的工程顺序，杜绝在无真实业务反馈时盲目堆砌低频特性：
+
+| 执行顺序 | 阶段代号与里程碑 | 解决的核心生产卡点 | Linux x64 体积预算 | 量化验收门禁（Done Gate） |
+| --- | --- | --- | --- | --- |
+| **第 1 步（✅ 已完成）** | **P0：收尾 M12（脏矩形局部重绘与黄金像素门禁）** | 消除 4K/5K 大屏局部刷新时的整窗重绘带宽浪费，锁死跨平台增量渲染 0 残影 | 实测 `+7.11 KB`（`1.15 MB < 1.20 MB`） | `win.cpp` 持久 DIB 局部重绘（独立隔离 `g_ed_dc`）+ `selftest.h` 增量/全量 `0` 像素差；`tests/m12.mjs` 27 项全绿；全量 31 步 851 项门禁通过 |
+| **第 2 步** | **P1：M13 桌面主力生产力交互三件套** | 补齐工具软件用户第一天必用的**静态文字划词复制**、**外部文件拖入窗口**与 **Win 高刷屏满帧动画** | `+14～18 KB`（总计仍 `< 1.17 MB`） | `<Text selectable>` / `<RichText selectable>` 鼠标拖选/双击选词/`Mod+C` 复制；三端外部拖入文件上报 UTF-8 路径；Win 120Hz+ 动画丝滑且静止 0 唤醒 |
+| **第 3 步** | **P2：`v2.1.0` 首次正式打标发版与公网闭环** | 结束“0 Tag”状态，让外部无编译器机器公网跑通 `npm create kuaw@latest` 与 `kuaw pack`，验证 Linux 真机与签名流 | `+0 KB` | GitHub Release 挂出五端 `kuaw-stub-*` + 5 个 `.tgz` + 桌面安装包；npm 官方源可装；Ubuntu 24.04 Wayland 与 Win11 真机复核通过 |
+| **第 4 步** | **P3：M14 首个真实主力业务应用实战（吃狗粮）** | 用真实高频桌面客户端检验长尾手感，消灭自动化测试覆盖不到的焦点、快捷键与排版毛刺 | `+0～5 KB`（仅修缺陷） | 仓外独立仓库用 `@kuaw/*` 交付 1 个日常真实使用的桌面工具，实战暴露的框架缺陷 100% 沉淀为回归测试 |
+| **第 5 步** | **P4：M15 轻量单文件安全自更新（按需）** | 解决桌面客户端发出去之后的在线热升级闭环（无需 Electron Squirrel/Sparkle 重框架） | 纯 TS 包或 `< 3 KB` C 辅助 | SHA-256 + Ed25519 签名校验通过后，macOS / Windows / Linux 原子替换自身二进制并平滑重启 |
+| **第 6 步** | **P5：M16 可选系统 WebView 逃生舱（`--ext webview`）** | 兜底第三方 OAuth 网页登录、扫码鉴权与富 HTML 预览场景 | 默认基底 **`+0 B`**（按需编译） | 挂载系统自带 `WKWebView` / `WebView2` / `WebKitGTK` 到指定 `<View>` 区域，支持 URL 导航与双向消息桥 |
+| **第 7 步** | **P6：M17 移动端独立上架壳工程与软键盘避让** | 打通 iOS App Store 与 Google Play 独立 App 打包上架最后一公里 | 桌面基底 **`+0 B`** | `kuaw eject ios\|android` 生成完整 Xcode / Gradle 工程；软键盘弹出自动上推获焦 `<Input>`；前后台生命周期与系统分享 |
+
+## 3. P0 详细实施方案：收尾在途 M12（细粒度脏矩形裁剪与黄金像素门禁）
+
+### 3.1 架构审查发现的 `win.cpp` 关键暗坑与规避方案
+
+在审查现有 `native/platform/windows/win.cpp`（提交 `a63cb47`）时发现一处**必须在 P0 规避的缓冲区冲突**：
+- **暗坑根因**：当前 `win.cpp` 的 `g_buf_dc` / `g_buf_px`（32 位预乘 DIB）每帧都被 `paint_all()` 全窗 `rt->Clear()` 重写；而 `opaque_edit()`（第 554–573 行）为了修复云母/亚克力材质下 `RichEdit` GDI 像素 Alpha=0 透底问题，**直接借用了 `g_buf_dc` 的左上角 `(0, 0, ew, eh)` 作为临时中转区**做 `BitBlt` 与 `row[x] |= 0xff000000u`。一旦 M12 将 `g_buf_dc` 改为跨帧保留像素的持久后备缓冲（仅重绘 `KDamage` 脏矩形），输入框每次光标闪烁调用 `opaque_edit()` 都会把窗口左上角 `(0, 0, ew, eh)` 的保留画面污染成输入框残影！
+- **优雅解法**：为 `opaque_edit()` 拆分独立的轻量级编辑框专用临时 DIB（`g_edit_dc / g_edit_bm / g_edit_px`，尺寸仅按最大编辑框 `ew × eh` 分配，约 `20～40 KB`），与主窗口持久后备缓冲 `g_buf_dc` 彻底物理隔离。
+
+### 3.2 P0 具体代码任务清单
+
+1. **`native/platform/windows/win.cpp` 持久 DIB 局部脏区重绘**：
+   - 新增 `g_buf_valid` 标志：窗口首次创建、`ensure_buf` 尺寸变化、`WM_DPICHANGED`、`g_scroll` 整页滚动或 `set_backdrop` 切换材质时置 `g_buf_valid = false` 并调用 `core_damage_all()`。
+   - 新增 `flush_win_damage()`：调 `core_take_damage(cw, ch, &dmg)`；若 `!g_buf_valid || dmg.full` 则记录整窗脏区并 `InvalidateRect(g_win, nullptr, FALSE)`；否则将 `dmg.rects[0..count-1]` 换算为物理像素 `RECT`（向下取整左上、向上取整右下并外扩 `1 px` 防 Direct2D 抗锯齿半像素边缘残留），合并入待绘脏区列表并逐个调用 `InvalidateRect(g_win, &rc, FALSE)`。
+   - `render(HDC out_dc, const RECT &rcPaint)`：在 `g_rt->BeginDraw()` 后，对本次累积的每个裁剪脏矩形执行 `g_rt->PushAxisAlignedClip(&clip_dip, D2D1_ANTIALIAS_MODE_ALIASED)` → `g_rt->Clear(&back)`（Direct2D 的 `Clear` 严格受 `PushAxisAlignedClip` 约束，既能清掉局部旧像素又支持 `glass` 透明通道清零！）→ 调用 `paint(..., clip_top, clip_bot, ...)`（可在 `paint_in` 补充横向 `n->x >= right || n->x + n->w <= left` 快速剔除）→ `PopAxisAlignedClip()`；`EndDraw()` 后仅将 `rcPaint` 区域从 `g_buf_dc` `BitBlt` 到 `out_dc`。
+2. **`native/platform/windows/selftest.h` 补齐增量重绘零像素差自检**：
+   - 在现有 36 项真机自检后追加第 37～38 项：在含富文本、圆角卡片、SVG 图标与浮层的复杂界面上连续执行局部文字修改、悬停切换与弹窗开合，对比持久 `g_buf_px` 与全新 `paint_dc` 全量重绘位图，断言 **`0` 像素差异**。
+3. **新增 `tests/m12.mjs` 并接入 `tests/run.mjs` / `ci.yml`**：
+   - 验证 `kuaw-headless` 与 macOS 真窗口 `damage` 统计（4K 视口局部角标刷新 `ratio < 0.002`、综合交互 `savedRatio > 0.85`）；
+   - 开启 macOS `pixdiff on`，驱动完整工作台（悬停、按钮按下、输入框打字、`<Tooltip>` / `<Select>` / `<Dialog>` `<Transition>` 进出场动画、`<Split>` 拖拽、`<VirtualTable>` 滚动与换主题），每一步断言 `diffOver1 === 0`（局部重绘与整窗重绘像素 100% 一致，零残影、零漏画）；
+   - 验证 `golden` 黄金区域特征（抗锯齿文字墨水占比/边缘能量、SVG 几何、`<Image>` 圆角裁剪、`<RichText>` 底色块）及人为偏移 `corrupt_dx` 负向检出能力；
+   - 更新 `tests/m8.mjs` 的 `STUB_BASELINES`，核验四端默认单文件体积均在红线之内，更新 `README.md` 与 `docs/{architecture,guide,roadmap}.md`，全量 `kuaw test` 31 步全绿后提交 M12。
+
+## 4. P1 详细实施方案：M13 桌面主力生产力交互三件套
+
+这是让 `kuaw` 从“跑分与演示漂亮”跨入“每天用 8 小时不别扭”的决定性一步。严控 Linux x64 单文件增量在 `+18 KB` 以内（总体积保持 `< 1.17 MB`，留足安全余量）。
+
+### 4.1 P1-A：静态文本（`<Text>` / `<RichText>`）零控件开销鼠标划词选中与复制
+
+- **设计红线**：**绝不为可复制文本挂载隐藏的系统 `NSTextView` / `RichEdit`**（否则日志详情页几百行文本会退化成重型原生视图树并破坏富文本着色）。全部在现有单窗口自绘管线内用“全局单选区状态 + 原生排版器坐标反查”实现，每节点额外内存 **`0` 字节**。
+- **协议与微内核设计（`kuaw.h` + `core.c` + `input.c`）**：
+  1. 复用 `Node.flags` 第 7 位定义 `NF_SELECT = 1u << 7`（`<Text selectable>` / `<RichText selectable>`，或外层 `<View selectable>` 编译/渲染期向下继承标记）。
+  2. 微内核仅维护**全局唯一静态文本选区**：`struct { uint32_t id, anchor, focus; bool dragging; } g_sel;`（`anchor` 与 `focus` 均为合法 UTF-8 字符边界字节偏移，`lo..hi` 即当前选中字节区间）。
+  3. 平台层新增两个极薄钩子（直接复用各端已缓存的排版布局对象，零重复排版）：
+     - `uint32_t plat_text_hit(uint32_t id, float local_x, float local_y)`：给定节点内容区相对坐标，返回最近的 UTF-8 字符边界字节偏移（macOS/iOS 用 `CTLineGetStringIndexForPosition` 转 UTF-8 偏移；Windows 用 `IDWriteTextLayout::HitTestPoint` 将 UTF-16 位点转回 UTF-8；Linux 用 `pango_layout_xy_to_index` 直接得 UTF-8 偏移；Android/无头按等宽或字符度量反查）。
+     - 绘制层在 `id == g_sel.id && g_sel.anchor != g_sel.focus` 时，在文字字形下方、分段底色同层铺绘主题选区高亮色（默认半透明 `accent` `#3b82f64d`，复用 M11 已写好的 `HitTestTextRange` / `CTLineGetOffsetForStringIndex` / `pango_layout_line_x_to_index` 多行选区矩形提取逻辑，代码高度复用！）。
+  4. **完整桌面交互手感**：
+     - 鼠标移入 `NF_SELECT` 文本节点自动切换 `CUR_IBEAM` 光标（若节点自身或可点击祖先带 `NF_CLICK` 则优先保持手势/箭头，不抢按钮点击）；
+     - 按下拖选实时更新 `g_sel.focus` 并仅调用 `core_damage_node(g_sel.id)` 局部重绘该文本块；
+     - **双击选词**（纯 C11 按 ASCII 单词数字串 / 连续 CJK 汉字 / 标点空白边界扩展 `anchor..focus`）、**三击选整段**（`0..n->len`）、**`Shift+Click`** 扩展已有选区；
+     - 键盘无聚焦 `<Input>` 且存在活跃 `g_sel` 时：**`Mod+C`** 直接提取 `n->text[lo..hi]` 写入系统剪贴板并拦截按键，**`Mod+A`** 选中当前 `g_sel.id` 全文，**`Escape`** 或点击其他区域清空选区；右键点击带选区文本时，可通过 `getSelectedText()` 在业务上下文菜单里直接提供“复制选中内容”。
+
+### 4.2 P1-B：操作系统外部文件拖入窗口（External File Drag & Drop）
+
+- **协议与事件契约**：
+  - 新增上行事件 `EV_DROP = 20`（不增加任何下行帧指令！）：`node = core_hit(x, y)`（鼠标松手处命中的最深节点 ID，未命中为 `1`），`seq = phase`（`1 = dragover` 悬停进入/移动，`2 = dragleave` 移出窗口，`3 = drop` 松手放下），载荷字符串格式为 `"x,y\n/abs/path/one\n/abs/path/two"`（统一 UTF-8 绝对路径，`\n` 分隔）。
+- **桌面三端零外部依赖宿主实现**：
+  - **macOS（`mac.m`）**：`KuawDocView` 注册 `registerForDraggedTypes:@[NSPasteboardTypeFileURL]`，实现 `draggingEntered:` / `draggingUpdated:`（返回 `NSDragOperationCopy` 并派发 `phase=1`）、`draggingExited:`（`phase=2`）与 `performDraggingOperation:`（读取 `NSURL` `fileSystemRepresentation` UTF-8 路径派发 `phase=3`）。
+  - **Windows（`win.cpp`）**：窗口初始化调用 `DragAcceptFiles(g_win, TRUE)`（并按需动态调用 `user32.dll` `ChangeWindowMessageFilterEx` 放行 `WM_DROPFILES` / `0x0049 WM_COPYGLOBALDATA`，避免以管理员权限运行抓包/运维工具时无法从普通权限资源管理器拖入文件！），在 `WM_DROPFILES` 中用 `DragQueryPoint` + `DragQueryFileW` 提取全部宽字符路径转 UTF-8 上报 `phase=3` 后 `DragFinish`。
+  - **Linux（`linux.c`）**：在 `gtk4_abi.h` 按需 `dlsym` `gtk_drop_target_new`、`gdk_file_list_get_files`、`g_file_get_path`（符号缺失时静默降级不崩），绑定到 `GtkDrawingArea` 上报 `enter / motion / leave / drop`。
+- **Vue / TSX 开发体验（`@kuaw/vue`）**：
+  - 容器支持 `<View @file-drop="onDrop" @file-drag-over="onOver" @file-drag-leave="onLeave">`（支持沿组件影子树冒泡与 `hover` 高亮投放框），并导出全局组合式函数 `useFileDrop((e: { paths: string[]; x: number; y: number }) => void)`；同步在 `examples/inspector` 支持直接把 `.json` 抓包快照拖进窗口一键导入！
+
+### 4.3 P1-C：Windows 高刷屏（120Hz / 144Hz / 165Hz）垂直同步动画时钟
+
+- **现状短板**：macOS 与 iOS 已走 `CADisplayLink` 原生 120Hz ProMotion，Linux 走 `gtk_widget_add_tick_callback` 跟随合成器帧率，唯独 Windows 目前用 `SetTimer(g_win, 1, 8, nullptr)`，受限于 Windows 默认 `15.625 ms` 系统时钟粒度，实际只有 `~64 fps`。
+- **升级方案（`win.cpp`）**：
+  - 新增一个按需唤醒的轻量级垂直同步计时线程（使用 `SRWLOCK + CONDITION_VARIABLE`）：当 `core_animating() || core_flinging()` 为假时，线程完全阻塞在条件变量上（**静止态 0% CPU、0 次唤醒**）；一旦动画启动，线程优先调用 `dwmapi.dll` 的 `DwmFlush()` 严格对齐桌面合成器垂直同步（120Hz/144Hz/165Hz 原生步进；若远程桌面或无 DWM 环境 `DwmFlush` 失败则回退 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` `8 ms`），每帧通过 `PostMessageW(g_win, WM_ANIM_TICK, 0, 0)`（带原子去重门控防止消息堆积）驱动主线程 `anim_step()`。
+
+## 5. P2 详细实施方案：`v2.1.0` 首次正式打标发版、公网镜像闭环与真机/签名核验
+
+完成 P0（M12）与 P1（M13）后，框架内核与桌面生产力交互即达到完整商业交付水准，进入首次公网发布闭环：
+
+1. **包版本号统一对齐 `2.1.0`**：将 `packages/{runtime,vue,charts,cli,create-kuaw}/package.json` 版本号统一升至 `2.1.0`，运行 `kuaw npm-pack` 验证 5 个 `.tgz` 构建产物与类型声明零错误。
+2. **Linux Wayland 真机与 Windows 11 真机终验**：
+   - 在 Ubuntu 24.04（Wayland + GTK4 + Fcitx5/IBus 中文输入法）真机安装 `kuaw release` 产出的 `.deb`：核验应用菜单图标、Wayland `StartupWMClass` 任务栏归组、中文预编辑上屏、`<RichText>` Pango 着色、局部脏区刷新、静态文字划词复制与外部文件拖入。
+   - 在 Windows 11 25H2（150% DPI）真机复验 M12 局部重绘 `--self-test`、M13 划词复制、`WM_DROPFILES` 文件拖入与 `DwmFlush` 高刷动画。
+3. **配置密钥并推送 `v2.1.0` 标签上线公网生态**：
+   - 在 GitHub 仓库 Secrets 配置 `NPM_TOKEN`；
+   - 推送 `v2.1.0` 标签触发 `.github/workflows/ci.yml` 的 `release` 流水线，自动编译审计并上传五平台预编译基底（`kuaw-stub-macos-arm64`、`kuaw-stub-macos-x64`、`kuaw-stub-windows-x64.exe`、`kuaw-stub-linux-x64`、`kuaw-stub-linux-arm64`）、桌面安装包、`SHA256SUMS.txt`，同时将 `@kuaw/*` 与 `create-kuaw` 发布至 npm 官方源。
+4. **公网净室（Clean-Room）端到端验收**：
+   - 在不克隆本仓库、未安装任何 C/C++ 编译器（无 Xcode CLT、无 Zig）、不设置 `KUAW_STUB_URL` 的干净环境下，实测执行：
+     ```bash
+     npm create kuaw@latest demo-app -- --title "净室验收"
+     cd demo-app && npm install
+     npx vue-tsc --noEmit
+     npm run pack
+     npm run release
+     ```
+   - 确认自动从 GitHub Release 拉取 `v2.1.0` 空壳并在 `< 1 秒`（缓存后 `< 0.3 秒`）产出可正常启动的单文件应用与正式安装包。
+5. **商业代码签名与公证接入（具备证书即可启用）**：
+   - macOS 配置 `KUAW_APPLE_SIGN_IDENTITY`（Developer ID Application）与 `KUAW_APPLE_NOTARY_PROFILE` 实测 `notarytool` 公证与 `stapler` 钉入 `.dmg`，验证异机下载双击零 Gatekeeper 拦截；
+   - Windows 配置 `KUAW_WIN_SIGN_CMD` 实测 `signtool` SHA-256 签名后 `pack_pe_end` 自解压正常启动。
+
+## 6. P3 详细实施方案：M14 首个真实主力业务应用“吃狗粮”实战门禁
+
+- **核心原则**：在 P2 发版后，**严禁闭门空想新微内核指令**，立即切换到真实用户视角，用仓外独立项目检验框架。
+- **推荐落地的首个实战标杆项目**（二选一，直接服务现有主力工程）：
+  1. **独立原生代理抓包与规则工作台**：对接本地代理后端实时流（SSE / NDJSON），用 2 万行 `<VirtualTable>` 展示请求瀑布流、`<Split>` 分栏查看 `<RichText>` 着色 HTTP 报文头与 JSON 载荷（检验 P1 划词复制半截 Header / Token 的顺手度）、支持把外部 `.har` / 规则文件直接拖入窗口导入（检验 P1 文件拖放）、用 `ext-sqlite` 存本地会话快照、用 `useTray` + `useGlobalHotkey` 常驻系统状态栏一键唤起。
+  2. **本地快捷启动器配置与插件检视面板**：管理本地插件、热键与多运行时策略，重度检验 `<Dialog>` / `<Select>` / `<Input>` 中文输入法高频切换、主题联动与跨重启窗口记忆。
+- **实战验收产出**：建立真实问题台账，凡是在实战中暴露的边缘问题（例如超长单行 100 KB JSON 在 `<RichText>` 下的截断保护、多显示器拔插瞬间的浮层坐标修正、复杂快捷键组合冲突），一律在微内核或 `@kuaw/vue` 根治并在 `tests/` 补齐永久回归用例，随后发布 `v2.1.1` 稳定补丁版。
+
+## 7. P4 → P6 按需扩展阶段（不阻塞桌面主力应用投产）
+
+以下三项仅在实际产品提出明确分发或跨端形态需求时按序启动，且均严守**默认微内核零体积膨胀**原则：
+
+1. **P4（M15：1 MB 单文件安全自更新 `@kuaw/updater`）**：
+   - 远端仅需托管静态 `latest.json`（含版本号、平台 URL、`sha256` 及 Ed25519 签名）与单文件/归档包；
+   - 客户端在后台流式拉取 `~1.1 MB` 更新包至同卷临时文件，校验 SHA-256 与公钥签名无误后：macOS / Linux 原子 `rename` 覆盖并可一键重启；Windows 利用运行中 `.exe` 允许改名的系统特性（`MoveFileExW` 当前 `app.exe → app.exe.old`，移入新 `app.exe` 并拉起，新进程启动时自动静默清理 `.old`）。
+2. **P5（M16：可选系统 WebView 逃生舱 `--ext webview`）**：
+   - 仅当业务必须内嵌第三方 OAuth 登录网页、支付/验证码页或富 HTML 文档时通过 `--ext webview` 开启；
+   - 按需绑定系统内置 `WKWebView`（macOS/iOS）、`WebView2`（Windows 动态加载系统 Edge WebView2 运行时）与 `WebKitGTK`（Linux `dlopen`），跟随指定容器节点 `core_box` 同步几何裁剪，提供 `evaluateJavaScript` 与 `postMessage` 双向通信；不带 `--ext webview` 的默认应用 `0` 字节增长。
+3. **P6（M17：iOS / Android 独立上架工程脚手架与移动端输入体验闭环）**：
+   - 新增 `kuaw eject ios` / `kuaw eject android`，基于 `kuaw release` 的 `.xcframework` 与 `16 KB` 页对齐 `.aar` 自动生成配好图标、启动屏、包名、权限清单与构建脚本的原生宿主工程；
+   - 在 `ios.m`（`UIKeyboardWillChangeFrameNotification`）与 `KuawView.kt`（`WindowInsets.Type.ime()`）上报软键盘高度至 `useViewport().keyboardHeight`，并在 `<ScrollView>` 内获焦 `<Input>` 被软键盘遮挡时自动平滑滚入可视区域；补齐应用前后台切换事件与系统原生分享面板。
+
+## 8. 跨会话按序执行的工程纪律（每次推进必查）
+
+后续按 `P0 → P1 → P2 → P3...` 逐步实施时，每个阶段均须严格执行以下 6 条护栏：
+
+1. **开干前先对现场**：先跑 `git status -sb` 与 `git log -n 3`，确认当前所处阶段与未提交改动，绝不覆盖在途代码。
+2. **死守体积与零外部依赖红线**：每合入一项默认内核能力，立即核查 Linux x64 / macOS arm64 `< 1.2 MB`、Windows x64 `< 1.5 MB` 且 `binary-audit` **0 非系统动态库、0 本机路径泄漏**。
+3. **100% 仓外构建隔离与 Pure ESM**：所有构建中间物、Zig 缓存、npm 产物严格留在 `${KUAW_BUILD_DIR:-/tmp/kuaw-build}`，`~/.cache/zig` 增长 `0` 字节，全仓 `0` `.cjs`、`0` CJS 语法。
+4. **ASan + UBSan + Fuzz 必过**：任何触碰 `native/core/` 或帧协议的改动，必须在 `unit-asan`、`fuzz-asan`（40 万帧）与 `leaks` 下 0 崩溃、0 越界、0 泄漏。
+5. **文档洁癖**：全仓路径保持纯 ASCII；所有 `.md` 文档只写 `YYYY-MM-DD` 纯日期（零时区缩写、零时间戳）；严禁混入任何无关业务项目词汇。
+6. **干净 Git 提交**：每完成一个完整阶段且全量 `kuaw test` 全绿后，按用户指令做原子提交，**严禁附加 `Co-authored-by` 尾标**。

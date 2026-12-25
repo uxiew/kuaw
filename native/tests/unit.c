@@ -1757,6 +1757,183 @@ static void m11_rich_spans(void) {
   core_reset();
 }
 
+static float dmg_sum_area(const KDamage *d) {
+  float a = 0.f;
+  for (uint32_t i = 0; i < d->count; i++) a += d->rects[i][2] * d->rects[i][3];
+  return a;
+}
+static bool dmg_disjoint_and_aligned(const KDamage *d, float s, float w, float h) {
+  for (uint32_t i = 0; i < d->count; i++) {
+    const float *a = d->rects[i];
+    if (!(a[2] > 0.f && a[3] > 0.f && a[0] >= -0.001f && a[1] >= -0.001f && a[0] + a[2] <= w + 0.001f && a[1] + a[3] <= h + 0.001f)) return false;
+    if (!d->full) {
+      float px0 = a[0] * s, py0 = a[1] * s, px1 = (a[0] + a[2]) * s, py1 = (a[1] + a[3]) * s;
+      if ((a[0] > 0.f && fabsf(px0 - roundf(px0)) > 0.02f) || (a[1] > 0.f && fabsf(py0 - roundf(py0)) > 0.02f) ||
+          (a[0] + a[2] < w && fabsf(px1 - roundf(px1)) > 0.02f) || (a[1] + a[3] < h && fabsf(py1 - roundf(py1)) > 0.02f)) return false;
+    }
+    for (uint32_t j = i + 1; j < d->count; j++) {
+      const float *b = d->rects[j];
+      if (a[0] < b[0] + b[2] - 0.001f && a[0] + a[2] > b[0] + 0.001f &&
+          a[1] < b[1] + b[3] - 0.001f && a[1] + a[3] > b[1] + 0.001f) return false;
+    }
+  }
+  return true;
+}
+static bool dmg_covers_rect(const KDamage *d, float x, float y, float w, float h) {
+  if (d->full) return true;
+  const float pts[5][2] = {{x + 0.5f, y + 0.5f}, {x + w - 0.5f, y + 0.5f}, {x + 0.5f, y + h - 0.5f}, {x + w - 0.5f, y + h - 0.5f}, {x + w * 0.5f, y + h * 0.5f}};
+  for (int p = 0; p < 5; p++) {
+    bool hit = false;
+    for (uint32_t i = 0; i < d->count; i++) {
+      const float *r = d->rects[i];
+      if (pts[p][0] >= r[0] && pts[p][0] <= r[0] + r[2] && pts[p][1] >= r[1] && pts[p][1] <= r[1] + r[3]) { hit = true; break; }
+    }
+    if (!hit) return false;
+  }
+  return true;
+}
+
+static void m12_damage_rects(void) {
+  const float W = 3840.f, H = 2160.f, VP = W * H;
+  core_reset();
+  core_scale(1.5f);
+  Fb f = {0};
+  sc_style(&f, 1, S_GROW, 0, 0, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 0, 0, 0, 0, 0, SC_INK);
+  sc_style(&f, 3, 0, 96, 28, 4, 0, 0x2563ebff, SC_WHITE);
+  sc_style(&f, 4, 0, 140, 44, 6, 0, 0x0f172aff, SC_WHITE);
+  FB_OP(&f, OP_STYLE, 1, 1);
+  static const struct { uint32_t wrap, sp_y, row, sp_x, card; int x, y; } spots[5] = {
+    {100, 101, 102, 103, 104, 24, 20},
+    {110, 111, 112, 113, 114, 140, 20},
+    {120, 121, 122, 123, 124, 3680, 24},
+    {130, 131, 132, 133, 134, 24, 2080},
+    {140, 141, 142, 143, 144, 3680, 2080},
+  };
+  for (int i = 0; i < 5; i++) {
+    uint32_t sy = 20 + (uint32_t)i * 2, sx = 21 + (uint32_t)i * 2;
+    sc_style(&f, sy, 0, 0, (float)spots[i].y, 0, 0, 0, SC_INK);
+    sc_style(&f, sx, 0, (float)spots[i].x, 1, 0, 0, 0, SC_INK);
+    FB_OP(&f, OP_CREATE, spots[i].wrap, K_BOX, 2 | (NF_FLOAT << 16));
+    FB_OP(&f, OP_INSERT, 1, spots[i].wrap, 0);
+    sc_node(&f, spots[i].sp_y, K_BOX, sy, spots[i].wrap, NULL);
+    sc_node(&f, spots[i].row, K_BOX, 2, spots[i].wrap, NULL);
+    sc_style(&f, 40 + (uint32_t)i, S_ROW, 0, 0, 0, 0, 0, SC_INK);
+    FB_OP(&f, OP_STYLE, spots[i].row, 40 + (uint32_t)i);
+    sc_node(&f, spots[i].sp_x, K_BOX, sx, spots[i].row, NULL);
+    sc_node(&f, spots[i].card, K_TEXT, 3, spots[i].row, "00:01");
+  }
+  ok("M12 4K 多角落脏区场景创建成功", !fb_apply(&f));
+  core_layout(W, H);
+
+  KDamage d = {0};
+  bool init_full = core_take_damage(W, H, &d) && d.full && d.count == 1 && d.rects[0][2] == W && d.rects[0][3] == H;
+  bool idle_empty = !core_take_damage(W, H, &d) && d.count == 0;
+  ok("首帧标记整窗重绘，取出后静止帧零脏区", init_full && idle_empty);
+
+  sc_text(&f, 104, "00:02");
+  fb_apply(&f);
+  core_layout(W, H);
+  bool one_ok = core_take_damage(W, H, &d) && !d.full && d.count == 1 &&
+                dmg_disjoint_and_aligned(&d, 1.5f, W, H) &&
+                dmg_covers_rect(&d, g_nodes[104].x, g_nodes[104].y, g_nodes[104].w, g_nodes[104].h) &&
+                dmg_sum_area(&d) < VP * 0.001f;
+  ok("4K 视口单处角标更新：仅产出 1 个对齐物理像素网格的小脏矩形，重绘面积 < 0.1%", one_ok);
+
+  sc_text(&f, 104, "00:03");
+  sc_text(&f, 144, "99.9%");
+  fb_apply(&f);
+  core_layout(W, H);
+  bool two_corners = core_take_damage(W, H, &d) && !d.full && d.count == 2 &&
+                     dmg_disjoint_and_aligned(&d, 1.5f, W, H) &&
+                     dmg_covers_rect(&d, g_nodes[104].x, g_nodes[104].y, g_nodes[104].w, g_nodes[104].h) &&
+                     dmg_covers_rect(&d, g_nodes[144].x, g_nodes[144].y, g_nodes[144].w, g_nodes[144].h) &&
+                     dmg_sum_area(&d) < VP * 0.002f && d.bounds[2] > 3500.f;
+  ok("左上 + 右下对角同时更新：保持 2 个互不重叠小脏矩形，实际重绘面积 < 0.2%（拒绝对角外包膨胀）", two_corners);
+
+  for (int i = 0; i < 5; i++) sc_text(&f, spots[i].card, "NEW");
+  fb_apply(&f);
+  core_layout(W, H);
+  bool five_merged = core_take_damage(W, H, &d) && !d.full && d.count == 4 &&
+                     dmg_disjoint_and_aligned(&d, 1.5f, W, H) &&
+                     dmg_sum_area(&d) < VP * 0.005f;
+  for (int i = 0; i < 5; i++)
+    five_merged &= dmg_covers_rect(&d, g_nodes[spots[i].card].x, g_nodes[spots[i].card].y, g_nodes[spots[i].card].w, g_nodes[spots[i].card].h);
+  ok("5 处并发更新自动按最小空白膨胀归并为 4 个两两不相交脏矩形，总重绘面积 < 0.5%", five_merged);
+
+  sc_style(&f, 50, 0, 0, 600, 0, 0, 0, SC_INK);
+  sc_style(&f, 51, S_ROW, 0, 0, 0, 0, 0, SC_INK);
+  sc_style(&f, 52, 0, 800, 1, 0, 0, 0, SC_INK);
+  FB_OP(&f, OP_CREATE, 500, K_BOX, 2 | (NF_FLOAT << 16));
+  FB_OP(&f, OP_INSERT, 1, 500, 0);
+  sc_node(&f, 501, K_BOX, 50, 500, NULL);
+  sc_node(&f, 502, K_BOX, 51, 500, NULL);
+  sc_node(&f, 503, K_BOX, 52, 502, NULL);
+  sc_node(&f, 504, K_BOX, 4, 502, NULL);
+  sc_node(&f, 505, K_TEXT, 2, 504, "气泡提示");
+  fb_apply(&f);
+  core_layout(W, H);
+  float tx = g_nodes[504].x, ty = g_nodes[504].y, tw = g_nodes[504].w, th = g_nodes[504].h;
+  bool tip_mount = fabsf(g_nodes[500].w - W) < 1.f && fabsf(g_nodes[500].h - H) < 1.f &&
+                   core_take_damage(W, H, &d) && !d.full && d.count == 1 &&
+                   dmg_covers_rect(&d, tx, ty, tw, th) && dmg_sum_area(&d) < VP * 0.002f;
+  FB_OP(&f, OP_STYLE, 504, 4 | (NF_HIDE << 16));
+  fb_apply(&f);
+  core_layout(W, H);
+  bool tip_hide = core_take_damage(W, H, &d) && !d.full && d.count == 1 &&
+                  dmg_covers_rect(&d, tx, ty, tw, th) && dmg_sum_area(&d) < VP * 0.002f;
+  FB_OP(&f, OP_STYLE, 504, 4);
+  fb_apply(&f);
+  core_layout(W, H);
+  core_take_damage(W, H, &d);
+  FB_OP(&f, OP_REMOVE, 500);
+  fb_apply(&f);
+  core_layout(W, H);
+  bool tip_rm = core_take_damage(W, H, &d) && !d.full && d.count == 1 &&
+                dmg_covers_rect(&d, tx, ty, tw, th) && dmg_sum_area(&d) < VP * 0.002f;
+  ok("4K 透明 NF_FLOAT 浮层挂载、NF_HIDE 隐藏与 OP_REMOVE 卸载均精准覆盖气泡卡新旧区且面积 < 0.2%", tip_mount && tip_hide && tip_rm);
+
+  float c0x = g_nodes[104].x, c0y = g_nodes[104].y, c0w = g_nodes[104].w, c0h = g_nodes[104].h;
+  SC_ANIM(&f, 104, 0, 100, KEASE_LINEAR, KANIM_TX | KANIM_SCALE, 0, sc_f(180.f), sc_f(0.f), sc_f(0.5f), sc_f(1.f));
+  bool anim_ok = !fb_apply(&f);
+  bool anim_f0 = anim_ok && core_take_damage(W, H, &d) && !d.full &&
+                 dmg_covers_rect(&d, c0x, c0y, c0w, c0h) &&
+                 dmg_covers_rect(&d, c0x + c0w * 0.25f + 180.f, c0y + c0h * 0.25f, c0w * 0.5f, c0h * 0.5f) &&
+                 dmg_sum_area(&d) < VP * 0.005f;
+  bool nl = false;
+  m10_step(0, &nl);
+  core_take_damage(W, H, &d);
+  float pre_b[4], pre_c[4], post_b[4];
+  core_box(104, pre_b, pre_c);
+  m10_step(50, &nl);
+  core_box(104, post_b, pre_c);
+  bool anim_mid = core_take_damage(W, H, &d) && !d.full &&
+                  dmg_covers_rect(&d, pre_b[0], pre_b[1], pre_b[2], pre_b[3]) &&
+                  dmg_covers_rect(&d, post_b[0], post_b[1], post_b[2], post_b[3]);
+  float pb[4], pc[4];
+  bool nested_pbox = core_paint_box(100, pb, pc) && pb[0] <= post_b[0] + 0.01f && pb[0] + pb[2] >= post_b[0] + post_b[2] - 0.01f;
+  m10_step(100, &nl);
+  core_take_damage(W, H, &d);
+  ok("OP_ANIM 帧 0 原位残影覆盖、步进新旧双框合并与父级 core_paint_box 嵌套变形传播全准确", anim_f0 && anim_mid && nested_pbox);
+
+  sc_style(&f, 1, S_GROW, 0, 0, 0, 0, 0x0b1120ffu, SC_WHITE);
+  fb_apply(&f);
+  core_layout(W, H);
+  bool theme_full = core_take_damage(W, H, &d) && d.full && d.count == 1;
+  ok("根节点页面底色切换（换主题）自动升级为整窗脏区", theme_full);
+
+  // 重复发送相同参数的 OP_SPLIT 不得污染整块分栏容器脏区
+  core_reset();
+  scene_m2();
+  core_layout(640, 320);
+  core_take_damage(640, 320, &d);
+  Fb sp_same = {0};
+  FB_OP(&sp_same, OP_SPLIT, SC_M2_SPLIT, sc_f(240.f), sc_f(140.f), sc_f(160.f));
+  bool sp_noop = !fb_apply(&sp_same) && !core_layout(640, 320) && !core_take_damage(640, 320, &d);
+  ok("重复发送相同参数的 OP_SPLIT 幂等零脏区（不误触发整块分栏重绘）", sp_noop);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -1776,6 +1953,7 @@ int main(void) {
   m9_signed_pe();
   m10_anim_and_backdrop();
   m11_rich_spans();
+  m12_damage_rects();
   shims();
   free(ed_text);
   free(clip_text);

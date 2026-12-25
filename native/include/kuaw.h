@@ -234,7 +234,7 @@ typedef struct VList VList;
 typedef struct Scroll Scroll;
 typedef struct Split Split;
 typedef struct {
-  uint8_t used, kind, flags, hot, role;
+  uint8_t used, kind, flags, hot, role, damaged;
   uint16_t sid, hsid;
   uint32_t parent, first, last, next, prev, seq, idx;
   char *text, *hint, *aria;
@@ -272,6 +272,15 @@ typedef struct {
   double decode_ms, layout_ms, draw_ms;
   bool laid;
 } FrameInfo;
+
+// 细粒度脏矩形集合（最多保留 4 个互不重叠的裁剪子矩形；超过时自动合并面积膨胀最小的一对）
+#define KDAMAGE_MAX 4
+typedef struct {
+  uint32_t count;
+  bool full;
+  float rects[KDAMAGE_MAX][4]; // 每项 {x, y, w, h}（窗口/文档逻辑坐标，已对齐物理整像素网格）
+  float bounds[4];             // 全部脏矩形的外包并集 {x, y, w, h}
+} KDamage;
 
 // 跨平台统一无障碍节点投影（macOS VoiceOver、Windows UIA/IAccessible 与 kuaw-headless 共用）
 typedef struct {
@@ -336,6 +345,10 @@ int core_blank(uint32_t list);                                                //
 bool core_box(uint32_t id, float box[4], float clip[4]);                      // 此刻画在哪 {x,y,w,h}，算上滚动和动画；false = 不在树上或被隐藏
 bool core_rest_box(uint32_t id, float box[4], float clip[4]);                 // 同上，但不算动画：动画落定之后在哪
 bool core_paint_box(uint32_t id, float box[4], float clip[4]);                // 同 core_box，再包上伸到节点外面的子节点。重画区域要用它，否则会留下残影
+void core_damage_all(void);                                                   // 标记整窗脏区（首次布局、视口缩放、页面底色切换）
+void core_damage_node(uint32_t id);                                           // 记录节点变更前后的裁剪包围盒到细粒度脏区累加器
+bool core_peek_damage(float vp_w, float vp_h, KDamage *out);                  // 结算并预览当前累积脏矩形（不清空累加器）
+bool core_take_damage(float vp_w, float vp_h, KDamage *out);                  // 结算并取出当前累积脏矩形（同时清空累加器）；返回 false 表示无脏区
 bool core_single(const Node *n);                                              // 这段文字是不是只排一行
 void core_inner(const Node *n, float *x, float *y, float *w, float *h);       // 去掉边框和内边距后的内容区
 uint32_t core_next_field(uint32_t from, bool back);                           // Tab 顺序 = 树的顺序

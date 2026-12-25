@@ -25,3 +25,21 @@ bool mac_win_logical_visible(void);         // 当前窗口逻辑可见态（兼
 bool mac_sim_tray_click(const char *id);    // 模拟点击托盘图标（NULL/""）或菜单项（id）
 bool mac_sim_win_close(void);               // 模拟点击窗口关闭按钮（返回 true 表示被 closeToTray 拦截隐藏）
 uint32_t mac_sim_global_key(const char *q); // 模拟触发全局热键（传槽位号或组合键如 Mod+Shift+K，返回命中的槽位号）
+
+typedef struct {
+  uint32_t batches, full_batches;
+  double area_sum, vp_sum;
+  KDamage last;
+} MacDamageStats;
+typedef struct {
+  uint32_t pw, ph, diff_exact, diff_over1, max_diff, first_x, first_y;
+  double scale;
+} MacPixDiff;
+typedef struct {
+  double mean_r, mean_g, mean_b, mean_a, ink_ratio, edge_energy;
+  uint32_t width_px, height_px, fnv1a;
+} MacGoldenRegion;
+void mac_damage_stats(MacDamageStats *out, bool reset);
+void mac_pixdiff_enable(bool on);
+bool mac_pixdiff_check(MacPixDiff *out);
+bool mac_golden_region(float x, float y, float w, float h, int corrupt_dx, MacGoldenRegion *out);

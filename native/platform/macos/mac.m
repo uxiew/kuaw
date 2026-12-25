@@ -10,6 +10,7 @@
 #include <string.h>
 #include "../ct_rich.h"
 static bool mac_should_close(NSWindow *sender);
+static void mac_flush_damage(void);
 
 NSWindow *g_win;
 NSView *g_doc;
@@ -302,40 +303,48 @@ static void paint(CGContextRef c, uint32_t id, NSRect r, float al) {
 static void paint_in(CGContextRef c, uint32_t id, NSRect r, float al) {
   Node *n = &g_nodes[id];
   NSRect f = NSMakeRect(n->x, n->y, n->w, n->h);
-  if (!NSIntersectsRect(f, r)) return; // 看不见的整棵跳过
+  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
+  bool self_vis = NSIntersectsRect(f, NSInsetRect(r, -2, -2)); // 留 2 DIP 抗锯齿余量
+  if (!self_vis && (scrollable || clip || !n->first)) return;
   const KStyle *s = style_of(n);
   float bw = border_of(s), rad = radius_of(s);
-  fill(c, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == g_field ? 0x0067c0ff : s->border, al));
-  if (n->kind == K_BUTTON && n->hot) {
-    if (id == g_down_node) fill(c, f, rad, fade(0x00000024, al), 0, 0);
-    else if (!n->hsid) fill(c, f, rad, fade(0x00000010, al), 0, 0);
+  if (self_vis) {
+    fill(c, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == g_field ? 0x0067c0ff : s->border, al));
+    if (n->kind == K_BUTTON && n->hot) {
+      if (id == g_down_node) fill(c, f, rad, fade(0x00000024, al), 0, 0);
+      else if (!n->hsid) fill(c, f, rad, fade(0x00000010, al), 0, 0);
+    }
   }
-  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
   if (clip) {
     CGContextSaveGState(c);
     CGContextClipToRect(c, f);
   }
-  draw_node_text(c, id, n, al);
-  if (n->kind == K_SVG) draw_svg(c, n, al);
-  if (n->kind == K_IMAGE) draw_image(c, n, rad, al);
+  if (self_vis) {
+    draw_node_text(c, id, n, al);
+    if (n->kind == K_SVG) draw_svg(c, n, al);
+    if (n->kind == K_IMAGE) draw_image(c, n, rad, al);
+  }
   if (scrollable) {
     float sc = n->vl ? n->vl->scroll : n->sc->scroll;
     float inset = n->sc ? bw : 0;
-    NSRect cf = NSInsetRect(f, inset, inset);
-    CGContextSaveGState(c);
-    CGContextClipToRect(c, cf);
-    CGContextTranslateCTM(c, 0, -sc);
-    r = NSOffsetRect(NSIntersectionRect(r, cf), 0, sc);
+    NSRect cf = NSInsetRect(f, inset, inset), vis = NSIntersectionRect(r, cf);
+    if (!NSIsEmptyRect(vis)) {
+      CGContextSaveGState(c);
+      CGContextClipToRect(c, cf);
+      CGContextTranslateCTM(c, 0, -sc);
+      NSRect cr = NSOffsetRect(vis, 0, sc);
+      for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(c, k, cr, al);
+      CGContextRestoreGState(c);
+    }
+    float th[4];
+    bool act = false;
+    if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
+      fill(c, NSMakeRect(th[0], th[1], th[2], th[3]), th[2] / 2, fade(act ? 0x808080c8 : 0x80808080, al), 0, 0);
+    }
+    return;
   }
   for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(c, k, r, al);
   if (clip) CGContextRestoreGState(c);
-  if (!scrollable) return;
-  CGContextRestoreGState(c);
-  float th[4];
-  bool act = false;
-  if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
-    fill(c, NSMakeRect(th[0], th[1], th[2], th[3]), th[2] / 2, fade(act ? 0x808080c8 : 0x80808080, al), 0, 0);
-  }
 }
 
 // ---------- 无障碍 ----------
@@ -362,7 +371,21 @@ static void paint_in(CGContextRef c, uint32_t id, NSRect r, float al) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (void)drawRect:(NSRect)r {
   if (!g_cap) return;
-  paint(NSGraphicsContext.currentContext.CGContext, 1, r, 1);
+  CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+  const NSRect *rects = NULL;
+  NSInteger cnt = 0;
+  [self getRectsBeingDrawn:&rects count:&cnt];
+  if (cnt > 1) {
+    for (NSInteger i = 0; i < cnt; i++) {
+      if (NSIsEmptyRect(rects[i])) continue;
+      CGContextSaveGState(ctx);
+      CGContextClipToRect(ctx, rects[i]);
+      paint(ctx, 1, rects[i], 1);
+      CGContextRestoreGState(ctx);
+    }
+  } else {
+    paint(ctx, 1, r, 1);
+  }
   g_draws++;
 }
 - (void)stale { _ax = nil; }
@@ -470,6 +493,7 @@ static uint32_t mac_mods(NSEventModifierFlags f) {
   int act = core_pointer_down(p.x, p.y, &id, &nl);
   if (act == DOWN_INPUT) {
     field_enter(id);
+    mac_flush_damage();
     [g_win displayIfNeeded];
     if (g_field == id) [mac_editor() mouseDown:e];
     return;
@@ -552,8 +576,16 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   // 未消费的按键不传给 super，避免 AppKit 触发系统提示音
 }
 // ---------- 输入框代理 ----------
-- (void)controlTextDidChange:(NSNotification *)x { field_changed(); }
-- (void)controlTextDidEndEditing:(NSNotification *)x { if (!g_switching) field_leave(true); }
+- (void)controlTextDidChange:(NSNotification *)x {
+  field_changed();
+  if (g_field_veiled) mac_flush_damage();
+}
+- (void)controlTextDidEndEditing:(NSNotification *)x {
+  if (!g_switching) {
+    field_leave(true);
+    mac_flush_damage();
+  }
+}
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)t doCommandBySelector:(SEL)s {
   if (s == @selector(insertTab:) || s == @selector(insertBacktab:)) {
     if (core_key("Tab", s == @selector(insertBacktab:) ? KMOD_SHIFT : 0)) mac_render();
@@ -692,14 +724,7 @@ void plat_destroy(uint32_t id) {
   free(c);
   g_nodes[id].view = NULL;
 }
-void plat_damage(uint32_t id) {
-  float b[4], c[4];
-  bool moving = g_nodes[id].anim != NULL;
-  if (!g_doc || !(moving ? core_paint_box : core_box)(id, b, c)) return;
-  NSRect r = NSIntersectionRect(NSMakeRect(b[0], b[1], b[2], b[3]), NSMakeRect(c[0], c[1], c[2], c[3]));
-  if (moving && !NSIsEmptyRect(r)) r = NSInsetRect(r, -1, -1); // 缩放后边缘落在半个像素上，多擦一圈
-  if (!NSIsEmptyRect(r)) [g_doc setNeedsDisplayInRect:r];
-}
+void plat_damage(uint32_t id) { (void)id; }
 
 // ---------- 原生桌面能力（剪贴板 / 弹出菜单 / 文件选择框 / 状态栏托盘 / 全局热键 / 窗口控制）----------
 extern bool st_spy;
@@ -954,8 +979,9 @@ static void mac_backdrop(uint32_t kind) {
   g_win.opaque = !kind;
   g_win.backgroundColor = kind ? NSColor.clearColor : NSColor.windowBackgroundColor;
   g_dark = -1;
+  core_damage_all();
   match_theme();
-  g_doc.needsDisplay = YES;
+  mac_flush_damage();
 }
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
   NSString *payload = str(s ?: "", len);
@@ -1437,16 +1463,239 @@ void mac_open(const char *title, int w, int h, bool visible) {
     [NSApp activateIgnoringOtherApps:YES];
   } else [g_win orderFrontRegardless];
 }
+static uint32_t g_bg_rgba;
+static uint32_t mac_page_bg(void) {
+  uint32_t c = g_cap > 1 && g_nodes[1].used ? bg_of(&g_nodes[1]) : 0u;
+  for (uint32_t k = g_cap > 1 && g_nodes[1].used ? g_nodes[1].first : 0; k && !(c & 255u); k = g_nodes[k].next)
+    if (!(g_nodes[k].flags & NF_HIDE)) c = bg_of(&g_nodes[k]);
+  return (c & 255u) ? (c | 255u) : 0xffffffffu;
+}
 static void match_theme(void) {
-  uint32_t c = 0;
-  for (uint32_t k = g_nodes[1].first; k && !(c & 255); k = g_nodes[k].next) c = style_of(&g_nodes[k])->bg;
+  if (g_dark < 0) g_bg_rgba = 0;
+  uint32_t c = g_cap > 1 && g_nodes[1].used ? bg_of(&g_nodes[1]) : 0u;
+  for (uint32_t k = g_cap > 1 && g_nodes[1].used ? g_nodes[1].first : 0; k && !(c & 255); k = g_nodes[k].next)
+    if (!(g_nodes[k].flags & NF_HIDE)) c = bg_of(&g_nodes[k]);
   if (!(c & 255)) return;
   int dark = (c >> 24) * 3 + (c >> 16 & 255) * 6 + (c >> 8 & 255) < 1280;
-  if (dark == g_dark) return;
-  g_dark = dark;
-  g_win.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
-  if (!g_glass) g_win.backgroundColor = [NSColor colorWithCGColor:color(c)]; // 开着毛玻璃时窗口要一直透明，深浅由 appearance 带着材质一起变
+  if (dark != g_dark) {
+    g_dark = dark;
+    g_win.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+  }
+  if (!g_glass && c != g_bg_rgba) {
+    g_bg_rgba = c;
+    g_win.backgroundColor = [NSColor colorWithCGColor:color(c)]; // 开着毛玻璃时窗口要一直透明，深浅由 appearance 带着材质一起变
+  }
 }
+
+static MacDamageStats g_dmg_stats;
+static CGFloat g_last_doc_w = -1, g_last_doc_h = -1;
+static bool g_inc_on;
+static CGContextRef g_inc_ctx;
+static uint8_t *g_inc_px;
+static size_t g_inc_pw, g_inc_ph;
+static CGFloat g_inc_scale;
+
+static CGContextRef mac_make_srgb_ctx(size_t pw, size_t ph, CGFloat scale, uint8_t **out_px) {
+  uint8_t *px = calloc(pw * ph, 4);
+  if (!px) return NULL;
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef ctx = CGBitmapContextCreate(px, pw, ph, 8, pw * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+  CGColorSpaceRelease(cs);
+  if (!ctx) { free(px); return NULL; }
+  CGContextSetAllowsAntialiasing(ctx, true);
+  CGContextSetShouldAntialias(ctx, true);
+  CGContextSetAllowsFontSmoothing(ctx, false);
+  CGContextSetShouldSmoothFonts(ctx, false);
+  CGContextTranslateCTM(ctx, 0, (CGFloat)ph);
+  CGContextScaleCTM(ctx, scale, -scale);
+  *out_px = px;
+  return ctx;
+}
+static void mac_clear_bg(CGContextRef ctx, NSRect r) {
+  CGContextClearRect(ctx, r);
+  if (!g_glass) fill(ctx, r, 0, mac_page_bg(), 0, 0);
+}
+static bool mac_inc_ensure(size_t pw, size_t ph, CGFloat scale, CGFloat dw, CGFloat dh) {
+  if (g_inc_ctx && g_inc_pw == pw && g_inc_ph == ph && fabs(g_inc_scale - scale) < 0.001) return false;
+  if (g_inc_ctx) { CGContextRelease(g_inc_ctx); g_inc_ctx = NULL; }
+  free(g_inc_px); g_inc_px = NULL;
+  g_inc_ctx = mac_make_srgb_ctx(pw, ph, scale, &g_inc_px);
+  g_inc_pw = pw; g_inc_ph = ph; g_inc_scale = scale;
+  if (g_inc_ctx) {
+    NSRect full = NSMakeRect(0, 0, dw, dh);
+    mac_clear_bg(g_inc_ctx, full);
+    if (g_cap) paint(g_inc_ctx, 1, full, 1.f);
+  }
+  return true;
+}
+static void mac_inc_apply(const KDamage *dmg, CGFloat dw, CGFloat dh) {
+  CGFloat scale = g_win && g_win.backingScaleFactor > 0 ? g_win.backingScaleFactor : 2.0;
+  size_t pw = MAX((size_t)1, (size_t)llround(dw * scale)), ph = MAX((size_t)1, (size_t)llround(dh * scale));
+  if (mac_inc_ensure(pw, ph, scale, dw, dh) || !g_inc_ctx) return;
+  if (dmg->full) {
+    NSRect full = NSMakeRect(0, 0, dw, dh);
+    mac_clear_bg(g_inc_ctx, full);
+    if (g_cap) paint(g_inc_ctx, 1, full, 1.f);
+    return;
+  }
+  for (uint32_t i = 0; i < dmg->count; i++) {
+    NSRect r = NSMakeRect(dmg->rects[i][0], dmg->rects[i][1], dmg->rects[i][2], dmg->rects[i][3]);
+    if (NSIsEmptyRect(r)) continue;
+    CGContextSaveGState(g_inc_ctx);
+    CGContextClipToRect(g_inc_ctx, r);
+    mac_clear_bg(g_inc_ctx, r);
+    if (g_cap) paint(g_inc_ctx, 1, r, 1.f);
+    CGContextRestoreGState(g_inc_ctx);
+  }
+}
+static void mac_flush_damage(void) {
+  if (!g_doc) return;
+  NSSize ds = g_doc.bounds.size;
+  if (ds.width <= 0 || ds.height <= 0) return;
+  if (fabs(ds.width - g_last_doc_w) > 0.01 || fabs(ds.height - g_last_doc_h) > 0.01) {
+    g_last_doc_w = ds.width;
+    g_last_doc_h = ds.height;
+    core_damage_all();
+  }
+  KDamage dmg;
+  if (!core_take_damage((float)ds.width, (float)ds.height, &dmg)) return;
+  g_dmg_stats.last = dmg;
+  g_dmg_stats.batches++;
+  if (dmg.full) g_dmg_stats.full_batches++;
+  double area = 0.0;
+  for (uint32_t i = 0; i < dmg.count; i++) area += (double)dmg.rects[i][2] * dmg.rects[i][3];
+  g_dmg_stats.area_sum += area;
+  g_dmg_stats.vp_sum += (double)ds.width * ds.height;
+  if (g_inc_on) mac_inc_apply(&dmg, ds.width, ds.height);
+  if (dmg.full) {
+    g_doc.needsDisplay = YES;
+  } else {
+    for (uint32_t i = 0; i < dmg.count; i++) {
+      NSRect r = NSMakeRect(dmg.rects[i][0], dmg.rects[i][1], dmg.rects[i][2], dmg.rects[i][3]);
+      if (!NSIsEmptyRect(r)) [g_doc setNeedsDisplayInRect:r];
+    }
+  }
+}
+void mac_damage_stats(MacDamageStats *out, bool reset) {
+  mac_flush_damage();
+  if (reset) memset(&g_dmg_stats, 0, sizeof g_dmg_stats);
+  if (out) *out = g_dmg_stats;
+}
+void mac_pixdiff_enable(bool on) {
+  mac_flush_damage();
+  g_inc_on = on;
+  if (!on) {
+    if (g_inc_ctx) { CGContextRelease(g_inc_ctx); g_inc_ctx = NULL; }
+    free(g_inc_px); g_inc_px = NULL;
+    g_inc_pw = g_inc_ph = 0;
+  } else if (g_doc) {
+    NSSize ds = g_doc.bounds.size;
+    CGFloat scale = g_win && g_win.backingScaleFactor > 0 ? g_win.backingScaleFactor : 2.0;
+    if (ds.width > 0 && ds.height > 0) {
+      if (g_inc_ctx) { CGContextRelease(g_inc_ctx); g_inc_ctx = NULL; }
+      free(g_inc_px); g_inc_px = NULL;
+      mac_inc_ensure(MAX((size_t)1, (size_t)llround(ds.width * scale)), MAX((size_t)1, (size_t)llround(ds.height * scale)), scale, ds.width, ds.height);
+    }
+  }
+}
+bool mac_pixdiff_check(MacPixDiff *out) {
+  if (out) memset(out, 0, sizeof *out);
+  if (!g_doc) return false;
+  if (!g_inc_on) mac_pixdiff_enable(true);
+  else mac_flush_damage();
+  NSSize ds = g_doc.bounds.size;
+  if (ds.width <= 0 || ds.height <= 0) return false;
+  CGFloat scale = g_win && g_win.backingScaleFactor > 0 ? g_win.backingScaleFactor : 2.0;
+  size_t pw = MAX((size_t)1, (size_t)llround(ds.width * scale)), ph = MAX((size_t)1, (size_t)llround(ds.height * scale));
+  mac_inc_ensure(pw, ph, scale, ds.width, ds.height);
+  uint8_t *ref_px = NULL;
+  CGContextRef ref_ctx = mac_make_srgb_ctx(pw, ph, scale, &ref_px);
+  if (!ref_ctx || !g_inc_px) { if (ref_ctx) CGContextRelease(ref_ctx); free(ref_px); return false; }
+  NSRect full = NSMakeRect(0, 0, ds.width, ds.height);
+  mac_clear_bg(ref_ctx, full);
+  if (g_cap) paint(ref_ctx, 1, full, 1.f);
+  uint32_t exact = 0, over1 = 0, max_d = 0, fx = 0, fy = 0;
+  for (size_t y = 0; y < ph; y++) {
+    const uint8_t *a = g_inc_px + y * pw * 4, *b = ref_px + y * pw * 4;
+    for (size_t x = 0; x < pw; x++, a += 4, b += 4) {
+      uint32_t d0 = (uint32_t)abs((int)a[0] - (int)b[0]), d1 = (uint32_t)abs((int)a[1] - (int)b[1]);
+      uint32_t d2 = (uint32_t)abs((int)a[2] - (int)b[2]), d3 = (uint32_t)abs((int)a[3] - (int)b[3]);
+      uint32_t md = MAX(MAX(d0, d1), MAX(d2, d3));
+      if (md) {
+        if (!exact) { fx = (uint32_t)x; fy = (uint32_t)y; }
+        exact++;
+        if (md > 1) over1++;
+        if (md > max_d) max_d = md;
+      }
+    }
+  }
+  CGContextRelease(ref_ctx);
+  free(ref_px);
+  if (out) {
+    out->pw = (uint32_t)pw; out->ph = (uint32_t)ph;
+    out->diff_exact = exact; out->diff_over1 = over1; out->max_diff = max_d;
+    out->first_x = fx; out->first_y = fy; out->scale = (double)scale;
+  }
+  return true;
+}
+bool mac_golden_region(float x, float y, float w, float h, int corrupt_dx, MacGoldenRegion *out) {
+  if (out) memset(out, 0, sizeof *out);
+  if (!g_doc || w <= 0.f || h <= 0.f) return false;
+  mac_flush_damage();
+  NSSize ds = g_doc.bounds.size;
+  CGFloat scale = g_win && g_win.backingScaleFactor > 0 ? g_win.backingScaleFactor : 2.0;
+  size_t pw = MAX((size_t)1, (size_t)llround(ds.width * scale)), ph = MAX((size_t)1, (size_t)llround(ds.height * scale));
+  uint8_t *px = NULL;
+  CGContextRef ctx = mac_make_srgb_ctx(pw, ph, scale, &px);
+  if (!ctx) return false;
+  uint32_t saved_f = g_field;
+  g_field = 0;
+  NSRect full = NSMakeRect(0, 0, ds.width, ds.height);
+  mac_clear_bg(ctx, full);
+  if (g_cap) paint(ctx, 1, full, 1.f);
+  g_field = saved_f;
+  size_t x0 = MIN(pw, (size_t)MAX(0L, llround(x * scale))), y0 = MIN(ph, (size_t)MAX(0L, llround(y * scale)));
+  size_t x1 = MIN(pw, (size_t)MAX(0L, llround((x + w) * scale))), y1 = MIN(ph, (size_t)MAX(0L, llround((y + h) * scale)));
+  if (x1 <= x0 || y1 <= y0) { CGContextRelease(ctx); free(px); return false; }
+  const uint8_t *bg0 = px + (y0 * pw + x0) * 4;
+  double sr = 0, sg = 0, sb = 0, sa = 0, eg = 0;
+  size_t cnt = 0, ink = 0, epairs = 0;
+  uint32_t fnv = 2166136261u;
+  for (size_t py = y0; py < y1; py++) {
+    for (size_t px_i = x0; px_i < x1; px_i++) {
+      long sx = (long)px_i + corrupt_dx;
+      size_t cx = sx < 0 ? 0 : ((size_t)sx >= pw ? pw - 1 : (size_t)sx);
+      const uint8_t *p = px + (py * pw + cx) * 4;
+      sr += p[0]; sg += p[1]; sb += p[2]; sa += p[3];
+      if (abs((int)p[0] - (int)bg0[0]) + abs((int)p[1] - (int)bg0[1]) + abs((int)p[2] - (int)bg0[2]) > 24) ink++;
+      for (int k = 0; k < 4; k++) fnv = (fnv ^ p[k]) * 16777619u;
+      if (px_i + 1 < x1) {
+        long sx2 = (long)(px_i + 1) + corrupt_dx;
+        size_t cx2 = sx2 < 0 ? 0 : ((size_t)sx2 >= pw ? pw - 1 : (size_t)sx2);
+        const uint8_t *q = px + (py * pw + cx2) * 4;
+        eg += (abs((int)p[0] - (int)q[0]) + abs((int)p[1] - (int)q[1]) + abs((int)p[2] - (int)q[2])) / 3.0;
+        epairs++;
+      }
+      if (py + 1 < y1) {
+        const uint8_t *q = px + ((py + 1) * pw + cx) * 4;
+        eg += (abs((int)p[0] - (int)q[0]) + abs((int)p[1] - (int)q[1]) + abs((int)p[2] - (int)q[2])) / 3.0;
+        epairs++;
+      }
+      cnt++;
+    }
+  }
+  CGContextRelease(ctx);
+  free(px);
+  if (out && cnt) {
+    out->mean_r = sr / cnt; out->mean_g = sg / cnt; out->mean_b = sb / cnt; out->mean_a = sa / cnt;
+    out->ink_ratio = (double)ink / cnt;
+    out->edge_energy = epairs ? eg / epairs : 0.0;
+    out->width_px = (uint32_t)(x1 - x0); out->height_px = (uint32_t)(y1 - y0);
+    out->fnv1a = fnv;
+  }
+  return cnt > 0;
+}
+
 static double ms(uint64_t a) { return (kuaw_now() - a) / 1e6; }
 void mac_render(void) {
   NSSize v = g_scroll.contentSize;
@@ -1456,10 +1705,10 @@ void mac_render(void) {
   g_fi.measured = g_measured;
   if (g_fi.laid) {
     [g_doc setFrameSize:NSMakeSize(v.width, MAX(v.height, g_nodes[1].h))];
-    g_doc.needsDisplay = YES;
   }
   field_sync();
   match_theme();
+  mac_flush_damage();
   g_fi.layout_ms = ms(t);
   t = kuaw_now();
   [(KView *)g_doc stale];
@@ -1487,6 +1736,7 @@ static void anim_step(void) {
   if (nl || !on) mac_render();
   else { // 只有合成通道在动：不用重排，挪一下输入框、重画动过的地方就行
     field_sync();
+    mac_flush_damage();
     [g_win displayIfNeeded];
   }
   g_anim_ms += ms(t);
