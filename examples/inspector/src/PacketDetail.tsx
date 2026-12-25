@@ -21,6 +21,7 @@ export function PacketDetail(props: {
   const p = props.packet;
   return (
     <ScrollView
+      selectable
       class="col grow gap-8 p-10 border-1 border-line rounded-6 bg-panel"
       onContextmenu={e => {
         e.stopPropagation();

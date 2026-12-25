@@ -1,8 +1,10 @@
 // Windows 自检的"手和眼"。流程在 native/tests/selftest.h，和 macOS 共用。只被 win.cpp 包含。
 static void win_ax_selftest();
 static void win_m12_selftest();
+static void win_m13_selftest();
 #define KUAW_WIN_AX_SELF_TEST win_ax_selftest
 #define KUAW_PLAT_M12_SELF_TEST win_m12_selftest
+#define KUAW_PLAT_M13_SELF_TEST win_m13_selftest
 #include "../../tests/selftest.h"
 static uint32_t win_compare_buf_vs_full() {
   UpdateWindow(g_win);
@@ -86,6 +88,59 @@ static void win_m12_selftest() {
 
   bool ok = !e && partial1 && partial2 && d0 == 0 && d1 == 0 && d2 == 0 && d3 == 0;
   st_check("M12 Direct2D 子矩形增量重绘与全帧零像素误差", ok, "单徽章局部%d 双角不相交%d 像素差异 %u/%u/%u/%u", partial1, partial2, d0, d1, d2, d3);
+}
+static void win_m13_selftest() {
+  st_reset();
+  Fb f = Fb();
+  sc_style(&f, 1, 0, 960, 640, 20, 12, SC_WHITE, SC_INK);
+  sc_style(&f, 2, S_WRAP, 360, 0, 8, 0, SC_WHITE, SC_INK);
+  sc_node(&f, 10, K_BOX, 1, 1, nullptr);
+  FB_OP(&f, OP_CREATE, 11, K_TEXT, 2 | (NF_SELECT << 16));
+  FB_OP(&f, OP_INSERT, 10, 11, 0);
+  sc_text(&f, 11, "kuaw DirectWrite 选区复制 OK");
+  const char *e = fb_apply(&f);
+  st_relayout();
+  uint32_t h0 = plat_text_hit(11, 0.f, 4.f);
+  uint32_t h1 = plat_text_hit(11, 320.f, 4.f);
+  bool sel_ok = core_select_range(11, 5, 16);
+  st_relayout();
+  uint32_t d_sel = win_compare_buf_vs_full();
+  bool copy_ok = core_key("c", KMOD_PRIMARY) && g_win_clip && !strcmp(g_win_clip, "DirectWrite");
+  core_clear_selection();
+  st_relayout();
+  uint32_t d_clr = win_compare_buf_vs_full();
+
+  // 构造标准 Win32 HDROP（DROPFILES 20 字节头 + 双 NUL 结尾 UTF-16 路径）检验 WM_DROPFILES 全路径
+  struct WinDropHdr { DWORD pFiles; POINT pt; BOOL fNC; BOOL fWide; };
+  const wchar_t *wfiles = L"C:\\kuaw\\capture.json\0";
+  size_t wbytes = (wcslen(wfiles) + 2) * sizeof(wchar_t);
+  HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(WinDropHdr) + wbytes);
+  bool drop_ok = false;
+  if (hg) {
+    uint8_t *mem = (uint8_t *)GlobalLock(hg);
+    if (mem) {
+      WinDropHdr *dh = (WinDropHdr *)mem;
+      dh->pFiles = sizeof(WinDropHdr);
+      dh->pt.x = (LONG)lroundf(28.f * g_scale);
+      dh->pt.y = (LONG)lroundf(28.f * g_scale);
+      dh->fNC = FALSE;
+      dh->fWide = TRUE;
+      memcpy(mem + sizeof(WinDropHdr), wfiles, wbytes);
+      GlobalUnlock(hg);
+      memset(st_ev, 0, sizeof st_ev);
+      SendMessageW(g_win, WM_DROPFILES, (WPARAM)hg, 0); // DragFinish 内部释放 hg
+      drop_ok = st_ev[0] == 1 && st_ev[1] == EV_DROP && st_ev[2] == 11 && st_ev[3] == DROP_DROP;
+    } else GlobalFree(hg);
+  }
+
+  // 检验 VSync 时钟在无动画静止期 0 唤醒
+  anim_clock();
+  LONG w0 = InterlockedCompareExchange(&g_vsync_wakeups, 0, 0);
+  st_pump(80);
+  LONG w1 = InterlockedCompareExchange(&g_vsync_wakeups, 0, 0);
+  bool idle_ok = !core_animating() && (w1 - w0) == 0;
+  bool all_ok = !e && h0 == 0 && h1 == g_nodes[11].len && sel_ok && copy_ok && d_sel == 0 && d_clr == 0 && drop_ok && idle_ok;
+  st_check("M13 文本选区复制、WM_DROPFILES 拖放与 VSync 静止零唤醒", all_ok, "命中 %u..%u 复制%d 像素差异 %u/%u 拖放%d 静止唤醒 %ld", h0, h1, copy_ok, d_sel, d_clr, drop_ok, (long)(w1 - w0));
 }
 static void win_ax_selftest() {
   LRESULT lr = SendMessageW(g_win, WM_GETOBJECT, 0, (LPARAM)OBJID_CLIENT);

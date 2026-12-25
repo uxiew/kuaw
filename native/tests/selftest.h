@@ -368,6 +368,9 @@ static void st_scenes(void) { // 后半段：不经过业务的自检界面
 #ifdef KUAW_PLAT_M12_SELF_TEST
   KUAW_PLAT_M12_SELF_TEST();
 #endif
+#ifdef KUAW_PLAT_M13_SELF_TEST
+  KUAW_PLAT_M13_SELF_TEST();
+#endif
 }
 static int st_run(void) {
   st_app();

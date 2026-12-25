@@ -207,6 +207,8 @@ static bool load_gtk4(void) {
   BIND(gdk_cairo_set_source_pixbuf);
   BIND(gtk_window_minimize); BIND(gtk_window_unminimize);
   BIND(gtk_window_maximize); BIND(gtk_window_unmaximize); BIND(gtk_window_is_maximized);
+  BIND(pango_layout_xy_to_index); BIND(gdk_file_list_get_type); BIND(gdk_file_list_get_files);
+  BIND(g_slist_free); BIND(gtk_drop_target_new); BIND(g_value_get_boxed);
 #undef REQ
 #undef BIND
   g_gtk_loaded = true;
@@ -246,9 +248,11 @@ static void add_attr(void *list, PangoAttrHead *a, uint32_t st, uint32_t ed) {
   a->end_index = ed;
   G.pango_attr_list_insert(list, a);
 }
-// 分段样式。Pango 的下标就是 UTF-8 字节，和 KSpan 一样，不用换算
-static void apply_spans(void *lay, const Node *n, float al) {
-  if (!n->nspan) return;
+// 分段样式与选区底色。Pango 的下标就是 UTF-8 字节，和 KSpan / core_selection_range 一样，不用换算
+static void apply_spans(void *lay, const Node *n, float al, bool with_sel) {
+  uint32_t sel_lo = 0, sel_hi = 0;
+  bool has_sel = with_sel && n && n->kind == K_TEXT && core_selection_range((uint32_t)(n - g_nodes), &sel_lo, &sel_hi);
+  if (!n->nspan && !has_sel) return;
   void *list = G.pango_attr_list_new();
   uint32_t st, ed, fg, bg;
   bool bold, mono;
@@ -268,6 +272,13 @@ static void apply_spans(void *lay, const Node *n, float al) {
     if (sp->mask & KSPAN_BOLD) add_attr(list, G.pango_attr_weight_new(bold ? PANGO_WEIGHT_SEMIBOLD_K : PANGO_WEIGHT_NORMAL_K), st, ed);
     if (sp->mask & KSPAN_MONO) add_attr(list, G.pango_attr_family_new(mono ? MONO_FAMILY : SANS_FAMILY), st, ed);
   }
+  if (has_sel) {
+    uint32_t sbg = fade(KSEL_BG, al);
+    if (sbg & 255u) {
+      add_attr(list, G.pango_attr_background_new((uint16_t)((sbg >> 24) * 257u), (uint16_t)((sbg >> 16 & 255u) * 257u), (uint16_t)((sbg >> 8 & 255u) * 257u)), sel_lo, sel_hi);
+      add_attr(list, G.pango_attr_background_alpha_new((uint16_t)((sbg & 255u) * 257u)), sel_lo, sel_hi);
+    }
+  }
   G.pango_layout_set_attributes(lay, list);
   G.pango_attr_list_unref(list);
 }
@@ -280,7 +291,7 @@ static void measure(const Node *rich, const char *s, uint32_t n, float size, boo
   }
   bool has_nl = s && n && memchr(s, '\n', n) != NULL;
   void *lay = build_pango(g_meas_cr, s, n, size, bold, mono, maxw, maxw > 0 || has_nl, false, KTA_LEFT);
-  if (rich) apply_spans(lay, rich, 1.f);
+  if (rich) apply_spans(lay, rich, 1.f, false);
   int pw = 0, ph = 0;
   G.pango_layout_get_pixel_size(lay, &pw, &ph);
   G.g_object_unref(lay);
@@ -293,6 +304,37 @@ void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, 
 void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
   const KStyle *s = style_of(n);
   measure(n, n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0, maxw, w, h);
+}
+uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
+  if (!id || id >= g_cap || !g_nodes[id].used) return 0;
+  Node *n = &g_nodes[id];
+  if (!n->text || !n->len) return 0;
+  const KStyle *s = style_of(n);
+  float ix, iy, iw, ih;
+  core_inner(n, &ix, &iy, &iw, &ih);
+  if (iw <= 0.f || ih <= 0.f) return lx <= 0.f ? 0 : n->len;
+  if (ly < -6.f) return 0;
+  if (ly > ih + 6.f) return n->len;
+  ensure_measure_cr();
+  if (g_meas_cr && G.pango_layout_xy_to_index) {
+    void *lay = build_pango(g_meas_cr, n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0, iw, !core_single(n), (s->flags & S_ELLIPSIS) != 0, text_align_of(n, s));
+    apply_spans(lay, n, 1.f, false);
+    int idx = 0, trailing = 0;
+    float cy = fmaxf(0.f, fminf(ly, fmaxf(0.f, ih - 0.5f)));
+    G.pango_layout_xy_to_index(lay, (int)lroundf(lx * PANGO_SCALE_K), (int)lroundf(cy * PANGO_SCALE_K), &idx, &trailing);
+    G.g_object_unref(lay);
+    uint32_t off = idx < 0 ? 0u : (uint32_t)idx;
+    while (trailing-- > 0 && off < n->len) {
+      off++;
+      while (off < n->len && ((uint8_t)n->text[off] & 0xc0u) == 0x80u) off++;
+    }
+    return core_u8_snap(n->text, n->len, off);
+  }
+  float tw = 0.f, th = 0.f;
+  plat_measure_node(n, 0.f, &tw, &th);
+  if (lx <= 0.f || tw <= 0.f) return 0;
+  if (lx >= tw) return n->len;
+  return core_u8_snap(n->text, n->len, (uint32_t)lroundf((lx / tw) * (float)n->len));
 }
 
 static void set_rgba(void *cr, uint32_t c) {
@@ -337,7 +379,7 @@ static void draw_str_cairo(void *cr, Node *n, const char *s_ptr, uint32_t s_len,
   bool single = core_single(n);
   bool ellip = (s->flags & S_ELLIPSIS) != 0;
   void *lay = build_pango(cr, s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0, w, !single, ellip, align);
-  apply_spans(lay, n, al);
+  apply_spans(lay, n, al, true);
   int pw = 0, ph = 0;
   G.pango_layout_get_pixel_size(lay, &pw, &ph);
   float top = (n->kind == K_TEXT || is_multi_input(n)) ? 0.f : fmaxf(0.f, roundf((h - (float)ph) * 0.5f));
@@ -923,7 +965,7 @@ static int exec_cmd_idle(void *ud) {
     g_mem_clip = strdup(mc->s);
     void *clip = g_win ? G.gtk_widget_get_clipboard(g_win) : NULL;
     if (clip) G.gdk_clipboard_set_text(clip, mc->s);
-    host_emit(EV_REPLY, mc->req, 1, "", 0);
+    if (mc->req) host_emit(EV_REPLY, mc->req, 1, "", 0);
   } else if (mc->cmd == CMD_CLIP_GET) {
     void *clip = g_win ? G.gtk_widget_get_clipboard(g_win) : NULL;
     if (clip) G.gdk_clipboard_read_text_async(clip, NULL, on_clip_read, (void *)(uintptr_t)mc->req);
@@ -1296,6 +1338,51 @@ static int on_close_req(void *win, void *ud) {
   return 0;
 }
 
+typedef struct LxSList {
+  void *data;
+  struct LxSList *next;
+} LxSList;
+static int on_drop_enter(void *dt, double x, double y, void *ud) {
+  (void)dt; (void)ud;
+  core_file_drop(DROP_OVER, (float)x, (float)y, "", 0);
+  return 1; // GDK_ACTION_COPY
+}
+static int on_drop_motion(void *dt, double x, double y, void *ud) {
+  (void)dt; (void)ud;
+  core_file_drop(DROP_OVER, (float)x, (float)y, "", 0);
+  return 1;
+}
+static void on_drop_leave(void *dt, void *ud) {
+  (void)dt; (void)ud;
+  core_file_drop(DROP_LEAVE, 0.f, 0.f, "", 0);
+}
+static int on_drop_drop(void *dt, const void *val, double x, double y, void *ud) {
+  (void)dt; (void)ud;
+  const void *fl = (val && G.g_value_get_boxed) ? G.g_value_get_boxed(val) : NULL;
+  LxSList *head = (fl && G.gdk_file_list_get_files) ? (LxSList *)G.gdk_file_list_get_files(fl) : NULL;
+  size_t cap = 512, len = 0;
+  char *joined = malloc(cap);
+  joined[0] = 0;
+  for (LxSList *it = head; it; it = it->next) {
+    char *p = (it->data && G.g_file_get_path) ? G.g_file_get_path(it->data) : NULL;
+    if (p) {
+      size_t pl = strlen(p);
+      if (pl) {
+        while (len + pl + 2 > cap) joined = realloc(joined, cap *= 2);
+        if (len) joined[len++] = '\n';
+        memcpy(joined + len, p, pl);
+        len += pl;
+        joined[len] = 0;
+      }
+      G.g_free(p);
+    }
+  }
+  if (head && G.g_slist_free) G.g_slist_free(head);
+  if (len > 0) core_file_drop(DROP_DROP, (float)x, (float)y, joined, (uint32_t)len);
+  free(joined);
+  return len > 0 ? 1 : 0;
+}
+
 static void on_anim_pref(void *st, void *spec, void *ud) { // GNOME 设置 → 辅助功能 → 减少动画
   (void)spec; (void)ud;
   int on = 1;
@@ -1354,6 +1441,17 @@ bool kuaw_linux_open(const char *title, int w, int h) {
   void *key = G.gtk_event_controller_key_new();
   G.g_signal_connect_data(key, "key-pressed", (GCallback)on_key, NULL, NULL, 0);
   G.gtk_widget_add_controller(g_win, key);
+
+  if (G.gtk_drop_target_new && G.gdk_file_list_get_type && G.gdk_file_list_get_files && G.g_value_get_boxed) {
+    void *dt = G.gtk_drop_target_new(G.gdk_file_list_get_type(), 1 /* GDK_ACTION_COPY */);
+    if (dt) {
+      G.g_signal_connect_data(dt, "enter", (GCallback)on_drop_enter, NULL, NULL, 0);
+      G.g_signal_connect_data(dt, "motion", (GCallback)on_drop_motion, NULL, NULL, 0);
+      G.g_signal_connect_data(dt, "leave", (GCallback)on_drop_leave, NULL, NULL, 0);
+      G.g_signal_connect_data(dt, "drop", (GCallback)on_drop_drop, NULL, NULL, 0);
+      G.gtk_widget_add_controller(g_area, dt);
+    }
+  }
 
   G.gtk_window_set_child(g_win, g_fixed);
   core_reset();

@@ -117,6 +117,12 @@ export const clipboard = {
   },
 };
 
+/** 查询当前静态文本选区的 UTF-8 内容（供自定义右键菜单等读取；当前无选区时返回空字符串） */
+export async function getSelectedText(): Promise<string> {
+  const r = await sendCmd(CMD.SEL_GET, 0, 0, '');
+  return r.ok ? r.text : '';
+}
+
 export type MenuItem =
   | { separator: true; id?: never; label?: never; disabled?: never; checked?: never; shortcut?: never }
   | { id: string; label: string; disabled?: boolean; checked?: boolean; shortcut?: string; separator?: false };

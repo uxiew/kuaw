@@ -44,6 +44,57 @@ void plat_measure_node(const Node *nd, float mw, float *w, float *h) {
     *w = mw;
   }
 }
+uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
+  if (!id || id >= g_cap || !g_nodes[id].used) return 0;
+  const Node *nd = &g_nodes[id];
+  if (!nd->text || !nd->len) return 0;
+  float ix = 0.f, iy = 0.f, iw = 0.f, ih = 0.f;
+  core_inner(nd, &ix, &iy, &iw, &ih);
+  if (ly < -6.f) return 0;
+  if (ly > ih + 6.f) return nd->len;
+  const KStyle *s = style_of(nd);
+  float z = font_of(s), lh = z + 3.f + ((s->flags & S_MONO) ? 1.f : 0.f);
+  int want_line = core_single(nd) ? 0 : (int)floorf(fmaxf(0.f, ly) / fmaxf(1.f, lh));
+  bool base_b = (s->flags & S_BOLD) != 0, base_m = (s->flags & S_MONO) != 0;
+  float cur = 0.f;
+  int line = 0;
+  uint32_t i = 0, sp = 0, line_best = 0;
+  bool hit_x = false;
+  while (i < nd->len) {
+    uint8_t c0 = (uint8_t)nd->text[i];
+    uint32_t bl = c0 < 0x80u ? 1u : (c0 & 0xe0u) == 0xc0u ? 2u : (c0 & 0xf0u) == 0xe0u ? 3u : 4u;
+    if (i + bl > nd->len) bl = nd->len - i;
+    if (nd->text[i] == '\n') {
+      if (line == want_line) return hit_x ? line_best : i;
+      line++; cur = 0.f; i++; line_best = i; hit_x = false;
+      continue;
+    }
+    float cw = 0.f;
+    for (uint32_t k = 0; k < bl; k++) {
+      bool b = base_b, m = base_m;
+      while (sp < nd->nspan) {
+        uint32_t st = 0, ed = 0;
+        if (!core_span_clip(nd, &nd->spans[sp], &st, &ed)) { sp++; continue; }
+        if (i + k < st) break;
+        if (i + k < ed) { core_span_resolve(nd, &nd->spans[sp], NULL, NULL, &b, &m); break; }
+        sp++;
+      }
+      cw += m ? z * (b ? 0.62f : 0.60f) : z / (b ? 1.8f : 2.0f);
+    }
+    if (!core_single(nd) && iw > 0.f && cur > 0.f && cur + cw > iw) {
+      if (line == want_line) return hit_x ? line_best : i;
+      line++; cur = 0.f; line_best = i; hit_x = false;
+    }
+    if (line == want_line && !hit_x && lx < cur + cw * 0.5f) {
+      line_best = i;
+      hit_x = true;
+    }
+    cur += cw;
+    i += bl;
+    if (line == want_line && !hit_x) line_best = i;
+  }
+  return line == want_line ? (hit_x ? line_best : nd->len) : nd->len;
+}
 uint32_t last_damaged;
 void plat_destroy(uint32_t id) { (void)id; }
 void plat_damage(uint32_t id) {
@@ -88,7 +139,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     clip_text = (char *)malloc(len + 1);
     if (len) memcpy(clip_text, s, len);
     clip_text[len] = 0;
-    host_emit(EV_REPLY, req_id, 1, "", 0);
+    if (req_id) host_emit(EV_REPLY, req_id, 1, "", 0);
   } else if (cmd == CMD_CLIP_GET) {
     const char *c = clip_text ? clip_text : "";
     host_emit(EV_REPLY, req_id, clip_text != NULL, c, (uint32_t)strlen(c));

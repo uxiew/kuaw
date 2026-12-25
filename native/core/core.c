@@ -157,6 +157,28 @@ uint32_t core_u8_advance_u16(const char *s, uint32_t n, uint32_t from_b, uint32_
   }
   return u16;
 }
+uint32_t core_u8_snap(const char *s, uint32_t n, uint32_t off) {
+  if (!s || !n) return 0;
+  if (off >= n) return n;
+  while (off > 0 && u8_cont((uint8_t)s[off])) off--;
+  return off;
+}
+uint32_t core_u16_to_u8(const char *s, uint32_t n, uint32_t u16_off) {
+  if (!s || !n || !u16_off) return 0;
+  uint32_t i = 0, u16 = 0;
+  while (i < n && u16 < u16_off) {
+    uint8_t c = (uint8_t)s[i];
+    uint32_t bl = 1, ul = 1;
+    if (c < 0x80u) { bl = 1; ul = 1; }
+    else if ((c & 0xe0u) == 0xc0u && i + 2 <= n) { bl = 2; ul = 1; }
+    else if ((c & 0xf0u) == 0xe0u && i + 3 <= n) { bl = 3; ul = 1; }
+    else if ((c & 0xf8u) == 0xf0u && i + 4 <= n) { bl = 4; ul = 2; }
+    if (u16 + ul > u16_off) break;
+    i += bl;
+    u16 += ul;
+  }
+  return i;
+}
 static float line_h(const KStyle *s) {
   static float hs[2][2][128];
   int b = (s->flags & S_BOLD) != 0, m = (s->flags & S_MONO) != 0, f = font_of(s) < 127 ? (int)font_of(s) : 127;
@@ -322,8 +344,8 @@ void core_apply_visual_style(uint32_t id, uint16_t prev_asid) {
 static void set_style(uint32_t id, uint32_t sf) {
   Node *n = &g_nodes[id];
   uint16_t prev_asid = active_sid(n), old_sid = n->sid, next_sid = sf & 0xffff;
-  uint8_t was = n->flags, next_flags = (sf >> 16) & NF_ALL;
-  uint8_t mode_diff = (was ^ next_flags) & (NF_HIDE | NF_MULTI | NF_PASS | NF_FLOAT);
+  uint16_t was = n->flags, next_flags = (uint16_t)((sf >> 16) & NF_ALL);
+  uint16_t mode_diff = (was ^ next_flags) & (NF_HIDE | NF_MULTI | NF_PASS | NF_FLOAT);
   uint8_t dmg_mode = ((was ^ next_flags) & (NF_HIDE | NF_FLOAT)) ? DMG_SUBTREE : DMG_SELF;
   if (old_sid != next_sid || was != next_flags) dmg_before(id, dmg_mode);
   n->sid = next_sid;
@@ -336,6 +358,7 @@ static void set_style(uint32_t id, uint32_t sf) {
   bool layout = prev_asid != now_asid && !same_layout(&g_styles[prev_asid], &g_styles[now_asid]);
   if (layout || mode_diff) core_restyle(id);
   if ((was ^ n->flags) & (NF_MULTI | NF_PASS)) field_hint(id);
+  if ((was ^ n->flags) & (NF_HIDE | NF_SELECT)) core_validate_selection();
   if (old_sid != n->sid || prev_asid != now_asid || was != n->flags) {
     dmg_queue(id, dmg_mode);
     plat_damage(id);
@@ -427,6 +450,7 @@ static void set_text(uint32_t id, const char *s, uint32_t len, uint32_t ack) {
     return;
   }
   if (n->text && n->len == len && !memcmp(n->text, s, len)) return;
+  core_clear_selection_on(id);
   char *t = malloc(len + 1);
   if (len) memcpy(t, s, len);
   t[len] = 0;
@@ -1089,6 +1113,9 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     case OP_CMD: {
       NEED(6);
       if (!p[0] || !p[1] || p[1] >= CMD_MAX) return "系统桌面命令不合法";
+#ifndef KUAW_WITH_EXT
+      if (p[1] == 16) return "系统桌面命令不合法";
+#endif
       if (p[1] == CMD_MENU && ((p[2] != 0xffffffffu && !size_ok(p[2])) || (p[3] != 0xffffffffu && !size_ok(p[3])))) return "菜单坐标不合法";
       if (p[1] == CMD_TRAY && (p[2] & ~(uint32_t)(TRAY_ENABLE | TRAY_CLOSE_HIDE))) return "托盘标记不合法";
       if (p[1] == CMD_GLOBAL_KEY && p[2] > GKEY_MAX_SLOTS) return "全局热键槽位越界";
@@ -1118,6 +1145,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
         } else if (core_alive(p[2]) && p[2] != 1) {
           g_modal_id = p[2];
           if (g_field && !core_in_modal_scope(g_field)) field_leave(true);
+          core_validate_selection();
           ok = true;
         }
         host_emit(EV_REPLY, p[0], ok ? 1u : 0u, "", 0);
@@ -1133,6 +1161,13 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
         bool ok = core_alive(p[2]) && core_rest_box(p[2], b, cl); // 弹层拿它来定位，动画途中也要给落定后的位置
         int rl = ok ? snprintf(rect, sizeof rect, "%.1f,%.1f,%.1f,%.1f", b[0], b[1], b[2], b[3]) : 0;
         host_emit(EV_REPLY, p[0], ok && rl > 0 ? 1u : 0u, ok && rl > 0 ? rect : "", ok && rl > 0 ? (uint32_t)rl : 0u);
+        p += 6;
+        break;
+      }
+      if (p[1] == CMD_SEL_GET) {
+        uint32_t sl = 0;
+        const char *st = core_selected_text(&sl, NULL);
+        host_emit(EV_REPLY, p[0], sl > 0 ? 1u : 0u, st, sl);
         p += 6;
         break;
       }

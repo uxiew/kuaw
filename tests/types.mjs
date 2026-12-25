@@ -22,6 +22,8 @@ const m11 = run('m11', [`${ROOT}/tests/fixtures/m11`, `${ROOT}/packages/vue/src/
 check('<RichText> / <Span>、highlightMatches、highlightCode 的正常写法：0 错误', m11.ok, m11.out.slice(0, 3000));
 const m12 = run('m12', [`${ROOT}/tests/fixtures/m12`, `${ROOT}/packages/vue/src/env.d.ts`]);
 check('M12 黄金像素工作台 Golden.vue 严格模板类型检查：0 错误', m12.ok, m12.out.slice(0, 3000));
+const m13 = run('m13', [`${ROOT}/tests/fixtures/m13`, `${ROOT}/packages/vue/src/env.d.ts`]);
+check('M13 桌面主力生产力交互三件套 Workbench.vue 严格模板类型检查：0 错误', m13.ok, m13.out.slice(0, 3000));
 if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那一行
   const cases = [
     ['.vue 模板里属性类型写错', 'App.vue', ':matched="shown.length"', ':matched="keyword"'],
@@ -67,6 +69,9 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['RichText 的 spans 属性类型写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<RichText :spans="123" /><View class="col grow rounded-6 border-1 border-line bg-panel">'],
     ['Span 的 bold 布尔属性类型写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<RichText><Span :bold="123">hi</Span></RichText><View class="col grow rounded-6 border-1 border-line bg-panel">'],
     ['样式对象 fontFamily 枚举值写错', 'StatusBadge.tsx', '<View class="row', "<View style={{ fontFamily: 'cursive' }} class=\"row"],
+    ['ScrollView 的 selectable 布尔属性类型写错', 'PacketDetail.tsx', 'selectable', 'selectable={123}'],
+    ['View 的 @file-drop 事件参数类型推导防篡改', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<View class="col grow rounded-6 border-1 border-line bg-panel" @file-drop="e => e.paths.toFixed()">'],
+    ['useFileDrop 的 extensions 字符串数组类型写错', 'App.vue', 'enabled: () => !composeOpen.value,', 'enabled: () => !composeOpen.value, extensions: [123],'],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });

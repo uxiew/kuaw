@@ -113,6 +113,7 @@ void field_sync(void) {
 }
 void field_enter(uint32_t id) {
   if (g_field == id) return;
+  core_clear_selection();
   field_leave(true);
   if (g_nodes[id].kind != K_INPUT) return;
   g_field = id;

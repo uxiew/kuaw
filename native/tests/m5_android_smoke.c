@@ -385,10 +385,44 @@ int main(void) {
   core_layout(412, 915);
   if (g_meas_mono != 1 || g_meas_nspan != -1) return 26;
 
+  // 6. M13 静态文本选区 UTF-16 背景分段编码与 Mod+C 静默剪贴板命令
+  Java_dev_kuaw_KuawView_nativeBlurInput(&env, &dummy_view);
+  FB_OP(&f, OP_STYLE, 22, 6 | (NF_SELECT << 16));
+  if (fb_apply(&f)) return 21;
+  core_layout(412, 915);
+  if (plat_text_hit(22, 0.f, 4.f) != 0 || plat_text_hit(22, 200.f, 4.f) != 4) return 27;
+  if (!core_select_range(22, 1, 3)) return 27;
+  jint r_sel = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 9100000000ll, &db) & 0x3fffffff;
+  static const uint32_t want_sel_dl[5] = {1, 3, 0, KSEL_BG, 0};
+  bool saw_sel_span = false;
+  for (p = 8; p + 4 <= (size_t)r_sel;) {
+    uint32_t op, sl, cnt;
+    memcpy(&op, dl_mem + p, 4), p += 4;
+    if (op == KDL_END || op == KDL_EDIT_SYNC) break;
+    else if (op == KDL_CLEAR) p += 4;
+    else if (op == KDL_RRECT) p += 32;
+    else if (op == KDL_TEXT) {
+      memcpy(&sl, dl_mem + p + 28, 4);
+      bool is_mono_node = (sl == 4 && !memcmp(dl_mem + p + 32, "mono", 4));
+      p += 32 + sl + ((4u - (sl & 3u)) & 3u);
+      memcpy(&cnt, dl_mem + p, 4), p += 4;
+      if (is_mono_node && cnt == 1 && !memcmp(dl_mem + p, want_sel_dl, sizeof want_sel_dl)) saw_sel_span = true;
+      p += (size_t)cnt * 20;
+    } else if (op != KDL_CLIP_POP) return 28;
+  }
+  if (!saw_sel_span) return 28;
+  g_and_ev_n = 0;
+  if (!core_key("c", KMOD_PRIMARY)) return 30;
+  jstring clip_cmd = Java_dev_kuaw_KuawView_nativeTakePendingCmd(&env, &dummy_view);
+  if (!clip_cmd || strncmp((const char *)clip_cmd, "0\t2\t", 4) != 0 || !strstr((const char *)clip_cmd, "\non")) return 31;
+  free(clip_cmd);
+  Java_dev_kuaw_KuawView_nativeReplyCmd(&env, &dummy_view, 0, 1, (jstring)"");
+  if (g_and_ev_n != 0) return 32;
+
   Java_dev_kuaw_KuawView_nativeDestroy(&env, &dummy_view);
   free(dl_mem);
   core_reset();
-  printf("Android JNI 单缓冲宿主 ASan+UBSan 全路径自检通过（DisplayList=%d B, 缓存命中=%u, TalkBack 节点=%u）\n",
+  printf("Android JNI 单缓冲宿主 ASan+UBSan 全路径自检通过（DisplayList=%d B, 缓存命中=%u, TalkBack 节点=%u, M13 通过）\n",
          bytes1, kuaw_android_measure_cache_hits(), ax_cnt);
   return 0;
 }

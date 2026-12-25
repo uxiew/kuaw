@@ -618,9 +618,35 @@ int main(void) {
     return 39;
   }
 
+  // 7. M13 静态文本零控件选区高亮、Mod+C 静默写剪贴板与 EV_DROP 外部文件拖放
+  FB_OP(&f, OP_STYLE, 50, 3 | (NF_SELECT << 16));
+  if (fb_apply(&f)) return 40;
+  core_layout(960, 640);
+  if (plat_text_hit(50, 0.f, 4.f) != 0 || plat_text_hit(50, 400.f, 4.f) != g_nodes[50].len) return 41;
+  if (!core_select_range(50, 0, 6)) return 42; // "节点" (6 字节 UTF-8)
+  g_nattr = 0;
+  g_draw_fn(g_draw_area, cr, 960, 640, NULL);
+  if (!has_attr('B', 0, 6, 0x3b3b, 0x8282, 0xf6f6) || !has_attr('b', 0, 6, 0x5555, 0, 0)) {
+    fprintf(stderr, "Linux M13 Pango 选区底色属性未生成: nattr=%d\n", g_nattr);
+    return 43;
+  }
+  g_ev_count = 0;
+  if (!core_key("c", KMOD_PRIMARY)) return 44;
+  flush_idle();
+  if (g_ev_count != 0 || strcmp(g_clip_store, "节点") != 0) {
+    fprintf(stderr, "Linux M13 Mod+C 静默复制异常: ev=%d clip=%s\n", g_ev_count, g_clip_store);
+    return 45;
+  }
+  core_clear_selection();
+  g_ev_count = 0;
+  if (!core_file_drop(DROP_DROP, 32.f, 32.f, "/tmp/linux-drop.json", 20) || g_ev_count != 1 || g_last_ev[0] != EV_DROP || g_last_ev[2] != DROP_DROP || !strstr(g_last_payload, "/tmp/linux-drop.json")) {
+    fprintf(stderr, "Linux M13 文件拖放事件异常: ev=%d kind=%u seq=%u payload=%s\n", g_ev_count, g_last_ev[0], g_last_ev[2], g_last_payload);
+    return 46;
+  }
+
   kuaw_linux_shutdown();
   for (int i = 0; i < g_nalloc; i++) free(g_allocated[i]);
-  printf("Linux GTK4 宿主 ASan+UBSan 全路径自检通过（Cairo fills=%d, curves=%d, Pango layouts=%d, M12 局部裁剪通过）\n",
+  printf("Linux GTK4 宿主 ASan+UBSan 全路径自检通过（Cairo fills=%d, curves=%d, Pango layouts=%d, M12/M13 通过）\n",
          g_cairo_fills, g_cairo_curves, g_pango_shows);
   return 0;
 }

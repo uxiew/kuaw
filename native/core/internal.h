@@ -50,3 +50,6 @@ void core_anim_reset(void);
 void core_forget_interaction(uint32_t id);
 void core_reset_interaction(void);
 bool core_bar_is_active(uint32_t id);
+void core_validate_selection(void);
+void core_clear_selection_on(uint32_t id);
+

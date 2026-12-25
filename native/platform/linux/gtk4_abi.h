@@ -232,6 +232,12 @@ typedef struct Gtk4Api {
   void (*gtk_window_maximize)(void *win);
   void (*gtk_window_unmaximize)(void *win);
   int (*gtk_window_is_maximized)(void *win);
+  int (*pango_layout_xy_to_index)(void *layout, int x, int y, int *index_, int *trailing);
+  size_t (*gdk_file_list_get_type)(void);
+  void *(*gdk_file_list_get_files)(const void *file_list);
+  void (*g_slist_free)(void *list);
+  void *(*gtk_drop_target_new)(size_t type, int actions);
+  const void *(*g_value_get_boxed)(const void *value);
 } Gtk4Api;
 
 #ifdef KUAW_TEST

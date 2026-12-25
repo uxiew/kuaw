@@ -162,7 +162,9 @@ static bool spawn_child(char **argv) {
 
 // ---------- 自检的手和眼 ----------
 static void mac_m12_selftest(void);
+static void mac_m13_selftest(void);
 #define KUAW_PLAT_M12_SELF_TEST mac_m12_selftest
+#define KUAW_PLAT_M13_SELF_TEST mac_m13_selftest
 #include "../../tests/selftest.h"
 static void mac_m12_selftest(void) {
   st_reset();
@@ -209,6 +211,34 @@ static void mac_m12_selftest(void) {
   ok = ok && !e && mac_pixdiff_check(&pd) && pd.diff_exact == 0;
   mac_pixdiff_enable(false);
   st_check("M12 细粒度脏矩形增量光栅化与全帧零像素误差", ok, "单徽章局部%d 双角不相交%d 像素差异 %u", partial1, partial2, pd.diff_exact);
+}
+static void mac_m13_selftest(void) {
+  st_reset();
+  mac_pixdiff_enable(true);
+  Fb f = {0};
+  sc_style(&f, 1, 0, 960, 640, 20, 12, SC_WHITE, SC_INK);
+  sc_style(&f, 2, S_WRAP, 360, 0, 8, 0, SC_WHITE, SC_INK);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  FB_OP(&f, OP_CREATE, 11, K_TEXT, 2 | (NF_SELECT << 16));
+  FB_OP(&f, OP_INSERT, 10, 11, 0);
+  sc_text(&f, 11, "kuaw CoreText 选区复制 OK");
+  const char *e = fb_apply(&f);
+  st_relayout();
+  uint32_t h0 = plat_text_hit(11, 0.f, 4.f);
+  uint32_t h1 = plat_text_hit(11, 320.f, 4.f);
+  MacPixDiff pd0 = {0}, pd1 = {0}, pd2 = {0};
+  bool ok0 = !e && h0 == 0 && h1 == g_nodes[11].len && mac_pixdiff_check(&pd0) && pd0.diff_exact == 0;
+  bool sel_ok = core_select_range(11, 5, 13);
+  st_relayout();
+  bool ok1 = sel_ok && mac_pixdiff_check(&pd1) && pd1.diff_exact == 0;
+  core_clear_selection();
+  st_relayout();
+  bool ok2 = mac_pixdiff_check(&pd2) && pd2.diff_exact == 0;
+  mac_pixdiff_enable(false);
+  memset(st_ev, 0, sizeof st_ev);
+  const char *dp = "/tmp/kuaw-drop-capture.json";
+  bool drop_ok = core_file_drop(DROP_DROP, 28.f, 28.f, dp, (uint32_t)strlen(dp)) && st_ev[0] == 1 && st_ev[1] == EV_DROP && st_ev[2] == 11 && st_ev[3] == DROP_DROP;
+  st_check("M13 文本选区增量绘制零像素误差与外部文件拖放", ok0 && ok1 && ok2 && drop_ok, "命中 %u..%u 像素差异 %u/%u/%u 拖放%d", h0, h1, pd0.diff_exact, pd1.diff_exact, pd2.diff_exact, drop_ok);
 }
 static void st_pump(int ms) {
   double end = CFAbsoluteTimeGetCurrent() + ms / 1e3, left;

@@ -47,7 +47,7 @@ int main(int ac, char **av) {
     if (evil()) op = rnd(40);
     w[p++] = op;
 #define STR_() (P = rnd(pool), w[p++] = v(P), w[p++] = v(rnd(pool - P + 1)))
-#define SF() v(sid() | rnd(256) << 16)
+#define SF() v(sid() | rnd(512) << 16)
     switch (op) {
     case OP_CREATE: w[p++] = v(fresh(1)), w[p++] = v(rnd(9)), w[p++] = SF(); break;
     case OP_STYLE: w[p++] = v(live(-1)), w[p++] = SF(); break;
@@ -153,6 +153,7 @@ int main(int ac, char **av) {
     bool nl = false;
     uint32_t out_id = 0, l, row;
     if (!rnd(4)) core_pointer_move(mx, my, &nl);
+    if (!rnd(20)) core_set_mods(rnd(32));
     if (!rnd(8)) {
       int act = core_pointer_down(mx, my, &out_id, &nl);
       if (act == DOWN_INPUT && out_id) field_enter(out_id);
@@ -162,6 +163,7 @@ int main(int ac, char **av) {
     if (!rnd(10)) core_wheel(mx, my, (float)(int)(rnd(400) - 200));
     if (!rnd(12)) core_context(mx, my);
     if (!rnd(12)) (void)core_cursor(mx, my);
+    if (!rnd(35)) (void)core_file_drop(1 + rnd(3), mx, my, "/tmp/a.json\n/tmp/b.har", 22);
     if (!rnd(14)) {
       uint64_t t_ns = (uint64_t)(i + 1) * 8333333ull;
       int tk = rnd(5);
@@ -172,9 +174,9 @@ int main(int ac, char **av) {
       else core_touch_cancel();
     }
     if (!rnd(16)) {
-      static const char *const keys[] = {"Tab", "Enter", "Escape", "ArrowDown", "ArrowUp", "k", "c", "/", "F5", ""};
+      static const char *const keys[] = {"Tab", "Enter", "Escape", "ArrowDown", "ArrowUp", "k", "c", "a", "/", "F5", ""};
       ed_composing = !rnd(4);
-      (void)core_key(keys[rnd(10)], rnd(32));
+      (void)core_key(keys[rnd(11)], rnd(32));
     }
     if (!rnd(3)) {
       bool relay = false;

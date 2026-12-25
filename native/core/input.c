@@ -2,7 +2,7 @@
 #include "internal.h"
 #include <stdio.h>
 
-enum { DRAG_NONE = 0, DRAG_BAR = 1, DRAG_SPLIT = 2, DRAG_NODE = 3 };
+enum { DRAG_NONE = 0, DRAG_BAR = 1, DRAG_SPLIT = 2, DRAG_NODE = 3, DRAG_SEL = 4 };
 enum { TOUCH_IDLE = 0, TOUCH_PENDING = 1, TOUCH_PAN = 2, TOUCH_SPLIT = 3 };
 
 uint32_t g_hot_leaf, g_down_node;
@@ -16,6 +16,12 @@ static struct {
   uint64_t t;
 } touch_hist[8];
 static uint32_t hot_chain[MAX_DEPTH];
+static struct {
+  uint32_t id, anchor, focus, word_lo, word_hi, click_id;
+  uint8_t gran, clicks;
+  float click_x, click_y;
+  uint64_t click_t;
+} g_sel;
 
 bool core_bar_is_active(uint32_t id) {
   return id == hot_bar || (drag_kind == DRAG_BAR && drag_id == id);
@@ -27,6 +33,8 @@ void core_forget_interaction(uint32_t id) {
   if (id == hot_bar) hot_bar = 0;
   if (id == hot_split) hot_split = 0;
   if (id == drag_id) drag_kind = DRAG_NONE, drag_id = 0;
+  if (id == g_sel.id) g_sel.id = g_sel.anchor = g_sel.focus = 0, g_sel.gran = 0;
+  if (id == g_sel.click_id) g_sel.click_id = 0, g_sel.clicks = 0;
   if (id == touch_deep) touch_deep = 0;
   if (id == touch_click) touch_click = 0;
   if (id == touch_pan_id) touch_pan_id = 0;
@@ -44,6 +52,7 @@ void core_reset_interaction(void) {
   fling_v = 0.f;
   touch_stopped_fling = false;
   hot_depth = 0;
+  memset(&g_sel, 0, sizeof g_sel);
 }
 
 void core_set_mods(uint32_t mods) { g_ptr_mods = mods; }
@@ -223,9 +232,221 @@ static bool update_hover_chain(uint32_t leaf, uint32_t extra_hot) {
   return dirty;
 }
 
+// ---------- 静态文本零控件鼠标划词选区与外部文件拖放 ----------
+bool core_is_selectable(uint32_t id) {
+  if (!core_alive(id) || g_nodes[id].kind != K_TEXT || !core_in_modal_scope(id)) return false;
+  bool has_flag = false;
+  for (uint32_t k = id; k; k = g_nodes[k].parent) {
+    if (node_gone(&g_nodes[k])) return false;
+    if (g_nodes[k].flags & NF_SELECT) has_flag = true;
+  }
+  return has_flag;
+}
+
+bool core_selection_range(uint32_t id, uint32_t *lo_out, uint32_t *hi_out) {
+  if (!id || g_sel.id != id || !core_is_selectable(id)) return false;
+  const Node *n = &g_nodes[id];
+  if (!n->text || !n->len) return false;
+  uint32_t a = core_u8_snap(n->text, n->len, g_sel.anchor);
+  uint32_t b = core_u8_snap(n->text, n->len, g_sel.focus);
+  uint32_t lo = a < b ? a : b, hi = a < b ? b : a;
+  if (lo >= hi) return false;
+  if (lo_out) *lo_out = lo;
+  if (hi_out) *hi_out = hi;
+  return true;
+}
+
+const char *core_selected_text(uint32_t *len_out, uint32_t *id_out) {
+  uint32_t lo = 0, hi = 0;
+  if (g_sel.id && core_selection_range(g_sel.id, &lo, &hi)) {
+    if (len_out) *len_out = hi - lo;
+    if (id_out) *id_out = g_sel.id;
+    return g_nodes[g_sel.id].text + lo;
+  }
+  if (len_out) *len_out = 0;
+  if (id_out) *id_out = 0;
+  return "";
+}
+
+void core_clear_selection(void) {
+  uint32_t was_id = g_sel.id;
+  bool had_paint = was_id && g_sel.anchor != g_sel.focus && core_alive(was_id);
+  g_sel.id = g_sel.anchor = g_sel.focus = g_sel.word_lo = g_sel.word_hi = 0;
+  g_sel.gran = 0;
+  if (drag_kind == DRAG_SEL) drag_kind = DRAG_NONE, drag_id = 0;
+  if (had_paint) core_notify_damage(was_id);
+}
+
+void core_clear_selection_on(uint32_t id) {
+  if (id && g_sel.id == id) core_clear_selection();
+}
+
+void core_validate_selection(void) {
+  if (g_sel.id && !core_is_selectable(g_sel.id)) core_clear_selection();
+}
+
+bool core_select_range(uint32_t id, uint32_t anchor, uint32_t focus) {
+  if (!core_is_selectable(id)) return false;
+  const Node *n = &g_nodes[id];
+  uint32_t a = n->text ? core_u8_snap(n->text, n->len, anchor) : 0;
+  uint32_t b = n->text ? core_u8_snap(n->text, n->len, focus) : 0;
+  if (g_sel.id && g_sel.id != id) core_clear_selection();
+  bool changed = g_sel.id != id || g_sel.anchor != a || g_sel.focus != b;
+  g_sel.id = id;
+  g_sel.anchor = a;
+  g_sel.focus = b;
+  g_sel.gran = 0;
+  if (changed) core_notify_damage(id);
+  return true;
+}
+
+bool core_select_all(uint32_t id) {
+  if (!core_is_selectable(id) || !g_nodes[id].len) return false;
+  return core_select_range(id, 0, g_nodes[id].len);
+}
+
+static uint32_t u8_decode_cp(const char *s, uint32_t n, uint32_t i, uint32_t *next_i) {
+  uint8_t c = (uint8_t)s[i];
+  if (c < 0x80u) { *next_i = i + 1; return c; }
+  if ((c & 0xe0u) == 0xc0u && i + 2 <= n) {
+    *next_i = i + 2;
+    return ((uint32_t)(c & 0x1fu) << 6) | ((uint8_t)s[i + 1] & 0x3fu);
+  }
+  if ((c & 0xf0u) == 0xe0u && i + 3 <= n) {
+    *next_i = i + 3;
+    return ((uint32_t)(c & 0x0fu) << 12) | (((uint32_t)((uint8_t)s[i + 1] & 0x3fu)) << 6) | ((uint8_t)s[i + 2] & 0x3fu);
+  }
+  if ((c & 0xf8u) == 0xf0u && i + 4 <= n) {
+    *next_i = i + 4;
+    return ((uint32_t)(c & 0x07u) << 18) | (((uint32_t)((uint8_t)s[i + 1] & 0x3fu)) << 12) |
+           (((uint32_t)((uint8_t)s[i + 2] & 0x3fu)) << 6) | ((uint8_t)s[i + 3] & 0x3fu);
+  }
+  *next_i = i + 1;
+  return c;
+}
+
+static int cp_word_class(uint32_t cp) {
+  if (cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n' || cp == 0x3000u) return 3;
+  if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= '0' && cp <= '9') || cp == '_' ||
+      (cp >= 0x00C0u && cp <= 0x02AFu && cp != 0x00D7u && cp != 0x00F7u))
+    return 1;
+  if ((cp >= 0x4E00u && cp <= 0x9FFFu) || (cp >= 0x3400u && cp <= 0x4DBFu) ||
+      (cp >= 0x3040u && cp <= 0x30FFu) || (cp >= 0xAC00u && cp <= 0xD7AFu))
+    return 2;
+  return 4;
+}
+
+static void sel_word_bounds(const char *s, uint32_t n, uint32_t off, uint32_t *lo_out, uint32_t *hi_out) {
+  if (!s || !n) { *lo_out = *hi_out = 0; return; }
+  off = core_u8_snap(s, n, off);
+  // 扫描全串码点起止表以 O(N) 双向定界，避免 UTF-8 反向回扫歧义
+  uint32_t cur = 0, prev_st = 0, prev_ed = 0;
+  int prev_cls = 0;
+  bool have_prev = false;
+  uint32_t pick_st = 0, pick_ed = 0;
+  int pick_cls = 0;
+  while (cur < n) {
+    uint32_t nxt = cur, cp = u8_decode_cp(s, n, cur, &nxt);
+    int cls = cp_word_class(cp);
+    if (cur == off) {
+      if (have_prev && (cls == 3 || cls == 4) && (prev_cls == 1 || prev_cls == 2)) {
+        pick_st = prev_st; pick_ed = prev_ed; pick_cls = prev_cls;
+      } else {
+        pick_st = cur; pick_ed = nxt; pick_cls = cls;
+      }
+      break;
+    }
+    prev_st = cur; prev_ed = nxt; prev_cls = cls; have_prev = true;
+    cur = nxt;
+  }
+  if (!pick_cls) {
+    if (!have_prev) { *lo_out = *hi_out = 0; return; }
+    pick_st = prev_st; pick_ed = prev_ed; pick_cls = prev_cls;
+  }
+  if (pick_cls == 4) {
+    // 标点/Emoji：仅吃掉紧跟其后的变体选择符或零宽连接合并码点
+    uint32_t ed = pick_ed;
+    while (ed < n) {
+      uint32_t nxt = ed, cp = u8_decode_cp(s, n, ed, &nxt);
+      if (cp == 0xFE0Fu || cp == 0xFE0Eu || (cp >= 0x0300u && cp <= 0x036Fu)) ed = nxt;
+      else break;
+    }
+    *lo_out = pick_st;
+    *hi_out = ed;
+    return;
+  }
+  uint32_t run_st = 0, run_ed = 0;
+  bool in_run = false;
+  cur = 0;
+  while (cur < n) {
+    uint32_t nxt = cur, cp = u8_decode_cp(s, n, cur, &nxt);
+    int cls = cp_word_class(cp);
+    if (cls == pick_cls) {
+      if (!in_run) { run_st = cur; in_run = true; }
+      run_ed = nxt;
+    } else {
+      if (in_run && pick_st >= run_st && pick_ed <= run_ed) break;
+      in_run = false;
+    }
+    cur = nxt;
+  }
+  *lo_out = in_run ? run_st : pick_st;
+  *hi_out = in_run ? run_ed : pick_ed;
+}
+
+static bool map_to_node_inner(uint32_t id, float wx, float wy, float *lx_out, float *ly_out) {
+  uint32_t chain[MAX_DEPTH];
+  int d = 0;
+  for (uint32_t k = id; k && d < MAX_DEPTH; k = g_nodes[k].parent) chain[d++] = k;
+  if (!d || chain[d - 1] != 1) return false;
+  float x = wx, y = wy;
+  for (int i = d - 1; i >= 0; i--) {
+    const Node *n = &g_nodes[chain[i]];
+    if (!core_anim_unmap(n, &x, &y)) return false;
+    if (i > 0) {
+      float s = 0.f;
+      if (core_has_scroll(n, &s)) y += s;
+    }
+  }
+  float ix = 0.f, iy = 0.f, iw = 0.f, ih = 0.f;
+  core_inner(&g_nodes[id], &ix, &iy, &iw, &ih);
+  *lx_out = x - ix;
+  *ly_out = y - iy;
+  return true;
+}
+
+static uint32_t hit_node_text(uint32_t id, float wx, float wy) {
+  const Node *n = &g_nodes[id];
+  if (!n->text || !n->len) return 0;
+  float lx = 0.f, ly = 0.f;
+  if (!map_to_node_inner(id, wx, wy, &lx, &ly)) return 0;
+  return core_u8_snap(n->text, n->len, plat_text_hit(id, lx, ly));
+}
+
+uint32_t core_file_drop(uint32_t phase, float x, float y, const char *paths, uint32_t len) {
+  if (phase < DROP_OVER || phase > DROP_DROP) return 0;
+  uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
+  if (!deep || !core_in_modal_scope(deep)) {
+    uint32_t m = core_modal_root();
+    deep = m ? m : 1;
+  }
+  if (!paths) len = 0;
+  while (len > 0 && (paths[len - 1] == '\n' || paths[len - 1] == '\r')) len--;
+  if (phase == DROP_DROP && len == 0) return 0;
+  char *buf = malloc((size_t)len + 48);
+  if (!buf) return 0;
+  int h = snprintf(buf, 48, "%.1f,%.1f\n", x, y);
+  if (h < 0) { free(buf); return 0; }
+  if (len) memcpy(buf + h, paths, len);
+  host_emit(EV_DROP, deep, phase, buf, (uint32_t)h + len);
+  free(buf);
+  return deep;
+}
+
 bool core_dragging(void) { return drag_kind != DRAG_NONE; }
 
 int core_cursor(float x, float y) {
+  if (drag_kind == DRAG_SEL && core_alive(drag_id)) return CUR_IBEAM;
   if (drag_kind == DRAG_NODE && core_alive(drag_id)) return CUR_COL_RESIZE;
   if (drag_kind == DRAG_SPLIT && core_alive(drag_id)) return (style_of(&g_nodes[drag_id])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
   if (drag_kind == DRAG_BAR) return CUR_ARROW;
@@ -235,11 +456,32 @@ int core_cursor(float x, float y) {
   uint32_t sp = find_split_at(1, x, y, NULL);
   if (sp && nearest_float(sp) == nearest_float(deep)) return (style_of(&g_nodes[sp])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
   if (click && g_nodes[click].kind == K_INPUT) return CUR_IBEAM;
+  if (!click && core_is_selectable(deep)) return CUR_IBEAM;
   return CUR_ARROW;
 }
 
 bool core_pointer_move(float x, float y, bool *need_layout) {
   if (need_layout) *need_layout = false;
+  if (drag_kind == DRAG_SEL) {
+    if (!core_is_selectable(drag_id)) {
+      drag_kind = DRAG_NONE;
+      drag_id = 0;
+      return false;
+    }
+    if (g_sel.gran == 2) return false;
+    uint32_t off = hit_node_text(drag_id, x, y), na = g_sel.anchor, nf = off;
+    if (g_sel.gran == 1) {
+      uint32_t w0 = 0, w1 = 0;
+      sel_word_bounds(g_nodes[drag_id].text, g_nodes[drag_id].len, off, &w0, &w1);
+      if (w0 < g_sel.word_lo) { na = g_sel.word_hi; nf = w0; }
+      else { na = g_sel.word_lo; nf = w1; }
+    }
+    if (na == g_sel.anchor && nf == g_sel.focus) return false;
+    g_sel.anchor = na;
+    g_sel.focus = nf;
+    core_notify_damage(drag_id);
+    return true;
+  }
   if (drag_kind == DRAG_BAR) {
     if (!core_alive(drag_id)) {
       drag_kind = DRAG_NONE;
@@ -346,10 +588,60 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
     return DOWN_DRAG;
   }
   if (click && g_nodes[click].kind == K_INPUT) {
+    core_clear_selection();
     if (out_id) *out_id = click;
     return DOWN_INPUT;
   }
   field_leave(true);
+  if (!click && core_is_selectable(deep)) {
+    uint64_t now = kuaw_now();
+    bool multi = !(g_ptr_mods & KMOD_SHIFT) && g_sel.click_id == deep && g_sel.click_t &&
+                 now >= g_sel.click_t && (now - g_sel.click_t) <= 450000000ull &&
+                 fabsf(x - g_sel.click_x) <= 6.f && fabsf(y - g_sel.click_y) <= 6.f;
+    uint8_t cnt = multi ? (uint8_t)((g_sel.clicks % 3u) + 1u) : 1u;
+    g_sel.click_id = deep;
+    g_sel.click_t = now;
+    g_sel.click_x = x;
+    g_sel.click_y = y;
+    g_sel.clicks = cnt;
+    uint32_t off = hit_node_text(deep, x, y);
+    if ((g_ptr_mods & KMOD_SHIFT) && g_sel.id == deep) {
+      bool changed = g_sel.focus != off;
+      g_sel.focus = off;
+      g_sel.gran = 0;
+      if (changed) core_notify_damage(deep);
+    } else if (cnt == 2 && g_nodes[deep].len > 0) {
+      uint32_t w0 = 0, w1 = 0;
+      sel_word_bounds(g_nodes[deep].text, g_nodes[deep].len, off, &w0, &w1);
+      if (g_sel.id && g_sel.id != deep) core_clear_selection();
+      bool changed = g_sel.id != deep || g_sel.anchor != w0 || g_sel.focus != w1;
+      g_sel.id = deep;
+      g_sel.anchor = g_sel.word_lo = w0;
+      g_sel.focus = g_sel.word_hi = w1;
+      g_sel.gran = 1;
+      if (changed) core_notify_damage(deep);
+    } else if (cnt >= 3 && g_nodes[deep].len > 0) {
+      if (g_sel.id && g_sel.id != deep) core_clear_selection();
+      bool changed = g_sel.id != deep || g_sel.anchor != 0 || g_sel.focus != g_nodes[deep].len;
+      g_sel.id = deep;
+      g_sel.anchor = 0;
+      g_sel.focus = g_nodes[deep].len;
+      g_sel.gran = 2;
+      if (changed) core_notify_damage(deep);
+    } else {
+      core_clear_selection();
+      g_sel.id = deep;
+      g_sel.anchor = g_sel.focus = off;
+      g_sel.gran = 0;
+    }
+    g_down_node = 0;
+    drag_kind = DRAG_SEL;
+    drag_id = deep;
+    update_hover_chain(deep, 0);
+    if (out_id) *out_id = deep;
+    return DOWN_SELECT;
+  }
+  core_clear_selection();
   g_down_node = click;
   update_hover_chain(deep, 0);
   if (click) {
@@ -367,7 +659,7 @@ void core_pointer_up(float x, float y) {
     drag_kind = DRAG_NONE;
     drag_id = 0;
     if (was_kind == DRAG_NODE && core_alive(id)) emit_drag(id, 2, x - drag_p0, y - drag_v0, x, y);
-    if (core_alive(id)) core_notify_damage(id);
+    if (was_kind != DRAG_SEL && core_alive(id)) core_notify_damage(id);
     bool nl = false;
     core_pointer_move(x, y, &nl);
     return;
@@ -690,6 +982,22 @@ bool core_key(const char *key, uint32_t mods) {
       return true;
     }
     return false;
+  }
+  if (g_sel.id && core_is_selectable(g_sel.id)) {
+    uint32_t lo = 0, hi = 0;
+    bool has_range = core_selection_range(g_sel.id, &lo, &hi);
+    if ((mods & KMOD_PRIMARY) && !(mods & (KMOD_ALT | KMOD_SHIFT)) && key[0] == 'c' && key[1] == 0 && has_range) {
+      plat_cmd(0, CMD_CLIP_SET, 0, 0, g_nodes[g_sel.id].text + lo, hi - lo);
+      return true;
+    }
+    if ((mods & KMOD_PRIMARY) && !(mods & (KMOD_ALT | KMOD_SHIFT)) && key[0] == 'a' && key[1] == 0 && g_nodes[g_sel.id].len > 0) {
+      core_select_all(g_sel.id);
+      return true;
+    }
+    if (!strcmp(key, "Escape") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT)) && has_range) {
+      core_clear_selection();
+      return true;
+    }
   }
   host_emit(EV_KEY, 0, mods, key, klen);
   return true;

@@ -92,6 +92,18 @@ void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
   if (n->nspan) a = ct_spans(n, a, ios_font, 1, NULL, NULL);
   ios_measure_attr(a, maxw <= 0 && (!n->text || !memchr(n->text, '\n', n->len)), maxw, w, h);
 }
+uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
+  if (!id || id >= g_cap || !g_nodes[id].used) return 0;
+  const Node *n = &g_nodes[id];
+  if (!n->text || !n->len) return 0;
+  const KStyle *s = style_of(n);
+  float ix = 0.f, iy = 0.f, iw = 0.f, ih = 0.f;
+  core_inner(n, &ix, &iy, &iw, &ih);
+  int align = text_align_of(n, s);
+  CFAttributedStringRef a = ios_attr(n->text, n->len, ios_font_for(s), 255, align);
+  if (n->nspan) a = ct_spans(n, a, ios_font, 1, NULL, NULL);
+  return ct_hit_index(n, a, align, iw, ih, lx, ly);
+}
 
 static void ios_fill(CGContextRef c, CGRect f, float rad, uint32_t bg, float bw, uint32_t line) {
   if (bw > 0) f = CGRectInset(f, bw * 0.5, bw * 0.5);
@@ -117,12 +129,13 @@ static void ios_draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_
   core_inner(n, &x, &y, &w, &h);
   if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
   CFAttributedStringRef a = ios_attr(s_ptr, s_len, ios_font_for(s), fg, align);
-  CtBg *bgs = NULL;
+  CtBg *bgs = NULL, sel_bg;
   uint32_t nbg = 0;
   if (n->nspan) {
     bgs = malloc(n->nspan * sizeof *bgs);
     a = ct_spans(n, a, ios_font, al, bgs, &nbg);
   }
+  bool has_sel = ct_sel_bg(n, a, al, &sel_bg);
   CGContextSaveGState(c);
   CGContextClipToRect(c, CGRectMake(x, y, w, h));
   CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
@@ -136,6 +149,7 @@ static void ios_draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_
     CGContextTranslateCTM(c, x, y + h + 4);
     CGContextScaleCTM(c, 1, -1);
     ct_frame_bgs(c, fr, bgs, nbg);
+    if (has_sel) ct_frame_bgs(c, fr, &sel_bg, 1);
     CTFrameDraw(fr, c);
     CFRelease(fr);
     CGPathRelease(p);
@@ -160,6 +174,7 @@ static void ios_draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_
              : align == KTA_RIGHT  ? MAX(0.f, roundf(w - (float)tw))
              : 0.f;
     ct_line_bgs(c, l, 0, shown, x + dx, y + top + up, false, bgs, nbg);
+    if (has_sel) ct_line_bgs(c, l, 0, shown, x + dx, y + top + up, false, &sel_bg, 1);
     CGContextSetTextPosition(c, x + dx, y + top + up);
     CTLineDraw(l, c);
   }
@@ -501,7 +516,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     g_ios_mem_clip = payload;
     dispatch_async(dispatch_get_main_queue(), ^{
       UIPasteboard.generalPasteboard.string = payload;
-      host_emit(EV_REPLY, req_id, 1, "", 0);
+      if (req_id) host_emit(EV_REPLY, req_id, 1, "", 0);
     });
     return;
   }

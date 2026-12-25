@@ -1,4 +1,4 @@
-# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M12）
+# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M13）
 
 核对日期：2026-12-25
 配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
@@ -86,7 +86,7 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
 
 1. **正式签名与公证**：代码路径都在，但需要 Apple Developer ID 证书和 Windows 代码签名证书才能实测。
 2. **Windows 11 真机已复核发布包**：已在 Windows 11 25H2（Build 26200，150% DPI）真机核验 `100% / 125% / 150% / 200%` 四档 32 位图标精确选档与 `--self-test` `36/36` 全绿；带真实商业证书的 `signtool` 签名待接入证书后补测。
-3. **首次发布 npm 包**：打 `v2.0.0` 标签前先在仓库里配好 `NPM_TOKEN`；不配的话 CI 只把 `.tgz` 传到 GitHub Release。
+3. **首次发布 npm 包**：打 `v2.1.0` 标签前先在仓库里配好 `NPM_TOKEN`；不配的话 CI 只把 `.tgz` 传到 GitHub Release。
 
 ## 5. 与跨端四大流派的边界对比及 `v2.1+` 演进储备
 
@@ -94,24 +94,24 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
 
 `kuaw` 不隶属于任一传统单一流派，而是**「C 微内核 + OS 原生硬件 2D 矢量/文字/位图光栅化 + 单一获焦共享系统原生输入控件 + 双线程二进制帧驱动官方 Vue 3 / TSX」**的混合架构：
 
-| 对比维度 | 流派一：WebView 套壳派（Electron / Tauri） | 流派二：GPU / Skia 全自绘派（Flutter / Freya / Fyne） | 流派三：OS 真原生控件树派（NSH / NSGo / React Native） | 流派四：纯 CPU 即时自绘派（CPUI / Dear ImGui） | `kuaw`（v2.1 第三阶段实测） |
+| 对比维度 | 流派一：WebView 套壳派（Electron / Tauri） | 流派二：GPU / Skia 全自绘派（Flutter / Freya / Fyne） | 流派三：OS 真原生控件树派（NSH / NSGo / React Native） | 流派四：纯 CPU 即时自绘派（CPUI / Dear ImGui） | `kuaw`（v2.1 第四阶段实测） |
 | --- | --- | --- | --- | --- | --- |
-| **桌面单文件体积** | Electron `> 100 MB`；Tauri `3～8 MB`（依赖系统 WebView） | `20～35 MB`（静态捆绑 Skia / Impeller / HarfBuzz / ICU） | Go / Rust 真原生视图树 `8～18 MB` | `2.5～4 MB`（自带字体光栅化） | **macOS `1.12 MB` / Linux `1.10～1.15 MB` / Win11 `1.31 MB`**（0 外部运行时库） |
-| **2 万行实时表内存** | `180～500+ MB` | `120～160 MB` | `70～200 MB`（原生视图实例重） | **`25～40 MB`**（无保留树） | **Win11 `37 MB` / macOS `37.6 MB`**（C 主线程槽位直绑，0 白屏） |
+| **桌面单文件体积** | Electron `> 100 MB`；Tauri `3～8 MB`（依赖系统 WebView） | `20～35 MB`（静态捆绑 Skia / Impeller / HarfBuzz / ICU） | Go / Rust 真原生视图树 `8～18 MB` | `2.5～4 MB`（自带字体光栅化） | **macOS `1.14 MB` / Linux `1.11～1.16 MB` / Win11 `1.32 MB`**（0 外部运行时库） |
+| **2 万行实时表内存** | `180～500+ MB` | `120～160 MB` | `70～200 MB`（原生视图实例重） | **`25～40 MB`**（无保留树） | **Win11 `37 MB` / macOS `38.7 MB`**（C 主线程槽位直绑，0 白屏） |
 | **中日韩输入法（IME）** | 浏览器引擎原生支持 | 需自研跨平台 IME 桥接，易现候选框错位 | 100% 系统原生控件 | 软肋（多需自绘光标与候选桥） | **获焦挂载共享系统原生输入控件 + `seq/ack` 防吞字，0 px 跳动** |
 | **万行滚动与断点抗卡** | JS 主线程卡顿易出白屏 | 独立光栅线程流畅，但引擎极重 | 原生 `NSTableView` 重且跨端难统一 | 每帧全量 CPU 扫描，静止时有空转 | **JS 停在 VS Code 断点上，C 主线程滚表/拖分栏依然 120Hz 满帧** |
-| **特效上限与富文本** | 完整 CSS3 / WebGL / DOM 富文本 | 任意自定义 Shader、复杂阴影与混排 | 享有系统毛玻璃材质与原生排版控件 | 仅基础几何，高分屏易耗 CPU | 专注高密工具台，内置过渡动画、窗口毛玻璃、段内富文本与 4 槽脏矩形局部重绘，没有任意 CSS 滤镜，段内不能混字号、混图 |
+| **特效上限与富文本** | 完整 CSS3 / WebGL / DOM 富文本 | 任意自定义 Shader、复杂阴影与混排 | 享有系统毛玻璃材质与原生排版控件 | 仅基础几何，高分屏易耗 CPU | 专注高密工具台，内置过渡动画、窗口毛玻璃、段内富文本、零控件划词复制、外部文件拖放与 4 槽脏矩形局部重绘，没有任意 CSS 滤镜，段内不能混字号、混图 |
 
-### 5.2 `v2.1+` 四项高性价比演进储备（严守默认单文件 `< 1.2 / 1.5 MB` 红线）
+### 5.2 `v2.1+` 五项高性价比演进储备（严守默认单文件 `< 1.2 / 1.5 MB` 红线）
 
-在不破坏微内核体积与纯粹性的前提下，按需演进以下四项能力。第 1、2、3 项已交付：
+在不破坏微内核体积与纯粹性的前提下，按需演进以下五项能力。前 4 项已交付：
 
 1. **C 主线程属性插值引擎（`OP_ANIM`）、Vue `<Transition>` 与窗口毛玻璃**（✅ M10 已完成，2026-12-25）：
    - 用法见 [`guide.md` 3.3](./guide.md#33-进出场动画与一次性动画)，内核约定见 [`architecture.md` 第 11 节](./architecture.md#11-m10v21主线程动画引擎与窗口毛玻璃)。
    - 实测（macOS arm64 真窗口）：弹窗 150 毫秒走 14～21 步，每步算动画加重画平均 `0.13～0.21 ms`，最长 `2.1 ms`；静止时帧时钟关闭，400 毫秒里 0 次唤醒。
    - 实测（Windows 11 25H2 Build 26200 真机，150% DPI）：`mica` / `acrylic` / `tabbed` 三种 DWM 系统材质切换、半透明卡片上的 `RichEdit` 输入框不透底与 `<Transition>` / `useAnimate` 半透明衰减均已通过。
    - 体积代价：和 v2.0 相比，单文件 macOS `+33.3 KB`、Windows `+19.0 KB`、Linux x64 `+16.6 KB` / arm64 `+15.9 KB`，0 个新增依赖。
-   - 还差的：Windows 用系统定时器，约 64 帧，跟不满高刷屏；Linux、iOS、Android 的动画还没上真机看过；`<TransitionGroup>` 没有动画。
+   - 还差的：Windows 高刷屏垂直同步已在 M13 通过按需 `DwmFlush` 线程补齐；Linux、iOS、Android 的动画还没上真机看过；`<TransitionGroup>` 没有动画。
 2. **原生内联富文本 `<RichText>` / `<Span>`、搜索高亮、代码着色与等宽字体**（✅ M11 已完成，2026-12-25）：
    - 用法见 [`guide.md` 3.4](./guide.md#34-富文本搜索高亮与代码着色)，内核约定见 [`architecture.md` 第 12 节](./architecture.md#12-m11v21内联富文本与等宽字体)。
    - 不解析 HTML，直接用系统自带的排版器；`<Span>` 不占原生节点，换主题不用重发分段。
@@ -124,7 +124,11 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
    - 实测：4K（`3840×2160`）视口单处角标更新重绘面积仅 **`0.0170%`**（1 个物理整像素对齐小矩形），左上+右下对角同时更新仅 **`0.0340%`**（保持 2 个不相交矩形），单帧 5 处并发更新按最小空白面积归并为 4 个不相交矩形仅 **`0.2926%`**，局部交互累计节省 **`99.78%`** 像素面积。
    - 像素等价与门禁：macOS 真窗口 16 个交互阶段（含 `<Tooltip>` / `<Select>` / `<Dialog>` 动画、`<Split>` 拖拽、`<VirtualTable>` 滚动与毛玻璃透明合成）、iOS `390×844 @ 3x` Retina 7 阶段与 Linux GTK4 HiDPI Cairo 持久后备缓冲局部重绘 vs 全量重绘全部 **0 像素误差**；新增 `m12` 27 项，全量 **31 步 851 项**。
    - 体积代价：和 M11 相比，单文件 macOS `+17.1 KB`（`1.12 MB`）、Windows `+11.1 KB`（`1.31 MB`）、Linux x64 `+7.1 KB`（`1.15 MB`）/ arm64 `+5.7 KB`（`1.10 MB`），0 个新增依赖。
-4. **按需内嵌系统 WebView 逃生舱插件（`--ext webview`，基于 `kuaw_ext_v1`）**：
+4. **静态文本零控件划词复制、外部文件拖放与 Windows 120Hz+ 垂直同步**（✅ M13 已完成，2026-12-25）：
+   - 用法见 [`guide.md` 3.5](./guide.md#35-静态文字划词复制与外部文件拖放)，内核约定见 [`architecture.md` 第 14 节](./architecture.md#14-m13v21静态文本零控件选区复制外部文件拖放与-windows-高刷垂直同步)。
+   - `sizeof(Node)` 保持 `184 B`（`+0 B`），不挂载隐藏原生输入控件；支持 `<Text selectable>` / `<RichText selectable>` / `<View selectable>` 鼠标拖选、ASCII/CJK 双击选词、三击选整段、`Shift+Click`、`Mod+C` / `Mod+A` / `Escape`、`getSelectedText()`；三端桌面外部文件拖入上报 `EV_DROP = 20`（含模态隔离与 Win32 UIPI 提权放行）；Windows 升级按需 `DwmFlush` 垂直同步线程（静止态 `0` 唤醒）。
+   - 门禁与体积代价：新增 `m13` 23 项，全量 **32 步 886 项**；和 M12 相比，单文件 macOS `+16.9 KB`（`1.14 MB`）、Windows `+11.0 KB`（`1.32 MB`）、Linux x64 `+9.09 KB`（`1.16 MB < 1.17 MB`）/ arm64 `+9.14 KB`（`1.11 MB`），0 个新增依赖。
+5. **按需内嵌系统 WebView 逃生舱插件（`--ext webview`，基于 `kuaw_ext_v1`）**：
    - 针对 OAuth 第三方网页登录、富 HTML 邮件预览或第三方重型 Web 画布，作为可选 C 扩展桥接系统自带 `WKWebView` / `WebView2` / `WebKitGTK`，挂载在指定 `<View>` 矩形区域内；不传 `--ext webview` 的默认应用保持 **`0` 字节体积增长**。
 
 ### 5.3 永久架构禁区（“三不做”红线）

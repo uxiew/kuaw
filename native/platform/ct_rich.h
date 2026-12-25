@@ -84,3 +84,85 @@ static void ct_frame_bgs(CGContextRef c, CTFrameRef fr, const CtBg *bgs, uint32_
   }
   free(o);
 }
+// 当前节点处于活跃静态文本选区时，生成单段 UTF-16 选区高亮块（铺在分段底色之上、文字字形之下）
+static bool ct_sel_bg(const Node *n, CFAttributedStringRef a, float al, CtBg *out) {
+  if (!n || !g_nodes || n < g_nodes || n >= g_nodes + g_cap || n->kind != K_TEXT) return false;
+  uint32_t id = (uint32_t)(n - g_nodes), lo = 0, hi = 0;
+  if (!core_selection_range(id, &lo, &hi)) return false;
+  CFIndex all = CFAttributedStringGetLength(a);
+  CFIndex st = (CFIndex)core_u8_advance_u16(n->text, n->len, 0, lo);
+  CFIndex ed = st + (CFIndex)core_u8_advance_u16(n->text, n->len, lo, hi);
+  if (ed > all) ed = all;
+  if (st >= ed) return false;
+  *out = (CtBg){st, ed, fade(KSEL_BG, al)};
+  return (out->c & 255u) != 0;
+}
+// 复用 CoreText 单行/多行排版反查局部内容坐标 (lx, ly) 对应的 UTF-8 码点字节偏移；a 由本函数释放
+static uint32_t ct_hit_index(const Node *n, CFAttributedStringRef a, int align, float w, float h, float lx, float ly) {
+  if (!n || !n->text || !n->len || w <= 0.f || h <= 0.f) {
+    if (a) CFRelease(a);
+    return 0;
+  }
+  if (ly < -6.f) { CFRelease(a); return 0; }
+  if (ly > h + 6.f) { CFRelease(a); return n->len; }
+  CFIndex all = CFAttributedStringGetLength(a), u16 = 0;
+  CTLineRef l = CTLineCreateWithAttributedString(a);
+  CGFloat up = 0, down = 0, gap = 0, tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
+  if (!core_single(n) && (ceil(tw) > w || memchr(n->text, '\n', n->len))) {
+    CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(a);
+    CGPathRef p = CGPathCreateWithRect(CGRectMake(0, 0, w, h + 4), NULL);
+    CTFrameRef fr = CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), p, NULL);
+    CFArrayRef lines = CTFrameGetLines(fr);
+    CFIndex cnt = CFArrayGetCount(lines);
+    if (cnt > 0) {
+      CGPoint *o = malloc((size_t)cnt * sizeof *o);
+      CTFrameGetLineOrigins(fr, CFRangeMake(0, 0), o);
+      CFIndex pick = cnt - 1;
+      for (CFIndex i = 0; i < cnt; i++) {
+        CTLineRef li = (CTLineRef)CFArrayGetValueAtIndex(lines, i);
+        CGFloat ai = 0, di = 0, gi = 0;
+        CTLineGetTypographicBounds(li, &ai, &di, &gi);
+        CGFloat bot = (h + 4.0) - (o[i].y - di - gi);
+        if (ly <= bot || i == cnt - 1) { pick = i; break; }
+      }
+      CTLineRef pl = (CTLineRef)CFArrayGetValueAtIndex(lines, pick);
+      CFRange lr = CTLineGetStringRange(pl);
+      CGFloat plw = CTLineGetTypographicBounds(pl, NULL, NULL, NULL);
+      CGFloat rx = lx - o[pick].x;
+      if (rx <= 0.0) u16 = lr.location;
+      else if (rx >= plw) {
+        CFIndex end_i = lr.location + lr.length;
+        if (pick + 1 < cnt && end_i > lr.location) {
+          CFStringRef sref = CFAttributedStringGetString(a);
+          UniChar last_ch = CFStringGetCharacterAtIndex(sref, end_i - 1);
+          if (last_ch == '\n' || last_ch == '\r') end_i--;
+        }
+        u16 = end_i;
+      } else {
+        CFIndex idx = CTLineGetStringIndexForPosition(pl, CGPointMake(rx, 0));
+        u16 = idx == kCFNotFound ? lr.location : idx;
+      }
+      free(o);
+    }
+    CFRelease(fr);
+    CGPathRelease(p);
+    CFRelease(fs);
+  } else {
+    float dx = align == KTA_CENTER ? (float)MAX(0.f, roundf((w - (float)tw) * 0.5f))
+             : align == KTA_RIGHT  ? (float)MAX(0.f, roundf(w - (float)tw))
+             : 0.f;
+    CGFloat rx = lx - dx;
+    if (rx <= 0.0) u16 = 0;
+    else if (rx >= tw) u16 = all;
+    else {
+      CFIndex idx = CTLineGetStringIndexForPosition(l, CGPointMake(rx, 0));
+      u16 = idx == kCFNotFound ? 0 : idx;
+    }
+  }
+  if (u16 < 0) u16 = 0;
+  if (u16 > all) u16 = all;
+  CFRelease(l);
+  CFRelease(a);
+  return core_u16_to_u8(n->text, n->len, (uint32_t)u16);
+}
+

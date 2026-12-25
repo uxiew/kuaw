@@ -173,6 +173,43 @@ void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
   const KStyle *s = style_of(n);
   measure(n, n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0, maxw, w, h);
 }
+uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
+  if (!id || id >= g_cap || !g_nodes[id].used) return 0;
+  Node *n = &g_nodes[id];
+  if (!n->text || !n->len) return 0;
+  const KStyle *s = style_of(n);
+  float ix, iy, iw, ih, size = font_of(s), lh = ceilf(size * 1.35f);
+  core_inner(n, &ix, &iy, &iw, &ih);
+  if (iw <= 0.f || ih <= 0.f) return lx <= 0.f ? 0 : n->len;
+  if (ly < -6.f) return 0;
+  if (ly > ih + 6.f) return n->len;
+  int want_line = ly > 0.f ? (int)(ly / fmaxf(1.f, lh)) : 0;
+  int cur_line = 0;
+  float cur_x = 0.f;
+  bool bold = (s->flags & S_BOLD) != 0, mono = (s->flags & S_MONO) != 0;
+  bool wrap = !core_single(n);
+  uint32_t i = 0;
+  while (i < n->len) {
+    uint32_t st = i;
+    uint32_t cp = u8_next(n->text, n->len, &i);
+    if (cp == '\r') continue;
+    if (cp == '\n') {
+      if (cur_line == want_line) return st;
+      cur_line++;
+      cur_x = 0.f;
+      continue;
+    }
+    float adv = mono && cp < 0x80 ? size * (bold ? 0.62f : 0.60f) : cp == ' ' ? size * 0.34f : cp < 0x80 ? size * (bold ? 0.60f : 0.56f) : cp >= 0x2E80 ? size * (bold ? 1.03f : 1.0f) : size * 0.66f;
+    if (wrap && iw > 0.f && cur_x > 0.f && cur_x + adv > iw) {
+      if (cur_line == want_line) return st;
+      cur_line++;
+      cur_x = 0.f;
+    }
+    if (cur_line == want_line && lx <= cur_x + adv * 0.5f) return st;
+    cur_x += adv;
+  }
+  return n->len;
+}
 
 // ---------- 三态共享 EditText 同步状态机 ----------
 static bool g_ed_shown, g_ed_composing, g_ed_dirty_set, g_ed_veiled;
@@ -315,7 +352,9 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     g_and_clip[len] = 0;
   }
   if (!g_view_ref) {
-    if (cmd == CMD_CLIP_SET || cmd == CMD_TITLE) host_emit(EV_REPLY, req_id, 1, "", 0);
+    if (cmd == CMD_CLIP_SET || cmd == CMD_TITLE) {
+      if (req_id) host_emit(EV_REPLY, req_id, 1, "", 0);
+    }
     else if (cmd == CMD_CLIP_GET) {
       const char *u = g_and_clip ? g_and_clip : "";
       uint32_t ul = (uint32_t)strlen(u);
@@ -396,7 +435,9 @@ static void dl_emit_rrect(DlBuf *d, float x, float y, float w, float h, float ra
   dl_u32(d, bg); dl_u32(d, border);
 }
 static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align, float al) { // fg 已经乘过 al，al 只给分段的颜色用
-  if (!s_ptr || !s_len || (!(fg & 255u) && !n->nspan)) return;
+  uint32_t sel_lo = 0, sel_hi = 0;
+  bool has_sel = n->kind == K_TEXT && core_selection_range((uint32_t)(n - g_nodes), &sel_lo, &sel_hi);
+  if (!s_ptr || !s_len || (!(fg & 255u) && !n->nspan && !has_sel)) return;
   const KStyle *s = style_of(n);
   float x, y, w, h;
   core_inner(n, &x, &y, &w, &h);
@@ -424,6 +465,19 @@ static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, ui
     dl_u32(d, it.sp->mask & KSPAN_FG ? (c ? c : 0xffffff00u) : 0u); // 设成了全透明的黑正好也是 0，换一个同样看不见的值，别当成没设
     dl_u32(d, (bg & 255u) ? bg : 0u);
     dl_u32(d, span_font(&it));
+  }
+  if (has_sel) {
+    uint32_t u0 = core_u8_advance_u16(s_ptr, s_len, 0, sel_lo);
+    uint32_t u1 = u0 + core_u8_advance_u16(s_ptr, s_len, sel_lo, sel_hi);
+    uint32_t sbg = fade(KSEL_BG, al);
+    if (u1 > u0 && (sbg & 255u)) {
+      dl_u32(d, u0);
+      dl_u32(d, u1);
+      dl_u32(d, 0u);
+      dl_u32(d, sbg);
+      dl_u32(d, 0u);
+      cnt++;
+    }
   }
   if (cnt && !d->oom) memcpy(d->b + at, &cnt, 4);
 }
@@ -777,6 +831,6 @@ JNIEXPORT jstring JNICALL Java_dev_kuaw_KuawView_nativeTakePendingCmd(JNIEnv *en
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeReplyCmd(JNIEnv *env, jobject thiz, jint reqId, jint ok, jstring payload) {
   (void)thiz;
   const char *u = payload ? (*env)->GetStringUTFChars(env, payload, NULL) : "";
-  host_emit(EV_REPLY, (uint32_t)reqId, ok ? 1u : 0u, u ? u : "", (uint32_t)strlen(u ? u : ""));
+  if (reqId != 0) host_emit(EV_REPLY, (uint32_t)reqId, ok ? 1u : 0u, u ? u : "", (uint32_t)strlen(u ? u : ""));
   if (payload && u) (*env)->ReleaseStringUTFChars(env, payload, u);
 }

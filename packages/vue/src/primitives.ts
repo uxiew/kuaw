@@ -27,6 +27,15 @@ export interface DragEvent {
   x: number;
   y: number;
 }
+export interface FileDropEvent {
+  type: 'file-drop' | 'file-drag-over' | 'file-drag-leave';
+  /** 拖入的操作系统本地文件/目录路径列表（drag-over / drag-leave 阶段可能为空数组） */
+  readonly paths: string[];
+  /** 指针在当前窗口中的逻辑坐标（DIP） */
+  readonly x: number;
+  readonly y: number;
+  stopPropagation(): void;
+}
 
 export interface NodeHandle {
   readonly id: number;
@@ -41,6 +50,8 @@ export interface BaseProps {
   style?: StyleProps;
   hoverClass?: string;
   hoverStyle?: StyleProps;
+  /** 允许鼠标拖选静态文字并支持 Mod+C / Mod+A / 双击选词 / 三击全选（容器开启后子树默认继承） */
+  selectable?: boolean;
   /** 读屏语义标签（macOS VoiceOver / Windows UIA / iOS VoiceOver / Android TalkBack 通用） */
   ariaLabel?: string;
   'aria-label'?: string;
@@ -59,6 +70,12 @@ export interface BaseProps {
   onKeydown?: (e: KeyEvent) => void;
   onKeyDown?: (e: KeyEvent) => void;
   onDrag?: (e: DragEvent) => void;
+  onFileDrop?: (e: FileDropEvent) => void;
+  'onFile-drop'?: (e: FileDropEvent) => void;
+  onFileDragOver?: (e: FileDropEvent) => void;
+  'onFile-drag-over'?: (e: FileDropEvent) => void;
+  onFileDragLeave?: (e: FileDropEvent) => void;
+  'onFile-drag-leave'?: (e: FileDropEvent) => void;
 }
 
 export interface ViewProps extends BaseProps {

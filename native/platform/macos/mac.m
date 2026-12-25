@@ -97,6 +97,18 @@ void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
   if (n->nspan) a = ct_spans(n, a, font, 1, NULL, NULL);
   measure_attr(a, maxw <= 0 && !memchr(n->text, '\n', n->len), maxw, w, h);
 }
+uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
+  if (!id || id >= g_cap || !g_nodes[id].used) return 0;
+  const Node *n = &g_nodes[id];
+  if (!n->text || !n->len) return 0;
+  const KStyle *s = style_of(n);
+  float ix = 0.f, iy = 0.f, iw = 0.f, ih = 0.f;
+  core_inner(n, &ix, &iy, &iw, &ih);
+  int align = text_align_of(n, s);
+  CFAttributedStringRef a = attr(n->text, n->len, font_for(s), 255, align);
+  if (n->nspan) a = ct_spans(n, a, font, 1, NULL, NULL);
+  return ct_hit_index(n, a, align, iw, ih, lx, ly);
+}
 
 // ---------- 绘制 ----------
 static void fill(CGContextRef c, NSRect f, float rad, uint32_t bg, float bw, uint32_t line) {
@@ -123,12 +135,13 @@ static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len,
   core_inner(n, &x, &y, &w, &h);
   if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
   CFAttributedStringRef a = attr(s_ptr, s_len, font_for(s), fg, align);
-  CtBg *bgs = NULL;
+  CtBg *bgs = NULL, sel_bg;
   uint32_t nbg = 0;
   if (n->nspan) {
     bgs = malloc(n->nspan * sizeof *bgs);
     a = ct_spans(n, a, font, al, bgs, &nbg);
   }
+  bool has_sel = ct_sel_bg(n, a, al, &sel_bg);
   CGContextSaveGState(c);
   CGContextClipToRect(c, NSMakeRect(x, y, w, h));
   CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
@@ -142,6 +155,7 @@ static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len,
     CGContextTranslateCTM(c, x, y + h + 4);
     CGContextScaleCTM(c, 1, -1);
     ct_frame_bgs(c, fr, bgs, nbg);
+    if (has_sel) ct_frame_bgs(c, fr, &sel_bg, 1);
     CTFrameDraw(fr, c);
     CFRelease(fr);
     CGPathRelease(p);
@@ -166,6 +180,7 @@ static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len,
              : align == KTA_RIGHT  ? MAX(0.f, roundf(w - (float)tw))
              : 0.f;
     ct_line_bgs(c, l, 0, shown, x + dx, y + top + up, false, bgs, nbg);
+    if (has_sel) ct_line_bgs(c, l, 0, shown, x + dx, y + top + up, false, &sel_bg, 1);
     CGContextSetTextPosition(c, x + dx, y + top + up);
     CTLineDraw(l, c);
   }
@@ -360,7 +375,19 @@ static void paint_in(CGContextRef c, uint32_t id, NSRect r, float al) {
 }
 @end
 
-@interface KView : NSView <NSTextFieldDelegate, NSWindowDelegate>
+static NSString *mac_drag_paths(id<NSDraggingInfo> sender) {
+  NSArray<NSURL *> *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+                                                                    options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+  if (!urls.count) return nil;
+  NSMutableArray<NSString *> *ps = [NSMutableArray arrayWithCapacity:urls.count];
+  for (NSURL *u in urls) {
+    const char *fsr = u.fileSystemRepresentation;
+    if (fsr && fsr[0]) [ps addObject:@(fsr)];
+  }
+  return ps.count ? [ps componentsJoinedByString:@"\n"] : nil;
+}
+
+@interface KView : NSView <NSTextFieldDelegate, NSWindowDelegate, NSDraggingDestination>
 @end
 @implementation KView {
   NSArray *_ax;
@@ -574,6 +601,42 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   const char *k = mac_key_name(e, buf);
   if (k && core_key(k, mac_mods(e.modifierFlags))) mac_render();
   // 未消费的按键不传给 super，避免 AppKit 触发系统提示音
+}
+- (void)copy:(id)sender {
+  (void)sender;
+  if (core_key("c", KMOD_META | KMOD_PRIMARY)) mac_render();
+}
+- (void)selectAll:(id)sender {
+  (void)sender;
+  if (core_key("a", KMOD_META | KMOD_PRIMARY)) mac_render();
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+  NSString *joined = mac_drag_paths(sender);
+  if (!joined) return NSDragOperationNone;
+  NSPoint p = [self convertPoint:sender.draggingLocation fromView:nil];
+  const char *u = joined.UTF8String ?: "";
+  core_file_drop(DROP_OVER, (float)p.x, (float)p.y, u, (uint32_t)strlen(u));
+  return NSDragOperationCopy;
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+  NSString *joined = mac_drag_paths(sender);
+  if (!joined) return NSDragOperationNone;
+  NSPoint p = [self convertPoint:sender.draggingLocation fromView:nil];
+  const char *u = joined.UTF8String ?: "";
+  core_file_drop(DROP_OVER, (float)p.x, (float)p.y, u, (uint32_t)strlen(u));
+  return NSDragOperationCopy;
+}
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+  NSPoint p = sender ? [self convertPoint:sender.draggingLocation fromView:nil] : NSZeroPoint;
+  core_file_drop(DROP_LEAVE, (float)p.x, (float)p.y, "", 0);
+}
+- (BOOL)performDraggingOperation:(id<NSDraggingInfo>)sender {
+  NSString *joined = mac_drag_paths(sender);
+  if (!joined) return NO;
+  NSPoint p = [self convertPoint:sender.draggingLocation fromView:nil];
+  const char *u = joined.UTF8String ?: "";
+  core_file_drop(DROP_DROP, (float)p.x, (float)p.y, u, (uint32_t)strlen(u));
+  return YES;
 }
 // ---------- 输入框代理 ----------
 - (void)controlTextDidChange:(NSNotification *)x {
@@ -999,7 +1062,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       [NSPasteboard.generalPasteboard clearContents];
       [NSPasteboard.generalPasteboard setString:payload forType:NSPasteboardTypeString];
     }
-    host_emit(EV_REPLY, req_id, 1, "", 0);
+    if (req_id) host_emit(EV_REPLY, req_id, 1, "", 0);
     return;
   }
   if (cmd == CMD_CLIP_GET) {
@@ -1436,6 +1499,7 @@ void mac_open(const char *title, int w, int h, bool visible) {
   s.autohidesScrollers = YES;
   s.drawsBackground = NO;
   KView *doc = [[KView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+  [doc registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
   g_doc = doc;
   s.documentView = doc;
   s.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;

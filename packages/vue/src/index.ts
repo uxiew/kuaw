@@ -2,6 +2,7 @@ import type { Component } from '@vue/runtime-core';
 import {
   Button, Dialog, Icon, ICONS, Image, Input, KuawTransition, Overlay, overlayRoot, Popover, RichText, ScrollView, Select, Span, Split, Svg, Text, Tooltip, Transition, useAnimate, View, VirtualList, VirtualTable,
 } from './components.ts';
+import { useFileDrop, type FileDropState, type UseFileDropOptions } from './drop.ts';
 import { useHotkey, type HotkeyOptions, type KeyEvent } from './hotkeys.ts';
 import {
   flushPersistedState, readPersistedValue, usePersistedState, useWindowPersist, writePersistedValue,
@@ -32,22 +33,22 @@ export const createApp = (root: Component, props?: Record<string, unknown> | nul
 export {
   Button, Dialog, flushPersistedState, Icon, ICONS, Image, Input, KuawTransition, Overlay, overlayRoot, Popover,
   readPersistedValue, RichText, ScrollView, Select, Span, Split, Svg, Text, Tooltip, Transition,
-  useAnimate, useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
+  useAnimate, useFileDrop, useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
   View, VirtualList, VirtualTable, writePersistedValue,
 };
 export type {
   Animate, AnimateTarget, AriaRole, BaseProps, ButtonProps, ClickEvent, Column, ColumnPin, ContextEvent, DelimitedExportOptions, DelimitedFormat,
-  DialogProps, DragEvent, IconName, IconProps, ImageFit, ImageProps, ImageSource, InputHandle, InputProps, KuawTransitionProps, NodeHandle,
+  DialogProps, DragEvent, FileDropEvent, IconName, IconProps, ImageFit, ImageProps, ImageSource, InputHandle, InputProps, KuawTransitionProps, NodeHandle,
   OverlayProps, PointerModifiers, PopoverPlacement, PopoverProps, RichTextProps, ScrollViewProps, SelectOption, SelectProps, SortOrder,
   SortState, SpanProps, SplitProps, SvgProps, TextProps, TooltipPlacement, TooltipProps, TransitionPreset, ViewProps, VirtualTableHandle, VirtualTableProps,
 } from './components.ts';
 export type {
-  GlobalHotkeyOptions, HotkeyOptions, KeyEvent, PersistedStateOptions, PersistedWindowState,
-  SafeInsets, UseTrayConfig, ViewportState, WindowPersistHandle, WindowPersistOptions,
+  FileDropState, GlobalHotkeyOptions, HotkeyOptions, KeyEvent, PersistedStateOptions, PersistedWindowState,
+  SafeInsets, UseFileDropOptions, UseTrayConfig, ViewportState, WindowPersistHandle, WindowPersistOptions,
 };
 export {
   base64ToBytes, blurField, bytesToBase64, callExtension, callExtensionSync, clipboard, currentTheme, defineTheme,
-  encodeRichSpans, encodeSqlParams, focusNode, fs, getWindowBounds, hasExtension, hideWindow, highlightCode, highlightMatches,
+  encodeRichSpans, encodeSqlParams, focusNode, fs, getSelectedText, getWindowBounds, hasExtension, hideWindow, highlightCode, highlightMatches,
   httpAbort, httpRequest, httpStream,
   keychain, listExtensions, listExtensionsAsync, maximizeWindow, measureNode, minimizeWindow, onExtensionEvent,
   onTrayEvent, openDatabase, openFileDialog, openFilesDialog, parseHotkeyChord, parseNdjson, parseSse, quitApp,

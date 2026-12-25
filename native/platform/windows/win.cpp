@@ -45,6 +45,7 @@ static_assert(sizeof(TRACKMOUSEEVENT) == 24 && sizeof(D2D1_HWND_RENDER_TARGET_PR
 #define WM_CHILD_GONE (WM_APP + 2)
 #define WM_RUN_CMD (WM_APP + 3)
 #define WM_TRAY (WM_APP + 4)
+#define WM_ANIM_TICK (WM_APP + 5)
 #ifndef MOD_NOREPEAT
 #define MOD_NOREPEAT 0x4000
 #endif
@@ -217,6 +218,24 @@ static IDWriteTextLayout *cached(Node *n, float w, float h, bool *is_hint) {
     drop(dots);
   }
   return c->l;
+}
+uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
+  if (!id || id >= g_cap || !g_nodes[id].used) return 0;
+  Node *n = &g_nodes[id];
+  if (!n->text || !n->len) return 0;
+  float ix, iy, iw, ih;
+  core_inner(n, &ix, &iy, &iw, &ih);
+  if (iw <= 0.f || ih <= 0.f) return lx <= 0.f ? 0 : n->len;
+  if (ly < -6.f) return 0;
+  if (ly > ih + 6.f) return n->len;
+  IDWriteTextLayout *l = cached(n, iw, ih, nullptr);
+  if (!l) return 0;
+  BOOL trailing = FALSE, inside = FALSE;
+  DWRITE_HIT_TEST_METRICS htm = {};
+  float cy = lo(hi(0.f, ly), hi(0.f, ih - 0.5f));
+  if (FAILED(l->HitTestPoint(lx, cy, &trailing, &inside, &htm))) return 0;
+  uint32_t u16 = htm.textPosition + (trailing ? htm.length : 0);
+  return core_u16_to_u8(n->text, n->len, u16);
 }
 static ID2D1PathGeometry *svg_geom(Node *n) {
   Svg *sv = n->svg;
@@ -692,8 +711,10 @@ static void fill(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, D2D1_RECT_F r, 
 static void draw_text(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, const Node *n, IDWriteTextLayout *l, float x, float y, float w, float h, uint32_t fg, float al) {
   const Cache *cc = (const Cache *)n->view;
   uint32_t u16_lim = cc ? cc->u16_len : 0xffffffffu;
+  uint32_t sel_lo = 0, sel_hi = 0;
+  bool has_sel = n->kind == K_TEXT && core_selection_range((uint32_t)(n - g_nodes), &sel_lo, &sel_hi);
   float bg_max_x = x + w;
-  if (n->nspan && cc && cc->dots_w > 0.f) {
+  if ((n->nspan || has_sel) && cc && cc->dots_w > 0.f) {
     DWRITE_LINE_METRICS lm = DWRITE_LINE_METRICS();
     UINT32 nline = 0;
     if (SUCCEEDED(l->GetLineMetrics(&lm, 1, &nline)) && nline == 1 && lm.isTrimmed) {
@@ -717,6 +738,24 @@ static void draw_text(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, const Node
       if (m[k].isTrimmed || !m[k].isText) continue; // 被省略号代替的部分与省略号内联对象本身都不铺底色
       D2D1_RECT_F r = D2D1::RectF(m[k].left, m[k].top, lo(m[k].left + m[k].width, bg_max_x), lo(m[k].top + m[k].height, y + h));
       if (r.right > r.left && r.bottom > r.top) fill(rt, b, r, 2, bg, 0, 0);
+    }
+  }
+  if (has_sel) { // 选区高亮：盖在富文本分段底色之上、字形之下，并在单行省略号前截断
+    uint32_t u0 = lo(core_u8_advance_u16(n->text, n->len, 0, sel_lo), u16_lim);
+    uint32_t u1 = lo(u0 + core_u8_advance_u16(n->text, n->len, sel_lo, sel_hi), u16_lim);
+    uint32_t sbg = fade(KSEL_BG, al);
+    if (u1 > u0 && (sbg & 255)) {
+      HRESULT hr = l->HitTestTextRange(u0, u1 - u0, x, y, m, cap, &cnt);
+      if (hr == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)) {
+        if (m != few) free(m);
+        m = (DWRITE_HIT_TEST_METRICS *)malloc((cap = cnt) * sizeof *m);
+        hr = l->HitTestTextRange(u0, u1 - u0, x, y, m, cap, &cnt);
+      }
+      for (UINT32 k = 0; SUCCEEDED(hr) && k < cnt; k++) {
+        if (m[k].isTrimmed || !m[k].isText) continue;
+        D2D1_RECT_F r = D2D1::RectF(m[k].left, m[k].top, lo(m[k].left + m[k].width, bg_max_x), lo(m[k].top + m[k].height, y + h));
+        if (r.right > r.left && r.bottom > r.top) fill(rt, b, r, 2, sbg, 0, 0);
+      }
     }
   }
   if (m != few) free(m);
@@ -1147,14 +1186,86 @@ static void relayout() {
   match_theme();
   flush_damage();
 }
-// 有动画才开定时器，播完就关，平时一次都不唤醒。系统最快约 15.6 毫秒给一次，走到哪按实际时间算，慢了也不会变形
+// 按需 VSync 帧时钟线程：静止时阻塞在条件变量上（0% CPU、0 唤醒）；有动画/惯性滚动时优先对齐 DwmFlush 桌面合成器刷新率
+//（120Hz / 144Hz / 165Hz / 240Hz），无 DWM 或远程无节流环境自动回退高精度 WaitableTimer（8ms）
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+static SRWLOCK g_vsync_mu = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_vsync_cv = CONDITION_VARIABLE_INIT;
+static HANDLE g_vsync_thread;
+static bool g_vsync_want, g_vsync_quit;
+static volatile LONG g_vsync_queued, g_vsync_wakeups;
+static void wait_hires_100ns(HANDLE timer, LONGLONG ns100) {
+  if (timer) {
+    LARGE_INTEGER due;
+    due.QuadPart = -ns100;
+    if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+      WaitForSingleObject(timer, 25);
+      return;
+    }
+  }
+  Sleep((DWORD)hi(1LL, ns100 / 10000));
+}
+static unsigned __stdcall vsync_worker(void *) {
+  auto fn_flush = (HRESULT(WINAPI *)(void))dwm("DwmFlush");
+  HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+  int fast_spins = 0;
+  for (;;) {
+    AcquireSRWLockExclusive(&g_vsync_mu);
+    while (!g_vsync_want && !g_vsync_quit)
+      SleepConditionVariableSRW(&g_vsync_cv, &g_vsync_mu, INFINITE, 0);
+    bool quit = g_vsync_quit;
+    ReleaseSRWLockExclusive(&g_vsync_mu);
+    if (quit) break;
+    uint64_t t0 = kuaw_now();
+    bool flushed = fn_flush && SUCCEEDED(fn_flush());
+    uint64_t dt = kuaw_now() - t0;
+    if (!flushed) {
+      wait_hires_100ns(timer, 80000);
+      fast_spins = 0;
+    } else if (dt < 1000000ull) {
+      if (++fast_spins >= 2) wait_hires_100ns(timer, 80000);
+    } else {
+      fast_spins = 0;
+    }
+    AcquireSRWLockExclusive(&g_vsync_mu);
+    bool active = g_vsync_want && !g_vsync_quit;
+    ReleaseSRWLockExclusive(&g_vsync_mu);
+    if (!active) continue;
+    InterlockedIncrement(&g_vsync_wakeups);
+    HWND w = g_win;
+    if (w && InterlockedCompareExchange(&g_vsync_queued, 1, 0) == 0)
+      PostMessageW(w, WM_ANIM_TICK, 0, 0);
+  }
+  if (timer) CloseHandle(timer);
+  return 0;
+}
 static void anim_clock() {
-  static bool on;
-  bool want = core_animating() || core_flinging();
-  if (want == on) return;
-  on = want;
-  if (on) SetTimer(g_win, 1, 8, nullptr);
-  else KillTimer(g_win, 1);
+  bool want = !g_vsync_quit && g_win != nullptr && (core_animating() || core_flinging());
+  AcquireSRWLockExclusive(&g_vsync_mu);
+  if (want && !g_vsync_thread && !g_vsync_quit)
+    g_vsync_thread = (HANDLE)_beginthreadex(nullptr, 0, vsync_worker, nullptr, 0, nullptr);
+  bool wake = want && !g_vsync_want;
+  g_vsync_want = want;
+  ReleaseSRWLockExclusive(&g_vsync_mu);
+  if (wake) WakeConditionVariable(&g_vsync_cv);
+}
+static void stop_vsync_clock() {
+  HANDLE th = nullptr;
+  AcquireSRWLockExclusive(&g_vsync_mu);
+  g_vsync_want = false;
+  g_vsync_quit = true;
+  th = g_vsync_thread;
+  g_vsync_thread = nullptr;
+  ReleaseSRWLockExclusive(&g_vsync_mu);
+  WakeAllConditionVariable(&g_vsync_cv);
+  if (th) {
+    WaitForSingleObject(th, 500);
+    CloseHandle(th);
+  }
+  InterlockedExchange(&g_vsync_queued, 0);
 }
 static void anim_step() {
   bool nl = false, more = core_anim_tick(kuaw_now(), &nl);
@@ -2129,7 +2240,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       }
       CloseClipboard();
     }
-    host_emit(EV_REPLY, req_id, 1, "", 0);
+    if (req_id) host_emit(EV_REPLY, req_id, 1, "", 0);
     return;
   }
   if (cmd == CMD_CLIP_GET) {
@@ -2223,6 +2334,10 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     else paint_dc((HDC)w, g_field);
     return 0;
   }
+  case WM_ANIM_TICK:
+    InterlockedExchange(&g_vsync_queued, 0);
+    anim_step();
+    return 0;
   case WM_TIMER:
     if (w != 1) break;
     anim_step();
@@ -2269,7 +2384,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     }
     SetFocus(h);
-    if (act == DOWN_DRAG || act == DOWN_PRESS) SetCapture(h);
+    if (act == DOWN_DRAG || act == DOWN_PRESS || act == DOWN_SELECT) SetCapture(h);
     if (nl) relayout();
     else flush_damage();
     UpdateWindow(h);
@@ -2335,6 +2450,38 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     relayout();
     return 0;
   }
+  case WM_DROPFILES: {
+    HDROP hd = (HDROP)w;
+    POINT pt = {0, 0};
+    DragQueryPoint(hd, &pt);
+    float fx = pt.x / g_scale, fy = pt.y / g_scale + g_scroll;
+    UINT cnt = DragQueryFileW(hd, 0xFFFFFFFFu, nullptr, 0);
+    size_t cap = 512, tot = 0;
+    char *joined = (char *)malloc(cap);
+    joined[0] = 0;
+    for (UINT i = 0; i < cnt; i++) {
+      UINT wlen = DragQueryFileW(hd, i, nullptr, 0);
+      if (!wlen) continue;
+      wchar_t *wp = (wchar_t *)malloc((wlen + 1) * sizeof(wchar_t));
+      if (DragQueryFileW(hd, i, wp, wlen + 1)) {
+        uint32_t ul = 0;
+        char *u = utf8(wp, (int)wcslen(wp), &ul);
+        if (ul) {
+          while (tot + ul + 2 > cap) joined = (char *)realloc(joined, cap *= 2);
+          if (tot) joined[tot++] = '\n';
+          memcpy(joined + tot, u, ul);
+          tot += ul;
+          joined[tot] = 0;
+        }
+        free(u);
+      }
+      free(wp);
+    }
+    DragFinish(hd);
+    if (tot > 0) core_file_drop(DROP_DROP, fx, fy, joined, (uint32_t)tot);
+    free(joined);
+    return 0;
+  }
   case WM_KEYDOWN: {
     char kb[16];
     const char *kn = win_vk_name(w, kb);
@@ -2388,6 +2535,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     break;
   case WM_DESTROY:
+    stop_vsync_clock();
     if (g_tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray_added = false; }
     for (uint32_t i = 1; i <= GKEY_MAX_SLOTS; i++) {
       if (g_win_gkeys[i].active) { UnregisterHotKey(h, (int)i); g_win_gkeys[i].active = false; }
@@ -2434,6 +2582,18 @@ static bool open_window(const wchar_t *title, int width, int height) {
   RegisterClassExW(&c);
   g_win = CreateWindowExW(0, L"kuaw", title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr, c.hInstance, nullptr);
   if (!g_win) return false;
+  g_vsync_quit = false;
+  g_vsync_want = false;
+  InterlockedExchange(&g_vsync_queued, 0);
+  DragAcceptFiles(g_win, TRUE);
+  if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
+    auto allow_msg = (BOOL(WINAPI *)(HWND, UINT, DWORD, PVOID))(void *)GetProcAddress(u32, "ChangeWindowMessageFilterEx");
+    if (allow_msg) {
+      allow_msg(g_win, WM_DROPFILES, 1, nullptr);
+      allow_msg(g_win, WM_COPYDATA, 1, nullptr);
+      allow_msg(g_win, 0x0049, 1, nullptr);
+    }
+  }
   core_reset();
   read_reduce_motion();
   UINT dpi = GetDpiForWindow(g_win);

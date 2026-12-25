@@ -548,6 +548,14 @@ int main(void) {
     FB_OP(&f, OP_STYLE, 14, 6);
     if (fb_apply(&f)) return 16;
     IOS_VERIFY_PIXDIFF("show-svg", 0.30, 2);
+    FB_OP(&f, OP_STYLE, 13, 4 | (NF_SELECT << 16));
+    if (fb_apply(&f)) return 16;
+    IOS_VERIFY_PIXDIFF("m13-sel-ready", 0.25, 1);
+    if (plat_text_hit(13, 0.f, 4.f) != 0 || plat_text_hit(13, 310.f, 4.f) == 0) return 20;
+    if (!core_select_range(13, 0, 18)) return 21;
+    IOS_VERIFY_PIXDIFF("m13-sel-on", 0.20, 1);
+    core_clear_selection();
+    IOS_VERIFY_PIXDIFF("m13-sel-off", 0.20, 1);
     #undef IOS_VERIFY_PIXDIFF
 
     CGContextRelease(inc_cg);

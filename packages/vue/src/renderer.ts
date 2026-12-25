@@ -6,6 +6,7 @@
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
 import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchExtEventFromNative, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, dropAnimation, encodeRichSpans, ensureBlueprint, EV, extractSpanPatch, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, spanRangesToRaw, staticBlueprint, SVG_MODE, TAG_STYLE, type Color, type NodeRect, type RawPatchSpan, type SpanPatch, type SpanRange, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
+import { dispatchFileDropFromNative, resetFileDropState } from './drop.ts';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import type { PointerModifiers } from './primitives.ts';
 import type { Motion } from './transition.ts';
@@ -387,6 +388,7 @@ const options = {
       if (props.onContextmenu || props.onContextMenu || props.onRowContext) n.flags |= FLAG.CTX;
       if (props.onDrag) n.flags |= FLAG.DRAG;
       if (boolAttr(props.floating)) n.flags |= FLAG.FLOAT;
+      if (boolAttr(props.selectable)) n.flags |= FLAG.SELECT;
       if (kind === KIND.INPUT) {
         if (boolAttr(props.password) || props.type === 'password') n.flags |= FLAG.PASS;
         if (boolAttr(props.multiline)) n.flags |= FLAG.MULTI;
@@ -467,6 +469,7 @@ const options = {
     if (key === 'hoverClass' || key === 'hover-class') { n.hcls = next || null; return rehover(n); }
     if (key === 'hoverStyle' || key === 'hover-style') { n.hstyle = next && typeof next === 'object' ? next : null; return rehover(n); }
     if (key === 'floating') return reflag(n, FLAG.FLOAT, boolAttr(next));
+    if (key === 'selectable') return reflag(n, FLAG.SELECT, boolAttr(next));
     if (key === 'ariaLabel' || key === 'aria-label') { ensureAria(n).label = next == null ? undefined : String(next); return touchAria(n); }
     if (key === 'ariaHidden' || key === 'aria-hidden') { ensureAria(n).hidden = boolAttr(next); return touchAria(n); }
     if (key === 'role') { ensureAria(n).role = next == null || next === '' ? AX_ROLE.AUTO : (ROLES[String(next)] ?? AX_ROLE.AUTO); return touchAria(n); }
@@ -577,7 +580,7 @@ function ownerOf(id: number): HostNode | undefined {
 }
 kuaw.onevent = (kind, id, seq, text) => {
   batch.begin();
-  const n = kind === EV.PRESS ? ownerOf(id) : byId[id];
+  const n = kind === EV.PRESS || kind === EV.DROP ? ownerOf(id) ?? byId[id] : byId[id];
   try {
     switch (kind) {
       case EV.PRESS: { // 从点中的节点往上找第一个有处理函数的
@@ -628,6 +631,7 @@ kuaw.onevent = (kind, id, seq, text) => {
       case EV.GLOBAL_KEY: return dispatchSystemGlobalKey(id, seq, text);
       case EV.EXT: return dispatchExtEventFromNative(text);
       case EV.ANIM_DONE: return dispatchAnimDone(id, seq);
+      case EV.DROP: return dispatchFileDropFromNative(n ?? root, seq, text);
       case EV.VIEWPORT: return updateViewportFromNative(text);
       case EV.KEY: {
         let stop = false;
@@ -672,7 +676,7 @@ export function createAppWith(globals: Record<string, Component>, comp: Componen
   return app as any;
 }
 /** 整个应用重来之前清场。正常卸载后根下面已经空了，这里兜住卸载半路出错的情况 */
-export function clearRoot() { bar = null; while (root.first) options.remove(root.first); batch.commit(); }
+export function clearRoot() { bar = null; resetFileDropState(); while (root.first) options.remove(root.first); batch.commit(); }
 /** 开发态的错误提示条：插在窗口最上面，不经过 Vue，因为这时 Vue 可能正卡在出错的状态里 */
 let bar: HostNode | null = null;
 export function banner(text: string | null) {

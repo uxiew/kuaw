@@ -187,6 +187,71 @@ void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
   const KStyle *s = style_of(n);
   hl_measure_impl(n, n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0, maxw, w, h);
 }
+uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
+  if (!id || id >= g_cap || !g_nodes[id].used) return 0;
+  const Node *nd = &g_nodes[id];
+  if (!nd->text || !nd->len) return 0;
+  float ix = 0.f, iy = 0.f, iw = 0.f, ih = 0.f;
+  core_inner(nd, &ix, &iy, &iw, &ih);
+  if (ly < -6.f) return 0;
+  if (ly > ih + 6.f) return nd->len;
+  const KStyle *st = style_of(nd);
+  float size = font_of(st), lh = ceilf(size * 1.35f), maxw = core_single(nd) ? 0.f : iw;
+  bool base_bold = (st->flags & S_BOLD) != 0, base_mono = (st->flags & S_MONO) != 0;
+  int align = text_align_of(nd, st);
+  float dx = 0.f;
+  if (core_single(nd) && (align == KTA_CENTER || align == KTA_RIGHT)) {
+    float tw = 0.f, th = 0.f;
+    plat_measure_node(nd, 0.f, &tw, &th);
+    dx = align == KTA_CENTER ? fmaxf(0.f, roundf((iw - tw) * 0.5f)) : fmaxf(0.f, roundf(iw - tw));
+  }
+  lx -= dx;
+  int want_line = core_single(nd) ? 0 : (int)floorf(fmaxf(0.f, ly) / fmaxf(1.f, lh));
+  float cur = 0.f;
+  int line = 0;
+  uint32_t i = 0, sp_idx = 0, line_best = 0;
+  bool hit_x = false;
+  while (i < nd->len) {
+    uint32_t p0 = i, cp = next_cp(nd->text, nd->len, &i);
+    if (cp == '\r') continue;
+    if (cp == '\n') {
+      if (line == want_line) return hit_x ? line_best : p0;
+      line++; cur = 0.f; line_best = i; hit_x = false;
+      continue;
+    }
+    bool b0 = base_bold, m0 = base_mono;
+    hl_style_at(nd, p0, base_bold, base_mono, &sp_idx, &b0, &m0);
+    if (maxw > 0.f && cp > ' ' && cp < 0x80 && cur > 0.f) {
+      float ww = glyph_adv_ex(cp, size, b0, m0);
+      uint32_t j = i, sp2 = sp_idx;
+      while (j < nd->len) {
+        uint32_t k = j, c2 = next_cp(nd->text, nd->len, &k);
+        if (c2 <= ' ' || c2 >= 0x80) break;
+        bool b2 = base_bold, m2 = base_mono;
+        hl_style_at(nd, j, base_bold, base_mono, &sp2, &b2, &m2);
+        ww += glyph_adv_ex(c2, size, b2, m2);
+        j = k;
+      }
+      if (cur + ww > maxw && ww <= maxw) {
+        if (line == want_line) return hit_x ? line_best : p0;
+        line++; cur = 0.f; line_best = p0; hit_x = false;
+      }
+    }
+    float adv = glyph_adv_ex(cp, size, b0, m0);
+    if (maxw > 0.f && cur > 0.f && cur + adv > maxw) {
+      if (line == want_line) return hit_x ? line_best : p0;
+      line++; cur = 0.f; line_best = p0; hit_x = false;
+      if (cp == ' ') { line_best = i; continue; }
+    }
+    if (line == want_line && !hit_x && lx < cur + adv * 0.5f) {
+      line_best = p0;
+      hit_x = true;
+    }
+    cur += adv;
+    if (line == want_line && !hit_x) line_best = i;
+  }
+  return line == want_line ? (hit_x ? line_best : nd->len) : nd->len;
+}
 
 // ---------- 纯内存系统输入框与输入法预编辑状态机 ----------
 static bool ed_shown, ed_veiled; // veiled：弹窗还在淡入，控件暂时遮着
@@ -353,7 +418,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   }
   if (cmd == CMD_CLIP_SET) {
     set_str_slot(&g_mem_clip, s ? s : "", len);
-    host_emit(EV_REPLY, req_id, 1, "", 0);
+    if (req_id) host_emit(EV_REPLY, req_id, 1, "", 0);
     return;
   }
   if (cmd == CMD_CLIP_GET) {
@@ -1367,6 +1432,65 @@ static void run_cmd(const char *line) {
     fputs("{\"ok\":true,\"text\":", stdout);
     jstr(g_mem_clip ? g_mem_clip : "");
     fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "sel")) {
+    if (nw > 0 && !strcmp(w[0], "clear")) {
+      core_clear_selection();
+      hl_render();
+      fputs("{\"ok\":true}\n", stdout);
+      goto done;
+    }
+    uint32_t sl = 0, sid = 0, lo = 0, hi = 0;
+    const char *st = core_selected_text(&sl, &sid);
+    if (sid) core_selection_range(sid, &lo, &hi);
+    fprintf(stdout, "{\"ok\":true,\"id\":%u,\"lo\":%u,\"hi\":%u,\"text\":", sid, lo, hi);
+    jstr_n(st, sl);
+    fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "multiclick") || !strcmp(cmd, "shiftclick")) {
+    bool sh = !strcmp(cmd, "shiftclick");
+    int cnt = sh ? 1 : (nw > 0 && atoi(w[0]) > 0 ? atoi(w[0]) : 2);
+    float x = nw > (sh ? 0 : 1) ? (float)atof(w[sh ? 0 : 1]) : 0.f;
+    float y = nw > (sh ? 1 : 2) ? (float)atof(w[sh ? 1 : 2]) : 0.f;
+    uint32_t id = 0;
+    bool nl = false;
+    if (sh) core_set_mods(KMOD_SHIFT);
+    for (int i = 0; i < cnt; i++) {
+      int act = core_pointer_down(x, y, &id, &nl);
+      if (act == DOWN_INPUT && id) field_enter(id);
+      hl_render();
+      core_pointer_up(x, y);
+      hl_render();
+    }
+    if (sh) core_set_mods(0);
+    hl_pump(15);
+    fprintf(stdout, "{\"ok\":true,\"id\":%u}\n", id);
+    goto done;
+  }
+  if (!strcmp(cmd, "dropfiles")) {
+    if (nw < 3) { fputs("{\"ok\":false}\n", stdout); goto done; }
+    uint32_t ph = !strcmp(w[0], "over") ? DROP_OVER : !strcmp(w[0], "leave") ? DROP_LEAVE : !strcmp(w[0], "drop") ? DROP_DROP : (uint32_t)atoi(w[0]);
+    float x = (float)atof(w[1]), y = (float)atof(w[2]);
+    const char *p = arg;
+    for (int k = 0; k < 3 && *p; k++) {
+      while (*p == ' ') p++;
+      while (*p && *p != ' ') p++;
+    }
+    while (*p == ' ') p++;
+    char *unesc = strdup(p);
+    size_t uo = 0;
+    for (size_t ui = 0; unesc[ui]; ui++) {
+      if (unesc[ui] == '\\' && unesc[ui + 1] == 'n') { unesc[uo++] = '\n'; ui++; }
+      else unesc[uo++] = unesc[ui];
+    }
+    unesc[uo] = 0;
+    uint32_t target = core_file_drop(ph, x, y, unesc, (uint32_t)uo);
+    free(unesc);
+    hl_pump(35);
+    hl_render();
+    fprintf(stdout, "{\"ok\":%s,\"target\":%u,\"frames\":%u}\n", target ? "true" : "false", target, g_frames - f0);
     goto done;
   }
   if (!strcmp(cmd, "svginfo")) {

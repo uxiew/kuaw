@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import {
   Button, clipboard, defineTheme, Dialog, flushPersistedState, fs, Icon, Image, Input, openFilesDialog,
   quitApp, saveFileDialog, Select, setTheme, setWindowTitle, showMenu, showWindow, Split, Text, toggleWindow, Tooltip,
-  useGlobalHotkey, useHotkey, useTray, useViewport, useWindowPersist, View, VirtualTable,
+  useFileDrop, useGlobalHotkey, useHotkey, useTray, useViewport, useWindowPersist, View, VirtualTable,
   type Column, type InputHandle, type PointerModifiers, type SelectOption, type VirtualTableHandle,
 } from '@kuaw/vue'
 import { append, clear, formatCurl, formatPayload, packets, parseCaptureJson, replacePackets, type Packet } from './packets'
@@ -141,11 +141,14 @@ async function exportCapture(rows: readonly Packet[], defaultName: string) {
   const ok = fs.writeText(target, JSON.stringify(rows, null, 2))
   ctxNote.value = ok ? `已导出 ${rows.length} 条至 ${target.split(/[/\\]/).at(-1)}` : '导出文件失败'
 }
-async function importCapture() {
-  const files = await openFilesDialog({ title: '导入抓包记录', extensions: ['json'] })
-  if (!files.length) return
+function importCaptureFiles(files: readonly string[]) {
+  const jsonFiles = files.filter(f => f.toLowerCase().endsWith('.json'))
+  if (!jsonFiles.length) {
+    ctxNote.value = '导入失败：仅支持 .json 抓包文件'
+    return
+  }
   const merged: Packet[] = []
-  for (const src of files) {
+  for (const src of jsonFiles) {
     const raw = fs.readText(src)
     const parsed = raw ? parseCaptureJson(raw) : null
     if (!parsed) {
@@ -157,8 +160,16 @@ async function importCapture() {
   picked.value = -1
   selectedRows.value = []
   replacePackets(merged)
-  ctxNote.value = `已导入 ${merged.length} 条抓包记录${files.length > 1 ? `（${files.length} 个文件）` : ''}`
+  ctxNote.value = `已导入 ${merged.length} 条抓包记录${jsonFiles.length > 1 ? `（${jsonFiles.length} 个文件）` : ''}`
 }
+async function importCapture() {
+  const files = await openFilesDialog({ title: '导入抓包记录', extensions: ['json'] })
+  if (!files.length) return
+  importCaptureFiles(files)
+}
+const { dragging: fileDragging } = useFileDrop(files => importCaptureFiles(files), {
+  enabled: () => !composeOpen.value,
+})
 function onRowPicked(index: number, _row: Packet, mods: PointerModifiers) {
   if (mods.modKey && !mods.shiftKey && !selectedRows.value.includes(index)) {
     picked.value = selectedRows.value.at(-1) ?? -1
@@ -270,6 +281,10 @@ useTray(() => ({
 
 <template>
   <View :class="vp.compact ? 'col grow gap-6 p-8 bg-surface' : 'col grow gap-8 p-12 bg-surface'">
+    <View v-if="fileDragging" class="row items-center gap-6 px-10 py-6 rounded-6 bg-select border-1 border-accent">
+      <Icon name="upload" :size="14" class="text-accent" />
+      <Text class="text-12 text-accent bold">松开鼠标即可导入抓包 JSON 快照</Text>
+    </View>
     <View class="col gap-6 px-10 py-8 rounded-6 border-1 border-line bg-panel">
       <View :class="vp.compact ? 'col gap-6' : 'row items-center justify-between gap-8'">
         <View :class="vp.compact ? 'row wrap items-center gap-6' : 'row items-center gap-6'">

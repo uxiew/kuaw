@@ -1934,6 +1934,143 @@ static void m12_damage_rects(void) {
   core_reset();
 }
 
+static void m13_selection_and_drop(void) {
+#if UINTPTR_MAX == 0xffffffffffffffffULL
+  ok("M13 节点结构体零字节膨胀（64 位下 sizeof(Node) 恒为 184 B，较 M12 零新增字段）", sizeof(Node) == 184);
+#endif
+  core_reset();
+  core_scale(1.0f);
+
+  // 1. UTF-8 码点对齐与 UTF-16 代理对反查（含 4 字节 Emoji 与 3 字节汉字）
+  const char *u8 = "A\xF0\x9F\x9A\x80\xE4\xB8\xADZ"; // A(0..1) 🚀(1..5, u16 1..3) 中(5..8, u16 3..4) Z(8..9, u16 4..5)
+  uint32_t ulen = (uint32_t)strlen(u8);
+  bool snap_ok = core_u8_snap(u8, ulen, 0) == 0 &&
+                 core_u8_snap(u8, ulen, 1) == 1 &&
+                 core_u8_snap(u8, ulen, 2) == 1 &&
+                 core_u8_snap(u8, ulen, 4) == 1 &&
+                 core_u8_snap(u8, ulen, 5) == 5 &&
+                 core_u8_snap(u8, ulen, 7) == 5 &&
+                 core_u8_snap(u8, ulen, 99) == ulen;
+  bool u16_ok = core_u16_to_u8(u8, ulen, 0) == 0 &&
+                core_u16_to_u8(u8, ulen, 1) == 1 &&
+                core_u16_to_u8(u8, ulen, 2) == 1 && // 落在代理对中间自动对齐码点起点
+                core_u16_to_u8(u8, ulen, 3) == 5 &&
+                core_u16_to_u8(u8, ulen, 4) == 8 &&
+                core_u16_to_u8(u8, ulen, 5) == 9;
+  ok("core_u8_snap 与 core_u16_to_u8 在 ASCII / 汉字 / Emoji 代理对边界上零劈裂对齐", snap_ok && u16_ok);
+
+  // 2. NF_SELECT 祖先继承（含蓝图实例子树）、NF_CLICK 按钮优先级、CUR_IBEAM 光标与拖选/双击/三击/Shift+Click
+  Fb f = {0};
+  sc_style(&f, 1, 0, 480, 320, 10, 8, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 360, 0, 0, 6, SC_WHITE, SC_INK);
+  sc_style(&f, 3, 0, 120, 28, 4, 0, 0x2563ebffu, SC_WHITE);
+  sc_style(&f, 4, 1u << S_BORDER, 200, 28, 4, 0, SC_WHITE, SC_INK);
+  FB_OP(&f, OP_CREATE, 10, K_BOX, 1 | (NF_SELECT << 16));
+  FB_OP(&f, OP_INSERT, 1, 10, 0);
+  sc_node(&f, 11, K_TEXT, 2, 10, "host_api 200 中文选词 OK");
+  FB_OP(&f, OP_CREATE, 12, K_BUTTON, 3 | (NF_CLICK << 16));
+  FB_OP(&f, OP_INSERT, 10, 12, 0);
+  sc_text(&f, 12, "操作按钮");
+  sc_node(&f, 13, K_INPUT, 4, 10, "可编辑框");
+  sc_node(&f, 20, K_TEXT, 2, 1, "普通不可选文本");
+  bp_card(&f, 1, "蓝图标签");
+  FB_OP(&f, OP_INST, 1, 30, 10, 0);
+  fb_s(&f, "蓝图值_42");
+  ok("M13 文本选区与蓝图继承场景创建成功", !fb_apply(&f));
+  core_layout(480, 320);
+
+  bool inherit_ok = core_is_selectable(11) && core_is_selectable(31) && core_is_selectable(32) &&
+                    !core_is_selectable(12) && !core_is_selectable(13) && !core_is_selectable(20);
+  bool cursor_ok = core_cursor(g_nodes[11].x + 8.f, g_nodes[11].y + 6.f) == CUR_IBEAM &&
+                   core_cursor(g_nodes[31].x + 4.f, g_nodes[31].y + 4.f) == CUR_IBEAM &&
+                   core_cursor(g_nodes[12].x + 8.f, g_nodes[12].y + 8.f) == CUR_ARROW &&
+                   core_cursor(g_nodes[20].x + 8.f, g_nodes[20].y + 6.f) == CUR_ARROW;
+  ok("NF_SELECT 支持跨容器与蓝图子树继承，且按钮/输入框优先保留自身交互与光标", inherit_ok && cursor_ok);
+
+  // 按下拖拽选区 + Shift+Click 扩选 + Mod+C 静默写剪贴板 + CMD_SEL_GET 查询（默认 13px 字号在 stubs.h 中每字节宽 6.5px）
+  KDamage d = {0};
+  core_take_damage(480, 320, &d);
+  uint32_t hid = 0;
+  bool nl = false;
+  float ty = g_nodes[11].y + 6.f;
+  int act = core_pointer_down(g_nodes[11].x + 1.f, ty, &hid, &nl);
+  core_pointer_move(g_nodes[11].x + 52.f, ty, &nl); // 8 个 ASCII 字符（8 * 6.5px = 52px -> "host_api"）
+  core_pointer_up(g_nodes[11].x + 52.f, ty);
+  uint32_t sl = 0, sh = 0, sn = 0, slen = 0;
+  const char *stxt = core_selected_text(&slen, &sn);
+  bool drag_sel_ok = act == DOWN_SELECT && hid == 11 && core_selection_range(11, &sl, &sh) &&
+                     sn == 11 && slen == 8 && sl == 0 && sh == 8 && stxt && !strncmp(stxt, "host_api", 8);
+  bool partial_dmg = core_take_damage(480, 320, &d) && !d.full && d.count == 1;
+
+  // 右键不清空选区，方便业务弹出复制菜单读取 CMD_SEL_GET
+  core_context(g_nodes[11].x + 16.f, ty);
+  Fb sg = {0};
+  ev_n = 0;
+  sc_cmd(&sg, 701, CMD_SEL_GET, 0, 0, "");
+  bool sel_get_ok = !fb_apply(&sg) && ev_n == 1 && ev_last[0] == EV_REPLY && ev_last[1] == 701 &&
+                    ev_last[2] == 1 && !strcmp(ev_text, "host_api");
+
+  // Mod+C 静默直写系统剪贴板（0 条 EV_REPLY 事件干扰业务）
+  ev_n = 0;
+  bool copy_ok = core_key("c", KMOD_PRIMARY) && ev_n == 0 && clip_text && !strcmp(clip_text, "host_api");
+
+  // Shift+Click 扩选到 "host_api 200"（12 字节 * 6.5px = 78px）
+  core_set_mods(KMOD_SHIFT);
+  core_pointer_down(g_nodes[11].x + 78.f, ty, &hid, &nl);
+  core_pointer_up(g_nodes[11].x + 78.f, ty);
+  core_set_mods(0);
+  bool shift_ext_ok = core_selection_range(11, &sl, &sh) && sl == 0 && sh == 12;
+  ok("拖选字符级命中、局部脏矩形标脏、右键保留选区、CMD_SEL_GET 与 Mod+C 静默复制全准确",
+     drag_sel_ok && partial_dmg && sel_get_ok && copy_ok && shift_ext_ok);
+
+  // 双击选词（ASCII 标识符 & 连续汉字词组）与三击全选、Mod+A、Escape、输入框互斥
+  core_clear_selection();
+  usleep(460000); // 重置多击计时窗
+  float cjk_x = g_nodes[11].x + 18.f * 6.5f; // 落在 "中文选词" 内部（字节 13..25）
+  core_pointer_down(cjk_x, ty, &hid, &nl);
+  core_pointer_up(cjk_x, ty);
+  core_pointer_down(cjk_x, ty, &hid, &nl);
+  core_pointer_up(cjk_x, ty);
+  bool dbl_cjk_ok = core_selection_range(11, &sl, &sh) && sl == 13 && sh == 25;
+  core_pointer_down(cjk_x, ty, &hid, &nl);
+  core_pointer_up(cjk_x, ty);
+  bool tri_all_ok = core_selection_range(11, &sl, &sh) && sl == 0 && sh == g_nodes[11].len;
+  bool esc_clr_ok = core_key("Escape", 0) && core_selected_text(&slen, &sn)[0] == 0 && slen == 0 && sn == 0;
+  core_select_range(11, 0, 4);
+  bool moda_ok = core_key("a", KMOD_PRIMARY) && core_selection_range(11, &sl, &sh) && sl == 0 && sh == g_nodes[11].len;
+  field_enter(13);
+  bool input_clears_sel = g_field == 13 && core_selected_text(&slen, &sn)[0] == 0 && sn == 0;
+  field_leave(true);
+  core_select_range(11, 0, 8);
+  sc_text(&f, 11, "更新后文本自动清空旧选区");
+  fb_apply(&f);
+  bool text_mut_clears = core_selected_text(&slen, &sn)[0] == 0 && sn == 0;
+  ok("双击选词（中日韩/ASCII 分段）、三击整段、Mod+A、Escape、输入框获焦与文本更新自动清理全准确",
+     dbl_cjk_ok && tri_all_ok && esc_clr_ok && moda_ok && input_clears_sel && text_mut_clears);
+
+  // 3. EV_DROP 外部文件拖放命中、多路径拼接与 CMD_MODAL 模态隔离防穿透
+  ev_n = 0;
+  const char *paths = "/tmp/a.json\n/tmp/目录 b/抓包.json";
+  bool drop_hit_ok = core_file_drop(DROP_DROP, g_nodes[11].x + 10.f, g_nodes[11].y + 4.f, paths, (uint32_t)strlen(paths)) &&
+                     ev_n == 1 && ev_last[0] == EV_DROP && ev_last[1] == 11 && ev_last[2] == DROP_DROP &&
+                     strstr(ev_text, "\n/tmp/a.json\n/tmp/目录 b/抓包.json") != NULL;
+  bool drop_bad_rejected = !core_file_drop(0, 10.f, 10.f, paths, 5) && !core_file_drop(DROP_DROP, 10.f, 10.f, "", 0);
+
+  // 开启模态对话框后，拖到背景节点上的文件不得穿透给背景节点，必须钳制到模态根
+  FB_OP(&f, OP_CREATE, 90, K_BOX, 1 | (NF_FLOAT << 16));
+  FB_OP(&f, OP_INSERT, 1, 90, 0);
+  sc_node(&f, 91, K_BOX, 3, 90, NULL);
+  sc_cmd(&f, 702, CMD_MODAL, 91, 0, "");
+  fb_apply(&f);
+  core_layout(480, 320);
+  ev_n = 0;
+  bool modal_clamped = core_file_drop(DROP_OVER, g_nodes[11].x + 10.f, g_nodes[11].y + 4.f, "", 0) &&
+                       ev_n == 1 && ev_last[0] == EV_DROP && ev_last[1] == 91 && ev_last[2] == DROP_OVER;
+  ok("core_file_drop 精准命中可见节点、保留多文件 UTF-8 路径并在模态锁定期严密防背景穿透",
+     drop_hit_ok && drop_bad_rejected && modal_clamped);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -1954,6 +2091,7 @@ int main(void) {
   m10_anim_and_backdrop();
   m11_rich_spans();
   m12_damage_rects();
+  m13_selection_and_drop();
   shims();
   free(ed_text);
   free(clip_text);

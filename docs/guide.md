@@ -1,7 +1,7 @@
 # `kuaw` 开发者手册与全量 API 参考
 
 核对日期：2026-12-25
-配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M11 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
+配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M13 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
 
@@ -168,9 +168,9 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 
 | 组件 | 底层节点类型 | 核心属性与行为说明 |
 | --- | --- | --- |
-| `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。支持 `floating?: boolean`（`NF_FLOAT` 顶层绝对定位层，透明空白区点击自动穿透）与 `@drag`（`NF_DRAG` 跨平台鼠标/触屏拖拽手柄）。 |
-| `<Text>` | `K_TEXT` | 原生硬件排版文本（CoreText / DirectWrite / Pango / StaticLayout）。支持多段插值自动合并、`wrap` 中英文折行、`ellipsis` 单行省略号及 `text-left` / `text-center` / `text-right` 水平对齐。 |
-| `<RichText>` / `<Span>` | `K_TEXT` + `OP_SPANS` | 一段文字里混排颜色、底色、粗体、等宽。属性：`text`、`spans`；`<Span>` 有 `color`、`background-color`、`bold`、`mono`。见 [3.4](#34-富文本搜索高亮与代码着色)。 |
+| `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。支持 `selectable?: boolean`（整块容器子文本可划词选中）、`floating?: boolean`（`NF_FLOAT` 顶层绝对定位层）、`@drag`（`NF_DRAG` 拖拽手柄）以及 `@file-drop` / `@file-drag-over` / `@file-drag-leave` 外部文件拖入事件。 |
+| `<Text>` | `K_TEXT` | 原生硬件排版文本（CoreText / DirectWrite / Pango / StaticLayout）。支持 `selectable?: boolean` 零控件开销鼠标拖选复制、多段插值自动合并、`wrap` 中英文折行、`ellipsis` 单行省略号及 `text-left` / `text-center` / `text-right` 水平对齐。 |
+| `<RichText>` / `<Span>` | `K_TEXT` + `OP_SPANS` | 一段文字里混排颜色、底色、粗体、等宽，支持 `selectable?: boolean` 跨分段鼠标划词复制。属性：`text`、`spans`；`<Span>` 有 `color`、`background-color`、`bold`、`mono`。见 [3.4](#34-富文本搜索高亮与代码着色) 与 [3.5](#35-静态文字划词复制与外部文件拖放)。 |
 | `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中（可用 `text-left` / `text-right` 显式覆盖）。 |
 | `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`@enter="(v: string) => void"`、`placeholder`、`multiline`、`password`；模板 `ref`（`InputHandle`）提供 `focus()`、`blur()` 与 `measure()`。 |
 | `<ScrollView>` | `K_SCROLL` | 双 Yoga 根通用滚动容器（内部纵向子项绝不被压缩，内置自绘可拖拽滚动条，支持桌面滚轮与移动端触屏嵌套触底冒泡）。属性：`scrollTop?: number`、`@scroll="(top: number) => void"`。 |
@@ -335,6 +335,50 @@ const spans = computed(() => highlightMatches(log.value, q.value.split(' ')))
 - **`<Span>` 只管颜色、底色、粗细、等宽。** 字号、边距、点击事件都不生效；要点击就拆成几个 `<Text>` 放进 `row`。
 - **`<RichText>` 里只能放文字和 `<Span>`。** 放 `<View>`、`<Icon>` 只会取里面的文字，终端会提醒。
 - **底色块的圆角**只有 macOS、iOS、Windows 有，Linux 和 Android 是直角。
+
+### 3.5 静态文字划词复制与外部文件拖放
+
+给 `<Text>`、`<RichText>` 或外层容器（`<View>` / `<ScrollView>`）加上 `selectable`，即可在**不挂载任何原生编辑框（`+0 B` 节点开销）**的前提下开启桌面级鼠标划词复制：
+
+```vue
+<script setup lang="ts">
+import { getSelectedText, RichText, ScrollView, Span, Text, useFileDrop, View, type FileDropEvent } from '@kuaw/vue'
+
+// 1. 窗口级外部文件拖入监听（自动追踪悬停态、过滤扩展名，模态框开启时可暂停）
+const { dragging } = useFileDrop(
+  files => console.log('导入 JSON 文件:', files),
+  { extensions: ['json'] },
+)
+
+// 2. 子区域独立拖放框（e.stopPropagation() 可阻断向祖先与窗口级 useFileDrop 冒泡）
+function onZoneDrop(e: FileDropEvent) {
+  e.stopPropagation()
+  console.log('投放到专属区域:', e.x, e.y, e.paths)
+}
+
+// 3. 右键保留当前选区，可在上下文菜单中直接读取选中字符串
+async function onMenu() {
+  const picked = await getSelectedText()
+  if (picked) console.log('当前划词选区:', picked)
+}
+</script>
+<template>
+  <ScrollView selectable class="col gap-8 p-12" @contextmenu="onMenu">
+    <Text v-if="dragging" class="text-accent bold">松开鼠标即可导入 JSON</Text>
+    <Text>trace_id_9001 状态正常 latency=4.2ms</Text>
+    <RichText>网关 <Span bold background-color="#fef08a">告警峰值</Span> 正常</RichText>
+    <View class="p-12 border-1 border-line rounded-6" @file-drop="onZoneDrop">
+      <Text>专属文件投放区</Text>
+    </View>
+  </ScrollView>
+</template>
+```
+
+交互细节与优先级规则：
+
+- **容器级继承不吞控件**：在 `<View selectable>` 或 `<ScrollView selectable>` 内部，所有后代静态文本（含编译期下沉的静态蓝图文本）自动继承 `CUR_IBEAM` 光标与拖选能力，但内部的 `<Button>`、`@click` 可点容器、`<Input>`、滚动条与 `<Split>` 分隔条始终优先保留自身点击/拖拽与默认光标。
+- **选词与快捷键**：支持按住拖拽逐字选中、**双击智能选词**（自动识别 ASCII 标识符 `[A-Za-z0-9_]`、连续中日韩词块、空白与标点/Emoji）、**三击全选当前文本块**、`Shift+Click` 扩选；无聚焦 `<Input>` 时按 `Mod+C` 由 C 微内核直接写入系统剪贴板（零跨线程往返）、`Mod+A` 全选当前块、`Escape` 清除选区（清除后 `Mod+C` 自动回落给业务 `useHotkey('Mod+C')`）。
+- **模态防穿透**：`<Dialog>` 打开期间，拖放到模态框外部背景区域的外部文件会被微内核严格钳制在当前模态作用域内，不会误触发底层主界面的拖放区。
 
 ## 4. 原子样式类、`StyleProps` 与零重建主题系统
 
@@ -592,4 +636,7 @@ C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility
 | `scale <dpi>` / `insets <t> <r> <b> <l>` | 动态改变 DPI 缩放或移动端安全区（实时触发 `EV_VIEWPORT` 与 `useViewport()`） |
 | `touchtap <文本或坐标>` / `touchpan ...` / `touchfling <x> <y> <vy> <frames>` | 移动端触屏轻点、跟手滑动与 120Hz 帧率无关指数衰减惯性飞滚基准压测 |
 | `ax` / `axtree` / `axpress <标签>` | 统计读屏节点分类数量、导出完整无障碍树 JSON、通过读屏标签直接触发控件默认动作 |
+| `sel [clear]` / `multiclick <2\|3> <x> <y>` / `shiftclick <x> <y>` | 查询或清空当前活跃静态文本选区（返回 `{ id, lo, hi, text }`）、在指定坐标执行双击选词/三击全选与 `Shift+Click` 扩选 |
+| `dropfiles <over\|leave\|drop> <x> <y> [path1\npath2]` | 模拟操作系统外部文件悬停、移出或投放到窗口坐标 `(x, y)`，验证 `<View @file-*>` 冒泡与 `useFileDrop` |
+| `damage [reset]` / `pixdiff [on\|off]` / `golden <x> <y> <w> <h> [dx]` | 读取/重置 `KDamage` 细粒度脏矩形面积与累计节省率、校验持久帧缓冲增量绘制 vs 全量绘制逐像素零误差、提取黄金区域色彩/边缘指纹 |
 | `mockmenu <id>` / `mockdialog <path1\npath2>` / `mockhttp[hang] <code> <body>` | 进程内隔离模拟原生菜单点选、单/多文件对话框返回路径、细粒度 Base64 分块流式或长挂起 HTTP 响应（配合 `lastmenu` / `lasthttp` / `clip` 断言） |

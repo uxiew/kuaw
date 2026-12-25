@@ -257,6 +257,75 @@ static NSDictionary *run(NSString *line) {
   }
   if ([c isEqual:@"lastmenu"]) return @{@"ok" : @YES, @"menu" : @(mac_last_menu())};
   if ([c isEqual:@"clip"]) return @{@"ok" : @YES, @"text" : @(mac_clip_peek())};
+  if ([c isEqual:@"key"]) {
+    uint32_t mods = 0;
+    const char *p = a.UTF8String ?: "";
+    while (*p == ' ') p++;
+    for (;;) {
+      const char *plus = strchr(p, '+');
+      if (!plus || plus == p) break;
+      size_t ml = (size_t)(plus - p);
+      char mb[16] = {0};
+      if (ml >= sizeof mb) break;
+      for (size_t k = 0; k < ml; k++) mb[k] = (char)tolower((uint8_t)p[k]);
+      if (!strcmp(mb, "mod") || !strcmp(mb, "primary") || !strcmp(mb, "cmd") || !strcmp(mb, "meta")) mods |= KMOD_META | KMOD_PRIMARY;
+      else if (!strcmp(mb, "ctrl") || !strcmp(mb, "control")) mods |= KMOD_CTRL;
+      else if (!strcmp(mb, "alt") || !strcmp(mb, "opt")) mods |= KMOD_ALT;
+      else if (!strcmp(mb, "shift")) mods |= KMOD_SHIFT;
+      else break;
+      p = plus + 1;
+    }
+    char kname[32] = {0};
+    snprintf(kname, sizeof kname, "%s", p);
+    if (kname[0] >= 'A' && kname[0] <= 'Z' && kname[1] == 0) kname[0] = (char)(kname[0] - 'A' + 'a');
+    bool handled = core_key(kname, mods);
+    mac_render();
+    st_pump(25);
+    return @{@"ok" : @YES, @"handled" : @(handled), @"field" : @(g_field)};
+  }
+  if ([c isEqual:@"sel"]) {
+    if ([a isEqual:@"clear"]) {
+      core_clear_selection();
+      mac_render();
+      return OK;
+    }
+    uint32_t sl = 0, sid = 0, lo = 0, hi = 0;
+    const char *st = core_selected_text(&sl, &sid);
+    if (sid) core_selection_range(sid, &lo, &hi);
+    NSString *sval = [[NSString alloc] initWithBytes:st length:sl encoding:NSUTF8StringEncoding] ?: @"";
+    return @{@"ok" : @YES, @"id" : @(sid), @"lo" : @(lo), @"hi" : @(hi), @"text" : sval};
+  }
+  if ([c isEqual:@"multiclick"] || [c isEqual:@"shiftclick"]) {
+    bool sh = [c isEqual:@"shiftclick"];
+    int cnt = sh ? 1 : MAX(1, w[0].intValue);
+    float x = w[sh ? 0 : 1].floatValue, y = w[sh ? 1 : 2].floatValue;
+    uint32_t id = 0;
+    bool nl = false;
+    if (sh) core_set_mods(KMOD_SHIFT);
+    for (int i = 0; i < cnt; i++) {
+      int act = core_pointer_down(x, y, &id, &nl);
+      if (act == DOWN_INPUT && id) field_enter(id);
+      mac_render();
+      core_pointer_up(x, y);
+      mac_render();
+    }
+    if (sh) core_set_mods(0);
+    st_pump(15);
+    return @{@"ok" : @YES, @"id" : @(id)};
+  }
+  if ([c isEqual:@"dropfiles"]) {
+    if (w.count < 3) return NO_;
+    NSString *w0 = w[0];
+    uint32_t ph = [w0 isEqual:@"over"] ? DROP_OVER : [w0 isEqual:@"leave"] ? DROP_LEAVE : [w0 isEqual:@"drop"] ? DROP_DROP : (uint32_t)w0.intValue;
+    float x = w[1].floatValue, y = w[2].floatValue;
+    NSString *raw = w.count > 3 ? [[w subarrayWithRange:NSMakeRange(3, w.count - 3)] componentsJoinedByString:@" "] : @"";
+    NSString *unesc = [raw stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"];
+    const char *u = unesc.UTF8String ?: "";
+    uint32_t target = core_file_drop(ph, x, y, u, (uint32_t)strlen(u));
+    st_pump(35);
+    mac_render();
+    return @{@"ok" : @(target != 0), @"target" : @(target), @"frames" : @(g_frames - f)};
+  }
   if ([c isEqual:@"trayinfo"]) {
     uint32_t fl = mac_tray_flags();
     return @{

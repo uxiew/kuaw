@@ -42,15 +42,16 @@ enum {
 };
 enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG, K_IMAGE };
 enum {
-  NF_CLICK = 1,  // 可左键点击（@click）
-  NF_HIDE = 2,   // 隐藏（v-show="false"）
-  NF_HOVER = 4,  // 监听子树悬停进出（@mouseenter / @mouseleave）
-  NF_CTX = 8,    // 监听右键上下文菜单（@contextmenu / @row-context）
-  NF_PASS = 16,  // 输入框密码态（password）
-  NF_MULTI = 32, // 输入框多行态（multiline）
-  NF_FLOAT = 64, // 顶层浮动层（脱离常规流，按绝对定位锚定父容器左上角，穿透裁剪区）
-  NF_DRAG = 128, // 可拖拽手柄（@drag：鼠标/触屏按下捕获拖拽并派发 EV_DRAG，自动显示拖拽光标）
-  NF_ALL = 255
+  NF_CLICK = 1,   // 可左键点击（@click）
+  NF_HIDE = 2,    // 隐藏（v-show="false"）
+  NF_HOVER = 4,   // 监听子树悬停进出（@mouseenter / @mouseleave）
+  NF_CTX = 8,     // 监听右键上下文菜单（@contextmenu / @row-context）
+  NF_PASS = 16,   // 输入框密码态（password）
+  NF_MULTI = 32,  // 输入框多行态（multiline）
+  NF_FLOAT = 64,  // 顶层浮动层（脱离常规流，按绝对定位锚定父容器左上角，穿透裁剪区）
+  NF_DRAG = 128,  // 可拖拽手柄（@drag：鼠标/触屏按下捕获拖拽并派发 EV_DRAG，自动显示拖拽光标）
+  NF_SELECT = 256, // 静态文本鼠标划词选中（selectable：自身为 K_TEXT 或由父容器向下继承，零原生编辑控件）
+  NF_ALL = 511
 };
 enum { BP_TEXT = 1, BP_STYLE = 2, BP_STATIC = 4 }; // 蓝图节点的槽
 enum {
@@ -73,10 +74,12 @@ enum {
   EV_GLOBAL_KEY,  // 系统级全局唤醒热键：node 为 hotkey_id，seq 为 KMOD_* 掩码，payload 为标准键名
   EV_EXT,         // 原生 C 扩展插件异步推送事件：payload 为 "ext\tevent\njson"
   EV_ANIM_DONE,   // 动画自然播完：seq 是 OP_ANIM 给的序号。中途被换掉、取消、节点被删都不发，所以收到的一定不是过期的
+  EV_DROP,        // 操作系统外部文件拖入窗口：node 为命中节点，seq 为 DROP_* 阶段，payload 为 "x,y\n/abs/path1\n..."
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
 };
+enum { DROP_OVER = 1, DROP_LEAVE = 2, DROP_DROP = 3 };
 enum {
   KMOD_CTRL = 1,
   KMOD_META = 2,
@@ -85,7 +88,7 @@ enum {
   KMOD_PRIMARY = 16 // 跨平台主快捷键修饰符：macOS/iOS 为 Command(⌘)，Windows/Linux/Android 为 Ctrl
 };
 enum { CUR_ARROW = 0, CUR_IBEAM = 1, CUR_COL_RESIZE = 2, CUR_ROW_RESIZE = 3 };
-enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3 };
+enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3, DOWN_SELECT = 4 };
 enum { SVG_STROKE = 1, SVG_FILL = 2, SVG_EVENODD = 4 };
 enum { SVG_M = 0, SVG_L = 1, SVG_C = 2, SVG_Z = 3 };
 enum { IMG_FIT_CONTAIN = 0, IMG_FIT_COVER = 1, IMG_FIT_FILL = 2 };
@@ -109,8 +112,10 @@ enum {
 #ifdef KUAW_WITH_EXT
   CMD_EXT = 16,         // 原生 C 扩展插件跨进程管道回退调用（仅在启用 --ext 时开放；默认空壳基底 0 字节增长）
 #endif
+  CMD_SEL_GET = 17,     // 读取当前活跃静态文本选区 UTF-8 字符串（无选区回 seq=0, ""）
   CMD_MAX
 };
+#define KSEL_BG 0x3b82f655u
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
 enum { TRAY_ENABLE = 1, TRAY_CLOSE_HIDE = 2 };
 enum { TRAY_EV_ACTIVATE = 0, TRAY_EV_MENU = 1, TRAY_EV_CLOSE_HIDE = 2 };
@@ -234,8 +239,8 @@ typedef struct VList VList;
 typedef struct Scroll Scroll;
 typedef struct Split Split;
 typedef struct {
-  uint8_t used, kind, flags, hot, role, damaged;
-  uint16_t sid, hsid;
+  uint8_t used, kind, hot, role, damaged;
+  uint16_t flags, sid, hsid;
   uint32_t parent, first, last, next, prev, seq, idx;
   char *text, *hint, *aria;
   uint32_t len, hlen, alen;
@@ -373,6 +378,15 @@ bool core_inert(uint32_t id);                             // 自己或祖先正�
 bool core_span_clip(const Node *n, const KSpan *sp, uint32_t *start_out, uint32_t *end_out); // 校验并裁剪分段到当前 UTF-8 码点边界；越界或落在续字节返回 false
 void core_span_resolve(const Node *n, const KSpan *sp, uint32_t *fg, uint32_t *bg, bool *bold, bool *mono); // 合并外层样式与分段覆盖属性
 uint32_t core_u8_advance_u16(const char *s, uint32_t n, uint32_t from_b, uint32_t to_b); // 计算 UTF-8 区间 [from_b, to_b) 对应的 UTF-16 码元增量（Emoji 4 字节记 2）
+uint32_t core_u8_snap(const char *s, uint32_t n, uint32_t off);        // 夹紧并回退到合法 UTF-8 码点起始字节边界（0..n）
+uint32_t core_u16_to_u8(const char *s, uint32_t n, uint32_t u16_off);  // 将 UTF-16 码元偏移反查为合法 UTF-8 字节边界（0..n）
+bool core_is_selectable(uint32_t id);                                  // 节点是否为当前可划词选中的可见 K_TEXT（支持祖先 NF_SELECT 继承）
+bool core_selection_range(uint32_t id, uint32_t *lo_out, uint32_t *hi_out); // 读取节点当前非空静态文本选区字节区间 [lo, hi)
+const char *core_selected_text(uint32_t *len_out, uint32_t *id_out);   // 读取全局活跃静态文本选区指针与字节长度（无选区回 ""）
+void core_clear_selection(void);                                       // 清空活跃静态文本选区并局部标脏原节点
+bool core_select_all(uint32_t id);                                     // 全选指定可划词 K_TEXT 节点（0..n->len）
+bool core_select_range(uint32_t id, uint32_t anchor, uint32_t focus);  // 设定指定可划词 K_TEXT 节点的 UTF-8 选区
+uint32_t core_file_drop(uint32_t phase, float x, float y, const char *paths, uint32_t len); // 派发操作系统外部文件拖入事件 EV_DROP
 uint32_t core_modal_root(void);                    // 当前生效的模态焦点陷阱与无障碍隔离根节点 ID（无则 0）
 bool core_in_modal_scope(uint32_t id);             // 节点是否处于当前活跃模态层（或其上方浮层）作用域内
 uint32_t core_ax_collect(AxItem **out);            // 按可见树序生成统一读屏节点数组（调用方 core_ax_free）
@@ -425,6 +439,7 @@ void field_sync(void);         // 布局、滚动、缩放、换主题之后调�
 // ---------- 平台层要实现的 ----------
 void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h); // maxw <= 0 不限宽
 void plat_measure_node(const Node *n, float maxw, float *w, float *h); // 算上等宽字体与内联分段的节点文字测量
+uint32_t plat_text_hit(uint32_t id, float local_x, float local_y);     // 给定节点内容区相对坐标，反查最近的 UTF-8 码点字节偏移（0..n->len）
 void plat_destroy(uint32_t id); // 节点要没了或几何缓存失效：释放 view，忘掉记着的编号
 void plat_damage(uint32_t id);  // 这个节点的内容或样式变了，要重画
 bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle); // 摆到这里；false = 一点都看不见
