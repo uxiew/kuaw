@@ -82,6 +82,7 @@ extern "C" {
 size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap);
 size_t kuaw_android_encode_ax(uint8_t *buf, size_t cap);
 uint32_t kuaw_android_measure_cache_hits(void);
+char *kuaw_android_utf8_to_mutf8(const char *s, size_t n);
 #ifdef __cplusplus
 }
 #endif

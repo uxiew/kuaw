@@ -23,6 +23,8 @@ extern "C" {
 KuawIOSViewController *kuaw_ios_make_root_controller(const char *title, const char *js_path);
 /** SceneDelegate / AppDelegate 显式上报前后台与内存告警状态（LIFE_ACTIVE / LIFE_INACTIVE / LIFE_BACKGROUND / LIFE_MEMORY_WARNING） */
 void kuaw_ios_notify_lifecycle(uint32_t state);
+/** 注册可选自定义 NSURLProtocol（用于离线内嵌协议路由或无网络沙箱单测拦截） */
+void kuaw_ios_register_url_protocol(Class proto_cls);
 #ifdef __cplusplus
 }
 #endif

@@ -400,7 +400,7 @@ createApp(App).mount();
       join(guiAppDir, 'package.json'),
       JSON.stringify({
         name: 'mac-wk-oauth',
-        version: '2.3.0',
+        version: '0.4.0',
         type: 'module',
         kuaw: {
           title: 'WKWebView OAuth 验收',
@@ -616,7 +616,7 @@ onMounted(async () => {
       join(crossDir, 'package.json'),
       JSON.stringify({
         name: 'cross-webview-app',
-        version: '2.3.0',
+        version: '0.4.0',
         type: 'module',
         kuaw: {
           title: '跨端 WebView 单文件',

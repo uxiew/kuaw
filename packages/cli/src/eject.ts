@@ -8,8 +8,8 @@
 // - 支持 --sync：仅刷新打包后的 JS 载荷与微内核库/桥接视图，绝不覆盖开发者已手改的证书、权限清单或原生插件配置。
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
-import { CORE_SOURCES, LOCK, SQLITE_LOCK } from '../../../native/scripts/build-native.mjs';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { CORE_SOURCES, LOCK, resolveExtensions, SQLITE_LOCK } from '../../../native/scripts/build-native.mjs';
 import { bundleApp } from './compiler.ts';
 import { opaquePng } from './icon.ts';
 import { NoToolchain, readMeta, resolveAndroidSo, writeIosXcframework, type ReleaseMeta } from './release.ts';
@@ -667,7 +667,6 @@ async function ejectIos(
       iosDir,
       'App/AppDelegate.m',
       `#import "AppDelegate.h"
-#import "ios.h"
 
 @implementation AppDelegate
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
@@ -681,10 +680,6 @@ async function ejectIos(
   (void)application;
   (void)options;
   return [[UISceneConfiguration alloc] initWithName:@"Default Configuration" sessionRole:connectingSceneSession.role];
-}
-- (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
-  (void)application;
-  kuaw_ios_notify_lifecycle(LIFE_MEMORY_WARNING);
 }
 @end
 `,
@@ -770,17 +765,30 @@ function stageAndroidCppSources(m: ReleaseMeta, cppDir: string, jsBytes: Buffer)
     putFile(cppDir, rel, readFileSync(join(nativeRoot, rel)));
   }
 
-  const builtinExts = m.exts.filter(x => x === 'sqlite' || x === 'keychain' || x === 'webview');
-  if (builtinExts.length > 0) {
+  const resolvedExts = resolveExtensions(m.exts, m.app.dir) as Array<{
+    id: string;
+    builtin: boolean;
+    entrySym: string;
+    file: string;
+  }>;
+  const stagedExtSrcs: string[] = [];
+  if (resolvedExts.length > 0) {
     putFile(cppDir, 'core/ext.c', readFileSync(join(nativeRoot, 'core/ext.c')));
-    for (const id of builtinExts) {
-      const extDir = join(nativeRoot, 'ext', id);
-      for (const f of readdirSync(extDir)) {
-        putFile(cppDir, `ext/${id}/${f}`, readFileSync(join(extDir, f)));
+    for (const ext of resolvedExts) {
+      if (ext.builtin) {
+        const extDir = join(nativeRoot, 'ext', ext.id);
+        for (const f of readdirSync(extDir)) {
+          putFile(cppDir, `ext/${ext.id}/${f}`, readFileSync(join(extDir, f)));
+        }
+        stagedExtSrcs.push(`ext/${ext.id}/ext_${ext.id}.c`);
+      } else {
+        const relCustom = `ext/custom/${ext.id}${extname(ext.file) || '.c'}`;
+        putFile(cppDir, relCustom, readFileSync(ext.file));
+        stagedExtSrcs.push(relCustom);
       }
     }
-    const decls = builtinExts.map(id => `extern const KuawExtensionV1 *kuaw_ext_${id}(void);`).join('\n');
-    const regs = builtinExts.map(id => `  kuaw_ext_register(kuaw_ext_${id}());`).join('\n');
+    const decls = resolvedExts.map(e => `extern const KuawExtensionV1 *${e.entrySym}(void);`).join('\n');
+    const regs = resolvedExts.map(e => `  kuaw_ext_register(${e.entrySym}());`).join('\n');
     putFile(cppDir, 'kuaw_ext_init.c', `#include "kuaw_ext.h"\n${decls}\nvoid kuaw_ext_register_compiled(void) {\n${regs}\n}\n`);
   }
 
@@ -792,12 +800,13 @@ function stageAndroidCppSources(m: ReleaseMeta, cppDir: string, jsBytes: Buffer)
     `#define KUAW_TITLE ${cStr(m.title)}\n#define KUAW_W ${Math.max(100, Math.round(m.app.width))}\n#define KUAW_H ${Math.max(100, Math.round(m.app.height))}\n`,
   );
 
-  const needSqlite = builtinExts.includes('sqlite');
-  const extSrcLines = builtinExts.length > 0
+  const needSqlite = resolvedExts.some(e => e.id === 'sqlite');
+  const coreSrcLines = CORE_SOURCES.map(rel => `  "\${CMAKE_CURRENT_LIST_DIR}/${rel}"`).join('\n');
+  const extSrcLines = resolvedExts.length > 0
     ? [
         '  "${CMAKE_CURRENT_LIST_DIR}/core/ext.c"',
         '  "${CMAKE_CURRENT_LIST_DIR}/kuaw_ext_init.c"',
-        ...builtinExts.map(id => `  "\${CMAKE_CURRENT_LIST_DIR}/ext/${id}/ext_${id}.c"`),
+        ...stagedExtSrcs.map(rel => `  "\${CMAKE_CURRENT_LIST_DIR}/${rel}"`),
         ...(needSqlite ? ['  "${SQLITE_ROOT}/sqlite3.c"'] : []),
       ].join('\n')
     : '';
@@ -852,15 +861,7 @@ set(QJS_SRCS
 )
 
 add_library(kuaw SHARED
-  "\${CMAKE_CURRENT_LIST_DIR}/core/core.c"
-  "\${CMAKE_CURRENT_LIST_DIR}/core/input.c"
-  "\${CMAKE_CURRENT_LIST_DIR}/core/a11y.c"
-  "\${CMAKE_CURRENT_LIST_DIR}/core/field.c"
-  "\${CMAKE_CURRENT_LIST_DIR}/core/anim.c"
-  "\${CMAKE_CURRENT_LIST_DIR}/core/svg.c"
-  "\${CMAKE_CURRENT_LIST_DIR}/core/image.c"
-  "\${CMAKE_CURRENT_LIST_DIR}/core/pack.c"
-  "\${CMAKE_CURRENT_LIST_DIR}/core/http.c"
+${coreSrcLines}
   "\${CMAKE_CURRENT_LIST_DIR}/js/js.c"
   "\${CMAKE_CURRENT_LIST_DIR}/platform/android/android_jni.c"
 ${extSrcLines ? `${extSrcLines}\n` : ''}  \${YOGA_SRCS}
@@ -879,22 +880,33 @@ target_compile_definitions(kuaw PRIVATE
   NDEBUG
   KUAW_MOBILE_HOST=1
   KUAW_BUNDLE="\${CMAKE_CURRENT_LIST_DIR}/kuaw_bundle.h"
-  KUAW_CONFIG="\${CMAKE_CURRENT_LIST_DIR}/kuaw_config.h"${builtinExts.length > 0 ? '\n  KUAW_WITH_EXT=1\n  KUAW_HAS_COMPILED_EXTS=1' : ''}${needSqlite ? '\n  SQLITE_THREADSAFE=2\n  SQLITE_ENABLE_FTS5=1\n  SQLITE_ENABLE_JSON1=1' : ''}
+  KUAW_CONFIG="\${CMAKE_CURRENT_LIST_DIR}/kuaw_config.h"${resolvedExts.length > 0 ? '\n  KUAW_WITH_EXT=1\n  KUAW_HAS_COMPILED_EXTS=1' : ''}${needSqlite ? '\n  SQLITE_THREADSAFE=2\n  SQLITE_ENABLE_FTS5=1\n  SQLITE_ENABLE_JSON1=1' : ''}
 )
 
-set_target_properties(kuaw PROPERTIES C_STANDARD 11 CXX_STANDARD 20)
+set_target_properties(kuaw PROPERTIES C_STANDARD 11 C_EXTENSIONS ON CXX_STANDARD 20)
 target_compile_options(kuaw PRIVATE
   -Os
   -ffunction-sections
   -fdata-sections
   $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>
 )
-target_link_options(kuaw PRIVATE
-  -Wl,--gc-sections
-  -Wl,-z,max-page-size=16384
-  -Wl,-s
-)
-target_link_libraries(kuaw PRIVATE log m dl)
+if(APPLE)
+  target_link_options(kuaw PRIVATE -Wl,-dead_strip)
+else()
+  target_link_options(kuaw PRIVATE
+    -Wl,--gc-sections
+    -Wl,-z,max-page-size=16384
+    -Wl,-s
+  )
+endif()
+
+if(ANDROID)
+  target_link_libraries(kuaw PRIVATE log m dl)
+elseif(APPLE)
+  target_link_libraries(kuaw PRIVATE m dl)
+else()
+  target_link_libraries(kuaw PRIVATE m dl pthread)
+endif()
 `,
   );
 }
@@ -920,15 +932,19 @@ async function ejectAndroid(
   putFile(andDir, 'app/src/main/java/dev/kuaw/KuawView.kt', readFileSync(join(ROOT, 'native/platform/android/KuawView.kt')));
 
   let nativeReady = false;
-  let note: string | undefined;
+  const notes: string[] = [];
   try {
     const so = await resolveAndroidSo(m, tmp, opts.prebuiltAndroid);
     putFile(andDir, 'app/src/main/jniLibs/arm64-v8a/libkuaw.so', so, 0o755);
     nativeReady = true;
   } catch (e) {
     if (!(e instanceof NoToolchain)) throw e;
-    note = '当前机器未设置 ANDROID_NDK_HOME：已同步内置 app/src/main/cpp/CMakeLists.txt（16KB 页对齐），用 Android Studio 打开或由 Gradle 自动拉起 NDK 即可直接编译。';
+    notes.push('当前机器未设置 ANDROID_NDK_HOME：已同步内置 app/src/main/cpp/CMakeLists.txt（16KB 页对齐），用 Android Studio 打开或由 Gradle 自动拉起 NDK 即可直接编译。');
   }
+  if (m.exts.includes('webview')) {
+    notes.push('注意：--ext webview 在 Android 端暂未桥接系统 android.webkit.WebView（webview.info().nativeAvailable 为 false），桌面三端与 iOS WKWebView 已可用。');
+  }
+  const note = notes.length > 0 ? notes.join(' ') : undefined;
 
   if (!opts.syncOnly) {
     putFile(
@@ -1071,6 +1087,11 @@ android {
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <provider
+      android:name="dev.kuaw.KuawFileProvider"
+      android:authorities="\${applicationId}.kuaw.fileprovider"
+      android:exported="false"
+      android:grantUriPermissions="true" />
   </application>
 </manifest>
 `,

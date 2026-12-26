@@ -9,6 +9,7 @@
 #include <string.h>
 
 jint JNI_OnLoad(JavaVM *vm, void *reserved);
+void Java_dev_kuaw_KuawView_nativeSetDataDir(JNIEnv *env, jobject thiz, jstring dirPath);
 void Java_dev_kuaw_KuawView_nativeInit(JNIEnv *env, jobject thiz, jstring jsPath, jfloat scale);
 void Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject thiz);
 void Java_dev_kuaw_KuawView_nativeReduceMotion(JNIEnv *env, jobject thiz, jboolean on);
@@ -24,6 +25,7 @@ jint Java_dev_kuaw_KuawView_nativeCollectAx(JNIEnv *env, jobject thiz, jobject d
 jboolean Java_dev_kuaw_KuawView_nativeAxPress(JNIEnv *env, jobject thiz, jint id);
 jstring Java_dev_kuaw_KuawView_nativeTakePendingCmd(JNIEnv *env, jobject thiz);
 void Java_dev_kuaw_KuawView_nativeReplyCmd(JNIEnv *env, jobject thiz, jint reqId, jint ok, jstring payload);
+void Java_dev_kuaw_KuawView_nativeHttpStream(JNIEnv *env, jobject thiz, jint reqId, jint seq, jstring payload);
 
 static uint32_t g_and_ev[4];
 static char g_and_payload[256];
@@ -442,10 +444,45 @@ int main(void) {
   Java_dev_kuaw_KuawView_nativeReplyCmd(&env, &dummy_view, 818, 1, (jstring)"android.intent.action.SEND");
   if (g_and_ev[0] != EV_REPLY || g_and_ev[1] != 818 || g_and_ev[2] != 1 || strcmp(g_and_payload, "android.intent.action.SEND") != 0) return 39;
 
+  // 8. Android KUAW_DATA_DIR 沙盒路径注入、4 字节 Emoji -> Modified UTF-8（CheckJNI 安全）及异步 HTTP 队列唤醒验证
+  Java_dev_kuaw_KuawView_nativeSetDataDir(&env, &dummy_view, (jstring)"/tmp/kuaw-android-sandbox");
+  const char *and_dd = getenv("KUAW_DATA_DIR");
+  if (!and_dd || strcmp(and_dd, "/tmp/kuaw-android-sandbox") != 0) return 40;
+
+  // "A🚀\0Z"（UTF-8 共 7 字节）-> Modified UTF-8: 'A'(0x41) + CESU-8 U+D83D(ED A0 BD) + U+DE80(ED BA 80) + NUL(C0 80) + 'Z'(0x5A)
+  static const uint8_t expect_mutf8[10] = {0x41, 0xED, 0xA0, 0xBD, 0xED, 0xBA, 0x80, 0xC0, 0x80, 0x5A};
+  char *mutf8 = kuaw_android_utf8_to_mutf8("A\xF0\x9F\x9A\x80\0Z", 7);
+  if (!mutf8 || strlen(mutf8) != 10 || memcmp(mutf8, expect_mutf8, 10) != 0) {
+    free(mutf8);
+    return 41;
+  }
+  free(mutf8);
+
+  int reqs_before_http = g_frame_reqs;
+  const char *and_http_env = "POST https://api.kuaw.test/v1/stream\n\n{\"k\":1}";
+  plat_cmd(950, CMD_HTTP_STREAM, 15000, 0, and_http_env, (uint32_t)strlen(and_http_env));
+  if (g_frame_reqs != reqs_before_http + 1) {
+    fprintf(stderr, "Android plat_cmd 异步入队未主动触发 requestFrame 唤醒: before=%d after=%d\n", reqs_before_http, g_frame_reqs);
+    return 42;
+  }
+  jstring http_cmd = Java_dev_kuaw_KuawView_nativeTakePendingCmd(&env, &dummy_view);
+  if (!http_cmd || strcmp((const char *)http_cmd, "950\t10\t15000\t0\nPOST https://api.kuaw.test/v1/stream\n\n{\"k\":1}") != 0) {
+    fprintf(stderr, "Android CMD_HTTP_STREAM 出队格式不符: %s\n", http_cmd ? (const char *)http_cmd : "(null)");
+    free(http_cmd);
+    return 43;
+  }
+  free(http_cmd);
+  Java_dev_kuaw_KuawView_nativeHttpStream(&env, &dummy_view, 950, 200, (jstring)"content-type: text/event-stream\n");
+  if (g_and_ev[0] != EV_HTTP_STREAM || g_and_ev[1] != 950 || g_and_ev[2] != 200) return 44;
+  Java_dev_kuaw_KuawView_nativeHttpStream(&env, &dummy_view, 950, 1, (jstring)"SGVsbG8=");
+  if (g_and_ev[0] != EV_HTTP_STREAM || g_and_ev[1] != 950 || g_and_ev[2] != 1 || strcmp(g_and_payload, "SGVsbG8=") != 0) return 45;
+  Java_dev_kuaw_KuawView_nativeHttpStream(&env, &dummy_view, 950, 2, (jstring)"");
+  if (g_and_ev[0] != EV_HTTP_STREAM || g_and_ev[1] != 950 || g_and_ev[2] != 2) return 46;
+
   Java_dev_kuaw_KuawView_nativeDestroy(&env, &dummy_view);
   free(dl_mem);
   core_reset();
-  printf("Android JNI 单缓冲宿主 ASan+UBSan 全路径自检通过（DisplayList=%d B, 缓存命中=%u, TalkBack 节点=%u, M13 通过）\n",
+  printf("Android JNI 单缓冲宿主 ASan+UBSan 全路径自检通过（DisplayList=%d B, 缓存命中=%u, TalkBack 节点=%u, CheckJNI MUTF-8 与流式 HTTP 通过）\n",
          bytes1, kuaw_android_measure_cache_hits(), ax_cnt);
   return 0;
 }

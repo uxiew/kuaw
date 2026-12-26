@@ -31,7 +31,7 @@
 #include <unistd.h>
 #endif
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(KUAW_MOBILE_HOST)
 #include "../../platform/linux/gtk4_abi.h"
 #endif
 

@@ -42,7 +42,7 @@ target_include_directories(kuaw PRIVATE
   "${QJS_ROOT}"
 )
 
-target_compile_definitions(kuaw PRIVATE _GNU_SOURCE NDEBUG)
+target_compile_definitions(kuaw PRIVATE _GNU_SOURCE NDEBUG KUAW_MOBILE_HOST=1)
 if(DEFINED KUAW_BUNDLE_HDR AND DEFINED KUAW_CONFIG_HDR)
   target_compile_definitions(kuaw PRIVATE
     KUAW_BUNDLE="${KUAW_BUNDLE_HDR}"
@@ -63,10 +63,20 @@ target_compile_options(kuaw PRIVATE
 )
 
 # Android 15+ (Pixel 9 Pro / Android 17 等设备) 16 KB ELF LOAD 段对齐门禁
-target_link_options(kuaw PRIVATE
-  -Wl,--gc-sections
-  -Wl,-z,max-page-size=16384
-  -Wl,-s
-)
+if(APPLE)
+  target_link_options(kuaw PRIVATE -Wl,-dead_strip)
+else()
+  target_link_options(kuaw PRIVATE
+    -Wl,--gc-sections
+    -Wl,-z,max-page-size=16384
+    -Wl,-s
+  )
+endif()
 
-target_link_libraries(kuaw PRIVATE log m dl)
+if(ANDROID)
+  target_link_libraries(kuaw PRIVATE log m dl)
+elseif(APPLE)
+  target_link_libraries(kuaw PRIVATE c++)
+else()
+  target_link_libraries(kuaw PRIVATE pthread m dl)
+endif()

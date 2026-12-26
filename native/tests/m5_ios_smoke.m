@@ -240,6 +240,74 @@ static uint32_t g_ios_ev[4];
 static char g_ios_payload[256];
 static int g_ios_ev_n;
 
+typedef struct {
+  uint32_t kind, node, seq, len;
+  char payload[256];
+} IosRecordedEv;
+static IosRecordedEv g_ios_ring[32];
+static uint32_t g_ios_ring_n;
+
+@interface KuawMockURLProtocol : NSURLProtocol
+@property(atomic, assign) BOOL stopped;
+@end
+@implementation KuawMockURLProtocol
++ (BOOL)canInitWithRequest:(NSURLRequest *)request {
+  return [request.URL.host isEqualToString:@"kuaw.mock"];
+}
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
+- (void)startLoading {
+  NSURL *u = self.request.URL;
+  NSString *path = u.path ?: @"/";
+  if ([path isEqualToString:@"/echo"]) {
+    NSData *reqBody = self.request.HTTPBody;
+    if (!reqBody && self.request.HTTPBodyStream) {
+      NSInputStream *is = self.request.HTTPBodyStream;
+      [is open];
+      NSMutableData *acc = [NSMutableData data];
+      uint8_t tmp[512];
+      NSInteger r = 0;
+      while ((r = [is read:tmp maxLength:sizeof tmp]) > 0) [acc appendBytes:tmp length:(NSUInteger)r];
+      [is close];
+      reqBody = acc;
+    }
+    NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:u
+                                                          statusCode:201
+                                                         HTTPVersion:@"HTTP/1.1"
+                                                        headerFields:@{@"X-Mock": @"ios-urlsession"}];
+    [self.client URLProtocol:self didReceiveResponse:resp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    if (reqBody.length) [self.client URLProtocol:self didLoadData:reqBody];
+    [self.client URLProtocolDidFinishLoading:self];
+    return;
+  }
+  if ([path isEqualToString:@"/stream"]) {
+    NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:u
+                                                          statusCode:200
+                                                         HTTPVersion:@"HTTP/1.1"
+                                                        headerFields:@{@"Content-Type": @"text/event-stream"}];
+    [self.client URLProtocol:self didReceiveResponse:resp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    NSData *c1 = [@"data: alpha\n" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *c2 = [@"data: 🚀-beta\n" dataUsingEncoding:NSUTF8StringEncoding];
+    [self.client URLProtocol:self didLoadData:c1];
+    [self.client URLProtocol:self didLoadData:c2];
+    [self.client URLProtocolDidFinishLoading:self];
+    return;
+  }
+  if ([path isEqualToString:@"/hang"]) {
+    NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:u
+                                                          statusCode:200
+                                                         HTTPVersion:@"HTTP/1.1"
+                                                        headerFields:@{@"Content-Type": @"text/plain"}];
+    [self.client URLProtocol:self didReceiveResponse:resp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    return;
+  }
+  NSError *err = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorFileDoesNotExist userInfo:nil];
+  [self.client URLProtocol:self didFailWithError:err];
+}
+- (void)stopLoading {
+  self.stopped = YES;
+}
+@end
+
 void js_start(const char *path) { (void)path; }
 void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
   g_ios_ev[0] = kind; g_ios_ev[1] = node; g_ios_ev[2] = seq; g_ios_ev[3] = n;
@@ -247,6 +315,11 @@ void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_
   if (c && s) memcpy(g_ios_payload, s, c);
   g_ios_payload[c] = 0;
   g_ios_ev_n++;
+  IosRecordedEv *slot = &g_ios_ring[g_ios_ring_n % 32];
+  slot->kind = kind; slot->node = node; slot->seq = seq; slot->len = n;
+  if (c && s) memcpy(slot->payload, s, c);
+  slot->payload[c] = 0;
+  g_ios_ring_n++;
 }
 
 static void pump_main_queue(void) {
@@ -255,7 +328,15 @@ static void pump_main_queue(void) {
 
 int main(void) {
   @autoreleasepool {
+    kuaw_ios_register_url_protocol(KuawMockURLProtocol.class);
+    unsetenv("KUAW_DATA_DIR");
     KuawIOSViewController *vc = kuaw_ios_make_root_controller("kuaw iOS ProMotion", NULL);
+    const char *ios_dd = getenv("KUAW_DATA_DIR");
+    BOOL is_dir = NO;
+    if (!ios_dd || !ios_dd[0] || ![NSFileManager.defaultManager fileExistsAtPath:@(ios_dd) isDirectory:&is_dir] || !is_dir) {
+      fprintf(stderr, "iOS KUAW_DATA_DIR 自动初始化失败: %s\n", ios_dd ? ios_dd : "(null)");
+      return 29;
+    }
     [vc loadView];
     [vc viewDidLoad];
     KuawIOSView *view = vc.kuawView;
@@ -616,12 +697,78 @@ int main(void) {
     if (g_ios_ev[0] != EV_REPLY || g_ios_ev[1] != 717 || g_ios_ev[2] != 1 ||
         strcmp(g_ios_payload, "com.apple.UIKit.activity.AirDrop") != 0) return 28;
 
+    // 8. iOS 原生 NSURLSession 整包 POST（空请求头）、分块流式 CMD_HTTP_STREAM 与 CMD_HTTP_ABORT 即时取消验证
+    g_ios_ring_n = 0;
+    const char *post_env = "POST https://kuaw.mock/echo\n\n{\"ping\":\"ios\"}";
+    plat_cmd(910, CMD_HTTP, 5000, 0, post_env, (uint32_t)strlen(post_env));
+    for (int w = 0; w < 40 && g_ios_ring_n == 0; w++) pump_main_queue();
+    if (g_ios_ring_n < 1 || g_ios_ring[0].kind != EV_REPLY || g_ios_ring[0].node != 910 ||
+        g_ios_ring[0].seq != 201 || !strstr(g_ios_ring[0].payload, "{\"ping\":\"ios\"}")) {
+      fprintf(stderr, "iOS NSURLSession CMD_HTTP 空头 POST 失败: n=%u seq=%u payload=%s\n",
+              g_ios_ring_n, g_ios_ring[0].seq, g_ios_ring[0].payload);
+      return 30;
+    }
+
+    g_ios_ring_n = 0;
+    const char *stream_env = "GET https://kuaw.mock/stream\n\n";
+    plat_cmd(911, CMD_HTTP_STREAM, 0, 0, stream_env, (uint32_t)strlen(stream_env));
+    for (int w = 0; w < 40; w++) {
+      pump_main_queue();
+      bool done = false;
+      for (uint32_t k = 0; k < g_ios_ring_n && k < 32; k++) {
+        if (g_ios_ring[k].kind == EV_HTTP_STREAM && g_ios_ring[k].node == 911 && g_ios_ring[k].seq == 2) done = true;
+      }
+      if (done) break;
+    }
+    bool saw_hdr = false, saw_eof = false;
+    char decoded_stream[128] = {0};
+    size_t dec_off = 0;
+    for (uint32_t k = 0; k < g_ios_ring_n && k < 32; k++) {
+      const IosRecordedEv *ev = &g_ios_ring[k];
+      if (ev->kind != EV_HTTP_STREAM || ev->node != 911) continue;
+      if (ev->seq == 200) saw_hdr = true;
+      else if (ev->seq == 1) {
+        uint8_t *chunk = NULL;
+        uint32_t out_n = 0;
+        if (kuaw_base64_decode(ev->payload, strlen(ev->payload), &chunk, &out_n) && chunk && dec_off + out_n < sizeof decoded_stream) {
+          memcpy(decoded_stream + dec_off, chunk, out_n);
+          dec_off += out_n;
+        }
+        free(chunk);
+      } else if (ev->seq == 2) saw_eof = true;
+    }
+    if (!saw_hdr || !saw_eof || strcmp(decoded_stream, "data: alpha\ndata: 🚀-beta\n") != 0) {
+      fprintf(stderr, "iOS NSURLSession CMD_HTTP_STREAM 流式解码不符: hdr=%d eof=%d body=%s\n",
+              saw_hdr, saw_eof, decoded_stream);
+      return 31;
+    }
+
+    g_ios_ring_n = 0;
+    const char *hang_env = "GET https://kuaw.mock/hang\n\n";
+    plat_cmd(912, CMD_HTTP_STREAM, 0, 0, hang_env, (uint32_t)strlen(hang_env));
+    for (int w = 0; w < 20 && g_ios_ring_n == 0; w++) pump_main_queue();
+    plat_cmd(913, CMD_HTTP_ABORT, 912, 0, "", 0);
+    bool saw_aborted = false;
+    for (int w = 0; w < 40 && !saw_aborted; w++) {
+      pump_main_queue();
+      for (uint32_t k = 0; k < g_ios_ring_n && k < 32; k++) {
+        if (g_ios_ring[k].kind == EV_HTTP_STREAM && g_ios_ring[k].node == 912 &&
+            g_ios_ring[k].seq == 0 && strcmp(g_ios_ring[k].payload, "ABORTED") == 0) {
+          saw_aborted = true;
+        }
+      }
+    }
+    if (!saw_aborted) {
+      fprintf(stderr, "iOS NSURLSession CMD_HTTP_ABORT 未收到 ABORTED 回传\n");
+      return 32;
+    }
+
     CGContextRelease(inc_cg);
     CGContextRelease(ref_cg);
     free(inc_px);
     free(ref_px);
     core_reset();
-    printf("iOS UIKit/CoreText/CoreGraphics 宿主 ASan+UBSan 全路径自检通过（光栅化像素=%zu, VoiceOver 节点=%lu, M12 Retina 增量像素误差=0）\n",
+    printf("iOS UIKit/CoreText/CoreGraphics/NSURLSession 宿主 ASan+UBSan 全路径自检通过（光栅化像素=%zu, VoiceOver 节点=%lu, M12 Retina 增量像素误差=0）\n",
            painted_px, (unsigned long)ax_count);
   }
   return 0;

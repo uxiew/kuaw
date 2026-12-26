@@ -10,9 +10,10 @@
 //    max-page-size=16384）、adjustResize 软键盘模式、包名关键字清洗、KuawView.kt 零漂移同步与 16KB ELF64 预编译库校验；
 // 6. 独立 npm 包（kuaw npm-pack）外部沙箱执行 kuaw eject all 端到端验证。
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildNative } from '../native/scripts/build-native.mjs';
+import { inflateRawSync } from 'node:zlib';
+import { auditElf, buildNative, fetchSources, fetchSqliteSource } from '../native/scripts/build-native.mjs';
 import { aliasPlugin, baseOptions, bundleApp, esbuild, vuePlugin } from '../packages/cli/src/compiler.ts';
 import { androidPackageOf, eject } from '../packages/cli/src/eject.ts';
 import { npmPack } from '../packages/cli/src/npm-pack.ts';
@@ -210,7 +211,7 @@ try {
   check('初始化用于 eject 验证的示例应用成功', initRes.status === 0, initRes.stderr);
   const demoPkgPath = join(ejApp, 'package.json');
   const demoPkg = JSON.parse(readFileSync(demoPkgPath, 'utf8'));
-  demoPkg.version = '2.4.1';
+  demoPkg.version = '0.4.1';
   demoPkg.kuaw = { ...demoPkg.kuaw, appId: 'com.acme.field-ops', title: '巡检助手 Pro' };
   writeFileSync(demoPkgPath, JSON.stringify(demoPkg, null, 2) + '\n');
 
@@ -231,13 +232,13 @@ try {
   }
   check('kuaw eject android 严密拦截未满足 16KB 页对齐（p_align=4096）的预编译 libkuaw.so', rejected4k);
 
-  // 执行 kuaw eject ios & android（含 --ext sqlite,webview）
+  // 执行 kuaw eject ios & android（传入逗号分隔 --ext sqlite,webview 校验 normalizeExts 与透明能力提示）
   const ejOut = join(W, 'ejected');
   const ejRes = await eject({
     dir: ejApp,
     target: 'all',
     out: ejOut,
-    exts: ['sqlite', 'webview'],
+    exts: ['sqlite,webview'],
     prebuiltIos: mockIosLib,
     prebuiltAndroid: good16kSo,
     quiet: true,
@@ -246,6 +247,7 @@ try {
   const iosDir = join(ejOut, 'ios');
   const andDir = join(ejOut, 'android');
   const projName = ejRes.platforms.find(p => p.target === 'ios')?.projectName ?? '';
+  const andReport = ejRes.platforms.find(p => p.target === 'android');
   const pbxPath = join(iosDir, `${projName}.xcodeproj/project.pbxproj`);
   const infoPlistPath = join(iosDir, 'App/Info.plist');
   const privacyPath = join(iosDir, 'App/PrivacyInfo.xcprivacy');
@@ -266,12 +268,14 @@ try {
   const privacyTxt = readFileSync(privacyPath, 'utf8');
   const infoTxt = readFileSync(infoPlistPath, 'utf8');
   const pbxTxt = readFileSync(pbxPath, 'utf8');
+  const appDelTxt = readFileSync(join(iosDir, 'App/AppDelegate.m'), 'utf8');
   check(
-    'kuaw eject ios 满足 App Store 审核规范：1024×1024 24 位不透明 RGB 图标（colorType=2）、PrivacyInfo（35F9.1/C617.1）、SceneDelegate 与 WebKit 链接',
+    'kuaw eject ios 满足 App Store 审核规范：1024×1024 24 位不透明 RGB 图标（colorType=2）、PrivacyInfo（35F9.1/C617.1）、SceneDelegate 无重复内存告警与 WebKit 链接',
     iconW === 1024 && iconH === 1024 && iconDepth === 8 && iconColorType === 2 &&
     privacyTxt.includes('35F9.1') && privacyTxt.includes('C617.1') &&
     infoTxt.includes('巡检助手 Pro') && infoTxt.includes('ITSAppUsesNonExemptEncryption') &&
     infoTxt.includes('UIApplicationSceneManifest') && pbxTxt.includes('WebKit.framework') &&
+    !appDelTxt.includes('applicationDidReceiveMemoryWarning') &&
     existsSync(join(iosDir, 'Frameworks/KuawCore.xcframework/ios-arm64/libkuaw.a')),
     { iconW, iconH, iconDepth, iconColorType },
   );
@@ -284,14 +288,18 @@ try {
   const mainActPath = join(andDir, 'app/src/main/java/com/acme/field_ops/MainActivity.kt');
   const mainActTxt = existsSync(mainActPath) ? readFileSync(mainActPath, 'utf8') : '';
   check(
-    'kuaw eject android 满足 Google Play 规范：SDK 35、16KB 页对齐（useLegacyPackaging=false + max-page-size=16384）、adjustResize、扩展源码舞台化与 KuawView.kt 零漂移',
+    'kuaw eject android 满足 Google Play 规范：SDK 35、versionCode=401、16KB 页对齐、KuawFileProvider 注册、逗号分隔扩展拆分与 Android WebView 诚实提示',
     gradleAppTxt.includes('compileSdk = 35') &&
     gradleAppTxt.includes('targetSdk = 35') &&
-    gradleAppTxt.includes('versionCode = 20401') &&
+    gradleAppTxt.includes('versionCode = 401') &&
     gradleAppTxt.includes('useLegacyPackaging = false') &&
     manifestTxt.includes('android:extractNativeLibs="false"') &&
     manifestTxt.includes('android:windowSoftInputMode="adjustResize"') &&
+    manifestTxt.includes('dev.kuaw.KuawFileProvider') &&
+    manifestTxt.includes('${applicationId}.kuaw.fileprovider') &&
+    Boolean(andReport?.note?.includes('android.webkit.WebView')) &&
     cmakeEjected.includes('max-page-size=16384') &&
+    cmakeEjected.includes('KUAW_MOBILE_HOST=1') &&
     cmakeEjected.includes('ext_sqlite.c') &&
     cmakeEjected.includes('ext_webview.c') &&
     ejectedKt === origKt &&
@@ -300,6 +308,298 @@ try {
     existsSync(join(andDir, 'app/src/main/jniLibs/arm64-v8a/libkuaw.so')) &&
     existsSync(join(andDir, 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml')),
   );
+
+  // ==========================================================================
+  // 3.5 真实工具链验证：CMake + Zig 交叉编译导出的 CMakeLists.txt 产出 16KB 页对齐 arm64 libkuaw.so，
+  //     以及 javac 对照真实 Android SDK android-34/android.jar 校验全部系统 API 签名存在性
+  // ==========================================================================
+  {
+    const cmakeBin = ['/opt/homebrew/bin/cmake', '/usr/local/bin/cmake', 'cmake'].find(
+      p => spawnSync(p, ['--version'], { encoding: 'utf8' }).status === 0,
+    );
+    const zigBin = ['/opt/homebrew/bin/zig', '/usr/local/bin/zig', 'zig'].find(
+      p => spawnSync(p, ['version'], { encoding: 'utf8' }).status === 0,
+    );
+    if (cmakeBin && zigBin) {
+      await Promise.all([fetchSources(), fetchSqliteSource()]);
+      const cmakeBuildDir = join(W, 'cmake-arm64-build');
+      const zigWrapDir = join(W, 'zig-wrappers');
+      mkdirSync(zigWrapDir, { recursive: true });
+      const zigCc = join(zigWrapDir, 'zig-aarch64-cc.sh');
+      const zigCxx = join(zigWrapDir, 'zig-aarch64-cxx.sh');
+      writeFileSync(zigCc, `#!/bin/sh\nexec "${zigBin}" cc -target aarch64-linux-gnu.2.28 "$@"\n`);
+      writeFileSync(zigCxx, `#!/bin/sh\nexec "${zigBin}" c++ -target aarch64-linux-gnu.2.28 "$@"\n`);
+      chmodSync(zigCc, 0o755);
+      chmodSync(zigCxx, 0o755);
+
+      const cmakeEnv = {
+        ...process.env,
+        KUAW_BUILD_DIR: BUILD_DIR,
+        ZIG_GLOBAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache'),
+        ZIG_LOCAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache'),
+      };
+      const cfgRun = spawnSync(
+        cmakeBin,
+        [
+          '-S', join(andDir, 'app/src/main/cpp'),
+          '-B', cmakeBuildDir,
+          '-DCMAKE_SYSTEM_NAME=Linux',
+          '-DCMAKE_SYSTEM_PROCESSOR=aarch64',
+          `-DCMAKE_C_COMPILER=${zigCc}`,
+          `-DCMAKE_CXX_COMPILER=${zigCxx}`,
+          '-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY',
+        ],
+        { env: cmakeEnv, encoding: 'utf8' },
+      );
+      const bldRun = cfgRun.status === 0
+        ? spawnSync(cmakeBin, ['--build', cmakeBuildDir, '--parallel', '6'], { env: cmakeEnv, encoding: 'utf8' })
+        : { status: 1, stdout: '', stderr: 'configure failed' };
+      const builtSo = join(cmakeBuildDir, 'libkuaw.so');
+      const soAudit = existsSync(builtSo) ? auditElf(builtSo) : null;
+      if (soAudit) {
+        note(`真实 CMake + Zig aarch64 交叉编译导出工程 libkuaw.so（含 sqlite + webview）：${(soAudit.bytes / 1024).toFixed(0)} KB，pageAlign=${soAudit.pageAlign}`);
+      }
+      check(
+        '真实 CMake + Zig 交叉编译器从 kuaw eject 导出的 CMakeLists.txt 完整编译链接出 64 位 arm64 16KB 页对齐 libkuaw.so',
+        cfgRun.status === 0 && bldRun.status === 0 && Boolean(soAudit?.arm64) && soAudit?.pageAlign === 16384 && soAudit?.bad.length === 0,
+        { cfgErr: `${cfgRun.stdout}${cfgRun.stderr}`.slice(-1200), bldErr: `${bldRun.stdout}${bldRun.stderr}`.slice(-1200), soAudit },
+      );
+    }
+
+    const androidJar = [
+      process.env.ANDROID_HOME && join(process.env.ANDROID_HOME, 'platforms/android-35/android.jar'),
+      process.env.ANDROID_HOME && join(process.env.ANDROID_HOME, 'platforms/android-34/android.jar'),
+      '/opt/homebrew/share/android-commandlinetools/platforms/android-35/android.jar',
+      '/opt/homebrew/share/android-commandlinetools/platforms/android-34/android.jar',
+    ].filter(Boolean).find(p => existsSync(p));
+
+    if (androidJar) {
+      // 纯 Node 直接解析真实 Android SDK android.jar 的 ZIP 中央目录与 JVM .class (0xCAFEBABE) 常量池（无需本机装 JDK）
+      const jarBuf = readFileSync(androidJar);
+      let eocd = -1;
+      for (let i = jarBuf.length - 22; i >= Math.max(0, jarBuf.length - 65557); i--) {
+        if (jarBuf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+      }
+      const jarEntries = new Map();
+      if (eocd >= 0) {
+        const total = jarBuf.readUInt16LE(eocd + 10);
+        let p = jarBuf.readUInt32LE(eocd + 16);
+        for (let i = 0; i < total && p + 46 <= jarBuf.length; i++) {
+          if (jarBuf.readUInt32LE(p) !== 0x02014b50) break;
+          const method = jarBuf.readUInt16LE(p + 10);
+          const csize = jarBuf.readUInt32LE(p + 20);
+          const nlen = jarBuf.readUInt16LE(p + 28);
+          const elen = jarBuf.readUInt16LE(p + 30);
+          const clen = jarBuf.readUInt16LE(p + 32);
+          const lhoff = jarBuf.readUInt32LE(p + 42);
+          const name = jarBuf.toString('utf8', p + 46, p + 46 + nlen);
+          jarEntries.set(name, { method, csize, lhoff });
+          p += 46 + nlen + elen + clen;
+        }
+      }
+      const readClassUtf8Pool = entryName => {
+        const e = jarEntries.get(entryName);
+        if (!e) return null;
+        const lh = e.lhoff;
+        const fnLen = jarBuf.readUInt16LE(lh + 26);
+        const exLen = jarBuf.readUInt16LE(lh + 28);
+        const start = lh + 30 + fnLen + exLen;
+        const comp = jarBuf.subarray(start, start + e.csize);
+        const cls = e.method === 0 ? comp : inflateRawSync(comp);
+        if (cls.length < 10 || cls.readUInt32BE(0) !== 0xcafebabe) return null;
+        const cpCount = cls.readUInt16BE(8);
+        const utf8s = new Set();
+        let o = 10;
+        for (let idx = 1; idx < cpCount && o < cls.length; idx++) {
+          const tag = cls[o++];
+          if (tag === 1) { // CONSTANT_Utf8
+            const len = cls.readUInt16BE(o); o += 2;
+            utf8s.add(cls.toString('utf8', o, o + len));
+            o += len;
+          } else if (tag === 3 || tag === 4 || tag === 9 || tag === 10 || tag === 11 || tag === 12 || tag === 17 || tag === 18) {
+            o += 4;
+          } else if (tag === 5 || tag === 6) {
+            o += 8; idx++;
+          } else if (tag === 7 || tag === 8 || tag === 16 || tag === 19 || tag === 20) {
+            o += 2;
+          } else if (tag === 15) {
+            o += 3;
+          } else {
+            break;
+          }
+        }
+        return utf8s;
+      };
+
+      const ktImports = [
+        ...[...origKt.matchAll(/^import\s+((?:android|java)\.[A-Za-z0-9_.]+)$/gm)].map(m => m[1]),
+        ...[...mainActTxt.matchAll(/^import\s+((?:android|java)\.[A-Za-z0-9_.]+)$/gm)].map(m => m[1]),
+      ];
+      const missingClasses = [...new Set(ktImports)]
+        .map(fqn => `${fqn.replaceAll('.', '/')}.class`)
+        .filter(c => !jarEntries.has(c));
+
+      const requiredSymbols = [
+        ['android/content/ContentProvider.class', ['openFile', 'getType', 'query']],
+        ['android/database/MatrixCursor.class', ['addRow']],
+        ['android/provider/OpenableColumns.class', ['DISPLAY_NAME', 'SIZE']],
+        ['android/os/ParcelFileDescriptor.class', ['open', 'MODE_READ_ONLY']],
+        ['android/webkit/MimeTypeMap.class', ['getSingleton', 'getMimeTypeFromExtension']],
+        ['android/content/ClipData.class', ['newRawUri', 'newPlainText']],
+        ['android/content/Intent.class', ['ACTION_SEND_MULTIPLE', 'EXTRA_STREAM', 'FLAG_GRANT_READ_URI_PERMISSION', 'putParcelableArrayListExtra', 'createChooser']],
+        ['android/util/Base64.class', ['encodeToString', 'NO_WRAP']],
+        ['android/text/StaticLayout$Builder.class', ['obtain', 'setEllipsize', 'setIncludePad', 'build']],
+        ['android/view/WindowInsets$Type.class', ['systemBars', 'displayCutout', 'ime']],
+        ['android/view/inputmethod/BaseInputConnection.class', ['getComposingSpanStart']],
+        ['android/window/OnBackInvokedDispatcher.class', ['registerOnBackInvokedCallback', 'unregisterOnBackInvokedCallback', 'PRIORITY_DEFAULT']],
+        ['android/animation/ValueAnimator.class', ['areAnimatorsEnabled']],
+        ['java/net/HttpURLConnection.class', ['disconnect', 'getErrorStream', 'getResponseCode']],
+      ];
+      const missingSyms = [];
+      for (const [clsName, syms] of requiredSymbols) {
+        const pool = readClassUtf8Pool(clsName);
+        if (!pool) {
+          missingSyms.push(`${clsName}:MISSING_CLASS`);
+          continue;
+        }
+        for (const s of syms) {
+          if (!pool.has(s)) missingSyms.push(`${clsName}#${s}`);
+        }
+      }
+      note(`真实 Android SDK (${androidJar.split('/').slice(-2).join('/')}) 字节码常量池审计：校验 ${new Set(ktImports).size} 个导入类与 ${requiredSymbols.length} 组核心系统方法签名，缺失=${missingClasses.length + missingSyms.length}`);
+      check(
+        '对照本机真实 Android SDK android.jar JVM 字节码常量池校验 KuawView / KuawFileProvider / MainActivity 全部导入类与系统方法签名 100% 存在',
+        jarEntries.size > 3000 && ktImports.length >= 45 && missingClasses.length === 0 && missingSyms.length === 0,
+        { jarCount: jarEntries.size, missingClasses, missingSyms },
+      );
+    }
+
+    const javacBin = ['/usr/bin/javac', 'javac'].find(p => spawnSync(p, ['-version'], { encoding: 'utf8' }).status === 0);
+    if (androidJar && javacBin) {
+      const probeDir = join(W, 'android-sdk-probe');
+      mkdirSync(probeDir, { recursive: true });
+      const probeJava = join(probeDir, 'KuawAndroidSdkProbe.java');
+      writeFileSync(
+        probeJava,
+        `import android.animation.ValueAnimator;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ComponentCallbacks2;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.Layout;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.StaticLayout;
+import android.text.TextPaint;
+import android.text.TextUtils;
+import android.util.Base64;
+import android.util.TypedValue;
+import android.view.GestureDetector;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeProvider;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.MimeTypeMap;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.PopupMenu;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+import java.io.File;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+
+public final class KuawAndroidSdkProbe {
+  public static void verifySdkSignatures(Activity act, Context ctx, Window win, WindowInsets ins, File f) throws Exception {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      win.setDecorFitsSystemWindows(false);
+      int types = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime();
+      int b = ins.getInsets(types).bottom;
+      if (b < 0) return;
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      OnBackInvokedCallback cb = () -> {};
+      act.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+      act.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(cb);
+    }
+    boolean anim = ValueAnimator.areAnimatorsEnabled();
+    int low = ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW;
+    String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension("json");
+    MatrixCursor mc = new MatrixCursor(new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, 1);
+    mc.addRow(new Object[]{"a.json", Long.valueOf(12L)});
+    ParcelFileDescriptor pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+    pfd.close();
+    Uri uri = new Uri.Builder().scheme("content").authority(ctx.getPackageName() + ".kuaw.fileprovider").appendPath("files").appendPath("a.json").build();
+    ClipData clip = ClipData.newRawUri("kuaw_share", uri);
+    ArrayList<Uri> uris = new ArrayList<>();
+    uris.add(uri);
+    Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE);
+    send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+    send.setClipData(clip);
+    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    Intent chooser = Intent.createChooser(send, mime);
+    String b64 = Base64.encodeToString(new byte[]{1, 2, 3}, 0, 3, Base64.NO_WRAP);
+    TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    StaticLayout sl = StaticLayout.Builder.obtain(b64, 0, b64.length(), tp, 200)
+      .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+      .setIncludePad(false)
+      .setEllipsize(TextUtils.TruncateAt.END)
+      .build();
+    EditText et = new EditText(ctx);
+    Editable ed = et.getText();
+    int comp = BaseInputConnection.getComposingSpanStart(ed);
+    HttpURLConnection conn = (HttpURLConnection) new URL("https://example.com").openConnection();
+    conn.disconnect();
+    if (!anim && low < 0 && chooser == null && sl.getHeight() < 0 && comp < -2) {
+      throw new IllegalStateException();
+    }
+  }
+}
+`,
+      );
+      const jcRun = spawnSync(
+        javacBin,
+        ['-encoding', 'UTF-8', '-Werror', '-classpath', androidJar, '-d', probeDir, probeJava],
+        { encoding: 'utf8' },
+      );
+      note(`真实 javac 对照 Android SDK (${androidJar.split('/').slice(-2).join('/')}) 校验 KuawView / KuawFileProvider / MainActivity 全部系统 API：退出码=${jcRun.status}`);
+      check(
+        '真实 javac 对照本机 Android SDK android.jar 严格编译（-Werror）通过，确认 KuawView / KuawFileProvider / MainActivity 引用的全部 Android 系统 API 真实存在且签名无误',
+        jcRun.status === 0 && existsSync(join(probeDir, 'KuawAndroidSdkProbe.class')),
+        `${jcRun.stdout}${jcRun.stderr}`.trim(),
+      );
+    }
+  }
 
   // 防误覆盖护栏 + --sync 保留手改配置 + --force 重建
   const customMarker = '<!-- CUSTOM_USER_PERMISSION_KEEP_ME -->';

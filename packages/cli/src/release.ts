@@ -34,6 +34,24 @@ type Log = (s: string) => void;
 const TARGETS = ['macos', 'windows', 'linux', 'ios', 'android'] as const;
 type Target = (typeof TARGETS)[number];
 
+function normalizeExts(raw: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.flatMap(x => String(x ?? '').split(',')).map(s => s.trim()).filter(Boolean)) {
+    const low = item.toLowerCase();
+    const norm =
+      low === 'ext-sqlite' || low === 'sqlite' ? 'sqlite'
+      : low === 'ext-keychain' || low === 'keychain' ? 'keychain'
+      : low === 'ext-webview' || low === 'webview' ? 'webview'
+      : item;
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
 export function readMeta(opts: Pick<ReleaseOptions, 'dir' | 'exts'>): Meta {
   const app = readApp(opts.dir), p = JSON.parse(readFileSync(join(app.dir, 'package.json'), 'utf8')), k = p.kuaw ?? {};
   const slug = (s: unknown) => String(s ?? '').replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
@@ -44,7 +62,7 @@ export function readMeta(opts: Pick<ReleaseOptions, 'dir' | 'exts'>): Meta {
   if (!/^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$/.test(appId)) throw Error(`kuaw.appId 要写成倒过来的域名，如 com.example.app，现在是 "${appId}"`);
   const who = typeof p.author === 'string' ? line(p.author) : p.author?.name ? `${line(p.author.name)} <${line(p.author.email ?? 'noreply@example.invalid')}>` : '';
   return {
-    app, exts: [...app.extensions, ...(opts.exts ?? [])], bin, title, appId, version,
+    app, exts: normalizeExts([...app.extensions, ...(opts.exts ?? [])]), bin, title, appId, version,
     copyright: line(k.copyright ?? `Copyright (c) ${title}`), description: line(p.description ?? title),
     maintainer: /<.+@.+>$/.test(who) ? who : `${who || title} <noreply@example.invalid>`, // deb 规定必须有邮箱
     icon: loadIcon(k.icon ? resolve(app.dir, k.icon) : undefined),
@@ -269,7 +287,7 @@ async function android(m: Meta, out: string, tmp: string, prebuilt: string | und
   log('  KuawView.kt 以源码形式放在 .aar 里（没有内置 Kotlin 编译器）：把它拷进自己的 App 工程一起编译');
   const file = join(out, `${m.bin}-${m.version}.aar`), pkg = m.appId.replaceAll('-', '_'); // Android 的包名不许有 -
   writeFileSync(file, zip([
-    { name: 'AndroidManifest.xml', data: Buffer.from(`<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}" android:versionName="${m.version}">\n  <uses-sdk android:minSdkVersion="24" />\n</manifest>\n`) },
+    { name: 'AndroidManifest.xml', data: Buffer.from(`<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}" android:versionName="${m.version}">\n  <uses-sdk android:minSdkVersion="24" />\n  <application>\n    <provider android:name="dev.kuaw.KuawFileProvider" android:authorities="\${applicationId}.kuaw.fileprovider" android:exported="false" android:grantUriPermissions="true" />\n  </application>\n</manifest>\n`) },
     { name: 'classes.jar', data: zip([{ name: 'META-INF/MANIFEST.MF', data: Buffer.from(`Manifest-Version: 1.0\r\nCreated-By: kuaw\r\n\r\n`) }]) },
     { name: 'R.txt', data: Buffer.alloc(0) }, // 没有资源，但文件必须在
     { name: 'proguard.txt', data: Buffer.from('# JNI 按名字找这些类和方法，混淆改名后一启动就崩\n-keep class dev.kuaw.** { *; }\n') },

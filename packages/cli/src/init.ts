@@ -44,7 +44,7 @@ export function initProject(opts: InitOptions): { dir: string; files: string[] }
         version: '0.1.0',
         private: true,
         type: 'module',
-        ...(opts.version && { scripts: { dev: 'kuaw dev .', pack: 'kuaw pack .', build: 'kuaw build .', release: 'kuaw release .' } }),
+        ...(opts.version && { scripts: { dev: 'kuaw dev .', pack: 'kuaw pack .', build: 'kuaw build .', release: 'kuaw release .', eject: 'kuaw eject .' } }),
         kuaw: { title, width: 960, height: 640 },
         dependencies: opts.version
           ? { '@kuaw/cli': `^${opts.version}`, '@kuaw/vue': `^${opts.version}`, vue: '^3.5.48' }
@@ -186,10 +186,10 @@ const errorCount = computed(() => filtered.value.filter(r => r.status >= 400).le
 const current = computed(() => (picked.value >= 0 ? filtered.value[picked.value] : undefined))
 
 const columns: Column<QueryRow>[] = [
-  { key: 'dataset', width: 92, class: 'bold' },
-  { key: 'endpoint' },
-  { text: r => String(r.status), width: 48, class: 'text-ok text-right', cellClass: r => (r.status >= 400 ? 'text-bad bold' : undefined) },
-  { text: r => \`\${r.ms} ms\`, width: 68, class: 'text-muted text-right' },
+  { title: '数据集', key: 'dataset', width: 92, sortable: true, resizable: true, class: 'bold' },
+  { title: '接口路径', key: 'endpoint', sortable: true },
+  { title: '状态', text: r => String(r.status), width: 48, sortable: true, class: 'text-ok text-right', cellClass: r => (r.status >= 400 ? 'text-bad bold' : undefined) },
+  { title: '耗时', text: r => \`\${r.ms} ms\`, width: 68, sortable: true, class: 'text-muted text-right' },
 ]
 
 function addSample() {
@@ -253,12 +253,6 @@ useHotkey('ArrowUp', () => {
       class="grow gap-6"
     >
       <View class="col grow rounded-6 border-1 border-line bg-panel">
-        <View class="row items-center h-28 px-8 gap-8 bg-control">
-          <Text class="w-92 text-12 text-muted bold">数据集</Text>
-          <Text class="grow text-12 text-muted bold">接口路径</Text>
-          <Text class="w-48 text-12 text-muted bold text-right">状态</Text>
-          <Text class="w-68 text-12 text-muted bold text-right">耗时</Text>
-        </View>
         <VirtualTable
           class="grow bg-panel"
           :columns="columns"

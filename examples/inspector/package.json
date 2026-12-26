@@ -1,6 +1,6 @@
 {
   "name": "@kuaw/example-inspector",
-  "version": "2.4.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Cross-platform packet and stream inspector workbench",

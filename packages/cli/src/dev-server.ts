@@ -19,7 +19,7 @@ import { BUILD_DIR, IN_REPO, ROOT } from './workspace.ts';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 10);
 const isComponent = (f: string) => /\.(vue|tsx|jsx)$/.test(f);
-interface Mod { id: string; text: string; version: number; epoch: number; script?: string }
+interface Mod { id: string; text: string; version: number; epoch: number; locals: string[]; script?: string }
 
 class Graph {
   readonly mods = new Map<string, Mod>();
@@ -74,10 +74,15 @@ class Graph {
   private async compile(file: string, version: number): Promise<{ locals: string[]; templateOnly: boolean }> {
     const old = this.mods.get(file), text = readFileSync(file, 'utf8'), id = relative(this.app.dir, file).replaceAll('\\', '/'), locals = new Set<string>();
     const vue: Compiled | null = file.endsWith('.vue') ? await compileVue(file, text, true) : null, tpl = vue?.template?.();
+    const templateOnly = !!vue && old?.epoch === this.epoch && old.script === vue.code;
+    if (templateOnly && old) for (const l of old.locals) locals.add(l);
     const impl = isComponent(file) ? this.implOf(file, version) : this.entryOf(file), T = `${file}?template`;
+    const entries = templateOnly && tpl
+      ? [{ in: T, out: `${basename(impl, '.mjs')}.tpl` }]
+      : [{ in: file, out: basename(impl, '.mjs') }, ...(tpl ? [{ in: T, out: `${basename(impl, '.mjs')}.tpl` }] : [])];
     const r = await this.es.build({
       ...baseOptions(true), platform: 'node', sourcemap: 'linked', sourcesContent: true, write: false, outdir: dirname(impl), outExtension: { '.js': '.mjs' }, absWorkingDir: ROOT, minify: false,
-      entryPoints: [{ in: file, out: basename(impl, '.mjs') }, ...(tpl ? [{ in: T, out: `${basename(impl, '.mjs')}.tpl` }] : [])],
+      entryPoints: entries,
       plugins: [{ name: 'one-file', setup: b => {
         b.onResolve({ filter: /./ }, async a => {
           if (a.path === T) return a.kind === 'entry-point' ? { path: T, namespace: 'tpl' } : { path: `./${basename(impl, '.mjs')}.tpl.mjs`, external: true };
@@ -101,12 +106,16 @@ class Graph {
     });
     mkdirSync(dirname(impl), { recursive: true });
     for (const f of r.outputFiles!) writeFileSync(f.path, f.contents);
+    if (templateOnly && tpl) {
+      writeFileSync(impl, `import { render } from './${basename(impl, '.mjs')}.tpl.mjs';\nexport default { render };\n`);
+    }
     if (isComponent(file) && old?.epoch !== this.epoch) { // 外面套一层：登记组件、给函数式组件包壳
       const names = Object.values(r.metafile!.outputs).find(o => o.entryPoint && !o.entryPoint.endsWith('?template') && o.exports)!.exports;
       writeFileSync(this.entryOf(file), `import * as m from './${basename(impl)}';\nimport { track } from ${JSON.stringify(pathToFileURL(this.lib('hmr')).href)};\nconst x = track(${JSON.stringify(id)}, m);\n${names.map((n, i) => `const _${i} = x[${JSON.stringify(n)}]; export { _${i} as ${n} };`).join('\n')}\n`);
     }
-    this.mods.set(file, { id, text, version, epoch: this.epoch, script: vue?.code });
-    return { locals: [...locals], templateOnly: !!vue && old?.script === vue.code };
+    const localList = [...locals];
+    this.mods.set(file, { id, text, version, epoch: this.epoch, locals: localList, script: vue?.code });
+    return { locals: localList, templateOnly };
   }
   private readonly found = new Map<string, string>();
   private readonly busy = new Map<string, Promise<void>>();
@@ -157,14 +166,26 @@ export async function dev(dir: string, { port = 9229, host: given, exts = [] }: 
   ]);
 
   let sock: Socket | undefined, broken = false, saved = 0;
+  let lastBrokenKey = '';
   const send = (m: ToChild) => sock?.write(`${JSON.stringify(m)}\n`);
   const fail = (e: any) => { broken = true; const text = explain(e, e.file); log(`${color(31, '编译失败，界面保持原样')}\n${text}`); send({ type: 'error', title: '编译失败，改好存盘会自动恢复', detail: text }); };
-  async function full(why: string) { try { const url = await g.all(); broken = false; log(why); send({ type: 'load', url }); } catch (e) { fail(e); } }
+  let syncFastMtimes = () => {};
+  async function full(why: string) { try { const url = await g.all(); broken = false; lastBrokenKey = ''; syncFastMtimes(); log(why); send({ type: 'load', url }); } catch (e) { fail(e); } }
   async function changed(file: string) {
     if (!existsSync(file)) return;
     saved = performance.now();
-    if (broken || !isComponent(file)) { if (broken || readFileSync(file, 'utf8') !== g.mods.get(file)!.text) await full(`${relative(app.dir, file)} 变了，重新加载整个应用`); return; }
-    try { const m = await g.one(file); if (m) send(m); } catch (e) { fail(Object.assign(e as object, { file })); }
+    if (broken || !isComponent(file)) {
+      const cur = readFileSync(file, 'utf8');
+      if (!cur) return;
+      if (broken) {
+        const bKey = `${file}\0${cur}`;
+        if (bKey === lastBrokenKey) return;
+        lastBrokenKey = bKey;
+      }
+      if (broken || cur !== g.mods.get(file)!.text) await full(`${relative(app.dir, file)} 变了，重新加载整个应用`);
+      return;
+    }
+    try { const m = await g.one(file); syncFastMtimes(); if (m) send(m); } catch (e) { lastBrokenKey = `${file}\0${readFileSync(file, 'utf8')}`; fail(Object.assign(e as object, { file })); }
   }
 
   // 用本地套接字和业务子进程说话；名字太长时系统不接受，换到临时目录
@@ -198,12 +219,28 @@ export async function dev(dir: string, { port = 9229, host: given, exts = [] }: 
   let chain = Promise.resolve();
   const schedule = (file: string) => {
     if (!g.mods.has(file) && !(broken && extname(file))) return;
+    if (!broken) {
+      const mod = g.mods.get(file);
+      if (mod) {
+        try {
+          const cur = readFileSync(file, 'utf8');
+          if (cur.length > 0 && cur === mod.text) return;
+        } catch {}
+      }
+    }
     clearTimeout(queue.get(file));
-    queue.set(file, setTimeout(() => { chain = chain.then(() => changed(file)); }, 4)); // 存一次盘会触发好几个事件，合并一下
+    queue.set(file, setTimeout(() => { queue.delete(file); chain = chain.then(() => changed(file)); }, 3)); // 存一次盘会触发好几个事件，合并一下
   };
-  let watcher: FSWatcher | undefined, poller: NodeJS.Timeout | undefined;
+  let watcher: FSWatcher | undefined, poller: NodeJS.Timeout | undefined, fastTicker: NodeJS.Timeout | undefined;
+  const fastMtimes = new Map<string, number>();
+  syncFastMtimes = () => {
+    for (const f of g.mods.keys()) {
+      try { fastMtimes.set(f, statSync(f).mtimeMs); } catch {}
+    }
+  };
   const startPoll = () => {
     if (poller) return;
+    if (fastTicker) { clearInterval(fastTicker); fastTicker = undefined; }
     try { watcher?.close(); } catch {}
     watcher = undefined;
     const mtimes = new Map<string, number>();
@@ -222,12 +259,29 @@ export async function dev(dir: string, { port = 9229, host: given, exts = [] }: 
   try {
     watcher = watch(app.dir, { recursive: true }, (_, f) => { if (f) schedule(join(app.dir, f.toString())); });
     watcher.on('error', startPoll);
+    // 补充对已加载模块的 8ms 轻量 mtime 探针，彻底规避 macOS FSEvents 50~100ms 聚合抖动
+    fastTicker = setInterval(() => {
+      for (const f of g.mods.keys()) {
+        try {
+          const st = statSync(f);
+          const prev = fastMtimes.get(f);
+          if (st.size > 0 && prev !== undefined && st.mtimeMs !== prev) {
+            fastMtimes.set(f, st.mtimeMs);
+            schedule(f);
+          } else if (prev === undefined) {
+            fastMtimes.set(f, st.mtimeMs);
+          }
+        } catch {}
+      }
+    }, 8);
+    fastTicker.unref();
   } catch { startPoll(); }
   let done = false;
   const stop = (code: number) => {
     if (done) return;
     done = true;
     if (poller) clearInterval(poller);
+    if (fastTicker) clearInterval(fastTicker);
     try { watcher?.close(); } catch {}
     server.close();
     p.kill();

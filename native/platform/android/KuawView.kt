@@ -2,14 +2,19 @@
 // - 每帧仅调用 1 次 nativeStep，从 DirectByteBuffer 顺序解码 KDL_* 指令，直驱 Android 硬件加速 Canvas；
 // - 文字折行与省略号复用 StaticLayout.Builder，配合 C 侧 512 槽位缓存彻底消除滚动时的 JNI 与排版抖动；
 // - 单个共享 EditText 按需切换单行 / 密码 / 多行模式，通过 BaseInputConnection.getComposingSpanStart 保护中文输入法拼音组词；
-// - 自动监听 WindowInsets（状态栏挖孔 / 底部手势条）下发给 core_safe_insets，松手惯性由 postInvalidateOnAnimation 120Hz 驱动。
+// - 自动监听 WindowInsets（状态栏挖孔 / 底部手势条）下发给 core_safe_insets，松手惯性由 postInvalidateOnAnimation 120Hz 驱动；
+// - 内置零 AndroidX 依赖的 KuawFileProvider（修复 API 24+ 分享本地附件 FileUriExposedException）与系统 TLS 流式 HttpURLConnection。
 package dev.kuaw
 
 import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -21,6 +26,8 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
 import android.text.Layout
@@ -33,6 +40,7 @@ import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.MetricAffectingSpan
+import android.util.Base64
 import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
@@ -45,14 +53,137 @@ import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.PopupMenu
+import java.io.File
+import java.io.FileNotFoundException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/**
+ * 零第三方依赖的只读文件分享 ContentProvider（替代 AndroidX FileProvider，避免 Android 7.0+ FileUriExposedException）。
+ * 仅允许暴露应用私有沙盒（filesDir / cacheDir / externalFilesDir / externalCacheDir）与系统临时目录下的规范化文件，严格阻断目录穿越。
+ */
+class KuawFileProvider : ContentProvider() {
+  companion object {
+    const val AUTHORITY_SUFFIX = ".kuaw.fileprovider"
+    private const val KUAW_HTTP_MAX_BODY = 32 * 1024 * 1024
+
+    fun authorityOf(context: Context): String = context.packageName + AUTHORITY_SUFFIX
+
+    fun mimeOf(fileName: String): String {
+      val dot = fileName.lastIndexOf('.')
+      val ext = if (dot >= 0 && dot + 1 < fileName.length) fileName.substring(dot + 1).lowercase() else ""
+      return if (ext.isNotEmpty()) {
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+      } else {
+        "application/octet-stream"
+      }
+    }
+
+    internal fun rootsOf(context: Context): List<Pair<String, File>> {
+      val list = ArrayList<Pair<String, File>>(5)
+      fun addRoot(tag: String, dir: File?) {
+        if (dir == null) return
+        try {
+          list.add(tag to dir.canonicalFile)
+        } catch (_: Throwable) {}
+      }
+      addRoot("files", context.filesDir)
+      addRoot("cache", context.cacheDir)
+      addRoot("ext_files", context.getExternalFilesDir(null))
+      addRoot("ext_cache", context.externalCacheDir)
+      addRoot("tmp", System.getProperty("java.io.tmpdir")?.let { File(it) })
+      return list
+    }
+
+    fun uriForFile(context: Context, rawPath: String): Uri {
+      val target = File(rawPath).canonicalFile
+      if (!target.exists() || !target.isFile) {
+        throw FileNotFoundException("分享附件不存在: $rawPath")
+      }
+      val tPath = target.path
+      for ((tag, root) in rootsOf(context)) {
+        val pfx = if (root.path.endsWith(File.separator)) root.path else root.path + File.separator
+        if (tPath.startsWith(pfx)) {
+          val rel = tPath.substring(pfx.length).replace(File.separatorChar, '/')
+          val b = Uri.Builder().scheme("content").authority(authorityOf(context)).appendPath(tag)
+          for (seg in rel.split('/')) {
+            if (seg.isNotEmpty()) b.appendPath(seg)
+          }
+          return b.build()
+        }
+      }
+      throw SecurityException("禁止分享沙盒白名单目录之外的文件: $rawPath")
+    }
+  }
+
+  private fun resolve(uri: Uri): File {
+    val ctx = context ?: throw SecurityException("KuawFileProvider 未就绪")
+    val segs = uri.pathSegments
+    if (segs == null || segs.size < 2) throw FileNotFoundException("非法分享 URI: $uri")
+    val tag = segs[0]
+    val root = rootsOf(ctx).firstOrNull { it.first == tag }?.second
+      ?: throw SecurityException("未知分享根目录标识: $tag")
+    val relPath = segs.subList(1, segs.size).joinToString(File.separator)
+    val candidate = File(root, relPath).canonicalFile
+    val pfx = if (root.path.endsWith(File.separator)) root.path else root.path + File.separator
+    if (!candidate.path.startsWith(pfx) || !candidate.isFile) {
+      throw SecurityException("拒绝越界或不存在的文件访问: $uri")
+    }
+    return candidate
+  }
+
+  override fun onCreate(): Boolean = true
+
+  override fun getType(uri: Uri): String = mimeOf(resolve(uri).name)
+
+  override fun query(
+    uri: Uri,
+    projection: Array<out String>?,
+    selection: String?,
+    selectionArgs: Array<out String>?,
+    sortOrder: String?,
+  ): Cursor {
+    val file = resolve(uri)
+    val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+    val outCols = ArrayList<String>(cols.size)
+    val outVals = ArrayList<Any?>(cols.size)
+    for (col in cols) {
+      when (col) {
+        OpenableColumns.DISPLAY_NAME -> {
+          outCols.add(OpenableColumns.DISPLAY_NAME)
+          outVals.add(file.name)
+        }
+        OpenableColumns.SIZE -> {
+          outCols.add(OpenableColumns.SIZE)
+          outVals.add(file.length())
+        }
+      }
+    }
+    val cursor = MatrixCursor(outCols.toTypedArray(), 1)
+    cursor.addRow(outVals.toArray())
+    return cursor
+  }
+
+  override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+    if (mode != "r") throw SecurityException("KuawFileProvider 仅允许只读访问")
+    return ParcelFileDescriptor.open(resolve(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+  }
+
+  override fun insert(uri: Uri, values: ContentValues?): Uri? = throw UnsupportedOperationException("只读 Provider")
+  override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = throw UnsupportedOperationException("只读 Provider")
+  override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = throw UnsupportedOperationException("只读 Provider")
+}
 
 class KuawView(
   context: Context,
@@ -69,6 +200,18 @@ class KuawView(
     const val LIFE_BACKGROUND = 3
     const val LIFE_MEMORY_WARNING = 4
 
+    const val CMD_CLIP_GET = 1
+    const val CMD_CLIP_SET = 2
+    const val CMD_MENU = 3
+    const val CMD_OPEN_FILE = 4
+    const val CMD_SAVE_FILE = 5
+    const val CMD_HTTP = 6
+    const val CMD_TITLE = 8
+    const val CMD_HTTP_STREAM = 10
+    const val CMD_HTTP_ABORT = 11
+    const val CMD_SHARE = 18
+
+    private const val KUAW_HTTP_MAX_BODY = 32 * 1024 * 1024
     private const val KDL_MAGIC = 0x4C44574B
     private const val KDL_VERSION = 3
     private const val KDL_END = 0
@@ -101,6 +244,13 @@ class KuawView(
     override fun updateDrawState(p: TextPaint) { p.typeface = face }
   }
 
+  private data class ParsedHttpEnvelope(
+    val method: String,
+    val url: String,
+    val headers: List<Pair<String, String>>,
+    val body: ByteArray,
+  )
+
   fun interface FileDialogHandler {
     fun onFileDialog(isSave: Boolean, multi: Boolean, directory: Boolean, title: String, defaultName: String, reply: (String?) -> Unit)
   }
@@ -120,6 +270,8 @@ class KuawView(
   private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
   private val tmpRect = RectF()
   private val svgPath = Path()
+  private val activeHttp = ConcurrentHashMap<Int, HttpURLConnection>()
+  private val abortedHttp = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
   private val bitmapCache = object : LinkedHashMap<Long, Bitmap>(64, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Bitmap>?): Boolean = size > 128
   }
@@ -173,12 +325,23 @@ class KuawView(
     setWillNotDraw(false)
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
     addView(sharedEdit, LayoutParams(0, 0))
+    nativeSetDataDir(context.filesDir.absolutePath)
     nativeInit(jsAssetOrPath, density)
     syncReduceMotion()
   }
 
   override fun onDetachedFromWindow() {
     bitmapCache.clear()
+    val pendingConns = ArrayList(activeHttp.values)
+    activeHttp.clear()
+    abortedHttp.clear()
+    if (pendingConns.isNotEmpty()) {
+      Thread {
+        for (c in pendingConns) {
+          try { c.disconnect() } catch (_: Throwable) {}
+        }
+      }.start()
+    }
     nativeDestroy()
     super.onDetachedFromWindow()
   }
@@ -223,7 +386,7 @@ class KuawView(
     }
   }
 
-  /** 业务线程交来新帧时由 C 侧调，可能在任意线程 */
+  /** 业务线程交来新帧或新平台命令时由 C 侧调，可能在任意线程 */
   @Suppress("unused")
   fun requestFrame() = postInvalidateOnAnimation()
 
@@ -568,6 +731,150 @@ class KuawView(
     return true
   }
 
+  private fun parseHttpEnvelope(payload: String): ParsedHttpEnvelope {
+    val nl0 = payload.indexOf('\n')
+    if (nl0 <= 0) throw IllegalArgumentException("非法 HTTP 请求头")
+    val firstLine = payload.substring(0, nl0).trimEnd('\r')
+    val sp = firstLine.indexOf(' ')
+    if (sp <= 0) throw IllegalArgumentException("缺少 HTTP 方法与 URL")
+    val method = firstLine.substring(0, sp).trim()
+    val urlStr = firstLine.substring(sp + 1).trim()
+    if (method.isEmpty() || urlStr.isEmpty()) throw IllegalArgumentException("HTTP 方法或 URL 为空")
+    val headers = ArrayList<Pair<String, String>>()
+    var pos = nl0 + 1
+    while (pos <= payload.length) {
+      val nextNl = payload.indexOf('\n', pos)
+      val lineEnd = if (nextNl >= 0) nextNl else payload.length
+      val line = payload.substring(pos, lineEnd).trimEnd('\r')
+      pos = if (nextNl >= 0) nextNl + 1 else payload.length + 1
+      if (line.isEmpty()) break
+      val col = line.indexOf(':')
+      if (col > 0) {
+        headers.add(line.substring(0, col).trim() to line.substring(col + 1).trim())
+      }
+    }
+    val body = if (pos <= payload.length) payload.substring(pos).toByteArray(Charsets.UTF_8) else ByteArray(0)
+    return ParsedHttpEnvelope(method, urlStr, headers, body)
+  }
+
+  private fun executeHttp(reqId: Int, timeoutMsArg: Int, payload: String, stream: Boolean) {
+    Thread {
+      var conn: HttpURLConnection? = null
+      try {
+        if (abortedHttp.remove(reqId)) {
+          if (stream) nativeHttpStream(reqId, 0, "ABORTED") else nativeReplyCmd(reqId, 0, "ABORTED")
+          postInvalidateOnAnimation()
+          return@Thread
+        }
+        val env = parseHttpEnvelope(payload)
+        val connectMs = if (timeoutMsArg > 0) timeoutMsArg else if (stream) 15_000 else 30_000
+        val readMs = if (timeoutMsArg > 0) timeoutMsArg else if (stream) 0 else 30_000
+        val opened = (URL(env.url).openConnection() as HttpURLConnection).apply {
+          requestMethod = env.method
+          connectTimeout = connectMs
+          readTimeout = readMs
+          instanceFollowRedirects = true
+        }
+        conn = opened
+        activeHttp[reqId] = opened
+        if (abortedHttp.remove(reqId)) {
+          activeHttp.remove(reqId)
+          try { opened.disconnect() } catch (_: Throwable) {}
+          if (stream) nativeHttpStream(reqId, 0, "ABORTED") else nativeReplyCmd(reqId, 0, "ABORTED")
+          postInvalidateOnAnimation()
+          return@Thread
+        }
+        for ((k, v) in env.headers) {
+          opened.setRequestProperty(k, v)
+        }
+        if (env.body.isNotEmpty() || env.method == "POST" || env.method == "PUT" || env.method == "PATCH") {
+          opened.doOutput = true
+          opened.outputStream.use { it.write(env.body) }
+        }
+        val code = opened.responseCode.coerceAtLeast(100)
+        val hdrSb = StringBuilder()
+        for ((k, vals) in opened.headerFields) {
+          if (k != null && vals != null) {
+            hdrSb.append(k).append(": ").append(vals.joinToString(", ")).append('\n')
+          }
+        }
+        val inStream = if (code >= 400) (opened.errorStream ?: try { opened.inputStream } catch (_: Throwable) { null }) else opened.inputStream
+        if (stream) {
+          nativeHttpStream(reqId, code, hdrSb.toString())
+          if (inStream != null && env.method != "HEAD" && code != 204 && code != 304) {
+            inStream.use { inp ->
+              val buf = ByteArray(16384)
+              var total = 0
+              while (true) {
+                if (!activeHttp.containsKey(reqId) || abortedHttp.contains(reqId)) {
+                  abortedHttp.remove(reqId)
+                  nativeHttpStream(reqId, 0, "ABORTED")
+                  postInvalidateOnAnimation()
+                  return@Thread
+                }
+                val n = inp.read(buf)
+                if (n < 0) break
+                if (n == 0) continue
+                if (total + n > KUAW_HTTP_MAX_BODY) {
+                  throw IllegalStateException("HTTP 响应体积超过 32 MB 上限")
+                }
+                total += n
+                val b64 = Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)
+                nativeHttpStream(reqId, 1, b64)
+              }
+            }
+          }
+          if (!activeHttp.containsKey(reqId) || abortedHttp.remove(reqId)) {
+            nativeHttpStream(reqId, 0, "ABORTED")
+          } else {
+            nativeHttpStream(reqId, 2, "")
+          }
+          postInvalidateOnAnimation()
+        } else {
+          val out = ByteArrayOutputStreamWithLimit(KUAW_HTTP_MAX_BODY)
+          inStream?.use { inp ->
+            val buf = ByteArray(16384)
+            while (true) {
+              if (!activeHttp.containsKey(reqId) || abortedHttp.contains(reqId)) {
+                abortedHttp.remove(reqId)
+                nativeReplyCmd(reqId, 0, "ABORTED")
+                postInvalidateOnAnimation()
+                return@Thread
+              }
+              val n = inp.read(buf)
+              if (n < 0) break
+              if (n > 0) out.writeSlice(buf, n)
+            }
+          }
+          if (!activeHttp.containsKey(reqId) || abortedHttp.remove(reqId)) {
+            nativeReplyCmd(reqId, 0, "ABORTED")
+          } else {
+            hdrSb.append('\n').append(out.toUtf8String())
+            nativeReplyCmd(reqId, code, hdrSb.toString())
+          }
+          postInvalidateOnAnimation()
+        }
+      } catch (e: Throwable) {
+        val wasAborted = abortedHttp.remove(reqId) || (conn != null && !activeHttp.containsKey(reqId))
+        val msg = if (wasAborted) "ABORTED" else (e.message ?: "Android HTTP 请求失败")
+        if (stream) nativeHttpStream(reqId, 0, msg) else nativeReplyCmd(reqId, 0, msg)
+        postInvalidateOnAnimation()
+      } finally {
+        activeHttp.remove(reqId)
+        try { conn?.disconnect() } catch (_: Throwable) {}
+      }
+    }.start()
+  }
+
+  private class ByteArrayOutputStreamWithLimit(private val maxBytes: Int) {
+    private val bos = java.io.ByteArrayOutputStream()
+    fun writeSlice(buf: ByteArray, len: Int) {
+      if (bos.size() + len > maxBytes) throw IllegalStateException("HTTP 响应体积超过 32 MB 上限")
+      bos.write(buf, 0, len)
+    }
+    fun toUtf8String(): String = bos.toByteArray().toString(Charsets.UTF_8)
+  }
+
   private fun drainPendingCmds() {
     while (true) {
       val raw = nativeTakePendingCmd() ?: break
@@ -581,19 +888,19 @@ class KuawView(
       val argB = hdr[3].toUIntOrNull() ?: 0u
       val payload = raw.substring(nl + 1)
       when (cmd) {
-        1 -> {
+        CMD_CLIP_GET -> {
           val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
           val txt = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
           nativeReplyCmd(reqId, if (txt.isNotEmpty()) 1 else 0, txt)
           postInvalidateOnAnimation()
         }
-        2 -> {
+        CMD_CLIP_SET -> {
           val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
           cm?.setPrimaryClip(ClipData.newPlainText("kuaw", payload))
           nativeReplyCmd(reqId, 1, "")
           postInvalidateOnAnimation()
         }
-        3 -> {
+        CMD_MENU -> {
           val anchor = View(context)
           val fx = if (argA != 0xffffffffu) Float.fromBits(argA.toInt()) else 16f
           val fy = if (argB != 0xffffffffu) Float.fromBits(argB.toInt()) else 16f
@@ -631,7 +938,7 @@ class KuawView(
           }
           pop.show()
         }
-        4, 5 -> {
+        CMD_OPEN_FILE, CMD_SAVE_FILE -> {
           val lines = payload.split('\n')
           val title = lines.getOrElse(0) { "" }
           val defName = lines.getOrElse(1) { "" }
@@ -639,73 +946,34 @@ class KuawView(
           if (h == null) {
             nativeReplyCmd(reqId, 0, "")
           } else {
-            h.onFileDialog(cmd == 5, (argA and 1u) != 0u, (argA and 2u) != 0u, title, defName) { uriOrPath ->
+            h.onFileDialog(cmd == CMD_SAVE_FILE, (argA and 1u) != 0u, (argA and 2u) != 0u, title, defName) { uriOrPath ->
               nativeReplyCmd(reqId, if (!uriOrPath.isNullOrEmpty()) 1 else 0, uriOrPath ?: "")
               postInvalidateOnAnimation()
             }
           }
         }
-        6 -> {
-          val timeoutMs = if (argA > 0u) argA.toInt() else 30_000
-          Thread {
-            try {
-              val nl0 = payload.indexOf('\n')
-              if (nl0 <= 0) throw IllegalArgumentException("非法 HTTP 请求头")
-              val firstLine = payload.substring(0, nl0).trimEnd('\r')
-              val sp = firstLine.indexOf(' ')
-              if (sp <= 0) throw IllegalArgumentException("缺少 HTTP 方法与 URL")
-              val method = firstLine.substring(0, sp).trim()
-              val urlStr = firstLine.substring(sp + 1).trim()
-              val sepIdx = payload.indexOf("\n\n", nl0)
-              val hdrPart = if (sepIdx >= 0) payload.substring(nl0 + 1, sepIdx) else payload.substring(nl0 + 1)
-              val bodyPart = if (sepIdx >= 0) payload.substring(sepIdx + 2) else ""
-              val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                instanceFollowRedirects = true
-              }
-              for (line in hdrPart.split('\n')) {
-                val trimmed = line.trimEnd('\r')
-                val col = trimmed.indexOf(':')
-                if (col > 0) {
-                  conn.setRequestProperty(trimmed.substring(0, col).trim(), trimmed.substring(col + 1).trim())
-                }
-              }
-              if (bodyPart.isNotEmpty() || method == "POST" || method == "PUT" || method == "PATCH") {
-                conn.doOutput = true
-                conn.outputStream.use { it.write(bodyPart.toByteArray(Charsets.UTF_8)) }
-              }
-              val code = conn.responseCode.coerceAtLeast(100)
-              val sb = StringBuilder()
-              for ((k, vals) in conn.headerFields) {
-                if (k != null && vals != null) {
-                  sb.append(k).append(": ").append(vals.joinToString(", ")).append('\n')
-                }
-              }
-              sb.append('\n')
-              val stream = if (code >= 400) (conn.errorStream ?: conn.inputStream) else conn.inputStream
-              val bodyTxt = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-              sb.append(bodyTxt)
-              conn.disconnect()
-              post {
-                nativeReplyCmd(reqId, code, sb.toString())
-                postInvalidateOnAnimation()
-              }
-            } catch (e: Throwable) {
-              val msg = e.message ?: "Android HTTP 请求失败"
-              post {
-                nativeReplyCmd(reqId, 0, msg)
-                postInvalidateOnAnimation()
-              }
-            }
-          }.start()
-        }
-        8 -> {
+        CMD_HTTP -> executeHttp(reqId, argA.toInt(), payload, stream = false)
+        CMD_TITLE -> {
           (context as? android.app.Activity)?.title = payload
           nativeReplyCmd(reqId, 1, "")
         }
-        18 -> {
+        CMD_HTTP_STREAM -> executeHttp(reqId, argA.toInt(), payload, stream = true)
+        CMD_HTTP_ABORT -> {
+          val targetId = argA.toInt()
+          if (targetId > 0) {
+            abortedHttp.add(targetId)
+            val conn = activeHttp.remove(targetId)
+            if (conn != null) {
+              Thread {
+                try { conn.disconnect() } catch (_: Throwable) {}
+              }.start()
+            }
+            nativeReplyCmd(reqId, 1, "")
+          } else {
+            nativeReplyCmd(reqId, 0, "")
+          }
+        }
+        CMD_SHARE -> {
           val n0 = payload.indexOf('\n')
           val n1 = if (n0 >= 0) payload.indexOf('\n', n0 + 1) else -1
           val n2 = if (n1 >= 0) payload.indexOf('\n', n1 + 1) else -1
@@ -733,17 +1001,28 @@ class KuawView(
               try {
                 val uris = ArrayList<Uri>(files.size)
                 for (fp in files) {
-                  uris.add(if (fp.startsWith("content:")) Uri.parse(fp) else Uri.fromFile(java.io.File(fp)))
+                  uris.add(if (fp.startsWith("content://")) Uri.parse(fp) else KuawFileProvider.uriForFile(context, fp))
+                }
+                val mime = if (uris.isEmpty()) {
+                  "text/plain"
+                } else if (uris.size == 1) {
+                  KuawFileProvider.mimeOf(files[0])
+                } else {
+                  "*/*"
                 }
                 val send = Intent(if (uris.size > 1) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND).apply {
-                  type = if (uris.isNotEmpty()) "*/*" else "text/plain"
+                  type = mime
                   if (title.isNotEmpty()) putExtra(Intent.EXTRA_SUBJECT, title)
                   if (body.isNotEmpty()) putExtra(Intent.EXTRA_TEXT, body)
                   if (uris.size == 1) {
                     putExtra(Intent.EXTRA_STREAM, uris[0])
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                   } else if (uris.size > 1) {
                     putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                  }
+                  if (uris.isNotEmpty()) {
+                    val clip = ClipData.newRawUri("kuaw_share", uris[0])
+                    for (i in 1 until uris.size) clip.addItem(ClipData.Item(uris[i]))
+                    clipData = clip
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                   }
                 }
@@ -888,6 +1167,7 @@ class KuawView(
 
   override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = axProvider
 
+  private external fun nativeSetDataDir(dirPath: String)
   private external fun nativeInit(jsPath: String, scale: Float)
   private external fun nativeReduceMotion(on: Boolean)
   private external fun nativeDestroy()
@@ -904,4 +1184,5 @@ class KuawView(
   private external fun nativeAxPress(id: Int): Boolean
   private external fun nativeTakePendingCmd(): String?
   private external fun nativeReplyCmd(reqId: Int, ok: Int, payload: String)
+  private external fun nativeHttpStream(reqId: Int, seq: Int, payload: String)
 }

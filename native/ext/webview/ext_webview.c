@@ -6,7 +6,7 @@
 #include "webview_apple.h"
 #elif defined(_WIN32)
 #include "webview_win32.h"
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(KUAW_MOBILE_HOST)
 #include "webview_linux.h"
 #endif
 #include "webview_headless.h"
@@ -27,7 +27,7 @@ static const WvBackendOps *wv_select_backend(uint32_t plat) {
   if (plat == KUAW_EXT_UI_MACOS || plat == KUAW_EXT_UI_IOS) return &WV_APPLE_OPS;
 #elif defined(_WIN32)
   if (plat == KUAW_EXT_UI_WINDOWS) return &WV_WIN32_OPS;
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(KUAW_MOBILE_HOST)
   if (plat == KUAW_EXT_UI_LINUX) return &WV_LINUX_OPS;
 #endif
   if (plat == KUAW_EXT_UI_HEADLESS) return &WV_HEADLESS_OPS;

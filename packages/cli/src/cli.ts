@@ -38,7 +38,20 @@ function doctor() {
     rows.push(['clang / cc（编译 Linux 原生宿主）', !!c, c ?? '未安装（若仅用 kuaw pack 秒级封包可无需安装）']);
   }
   const z = run('zig', ['version']);
-  rows.push(['zig（交叉编译 Windows / Linux x64 & arm64 / Android）', !!z?.startsWith('0.17'), z ?? '未安装，仅影响 kuaw build 跨系统交叉编译']);
+  rows.push(['zig（交叉编译 Windows / Linux x64 & arm64）', !!z?.startsWith('0.17'), z ?? '未安装，仅影响 kuaw build 跨系统交叉编译']);
+  if (process.platform === 'darwin') {
+    const iosSdk = run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-path']);
+    rows.push(['Xcode iOS SDK（iphoneos，编译 iOS 真机静态库）', !!iosSdk, iosSdk ?? '未检测到完整 Xcode.app（kuaw eject ios 仍可导出壳工程）']);
+  }
+  const ndk = process.env.ANDROID_NDK_HOME?.trim() || process.env.ANDROID_NDK_ROOT?.trim();
+  const sdk = process.env.ANDROID_HOME?.trim() || process.env.ANDROID_SDK_ROOT?.trim() || (existsSync('/opt/homebrew/share/android-commandlinetools/platforms') ? '/opt/homebrew/share/android-commandlinetools' : '');
+  rows.push([
+    'Android SDK / NDK（编译 Android libkuaw.so / APK）',
+    Boolean(ndk && existsSync(ndk)),
+    ndk && existsSync(ndk)
+      ? `NDK=${ndk}${sdk ? `，SDK=${sdk}` : ''}`
+      : `${sdk ? `SDK=${sdk}，` : ''}未设置 ANDROID_NDK_HOME（kuaw eject android 自动回退内置 CMakeLists.txt）`,
+  ]);
   const stubDir = stubCacheDir();
   const cachedStubs = existsSync(stubDir) ? readdirSync(stubDir).filter(f => f.startsWith('kuaw-stub-')).sort() : [];
   const mirror = process.env.KUAW_STUB_URL?.trim();
