@@ -2097,6 +2097,186 @@ static void m13_selection_and_drop(void) {
   core_reset();
 }
 
+static int g_ut_wv_msg_n, g_ut_wv_load_n, g_ut_wv_err_n;
+static char g_ut_wv_last_msg[256];
+static void ut_on_wv_event(const char *ext, const char *ev, const char *json, size_t jlen) {
+  if (!ext || strcmp(ext, "webview") != 0) return;
+  if (ev && !strcmp(ev, "message")) {
+    g_ut_wv_msg_n++;
+    size_t cp = jlen < sizeof g_ut_wv_last_msg - 1 ? jlen : sizeof g_ut_wv_last_msg - 1;
+    if (cp && json) memcpy(g_ut_wv_last_msg, json, cp);
+    g_ut_wv_last_msg[cp] = 0;
+  } else if (ev && !strcmp(ev, "load")) {
+    g_ut_wv_load_n++;
+  } else if (ev && !strcmp(ev, "error")) {
+    g_ut_wv_err_n++;
+  }
+}
+
+static void m16_webview_ext(void) {
+  kuaw_ext_shutdown();
+  core_reset();
+  g_ut_done_cnt = 0;
+  g_ut_wv_msg_n = g_ut_wv_load_n = g_ut_wv_err_n = 0;
+  g_ut_wv_last_msg[0] = 0;
+  kuaw_ext_set_event_sink(ut_on_wv_event);
+
+  bool reg_ok = kuaw_ext_register(kuaw_ext_webview());
+  KuawExtResult ir = {0};
+  bool info_ok = reg_ok && kuaw_ext_call_sync("webview", "info", "", 0, NULL, 0, &ir) &&
+                 ir.text && strstr(ir.text, "\"backend\":\"headless\"") != NULL &&
+                 strstr(ir.text, "\"instances\":0") != NULL;
+  kuaw_ext_result_dispose(&ir);
+
+  // 禁止直接挂在根节点 1 上
+  KuawExtResult bad_root = {0};
+  bool reject_root = !ut_call_async_once("webview", "create", "1\t\nabout:blank\n\n", NULL, 0, &bad_root);
+  kuaw_ext_result_dispose(&bad_root);
+  ok("M16 ext-webview 注册、后端探测与根节点护栏校验通过", info_ok && reject_root);
+
+  // 构造可滚动裁剪区（高度 120）承载高度 200 的 WebView 节点 22，外加模态层节点 90 -> 91 承载弹窗内 WebView 节点 92
+  Fb f = {0};
+  sc_style(&f, 1, 0, 640, 400, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 400, 120, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 3, 0, 360, 200, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 4, 0, 300, 180, 0, 0, SC_WHITE, SC_INK);
+  sc_node(&f, 20, K_BOX, 1, 1, NULL);
+  sc_node(&f, 21, K_SCROLL, 2, 20, NULL);
+  sc_node(&f, 22, K_BOX, 3, 21, NULL);
+  FB_OP(&f, OP_CREATE, 90, K_BOX, 1 | (NF_FLOAT << 16));
+  FB_OP(&f, OP_INSERT, 1, 90, 0);
+  sc_node(&f, 91, K_BOX, 4, 90, NULL);
+  sc_node(&f, 92, K_BOX, 4, 91, NULL);
+  fb_apply(&f);
+  core_layout(640, 400);
+
+  const char *init_html = "<!doctype html><html><head><title>OAuth 登录页</title></head><body>授权确认<script>window.kuaw.postMessage('ready-1')</script></body></html>";
+  KuawExtResult cr1 = {0};
+  bool c1_ok = ut_call_async_once("webview", "create", "22\tKuawTestUA/2.3\n\n\nwindow.__boot=1;",
+                                  (const uint8_t *)init_html, strlen(init_html), &cr1) &&
+               cr1.text && atoi(cr1.text) > 0;
+  int wv1 = c1_ok ? atoi(cr1.text) : 0;
+  kuaw_ext_result_dispose(&cr1);
+  field_sync();
+
+  char cmd_buf[256];
+  snprintf(cmd_buf, sizeof cmd_buf, "%d\ndocument.title", wv1);
+  KuawExtResult er_tit = {0};
+  bool tit_ok = ut_call_async_once("webview", "eval", cmd_buf, NULL, 0, &er_tit) &&
+                er_tit.text && !strcmp(er_tit.text, "\"OAuth 登录页\"");
+  kuaw_ext_result_dispose(&er_tit);
+
+  snprintf(cmd_buf, sizeof cmd_buf, "%d\nnavigator.userAgent", wv1);
+  KuawExtResult er_ua = {0};
+  bool ua_ok = ut_call_async_once("webview", "eval", cmd_buf, NULL, 0, &er_ua) &&
+               er_ua.text && !strcmp(er_ua.text, "\"KuawTestUA/2.3\"");
+  kuaw_ext_result_dispose(&er_ua);
+
+  // 宿主 -> 页面 postMessage + 页面 -> 宿主 postMessage + data:text/html;base64 导航与历史栈前进后退
+  snprintf(cmd_buf, sizeof cmd_buf, "%d\n{\"token\":\"abc\"}", wv1);
+  KuawExtResult pm_r = {0};
+  bool pm_ok = ut_call_async_once("webview", "postMessage", cmd_buf, NULL, 0, &pm_r);
+  kuaw_ext_result_dispose(&pm_r);
+
+  snprintf(cmd_buf, sizeof cmd_buf, "%d\nwindow.__lastHostMessage", wv1);
+  KuawExtResult er_hm = {0};
+  bool hm_ok = ut_call_async_once("webview", "eval", cmd_buf, NULL, 0, &er_hm) &&
+               er_hm.text && strstr(er_hm.text, "token") != NULL;
+  kuaw_ext_result_dispose(&er_hm);
+
+  const char *page2 = "<html><head><title>回调完成</title></head><body>ok</body></html>";
+  char b64[256];
+  kuaw_base64_encode((const uint8_t *)page2, strlen(page2), b64);
+  char nav_arg[384];
+  snprintf(nav_arg, sizeof nav_arg, "%d\ndata:text/html;base64,%s", wv1, b64);
+  KuawExtResult nr = {0};
+  bool nav_ok = ut_call_async_once("webview", "navigate", nav_arg, NULL, 0, &nr);
+  kuaw_ext_result_dispose(&nr);
+
+  snprintf(cmd_buf, sizeof cmd_buf, "%d", wv1);
+  KuawExtResult bk_r = {0}, fw_r = {0};
+  bool back_ok = ut_call_async_once("webview", "goBack", cmd_buf, NULL, 0, &bk_r) && bk_r.text && !strcmp(bk_r.text, "1");
+  kuaw_ext_result_dispose(&bk_r);
+  bool fwd_ok = ut_call_async_once("webview", "goForward", cmd_buf, NULL, 0, &fw_r) && fw_r.text && !strcmp(fw_r.text, "1");
+  kuaw_ext_result_dispose(&fw_r);
+
+  // 非法协议触发 error 事件，JS throw 异常返回失败状态
+  char bad_nav[64];
+  snprintf(bad_nav, sizeof bad_nav, "%d\nftp:bad", wv1);
+  KuawExtResult bnr = {0};
+  (void)ut_call_async_once("webview", "navigate", bad_nav, NULL, 0, &bnr);
+  kuaw_ext_result_dispose(&bnr);
+
+  snprintf(cmd_buf, sizeof cmd_buf, "%d\nthrow new Error('denied')", wv1);
+  KuawExtResult thr = {0};
+  bool throw_caught = !ut_call_async_once("webview", "eval", cmd_buf, NULL, 0, &thr) &&
+                      thr.text && strstr(thr.text, "denied") != NULL;
+  kuaw_ext_result_dispose(&thr);
+
+  ok("M16 HTML/data-base64 导航、标题与 UA 读取、双向 postMessage、前进后退历史栈及异常捕获全准确",
+     c1_ok && tit_ok && ua_ok && pm_ok && hm_ok && nav_ok && back_ok && fwd_ok &&
+     g_ut_wv_msg_n >= 1 && strstr(g_ut_wv_last_msg, "ready-1") != NULL && g_ut_wv_load_n >= 3 && g_ut_wv_err_n == 1 && throw_caught);
+
+  // ScrollView 裁剪与 CMD_MODAL 模态遮挡：背景 WebView(22) 被自动隐藏，弹窗内 WebView(92) 保持可见
+  core_scroll(21, 50.f);
+  field_sync();
+  snprintf(cmd_buf, sizeof cmd_buf, "%d", wv1);
+  KuawExtResult ins1 = {0};
+  bool clip_ok = ut_call_async_once("webview", "inspect", cmd_buf, NULL, 0, &ins1) &&
+                 ins1.text && strstr(ins1.text, "\"clipH\":120.0") != NULL &&
+                 strstr(ins1.text, "\"visible\":true") != NULL;
+  kuaw_ext_result_dispose(&ins1);
+
+  KuawExtResult cr2 = {0};
+  bool c2_ok = ut_call_async_once("webview", "create", "92\t\nabout:blank\n\n", NULL, 0, &cr2) && cr2.text;
+  int wv2 = c2_ok ? atoi(cr2.text) : 0;
+  kuaw_ext_result_dispose(&cr2);
+
+  Fb mf = {0};
+  sc_cmd(&mf, 801, CMD_MODAL, 91, 0, "");
+  fb_apply(&mf);
+
+  KuawExtResult ins_bg = {0}, ins_fg = {0};
+  snprintf(cmd_buf, sizeof cmd_buf, "%d", wv1);
+  bool bg_hidden = ut_call_async_once("webview", "inspect", cmd_buf, NULL, 0, &ins_bg) &&
+                   ins_bg.text && strstr(ins_bg.text, "\"occludedByModal\":true") != NULL &&
+                   strstr(ins_bg.text, "\"visible\":false") != NULL;
+  kuaw_ext_result_dispose(&ins_bg);
+
+  snprintf(cmd_buf, sizeof cmd_buf, "%d", wv2);
+  bool fg_shown = ut_call_async_once("webview", "inspect", cmd_buf, NULL, 0, &ins_fg) &&
+                  ins_fg.text && strstr(ins_fg.text, "\"occludedByModal\":false") != NULL &&
+                  strstr(ins_fg.text, "\"visible\":true") != NULL;
+  kuaw_ext_result_dispose(&ins_fg);
+
+  // 解除模态后背景 WebView 立即恢复可见；移除宿主子树节点 20 时自动回收关联 WebView 实例
+  Fb uf = {0};
+  sc_cmd(&uf, 802, CMD_MODAL, 0, 0, "");
+  fb_apply(&uf);
+  KuawExtResult ins_res = {0};
+  snprintf(cmd_buf, sizeof cmd_buf, "%d", wv1);
+  bool bg_restored = ut_call_async_once("webview", "inspect", cmd_buf, NULL, 0, &ins_res) &&
+                     ins_res.text && strstr(ins_res.text, "\"visible\":true") != NULL;
+  kuaw_ext_result_dispose(&ins_res);
+
+  Fb rf = {0};
+  FB_OP(&rf, OP_REMOVE, 20);
+  FB_OP(&rf, OP_REMOVE, 90);
+  fb_apply(&rf);
+
+  KuawExtResult ir_after = {0};
+  bool auto_dropped = kuaw_ext_call_sync("webview", "info", "", 0, NULL, 0, &ir_after) &&
+                      ir_after.text && strstr(ir_after.text, "\"instances\":0") != NULL;
+  kuaw_ext_result_dispose(&ir_after);
+
+  ok("M16 ScrollView 裁剪几何同步、CMD_MODAL 背景遮挡隐藏与弹窗内放行、OP_REMOVE 自动析构零残留",
+     clip_ok && c2_ok && bg_hidden && fg_shown && bg_restored && auto_dropped);
+
+  kuaw_ext_set_event_sink(NULL);
+  kuaw_ext_shutdown();
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -2118,6 +2298,7 @@ int main(void) {
   m11_rich_spans();
   m12_damage_rects();
   m13_selection_and_drop();
+  m16_webview_ext();
   shims();
   free(ed_text);
   free(clip_text);

@@ -8,4 +8,5 @@ export * from './sse.ts';
 export * from './ext.ts';
 export * from './sqlite.ts';
 export * from './keychain.ts';
+export * from './webview.ts';
 export { base64ToBytes, bytesToBase64 } from './prelude/encoding.ts';

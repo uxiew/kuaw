@@ -184,9 +184,39 @@ bool kuaw_ext_call_async(uint32_t req_id, const char *ext_name, const char *meth
                          const uint8_t *input, size_t input_len, KuawExtAsyncCb cb, void *cb_ud);
 void kuaw_ext_dispatch_wire(uint32_t req_id, const char *payload, uint32_t len);
 
+// ---------- 可选宿主 UI 视图桥（仅 --ext webview 等视图型扩展按需挂载；默认构建 0 字节开销） ----------
+enum {
+  KUAW_EXT_UI_HEADLESS = 0,
+  KUAW_EXT_UI_MACOS = 1,
+  KUAW_EXT_UI_WINDOWS = 2,
+  KUAW_EXT_UI_LINUX = 3,
+  KUAW_EXT_UI_IOS = 4,
+  KUAW_EXT_UI_ANDROID = 5
+};
+
+typedef struct KuawExtUiBridge {
+  uint32_t platform;                                 // KUAW_EXT_UI_*
+  void *(*get_root_view)(void);                      // macOS: g_doc(NSView*), Windows: g_win(HWND), Linux: g_fixed(GtkWidget*), iOS: g_ios_view(UIView*)
+  float (*get_scale)(void);                          // 当前物理像素缩放因子（DIP -> px，默认 1.0）
+  float (*get_page_scroll)(void);                    // 顶层窗口整页滚动偏移（Windows g_scroll，其余平台 0.0）
+  bool (*is_main_thread)(void);                      // 当前调用线程是否为原生 UI 主线程
+  void (*run_on_main)(void (*fn)(void *ud), void *ud); // 投递回调至原生 UI 主线程执行
+  void *(*get_aux_api)(void);                        // 平台辅助函数表（如 Linux Gtk4Api*）
+} KuawExtUiBridge;
+
+typedef void (*KuawExtUiSyncFn)(void);
+typedef void (*KuawExtNodeDropFn)(uint32_t node_id);
+
+void kuaw_ext_set_ui_bridge(const KuawExtUiBridge *bridge);
+const KuawExtUiBridge *kuaw_ext_get_ui_bridge(void);
+void kuaw_ext_add_ui_hooks(KuawExtUiSyncFn on_sync, KuawExtNodeDropFn on_node_drop);
+void kuaw_ext_ui_sync(void);
+void kuaw_ext_ui_node_drop(uint32_t node_id);
+
 // 官方可选社区引擎桥接入口声明（仅在 kuaw build --ext 显式引入时编译链接）
 const KuawExtensionV1 *kuaw_ext_sqlite(void);
 const KuawExtensionV1 *kuaw_ext_keychain(void);
+const KuawExtensionV1 *kuaw_ext_webview(void);
 
 #ifdef __cplusplus
 }

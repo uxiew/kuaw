@@ -11,9 +11,9 @@ const hostTarget = (): PackTarget => (process.platform === 'win32' ? 'windows' :
 
 const HELP = `用法：
   kuaw init <应用目录> [--title 标题] [--standalone]                                   一键生成纯 ESM + Vue 3 + .tsx 跨端起始项目（--standalone：脱离本仓库，用 npm 装依赖）
-  kuaw dev <应用目录> [--port 9229] [--ext sqlite,keychain]                            开窗口、热更新、可断点（支持按需挂载原生 C 扩展）
+  kuaw dev <应用目录> [--port 9229] [--ext sqlite,keychain,webview]                    开窗口、热更新、可断点（支持按需挂载原生 C 扩展）
   kuaw pack <应用目录> [--target macos|windows|linux] [--arch x64|arm64] [--out 文件]   零 C 编译器秒级单文件封包（无扩展项目专用）
-  kuaw build <应用目录> [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain|./plugin.c]
+  kuaw build <应用目录> [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain,webview|./plugin.c]
                                                                                       从 C 源码全量编译单文件或原生库（支持按需静态编入 C 扩展）
   kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--ext …] [--out <目录>]
                                                                                       出正式安装包：.app/.dmg、带图标和版本信息的 .exe/.zip、.deb/.tar.gz、.xcframework、.aar

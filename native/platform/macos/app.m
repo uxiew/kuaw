@@ -58,6 +58,9 @@ static void drain(void *x) {
     exit(WIFEXITED(st) ? WEXITSTATUS(st) : 1);
   }
 }
+#ifdef KUAW_WITH_EXT
+void mac_drain_pending(void) { drain(NULL); }
+#endif
 static void poke(void) {
   CFRunLoopSourceSignal(src);
   CFRunLoopWakeUp(CFRunLoopGetMain());

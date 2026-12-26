@@ -1866,3 +1866,51 @@ void mac_apply(const uint8_t *b, size_t n) {
     g_rejects++;
   }
 }
+
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+extern void mac_drain_pending(void);
+typedef struct {
+  void (*fn)(void *);
+  void *ud;
+} MacExtMainCall;
+static void mac_ext_invoke_main(void *ctx) {
+  MacExtMainCall *c = (MacExtMainCall *)ctx;
+  if (!c) return;
+  if (g_doc != nil) mac_drain_pending();
+  if (c->fn) c->fn(c->ud);
+  free(c);
+}
+static void *mac_ext_root_view(void) { return (__bridge void *)g_doc; }
+static float mac_ext_scale(void) {
+  CGFloat s = g_win ? g_win.backingScaleFactor : NSScreen.mainScreen.backingScaleFactor;
+  return s > 0 ? (float)s : 2.0f;
+}
+static float mac_ext_page_scroll(void) { return 0.f; }
+static bool mac_ext_is_main(void) { return NSThread.isMainThread; }
+static void mac_ext_run_main(void (*fn)(void *), void *ud) {
+  if (!fn) return;
+  if (NSThread.isMainThread && g_doc != nil) {
+    mac_drain_pending();
+    fn(ud);
+    return;
+  }
+  MacExtMainCall *c = (MacExtMainCall *)malloc(sizeof(MacExtMainCall));
+  if (!c) return;
+  c->fn = fn;
+  c->ud = ud;
+  dispatch_async_f(dispatch_get_main_queue(), c, mac_ext_invoke_main);
+}
+__attribute__((constructor)) static void mac_ext_register_ui_bridge(void) {
+  static const KuawExtUiBridge b = {
+    KUAW_EXT_UI_MACOS,
+    mac_ext_root_view,
+    mac_ext_scale,
+    mac_ext_page_scroll,
+    mac_ext_is_main,
+    mac_ext_run_main,
+    NULL,
+  };
+  kuaw_ext_set_ui_bridge(&b);
+}
+#endif

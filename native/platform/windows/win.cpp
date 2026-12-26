@@ -29,6 +29,9 @@
 #include <stdio.h>
 #include <string.h>
 #include "kuaw.h"
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+#endif
 #include "shim.h"
 #ifdef KUAW_CONFIG
 #include KUAW_CONFIG
@@ -46,6 +49,14 @@ static_assert(sizeof(TRACKMOUSEEVENT) == 24 && sizeof(D2D1_HWND_RENDER_TARGET_PR
 #define WM_RUN_CMD (WM_APP + 3)
 #define WM_TRAY (WM_APP + 4)
 #define WM_ANIM_TICK (WM_APP + 5)
+#ifdef KUAW_WITH_EXT
+#define WM_EXT_MAIN (WM_APP + 6)
+struct WinExtMainCall {
+  void (*fn)(void *);
+  void *ud;
+};
+static DWORD g_win_main_tid;
+#endif
 #ifndef MOD_NOREPEAT
 #define MOD_NOREPEAT 0x4000
 #endif
@@ -2286,6 +2297,17 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     break;
   case WM_FRAMES: drain(); return 0;
   case WM_RUN_CMD: { CmdMsg *cm = (CmdMsg *)l; exec_async_cmd(cm); free(cm); return 0; }
+#ifdef KUAW_WITH_EXT
+  case WM_EXT_MAIN: {
+    drain();
+    WinExtMainCall *ec = (WinExtMainCall *)l;
+    if (ec) {
+      if (ec->fn) ec->fn(ec->ud);
+      free(ec);
+    }
+    return 0;
+  }
+#endif
   case WM_CHILD_GONE: {
     DWORD code = 1;
     WaitForSingleObject(g_proc, 2000);
@@ -2536,6 +2558,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     break;
   case WM_DESTROY:
     stop_vsync_clock();
+#ifdef KUAW_WITH_EXT
+    kuaw_ext_shutdown();
+#endif
     if (g_tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray_added = false; }
     for (uint32_t i = 1; i <= GKEY_MAX_SLOTS; i++) {
       if (g_win_gkeys[i].active) { UnregisterHotKey(h, (int)i); g_win_gkeys[i].active = false; }
@@ -2564,6 +2589,9 @@ static HWND make_richedit(HINSTANCE inst, DWORD extra) {
   return ed;
 }
 static bool open_window(const wchar_t *title, int width, int height) {
+#ifdef KUAW_WITH_EXT
+  g_win_main_tid = GetCurrentThreadId();
+#endif
   if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr, (void **)&g_d2d)) || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown **)&g_dw))) {
     fprintf(stderr, "Direct2D / DirectWrite 不可用\n");
     return false;
@@ -2671,3 +2699,40 @@ int main() {
   }
   return (int)m.wParam;
 }
+
+#ifdef KUAW_WITH_EXT
+static void *win_ext_root_view(void) { return (void *)g_win; }
+static float win_ext_scale(void) { return g_scale > 0.f ? g_scale : 1.f; }
+static float win_ext_page_scroll(void) { return g_scroll; }
+static bool win_ext_is_main(void) { return g_win_main_tid && GetCurrentThreadId() == g_win_main_tid; }
+static void win_ext_run_main(void (*fn)(void *), void *ud) {
+  if (!fn) return;
+  if (win_ext_is_main() && g_win) {
+    drain();
+    fn(ud);
+    return;
+  }
+  if (!g_win) return;
+  WinExtMainCall *ec = (WinExtMainCall *)malloc(sizeof(WinExtMainCall));
+  if (!ec) return;
+  ec->fn = fn;
+  ec->ud = ud;
+  if (!PostMessageW(g_win, WM_EXT_MAIN, 0, (LPARAM)ec)) free(ec);
+}
+struct WinExtBridgeInit {
+  WinExtBridgeInit() {
+    g_win_main_tid = GetCurrentThreadId();
+    static const KuawExtUiBridge b = {
+      KUAW_EXT_UI_WINDOWS,
+      win_ext_root_view,
+      win_ext_scale,
+      win_ext_page_scroll,
+      win_ext_is_main,
+      win_ext_run_main,
+      nullptr,
+    };
+    kuaw_ext_set_ui_bridge(&b);
+  }
+};
+static WinExtBridgeInit g_win_ext_bridge_init;
+#endif

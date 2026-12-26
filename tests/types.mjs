@@ -28,6 +28,8 @@ const m14 = run('m14', [`${ROOT}/tests/fixtures/m14`, `${ROOT}/packages/vue/src/
 check('M14 代理抓包与规则实战工作台（.vue + .tsx + SQLite）严格模板类型检查：0 错误', m14.ok, m14.out.slice(0, 3000));
 const m15 = run('m15', [`${ROOT}/tests/fixtures/m15`, `${ROOT}/packages/vue/src/env.d.ts`]);
 check('M15 单文件安全自更新工作台（@kuaw/updater useUpdater）严格模板类型检查：0 错误', m15.ok, m15.out.slice(0, 3000));
+const m16 = run('m16', [`${ROOT}/tests/fixtures/m16`, `${ROOT}/packages/vue/src/env.d.ts`]);
+check('M16 系统 WebView 逃生舱（<WebView> .vue + .tsx + WebViewHandle）严格模板类型检查：0 错误', m16.ok, m16.out.slice(0, 3000));
 if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那一行
   const cases = [
     ['.vue 模板里属性类型写错', 'App.vue', ':matched="shown.length"', ':matched="keyword"'],
@@ -81,9 +83,19 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['useFileDrop 的 extensions 字符串数组类型写错', 'App.vue', 'enabled: () => !composeOpen.value,', 'enabled: () => !composeOpen.value, extensions: [123],'],
     ['checkUpdate 的 allowDowngrade 布尔选项类型写错', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { checkUpdate } from '@kuaw/updater'; void checkUpdate({ manifestUrl: 'u', currentVersion: '1.0.0', publicKey: 'k', allowDowngrade: 'yes' })"],
     ['useUpdater 的只读 status 状态枚举防非法比较', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { useUpdater } from '@kuaw/updater'; const _u = useUpdater({ manifestUrl: 'u', currentVersion: '1.0.0', publicKey: 'k' }); const _bad: boolean = _u.status.value === 'unknown-state'"],
+    ['WebView 的 url 字符串属性类型写错', 'App.vue', "} from '@kuaw/vue'", "WebView } from '@kuaw/vue'"],
+    ['webview.create 的 nodeId 数值参数类型写错', 'App.vue', "} from '@kuaw/vue'", "webview } from '@kuaw/vue'; void webview.create({ nodeId: 'bad-id' })"],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
-  cases.forEach(([, f, a, b], i) => { const d = join(base, String(i)); cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true }); const s = readFileSync(join(d, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里没有 ${a}`); writeFileSync(join(d, f), s.replace(a, b)); });
+  cases.forEach(([n, f, a, b], i) => {
+    const d = join(base, String(i));
+    cpSync(join(ROOT, 'examples/inspector/src'), d, { recursive: true });
+    let s = readFileSync(join(d, f), 'utf8').replace(a, b);
+    if (n === 'WebView 的 url 字符串属性类型写错') {
+      s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<WebView :url="123" /><View class="col grow rounded-6 border-1 border-line bg-panel">');
+    }
+    writeFileSync(join(d, f), s);
+  });
   const r = run('bad', [base, `${ROOT}/packages/vue/src/env.d.ts`]); cases.forEach(([n, f], i) => { const e = r.errors.filter(l => l.includes(`/${i}/`)); check(`故意写错 → 查得出来：${n}`, e.length > 0 && e.every(l => l.includes(`/${i}/${f}`)), e.length ? e : r.out.slice(0, 500)); }); rmSync(base, { recursive: true, force: true });
 }
 if (!existsSync(join(ROOT, 'node_modules'))) note('仓库里没有 node_modules，编辑器里要有类型提示得先在根目录 pnpm install（约 60 MB）');

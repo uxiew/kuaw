@@ -141,6 +141,13 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
       }
       continue;
     }
+    if (low === 'webview' || low === 'ext-webview') {
+      if (!seen.has('webview')) {
+        seen.add('webview');
+        out.push({ id: 'webview', builtin: true, entrySym: 'kuaw_ext_webview', file: join(NATIVE, 'ext/webview/ext_webview.c'), own: 1 });
+      }
+      continue;
+    }
     if (item.includes('/') || item.includes('\\') || /\.(c|cc|cpp)$/i.test(item.split(':')[0] ?? '')) {
       const colIdx = item.lastIndexOf(':');
       const hasSym = colIdx > 1 && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(item.slice(colIdx + 1));
@@ -155,7 +162,7 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
       }
       continue;
     }
-    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain，或传入自定义 .c/.cpp 插件源文件路径）`);
+    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain、webview，或传入自定义 .c/.cpp 插件源文件路径）`);
   }
   return out;
 }
@@ -212,12 +219,82 @@ export async function fetchSqliteSource(log = () => {}) {
 }
 
 let tmpSeq = 0;
+let prunedOnce = false;
+
+/**
+ * 自动回收 BUILD_DIR 下过期的临时 JS 载荷头文件（gen/）、残留测试目录与一次性宿主 .o，
+ * 完整保留 Yoga / QuickJS / SQLite / 微内核核心 .o 热缓存，防止高频构建与门禁撑满 /tmp。
+ */
+export function pruneBuildCache(maxAgeMs = 10 * 60_000, includeZigCache = false) {
+  const now = Date.now();
+  const expired = p => maxAgeMs <= 0 || now - statSync(p).mtimeMs > maxAgeMs;
+  try {
+    if (existsSync(GEN)) {
+      for (const f of readdirSync(GEN)) {
+        const p = join(GEN, f);
+        if (expired(p)) rmSync(p, { recursive: true, force: true });
+      }
+    }
+    for (const sub of ['test', 'probe']) {
+      const d = join(BUILD_DIR, sub);
+      if (!existsSync(d)) continue;
+      for (const f of readdirSync(d)) {
+        const p = join(d, f);
+        if (expired(p)) rmSync(p, { recursive: true, force: true });
+      }
+    }
+    if (includeZigCache && existsSync(join(BUILD_DIR, 'zig-cache'))) {
+      rmSync(join(BUILD_DIR, 'zig-cache'), { recursive: true, force: true });
+    }
+    const binDir = join(BUILD_DIR, 'bin');
+    if (existsSync(binDir)) {
+      for (const f of readdirSync(binDir)) {
+        if (!/^(test-|probe-)/.test(f)) continue;
+        const p = join(binDir, f);
+        if (expired(p)) rmSync(p, { recursive: true, force: true });
+      }
+    }
+    const objRoot = join(BUILD_DIR, 'obj');
+    const hostObjRe = /^(js|headless|win|linux|ios|android_jni|mac|app)\.[0-9a-f]+\.o$/;
+    if (existsSync(objRoot)) {
+      for (const sub of readdirSync(objRoot)) {
+        const d = join(objRoot, sub);
+        if (!statSync(d).isDirectory()) continue;
+        const buckets = new Map();
+        for (const f of readdirSync(d)) {
+          const p = join(d, f);
+          if (f.endsWith('.tmp.o')) {
+            if (expired(p)) rmSync(p, { force: true });
+            continue;
+          }
+          const m = hostObjRe.exec(f);
+          if (!m) continue;
+          const list = buckets.get(m[1]) ?? [];
+          list.push({ p, mtime: statSync(p).mtimeMs });
+          buckets.set(m[1], list);
+        }
+        const keep = maxAgeMs <= 0 ? 2 : 6;
+        for (const list of buckets.values()) {
+          list.sort((a, b) => b.mtime - a.mtime);
+          for (const item of list.slice(keep)) {
+            if (maxAgeMs <= 0 || now - item.mtime > maxAgeMs) rmSync(item.p, { force: true });
+          }
+        }
+      }
+    }
+  } catch {}
+}
+
 /**
  * @param {{ target?: 'macos'|'windows'|'linux'|'ios'|'android', arch?: 'x64'|'arm64', kind: 'host'|'app'|'stub'|'headless'|'unit'|'fuzz',
  *           bundle?: string, exts?: string | readonly string[], extBaseDir?: string, out: string, test?: boolean, sanitize?: boolean, simulator?: boolean,
  *           window?: { title: string, width: number, height: number }, opt?: string, log?: (s: string) => void }} o
  */
 export async function buildNative(o) {
+  if (!prunedOnce) {
+    prunedOnce = true;
+    pruneBuildCache();
+  }
   const { target = 'macos', kind, test = false, sanitize = false, opt = sanitize ? '-O1' : '-Os', log = () => {} } = o;
   const win = target === 'windows', linux = target === 'linux', ios = target === 'ios', android = target === 'android', mac = target === 'macos';
   const arch = o.arch ?? (win ? 'x64' : (ios || android) ? 'arm64' : process.arch === 'arm64' ? 'arm64' : 'x64');
@@ -270,7 +347,7 @@ export async function buildNative(o) {
     ['core', 'core/core.c', ['-std=c11', ...warn, ...extDefs], 1],
     ['input', 'core/input.c', ['-std=c11', ...warn], 1],
     ['a11y', 'core/a11y.c', ['-std=c11', ...warn], 1],
-    ['field', 'core/field.c', ['-std=c11', ...warn], 1],
+    ['field', 'core/field.c', ['-std=c11', ...warn, ...extDefs], 1],
     ['anim', 'core/anim.c', ['-std=c11', ...warn], 1],
     ['svg', 'core/svg.c', ['-std=c11', ...warn], 1],
     ['image', 'core/image.c', ['-std=c11', ...warn], 1],
@@ -303,6 +380,7 @@ export async function buildNative(o) {
     jobs.push(
       ['ext_sqlite', 'ext/sqlite/ext_sqlite.c', ['-std=gnu11', ...warn], 1],
       ['ext_keychain', 'ext/keychain/ext_keychain.c', ['-std=gnu11', ...warn], 1],
+      ['ext_webview', 'ext/webview/ext_webview.c', ['-std=gnu11', ...warn], 1],
     );
   }
   if (resolvedExts.length > 0) {
@@ -385,6 +463,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const [cmd, ...rest] = process.argv.slice(2), has = f => rest.includes(f), val = f => (has(f) ? rest[rest.indexOf(f) + 1] : undefined);
   try {
     if (cmd === 'src') await fetchSources(console.log);
+    else if (cmd === 'clean-cache') {
+      pruneBuildCache(0, has('--all'));
+      console.log(`已回收到期临时构建缓存（${BUILD_DIR}）`);
+    }
     else if (cmd === 'audit') {
       const r = audit(rest[0]);
       console.log(`${basename(rest[0])}（${r.kind}${r.arch ? ` ${r.arch}` : ''}）：${r.bytes} 字节，${r.libs.length} 个依赖\n${r.libs.map(l => `  ${l}`).join('\n')}\n${r.bad.length ? `失败：有非系统库 ${r.bad.join('、')}` : '通过：全部是系统自带'}${r.leak ? '\n失败：里面混进了本机家目录路径' : ''}`);

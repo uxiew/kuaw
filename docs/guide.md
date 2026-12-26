@@ -1,7 +1,7 @@
 # `kuaw` 开发者手册与全量 API 参考
 
 核对日期：2026-12-26
-配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M15 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
+配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M16 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
 
@@ -29,7 +29,7 @@ node packages/cli/bin/kuaw.mjs doctor
 node packages/cli/bin/kuaw.mjs init ./my-app --title "跨端工作台"
 
 # 3. 开发态：拉起原生窗口 + 单模块 <60ms 状态保持 HMR + 暴露 127.0.0.1:9229 源码断点
-node packages/cli/bin/kuaw.mjs dev ./my-app --port 9229 [--ext sqlite,keychain]
+node packages/cli/bin/kuaw.mjs dev ./my-app --port 9229 [--ext sqlite,keychain,webview]
 
 # 4. 零 C 编译器秒级单文件封包（无原生 C 扩展项目专用，< 0.45 秒产出独立单文件可执行程序）
 node packages/cli/bin/kuaw.mjs pack ./my-app
@@ -37,7 +37,7 @@ node packages/cli/bin/kuaw.mjs pack ./my-app --target windows --out ./my-app.exe
 node packages/cli/bin/kuaw.mjs pack ./my-app --target linux --arch arm64
 
 # 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库（支持 --ext 按需静态编入官方或自定义 C/C++ 插件）
-node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain|./native/my_ext.c]
+node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain,webview|./native/my_ext.c]
 
 # 6. 出正式安装包（见 1.2）
 node packages/cli/bin/kuaw.mjs release ./my-app --target macos --arch universal
@@ -49,9 +49,9 @@ node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/k
 # 8. 把 @kuaw/*（含 @kuaw/updater）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
 node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
-# 9. 运行全套或单项自动化验收门禁（全量 34 步 938 项）
+# 9. 运行全套或单项自动化验收门禁（全量 35 步 954 项）
 node packages/cli/bin/kuaw.mjs test
-node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 hygiene
+node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 hygiene
 ```
 
 `kuaw init` 默认生成放在本仓库里跑的项目；加 `--standalone` 就和 `npm create kuaw` 生成的一样，用 npm 装依赖。
@@ -97,7 +97,7 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m1
 ### 1.2 出正式安装包（`kuaw release`）
 
 ```bash
-kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--ext sqlite,keychain] [--out <目录>]
+kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--ext sqlite,keychain,webview] [--out <目录>]
 ```
 
 产物默认在 `/tmp/kuaw-build/dist/release/<名字>-<版本>/`，同目录的 `SHA256SUMS.txt` 列出每个文件的摘要，可以用 `shasum -c SHA256SUMS.txt` 校验。
@@ -192,6 +192,7 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 | `<Icon>` | `K_SVG` | 零外部包体积的内置 24×24 工作台图标组件。内置 20 个强类型图标名：`search`、`play`、`pause`、`plus`、`trash`、`sun`、`moon`、`upload`、`download`、`copy`、`filter`、`activity`、`check`、`code`、`file`、`refresh`、`chevronDown`、`chevronUp`、`sliders`、`close`。 |
 | `<VirtualList>` | `K_VLIST` | 插槽型虚拟列表（行内可放任意自定义组件）。属性：`items: readonly T[]`、`rowHeight: number`、`overscan?: number`（默认 `8`）。 |
 | `<VirtualTable>` | `K_VLIST` + `OP_VDATA` | **C 主线程托管零白屏万行级数据表**。支持内置同步表头（`Column.title`）、首尾冻结列（`pinned: 'left' \| 'right'`，自带 `1px` 分隔竖线与 0 行重传横向平移 `v-model:column-offset`）、三态列排序（`sortable` / `@sort-change`）、120Hz 零行重传拖拽调列宽（`resizable` / `@column-resize`）、桌面级多行框选（`multi-select` / `v-model:selected-rows` / `@selection-change`，支持 `Click`、`Shift+Click` 连续区间与 `Mod+Click` 增删切换，排序时自动保持选中对象身份）以及 RFC 4180 CSV / TSV 格式化与剪贴板一键导出。 |
+| `<WebView>` | `K_BOX` + `ext-webview` | **按需启用的系统原生 WebView 逃生舱**（需 `kuaw build/dev --ext webview`，未引用时 100% 摇树剥离 `+0 B`）。动态绑定系统内置 `WKWebView` / `WebView2` / `WebKitGTK 6.0`，跟随 `<Split>`、`<ScrollView>` 裁剪区与 `<Dialog>` 模态遮挡自动同步原生子视图位置与显隐。属性：`url`、`html`、`baseUrl`、`userAgent`、`initScript`、`@message`、`@load`、`@error`、`@title-change`；模板 `ref`（`WebViewHandle`）提供 `navigate`、`setHtml`、`evaluateJavaScript`、`postMessage`、`reload`、`goBack`、`goForward` 与 `inspect`。见 [6.6](#66-可选系统原生-webview-逃生舱--ext-webview-与-webview)。 |
 
 ### 3.1 `<VirtualTable>` 专业列定义与句柄（`VirtualTableHandle<T>`）
 
@@ -663,6 +664,59 @@ void exts; void res.buffer;
 - **先验签，再拉二进制**：客户端拿到 `latest.json` 后先用内置 RFC 8032 / ZIP-215 Ed25519 校验 `kuaw-update-v1` 域隔离签名记录（同时锁死 `appId`、`version`、`platform`、`size`、`sha256`，拒绝非规范曲线点与 `S >= L` 可延展签名）并校验 SemVer 2.0.0 严格高于 `currentVersion`；清单被篡改、跨应用重放或降级时立即抛 `UpdaterError`，**不会向二进制下载地址发出哪怕 1 个字节的请求**。
 - **流式增量 SHA-256 与体积硬上限**：下载过程走原生流式 `fetch`，边写同卷临时文件 `.kuaw-upd-<pid>.tmp`（利用 `@kuaw/vue` / `@kuaw/runtime` 导出的二进制 `fs.writeBytes` / `fs.readBytes`）边增量计算 FIPS 180-4 SHA-256；一旦响应字节超过已签名 `size` 立即中止流并清理残留文件，杜绝磁盘打满攻击。
 - **跨平台原子自替换与 `kuaw dev` 护栏**：macOS 与 Linux 采用同目录新建临时 inode + 原子 `rename` 覆盖原路径（不原地覆写运行中 vnode，规避 Linux `ETXTBSY` 与 Apple Silicon `amfid` 代码签名页缓存 `SIGKILL`）；Windows 利用运行中 `.exe` 允许目录项改名的机制，经 `MoveFileExW` 将当前程序移至 `<exe>.old`、移入新 `.exe`（第二步失败自动回滚 `.old`），新进程启动时静默清理 `<exe>.old`。在 `kuaw dev` 开发模式下，`getExecutablePath()` 默认返回空串（除非显式指定 `KUAW_UPDATER_EXE`），从根源防止误替换宿主机 `node`。
+
+### 6.6 可选系统原生 WebView 逃生舱（`--ext webview` 与 `<WebView>`）
+
+常规高密桌面与移动界面一律使用原生 `<View>` / `<Text>` / `<RichText>` / `<VirtualTable>`；仅当业务必须内嵌**第三方 OAuth 2.0 授权登录页、扫码/人机验证页或富 HTML 预览**时，才在 `package.json` 的 `kuaw.extensions` 中加入 `"webview"`（或传 `kuaw dev --ext webview` / `kuaw build --ext webview`）。未启用该扩展的应用不编入任何 WebView C 代码，未 `import { WebView }` 的 JS 包 `100%` 摇树消除（默认单文件与 `kuaw-stub-*` 严格 **`+0 B`**）：
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue'
+import { Button, Split, Text, View, WebView, type WebViewHandle } from '@kuaw/vue'
+
+const wvRef = ref<WebViewHandle | null>(null)
+const authUrl = ref(OAUTH_AUTHORIZE_URL)
+const pageTitle = ref('等待授权…')
+
+async function onPageMessage(raw: string) {
+  const msg = JSON.parse(raw)
+  if (msg.step === 'consent-ready') {
+    // 宿主 -> 网页双向通信（网页通过 window.kuaw.onMessage(fn) 或 'kuaw-message' 事件接收）
+    await wvRef.value?.postMessage({ nonce: 'challenge-2026' })
+  }
+}
+
+async function readHeading() {
+  const heading = await wvRef.value?.evaluateJavaScript<string>('document.querySelector("h1")?.textContent ?? ""')
+  console.log('页面标题元素:', heading)
+}
+</script>
+
+<template>
+  <Split class="grow" :default-size="220">
+    <View class="col p-10 gap-8 bg-panel">
+      <Text class="bold">{{ pageTitle }}</Text>
+      <Button @click="readHeading">读取 DOM 标题</Button>
+      <Button @click="wvRef?.reload()">刷新页面</Button>
+    </View>
+    <WebView
+      ref="wvRef"
+      class="grow"
+      :url="authUrl"
+      user-agent="MyWorkbench/2.3"
+      init-script="window.__workbenchBridge = true;"
+      @message="onPageMessage"
+      @title-change="t => (pageTitle = t)"
+    />
+  </Split>
+</template>
+```
+
+网页侧内置统一桥接对象 `window.kuaw`（在 `DocumentStart` 阶段早于页面脚本与 `initScript` 注入）：
+
+- **网页发往宿主**：调用 `window.kuaw.postMessage(payload)`（对象会自动序列化为字符串，触发 `<WebView @message="(data, ev) => ...">`）。
+- **宿主发往网页**：调用 `await wvRef.value.postMessage(data)`，网页可通过 `const off = window.kuaw.onMessage(raw => ...)` 或 `window.addEventListener('kuaw-message', e => console.log(e.detail))` 订阅。
+- **原生层叠与裁剪边界**：系统 WebView 是挂载在宿主窗口上的真实 OS 子视图（macOS / iOS `WKWebView` + 裁剪容器 `NSView`/`UIView`、Windows `WebView2` 子 `HWND` + `SetWindowRgn`、Linux `WebKitGTK 6.0` + `GtkFixed`）。C 主线程在每次布局、`<Split>` 拖拽、`<ScrollView>` 滚动与 `<Dialog>` 模态栈变化后自动同步裁剪框与显隐：当顶层 `<Dialog>` 打开遮挡背景时，背景 `<WebView>` 自动隐藏防穿透，而放在 `<Dialog>` 内部的 `<WebView>` 正常放行显示。由于启用了原生 C 扩展，打包发布时需使用 `kuaw build --ext webview`（或 `kuaw release --ext webview`），`kuaw pack` 会主动拦截并给出明确提示。
 
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
 

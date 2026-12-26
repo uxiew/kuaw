@@ -1,4 +1,7 @@
 #include "internal.h"
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+#endif
 
 uint32_t g_field;
 bool g_field_veiled;
@@ -74,6 +77,9 @@ void field_leave(bool commit) {
   if (commit) core_notify_damage(id);
 }
 void field_sync(void) {
+#ifdef KUAW_WITH_EXT
+  kuaw_ext_ui_sync();
+#endif
   if (!g_field) return;
   float box[4], clip[4], alpha, scale;
   if (!core_box(g_field, box, clip)) {

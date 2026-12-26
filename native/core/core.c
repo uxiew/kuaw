@@ -575,6 +575,9 @@ static void drop(uint32_t id) {
   core_forget_interaction(id);
   core_anim_drop(id);
   plat_destroy(id);
+#ifdef KUAW_WITH_EXT
+  kuaw_ext_ui_node_drop(id);
+#endif
   free(n->text);
   free(n->hint);
   free(n->aria);
@@ -1149,6 +1152,9 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
           core_validate_selection();
           ok = true;
         }
+#ifdef KUAW_WITH_EXT
+        if (ok) kuaw_ext_ui_sync();
+#endif
         host_emit(EV_REPLY, p[0], ok ? 1u : 0u, "", 0);
         p += 6;
         break;

@@ -120,6 +120,10 @@ static bool g_workers_started;
 static bool g_stopping;
 static ExtTask *g_q_head;
 static KuawExtEventSinkFn g_event_sink;
+static KuawExtUiBridge g_ui_bridge;
+static KuawExtUiSyncFn g_ui_syncs[KUAW_MAX_EXTS];
+static KuawExtNodeDropFn g_ui_drops[KUAW_MAX_EXTS];
+static uint32_t g_ui_hook_count;
 
 static void *host_alloc(size_t sz) { return malloc(sz ? sz : 1u); }
 static void host_free_mem(void *p) { free(p); }
@@ -160,6 +164,39 @@ static const KuawExtHostApi g_host_api = {
 };
 
 void kuaw_ext_set_event_sink(KuawExtEventSinkFn sink) { g_event_sink = sink; }
+
+void kuaw_ext_set_ui_bridge(const KuawExtUiBridge *bridge) {
+  if (bridge) g_ui_bridge = *bridge;
+  else memset(&g_ui_bridge, 0, sizeof g_ui_bridge);
+}
+
+const KuawExtUiBridge *kuaw_ext_get_ui_bridge(void) { return &g_ui_bridge; }
+
+void kuaw_ext_add_ui_hooks(KuawExtUiSyncFn on_sync, KuawExtNodeDropFn on_node_drop) {
+  if (!on_sync && !on_node_drop) return;
+  for (uint32_t i = 0; i < g_ui_hook_count; i++) {
+    if (g_ui_syncs[i] == on_sync && g_ui_drops[i] == on_node_drop) return;
+  }
+  if (g_ui_hook_count < KUAW_MAX_EXTS) {
+    g_ui_syncs[g_ui_hook_count] = on_sync;
+    g_ui_drops[g_ui_hook_count] = on_node_drop;
+    g_ui_hook_count++;
+  }
+}
+
+void kuaw_ext_ui_sync(void) {
+  uint32_t n = g_ui_hook_count;
+  for (uint32_t i = 0; i < n; i++) {
+    if (g_ui_syncs[i]) g_ui_syncs[i]();
+  }
+}
+
+void kuaw_ext_ui_node_drop(uint32_t node_id) {
+  uint32_t n = g_ui_hook_count;
+  for (uint32_t i = 0; i < n; i++) {
+    if (g_ui_drops[i]) g_ui_drops[i](node_id);
+  }
+}
 
 static int find_ext_locked(const char *name) {
   if (!name || !name[0]) return -1;
@@ -360,6 +397,7 @@ void kuaw_ext_shutdown(void) {
     ExtSlot *s = &snap[i - 1];
     if (s->def && s->def->on_cleanup) s->def->on_cleanup(&g_host_api, s->state);
   }
+  g_ui_hook_count = 0;
 }
 
 uint32_t kuaw_ext_count(void) {

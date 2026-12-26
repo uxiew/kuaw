@@ -911,3 +911,53 @@ KuawIOSViewController *kuaw_ios_make_root_controller(const char *title, const ch
   ios_drain();
   return vc;
 }
+
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+static void *ios_ext_root_view(void) {
+  KuawIOSView *v = g_ios_view;
+  return (__bridge void *)v;
+}
+static float ios_ext_scale(void) {
+  CGFloat s = UIScreen.mainScreen.scale;
+  return s > 0 ? (float)s : 3.0f;
+}
+static float ios_ext_page_scroll(void) { return 0.f; }
+static bool ios_ext_is_main(void) { return NSThread.isMainThread; }
+typedef struct {
+  void (*fn)(void *);
+  void *ud;
+} IosExtMainCall;
+static void ios_ext_invoke_main(void *ctx) {
+  IosExtMainCall *c = (IosExtMainCall *)ctx;
+  if (!c) return;
+  if (g_ios_view != nil) ios_drain();
+  if (c->fn) c->fn(c->ud);
+  free(c);
+}
+static void ios_ext_run_main(void (*fn)(void *), void *ud) {
+  if (!fn) return;
+  if (NSThread.isMainThread && g_ios_view != nil) {
+    ios_drain();
+    fn(ud);
+    return;
+  }
+  IosExtMainCall *c = (IosExtMainCall *)malloc(sizeof(IosExtMainCall));
+  if (!c) return;
+  c->fn = fn;
+  c->ud = ud;
+  dispatch_async_f(dispatch_get_main_queue(), c, ios_ext_invoke_main);
+}
+__attribute__((constructor)) static void ios_ext_register_ui_bridge(void) {
+  static const KuawExtUiBridge b = {
+    KUAW_EXT_UI_IOS,
+    ios_ext_root_view,
+    ios_ext_scale,
+    ios_ext_page_scroll,
+    ios_ext_is_main,
+    ios_ext_run_main,
+    NULL,
+  };
+  kuaw_ext_set_ui_bridge(&b);
+}
+#endif

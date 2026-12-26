@@ -10,6 +10,9 @@
 #define _DEFAULT_SOURCE
 #include "gtk4_abi.h"
 #include "kuaw.h"
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+#endif
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <math.h>
@@ -55,6 +58,9 @@ static unsigned int g_tick_id;
 static bool g_tick_backup;
 typedef struct { bool active; uint32_t mods; char key[24]; } LxGlobalKey;
 static LxGlobalKey g_lx_gkeys[GKEY_MAX_SLOTS + 1];
+#ifdef KUAW_WITH_EXT
+static pthread_t g_lx_main_tid;
+#endif
 
 static int on_close_req(void *win, void *ud);
 static bool lx_tray_menu_allows(const char *spec, const char *want_id) {
@@ -1463,6 +1469,9 @@ bool kuaw_linux_open(const char *title, int w, int h) {
   int sf = G.gtk_widget_get_scale_factor(g_win);
   g_scale = sf > 0 ? (float)sf : 1.0f;
   core_scale(g_scale);
+#ifdef KUAW_WITH_EXT
+  g_lx_main_tid = pthread_self();
+#endif
   if (!getenv("KUAW_HIDDEN")) G.gtk_window_present(g_win);
   return true;
 }
@@ -1504,5 +1513,54 @@ int main(int ac, char **av) {
     waitpid(g_child_pid, &st, WNOHANG);
   }
   return 0;
+}
+#endif
+
+#ifdef KUAW_WITH_EXT
+typedef struct {
+  void (*fn)(void *);
+  void *ud;
+} LxExtMainCall;
+
+static int lx_ext_idle_cb(void *data) {
+  drain_idle(NULL);
+  LxExtMainCall *c = (LxExtMainCall *)data;
+  if (c) {
+    if (c->fn) c->fn(c->ud);
+    free(c);
+  }
+  return 0;
+}
+static void *lx_ext_root_view(void) { return g_fixed; }
+static float lx_ext_scale(void) { return g_scale > 0.f ? g_scale : 1.f; }
+static float lx_ext_page_scroll(void) { return 0.f; }
+static bool lx_ext_is_main(void) { return pthread_equal(pthread_self(), g_lx_main_tid) != 0; }
+static void lx_ext_run_main(void (*fn)(void *), void *ud) {
+  if (!fn) return;
+  if (lx_ext_is_main() && g_fixed) {
+    drain_idle(NULL);
+    fn(ud);
+    return;
+  }
+  if (!G.g_idle_add) return;
+  LxExtMainCall *c = (LxExtMainCall *)malloc(sizeof(LxExtMainCall));
+  if (!c) return;
+  c->fn = fn;
+  c->ud = ud;
+  G.g_idle_add(lx_ext_idle_cb, c);
+}
+static void *lx_ext_aux_api(void) { return g_gtk_loaded ? (void *)&G : NULL; }
+__attribute__((constructor)) static void lx_ext_register_ui_bridge(void) {
+  g_lx_main_tid = pthread_self();
+  static const KuawExtUiBridge b = {
+    KUAW_EXT_UI_LINUX,
+    lx_ext_root_view,
+    lx_ext_scale,
+    lx_ext_page_scroll,
+    lx_ext_is_main,
+    lx_ext_run_main,
+    lx_ext_aux_api,
+  };
+  kuaw_ext_set_ui_bridge(&b);
 }
 #endif

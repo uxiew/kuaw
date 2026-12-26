@@ -1,7 +1,7 @@
 # `kuaw` 微内核 v1 工程化与 Vue/TSX 开发体验架构规范
 
 核对日期：2026-12-26
-配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M15 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
+配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M16 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
 
 ## 1. M0 双关收官基线与 M1 守门红线
 
@@ -379,12 +379,26 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
    - **Windows 双步移位与自动回滚/清理**：Windows 锁死运行中 `.exe` 的写入与删除，但允许同卷重命名。`replaceExe` 先 `MoveFileExW(target, target.old, MOVEFILE_REPLACE_EXISTING)`，再将已校验通过的新文件移入 `target`（若第二步失败立即把 `target.old` 移回 `target` 保底），新进程下次启动在 `js_run` 入口调用 `cleanup_old_exe()` 静默删除 `<exe>.old`。
    - **`kuaw dev` 宿主保护**：`packages/runtime/src/node-host.ts` 在未显式传入 `KUAW_UPDATER_EXE` 时，`exePath()` 一律返回空串，`replaceExe` 拒绝执行，绝不把开发者机器上的 `node` 二进制覆盖掉。
 
-## 16. M1–M15 量化验收门禁
+## 16. M16（v2.3.0）：可选系统原生 WebView 逃生舱与 `WvBackendOps` 多后端解耦架构
 
-所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 34 步 938 项，CI 跑其中 22 步 658 项。
+用法见 [`guide.md` 6.6](./guide.md#66-可选系统原生-webview-逃生舱--ext-webview-与-webview)，这里只记改内核扩展桥或 `native/ext/webview/` 时不能破坏的约定。
 
-1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、托盘/全局热键/窗口命令契约、OS 原生位图（`OP_IMAGE` / `K_IMAGE`）、模态焦点陷阱（`CMD_MODAL`）、实时流式 HTTP、触屏物理、4K 脏矩形归并与静态选区/文件拖放全覆盖**：`unit` 微内核单测 **225/225 全过**（含 `<ScrollView>` 滚动条显隐切换 `12 DIP` 右侧脏区同步、点击工具栏 `<Button>` 保留静态文本选区、`NF_SELECT` 中英 Emoji 选词/三击/`Shift+Click`、`EV_DROP` 模态隔离、`KDamage` 4K 归并、`OP_SPLIT` 幂等零脏区、签名 PE 载荷定位、`kuaw_ext_v1` ABI 与 `ext-sqlite` / `ext-keychain` 单比特篡改拒收）；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
-2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 全栈联调及三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **58/58** 全过；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **26/26**（`ASan` **24/24**）全过；macOS 真窗口 `--self-test` **37/37** 全过；`m8` 扩展专项门禁 **12/12** 全过；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过。
+1. **默认零膨胀铁律与 `WvBackendOps` 单一职责分层（`native/ext/webview/`）**：
+   - **不传 `--ext webview` 时默认应用与四端 `kuaw-stub-*` 严格 `+0 B`**：不新增任何 C 微内核下行指令（`OP_MAX`、`sizeof(KStyle) == 48 B`、`sizeof(Node) == 184 B` 均不变），所有主线程调度与节点框查询钩子在微内核内全部受 `#ifdef KUAW_WITH_EXT` 门控；JS 侧 `packages/runtime/src/webview.ts` 与 `packages/vue/src/webview.ts` 保持 `0` 模块顶层副作用且 `<WebView>` 不塞进全局 `createAppWith` 默认注册表，未引用的项目经 `esbuild` 100% 摇树消除。
+   - **拒绝单文件 `#ifdef` 巨石耦合**：`native/ext/webview/` 围绕统一后端虚表 `WvBackendOps`（`name`、`is_available`、`schedule_cmd`、`sync_all`、`destroy_handles`、`eval_on_main`、`inspect_on_main`）拆分为 6 个独立职责单元：`webview_internal.h`（跨平台槽位、阻塞等待契约与 `wv_calc_geom_main` 几何/模态遮挡推导）、`webview_apple.h`（macOS / iOS `dlopen` `WebKit.framework` + ObjC 运行时动态类 + KVO `title` 监听）、`webview_win32.h`（Windows 动态加载 `WebView2Loader` / Edge WebView2 COM 虚表 + `SetWindowRgn` 裁剪）、`webview_linux.h`（Linux `dlopen` `libwebkitgtk-6.0.so.4` + `GtkFixed` + `notify::title` 信号）、`webview_headless.h`（无头/单测回环 HTTP 302、最小 DOM 与历史栈引擎）及薄路由层 `ext_webview.c`。后续新增平台后端只需实现一张 `WvBackendOps` 表，零侵入 ABI 分发逻辑。
+2. **主线程排空帧队列先于扩展回调（`dispatch_on_main` 时序约束）**：
+   - JS 工作线程先通过帧环形缓冲投递 `OP_CREATE / OP_STYLE / CMD_MODAL` 并唤醒 UI 主线程，随后 `ext-webview` 在后台 C Worker 调 `host->dispatch_on_main` 查询 `node_clip_box` 或模态遮挡态。各平台宿主（`app.m`/`mac.m` 的 `mac_drain_pending`、`ios.m` 的 `ios_drain`、`win.cpp` 的 `drain`、`linux.c` 的 `drain_idle`）在执行主线程扩展回调**之前必须先排空待处理帧队列并完成布局**，否则回调读到的是上一帧旧 `core_box` 或尚未生效的 `g_modal_root`，导致刚打开的 `<Dialog>` 漏遮挡背景 WebView。
+3. **动态运行时绑定零额外动态库依赖与跨语言边界防坑**：
+   - 四端编译 `--ext webview` 单文件均不得在链接期硬绑第三方或可选 WebView 动态库（macOS `otool -L`、Windows PE 导入表、Linux `DT_NEEDED` 审计均为 **0 非系统基础库**）。
+   - C 与 JS 间传递 `evaluateJavaScript` 异常前缀必须使用纯 ASCII 定界串 `KUAW_WV_ERR_PREFIX`（`"__KUAW_WV_ERR__:"`），严禁在 C 字符串字面量中拼接 `\x01` + 十六进制字母（如 `"\x01ERR:"`，C11 会按贪婪十六进制转义把 `\x01E` 解析为单字节 `0x1E`，导致与 JS `"\x01ERR:"` 失配而吞掉脚本异常）；`WKWebView` 异常信息从 `NSError.userInfo["WKJavaScriptExceptionMessage"]` 提取。
+   - `WKWebView.title` 在 `didFinishNavigation:` 与 SPA 无刷新改标题时均为异步更新，`webview_apple.h` 必须对 `@"title"` 注册 KVO 并在销毁或卸载槽位时成对 `removeObserver:forKeyPath:@"title"`，否则实例销毁时触发野指针崩溃。
+
+## 17. M1–M16 量化验收门禁
+
+所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 35 步 954 项，CI 跑其中 23 步 674 项。
+
+1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、托盘/全局热键/窗口命令契约、OS 原生位图（`OP_IMAGE` / `K_IMAGE`）、模态焦点陷阱（`CMD_MODAL`）、实时流式 HTTP、触屏物理、4K 脏矩形归并与静态选区/文件拖放全覆盖**：`unit` 微内核单测 **228/228 全过**（含 `<ScrollView>` 滚动条显隐切换 `12 DIP` 右侧脏区同步、点击工具栏 `<Button>` 保留静态文本选区、`NF_SELECT` 中英 Emoji 选词/三击/`Shift+Click`、`EV_DROP` 模态隔离、`KDamage` 4K 归并、`OP_SPLIT` 幂等零脏区、签名 PE 载荷定位、`kuaw_ext_v1` ABI 主线程调度/裁剪/模态遮挡钩子、`ext-webview` 回环引擎与 `ext-sqlite` / `ext-keychain` 单比特篡改拒收）；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
+2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 全栈联调及三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **61/61** 全过；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **26/26**（`ASan` **24/24**）全过；macOS 真窗口 `--self-test` **37/37** 全过；`m8` 扩展专项门禁 **12/12** 全过（四端 `kuaw-stub-*` 逐字节 `+0 B`）；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过。
 3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.14 MB`** (`1,192,256 B`)、Linux arm64 **`1.11 MB`** (`1,167,896 B`)、Linux x64 **`1.17 MB`** (`1,223,112 B`)（均 `< 1.2 MB`），Windows x64 **`1.33 MB`** (`1,393,664 B`，`< 1.5 MB`)；移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT 冷启动中位数 **`33～46 ms`**（`< 200 ms`）、2 万行 120Hz 触屏惯性飞滚平均 **`0.004～0.007 ms`/帧** 且 **0 白屏行**；40 万帧 `ASan + UBSan` Fuzz（覆盖全部 23 条指令与 17 类命令）**0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
 4. **静态下沉、npm 包与发布包（`m9`，57 项）**：同一界面下沉开、关两种产物跑同一套操作，每步逐节点比整棵树，`ASan + UBSan` 下重跑一遍；`v-if` 装拆 50 轮节点和编号零泄漏；6 个 npm 包解到仓库外、在没有编译器的 `PATH` 里封包、开发、类型检查；五个平台的发布包逐个拆开核对，macOS 的真的启动，Windows 的模拟签名后确认载荷还在。
 5. **动画与毛玻璃（`m10`，70 项）**：无头宿主用虚拟时钟逐毫秒推进，进场、退场、中途反向、折叠面板、弹窗焦点、业务线程卡死、减弱动态效果逐项核对，`ASan + UBSan` 下重跑一遍；三种过渡同时连点 200 次，节点一个不漏、最大编号不涨；macOS 真窗口上确认帧时钟播完就停。
@@ -393,3 +407,4 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 8. **静态文本选区复制、外部文件拖放与高刷垂直同步（`m13`，23 项）**：无头与 `ASan + UBSan` 核验 `<View selectable>` 向下继承、`CUR_IBEAM` 与按钮点击光标分流、ASCII/CJK 双击选词、三击全选、`Shift+Click`、`Mod+C` / `getSelectedText()`、`<Dialog>` 模态框文件拖放防穿透及 `examples/inspector` 详情选区优先复制与 `.json` 拖入导入；macOS 真窗口 `pixdiff on` 核验跨行 `<RichText selectable>` 选区与取消选区持久帧缓冲 **0 像素误差**。
 9. **ProxyDesk 主力代理工作台实战吃狗粮与长尾缺陷清零（`m14`，23 项）**：不新增任何 C 微内核指令，通过外部 `kuaw npm-pack` 安装包驱动完整 **ProxyDesk** 应用（本地 HTTP NDJSON 实时流、`.har` 文件拖放、`ext-sqlite` WAL + `ext-keychain` 凭据库、2 万行 `<VirtualTable>`、`<RichText>` 160 KB 单行无空格载荷着色、`<Dialog>` 嵌套 `<Select>` 规则编辑器、`useTray` + `useGlobalHotkey` + `useWindowPersist`），在无头、`ASan + UBSan` 与 macOS 真窗口 `pixdiff on` 下验证 10 项真实长尾边界修复 **0 回归、0 像素残影**。
 10. **单文件安全自更新与原子自替换（`m15`，20 项）**：FIPS 180-4 流式增量 SHA-256 与 RFC 8032 / Node `node:crypto` Ed25519 标准向量双向互验、`S >= L` 可延展签名拒收、SemVer 2.0.0 防降级、`kuaw update-keygen` / `kuaw update-sign` 多端（Mach-O / Universal / PE64 / ELF64）自动识别签名；签名伪造、`appId` 不符、降级时二进制下载地址 **0 请求**，载荷单字节篡改或超长溢出时目标程序逐字节不变且 `.tmp` 零残留；无头、`ASan + UBSan`、真实 `kuaw pack` macOS GUI 单文件（`v1.0.0 → v1.1.0` 原地替换 + 平滑重启拉起新窗口 + `/usr/bin/codesign --verify --strict` 通过 + `.old` 自动清理）及仓外独立 npm 包 `vue-tsc` / `kuaw pack` 端到端全绿。
+11. **可选系统原生 WebView 逃生舱（`m16`，10 项）**：默认应用（`examples/inspector`）100% 摇树剥离 WebView 代码且未传 `--ext webview` 时同步/异步均给出明确指引；无头、`ASan + UBSan` 与 `--child node` 双管道核验本地 OAuth 2.0 `302` 重定向回调、富 HTML 切换与历史栈前进/后退、`evaluateJavaScript` 值与异常传播、双向 `postMessage`、`<Split>` / `<ScrollView>` 裁剪、`<Dialog>` 模态遮挡背景隐藏（放行弹窗内 WebView）与卸载 `0` 实例残留；真实 macOS AppKit + 系统 `WKWebView` 单文件窗口走通本地 OAuth 授权跳转、KVO `@title-change`（含 SPA `document.title` 动态更新）、`initScript`、自定义 UA、`NSView.frame/isHidden` 实时同步；`kuaw pack` 护栏拦截与四目标（macOS arm64 `1.17 MB` / Windows x64 `1.35 MB` / Linux x64 `1.19 MB` / Linux arm64 `1.13 MB`）交叉编译二进制审计 **0 非系统动态库、0 本机路径泄漏**。

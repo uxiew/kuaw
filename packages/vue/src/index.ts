@@ -11,6 +11,7 @@ import {
 import { createAppWith } from './renderer.ts';
 import { useGlobalHotkey, useTray, type GlobalHotkeyOptions, type UseTrayConfig } from './tray.ts';
 import { useViewport, type SafeInsets, type ViewportState } from './viewport.ts';
+import { WebView, type WebViewHandle, type WebViewProps } from './webview.ts';
 
 /** createApp(App).mount()：根节点就是窗口，不用传挂载点 */
 export const createApp = (root: Component, props?: Record<string, unknown> | null) =>
@@ -34,7 +35,7 @@ export {
   Button, Dialog, flushPersistedState, Icon, ICONS, Image, Input, KuawTransition, Overlay, overlayRoot, Popover,
   readPersistedValue, RichText, ScrollView, Select, Span, Split, Svg, Text, Tooltip, Transition,
   useAnimate, useFileDrop, useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
-  View, VirtualList, VirtualTable, writePersistedValue,
+  View, VirtualList, VirtualTable, WebView, writePersistedValue,
 };
 export type {
   Animate, AnimateTarget, AriaRole, BaseProps, ButtonProps, ClickEvent, Column, ColumnPin, ContextEvent, DelimitedExportOptions, DelimitedFormat,
@@ -44,7 +45,7 @@ export type {
 } from './components.ts';
 export type {
   FileDropState, GlobalHotkeyOptions, HotkeyOptions, KeyEvent, PersistedStateOptions, PersistedWindowState,
-  SafeInsets, UseFileDropOptions, UseTrayConfig, ViewportState, WindowPersistHandle, WindowPersistOptions,
+  SafeInsets, UseFileDropOptions, UseTrayConfig, ViewportState, WebViewHandle, WebViewProps, WindowPersistHandle, WindowPersistOptions,
 };
 export {
   base64ToBytes, blurField, bytesToBase64, callExtension, callExtensionSync, clipboard, currentTheme, defineTheme,
@@ -54,12 +55,14 @@ export {
   onTrayEvent, openDatabase, openFileDialog, openFilesDialog, parseHotkeyChord, parseNdjson, parseSse, quitApp,
   registerGlobalHotkey, removeTray, restoreWindow, saveFileDialog, setModalRoot, setTheme, setTray, setWindowBounds,
   setWindowBackdrop, setWindowTitle, showMenu, showWindow, SqliteBinaryTable, sqliteVersion, toggleWindow, truncateRichText, unregisterAllGlobalHotkeys,
-  windowControl,
+  webview, windowControl,
   type AnimSpec, type AnimValues, type ByteStreamSource, type CodeLanguage, type CodePalette, type Color, type Easing, type EncodedSpans,
   type ExtensionCallOptions, type ExtensionInfo, type ExtensionResult,
   type GlobalHotkeyHandle, type GlobalKeyEvent, type HighlightCodeOptions, type HighlightMatchOptions, type HttpRequestOptions, type HttpResponse, type HttpStreamCallbacks,
   type HttpStreamController, type KeychainBackend, type KeychainBackendInfo, type MenuItem, type NodeRect,
   type OpenFileOptions, type RichTextTruncateResult, type SaveFileOptions, type SpanRange, type SpanStyle, type SqliteBatchResult, type SqliteDatabase, type SqliteOpenOptions,
   type SqliteRunResult, type SqlValue, type SseMessage, type StyleProps, type Theme, type TrayAction,
-  type TrayEvent, type TrayOptions, type WindowBackdrop, type WindowBounds, type WindowBoundsPatch,
+  type TrayEvent, type TrayOptions, type WebViewBackend, type WebViewBackendInfo, type WebViewCreateOptions, type WebViewErrorEvent,
+  type WebViewEventMap, type WebViewInspectInfo, type WebViewLoadEvent, type WebViewMessageEvent, type WebViewPlatform, type WebViewTitleEvent,
+  type WindowBackdrop, type WindowBounds, type WindowBoundsPatch,
 } from '@kuaw/runtime';
