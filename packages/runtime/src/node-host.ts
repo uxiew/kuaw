@@ -1,9 +1,13 @@
 // 让业务跑在标准 Node 子进程里：fd 0 收事件，fd 3 交帧。加 --inspect 就能用任何 Node 调试器。必须最先执行，所以用 node --import 加载。
-import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import './protocol.ts';
 
+const rmFile = (p: string) => {
+  try { if (p && existsSync(p)) unlinkSync(p); } catch {}
+};
 const write = (b: Uint8Array) => {
   for (let o = 0; o < b.length;) {
     try { o += writeSync(3, b, o); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EAGAIN') throw e; }
@@ -57,6 +61,87 @@ globalThis.kuaw = {
     }
     const base = process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), '.config');
     return app ? join(base, app) : base;
+  },
+  platformInfo() {
+    const os = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    return `${os}-${arch}`;
+  },
+  exePath() {
+    // 开发态子进程的 process.execPath 是系统的 node，严禁当成业务单文件覆盖；仅在显式设置 KUAW_UPDATER_EXE 时开放测试替换
+    return process.env.KUAW_UPDATER_EXE?.trim() ?? '';
+  },
+  readBytes(path) {
+    try {
+      const b = readFileSync(path);
+      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+    } catch {
+      return null;
+    }
+  },
+  writeBytes(path, ab, byteOffset = 0, byteLength = ab.byteLength - byteOffset, append = false) {
+    try {
+      const view = new Uint8Array(ab, byteOffset, byteLength);
+      if (append) appendFileSync(path, view);
+      else writeFileSync(path, view);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  replaceExe(stagedPath, targetPath) {
+    const target = (targetPath?.trim() || process.env.KUAW_UPDATER_EXE?.trim()) ?? '';
+    if (!target) return 'ERR_NO_TARGET';
+    if (!stagedPath || !existsSync(stagedPath)) return 'ERR_NO_STAGED';
+    try {
+      const h = readFileSync(stagedPath);
+      const okMagic = process.platform === 'win32'
+        ? h.length >= 64 && h[0] === 0x4d && h[1] === 0x5a
+        : process.platform === 'darwin'
+          ? h.length >= 32 && ((h.readUInt32LE(0) === 0xfeedfacf) || (h.readUInt32BE(0) === 0xcafebabe && h[7]! >= 1 && h[7]! <= 8))
+          : h.length >= 64 && h.readUInt32BE(0) === 0x7f454c46 && h[4] === 2;
+      if (!okMagic) return 'ERR_BAD_BINARY';
+      if (process.platform === 'win32') {
+        const oldP = `${target}.old`, swapP = `${target}.kuaw-swap`;
+        copyFileSync(stagedPath, swapP);
+        rmFile(stagedPath);
+        rmFile(oldP);
+        const had = existsSync(target);
+        if (had) renameSync(target, oldP);
+        try { renameSync(swapP, target); } catch (e) { if (had) renameSync(oldP, target); throw e; }
+        rmFile(oldP);
+        return '';
+      }
+      chmodSync(stagedPath, 0o755);
+      try {
+        renameSync(stagedPath, target);
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return 'ERR_PERMISSION_DENIED';
+        if (code !== 'EXDEV') return 'ERR_RENAME_FAILED';
+        const swapP = `${target}.kuaw-swap.${process.pid}`;
+        copyFileSync(stagedPath, swapP);
+        chmodSync(swapP, 0o755);
+        renameSync(swapP, target);
+        rmFile(stagedPath);
+      }
+      return '';
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      return code === 'EACCES' || code === 'EPERM' || code === 'EROFS' ? 'ERR_PERMISSION_DENIED' : 'ERR_RENAME_FAILED';
+    }
+  },
+  relaunch(targetPath, argsNewline) {
+    const target = (targetPath?.trim() || process.env.KUAW_UPDATER_EXE?.trim()) ?? '';
+    if (!target || !existsSync(target)) return false;
+    try {
+      const args = argsNewline ? argsNewline.split('\n').filter(Boolean) : [];
+      const child = spawn(target, args, { detached: true, stdio: 'ignore' });
+      child.unref();
+      return true;
+    } catch {
+      return false;
+    }
   },
   strs(list, ab, n, off) {
     const b = Buffer.from(ab), u = new Uint32Array(ab);

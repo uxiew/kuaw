@@ -17,10 +17,10 @@ const cli = join(ROOT, 'packages/cli/bin/kuaw.mjs');
 // ============================================================================
 // 改了内核代码后这几个数会变，重新量一遍填进来即可；要守住的是"扩展没有偷偷编进默认基底"
 const STUB_BASELINES = [
-  ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1010832],
-  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1207296],
-  ['linux', 'x64', 'kuaw-stub-linux-x64', 1036728],
-  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 981608],
+  ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1011664],
+  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1211392],
+  ['linux', 'x64', 'kuaw-stub-linux-x64', 1040840],
+  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 985624],
 ];
 
 const stubCheckDir = join(TMP, `m8-stub-check-${process.pid}`);

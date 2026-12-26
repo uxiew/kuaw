@@ -1,7 +1,7 @@
 # `kuaw` 开发者手册与全量 API 参考
 
 核对日期：2026-12-26
-配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M14 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
+配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M15 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
 
@@ -42,12 +42,16 @@ node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|
 # 6. 出正式安装包（见 1.2）
 node packages/cli/bin/kuaw.mjs release ./my-app --target macos --arch universal
 
-# 7. 把 @kuaw/* 和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
+# 7. 生成 Ed25519 自更新密钥对，并对多平台单文件产物签名生成 latest.json（见 6.5）
+node packages/cli/bin/kuaw.mjs update-keygen [--out ./keys]
+node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/kuaw-update.key --base-url <静态发布目录URL> /tmp/kuaw-build/dist/
+
+# 8. 把 @kuaw/*（含 @kuaw/updater）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
 node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
-# 8. 运行全套或单项自动化验收门禁
+# 9. 运行全套或单项自动化验收门禁（全量 34 步 938 项）
 node packages/cli/bin/kuaw.mjs test
-node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 hygiene
+node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 hygiene
 ```
 
 `kuaw init` 默认生成放在本仓库里跑的项目；加 `--standalone` 就和 `npm create kuaw` 生成的一样，用 npm 装依赖。
@@ -86,6 +90,8 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 hygien
 | `KUAW_APPLE_SIGN_IDENTITY` | `-`（临时签名） | `kuaw release` 给 `.app` / `.dmg` 签名用的 Developer ID 证书名 |
 | `KUAW_APPLE_NOTARY_PROFILE` | 未设置 | `xcrun notarytool store-credentials` 存好的配置名；设了就提交公证并把结果钉进 `.dmg` |
 | `KUAW_WIN_SIGN_CMD` | 未设置 | Windows 签名命令，`{file}` 会换成 `.exe` 路径，如 `signtool sign /fd SHA256 /a {file}` |
+| `KUAW_UPDATE_PRIVKEY` | 未设置 | `kuaw update-sign` 未传 `--key` 时读取的 Ed25519 私钥种子（64 位十六进制字符串、44 字符 Base64 或私钥文件路径，适合 CI Secrets） |
+| `KUAW_UPDATER_EXE` | 未设置 | `kuaw dev`（Node 子进程模式）下默认将 `getExecutablePath()` 置空以防误覆盖系统 `node`；确需在开发态演练自替换时指向独立测试二进制 |
 | `KUAW_HIDDEN` | 未设置 | 设为 `1` 时以隐藏窗口模式运行 GUI 自检（`--self-test`） |
 
 ### 1.2 出正式安装包（`kuaw release`）
@@ -604,6 +610,59 @@ void exts; void res.buffer;
 ```
 
 编写自定义 C 插件只需 `#include "kuaw_ext.h"`（不耦合 QuickJS 或任何 OS GUI 头文件）并导出 `const KuawExtensionV1 *kuaw_ext_<文件名>(void)`（亦可通过 `--ext ./my_ext.c:custom_entry_fn` 指定入口符号）。
+
+### 6.5 单文件安全自更新（`@kuaw/updater` 与 `kuaw update-sign`）
+
+桌面单文件应用发出去后，只需一个静态托管地址（GitHub Releases、对象存储或任意 HTTPS 静态目录）放 `latest.json` 与各平台单文件二进制，配合 `@kuaw/updater` 即可完成在线热升级，无需引入 Electron Squirrel 或 Sparkle，同时兼容零编译器 `kuaw pack` 与 `kuaw build --ext` 应用：
+
+1. **生成一次 Ed25519 签名密钥对**（私钥 `0600` 妥善保存在发版机或 CI `KUAW_UPDATE_PRIVKEY`，32 字节公钥写进业务代码）：
+   ```bash
+   kuaw update-keygen --out ./keys
+   # 产出 ./keys/kuaw-update.key（私钥种子，切勿入库）与 ./keys/kuaw-update.pub（64 位 hex 公钥）
+   ```
+2. **每次发版对多端二进制生成签名清单 `latest.json`**（支持传入目录或 `platform=file`，自动通过 `binary-audit` 识别 `macos-arm64`、`macos-x64`、Universal 通用二进制、`windows-x64`、`linux-x64`、`linux-arm64`）：
+   ```bash
+   kuaw update-sign \
+     --update-version 1.2.0 \
+     --app-id com.example.workbench \
+     --key ./keys/kuaw-update.key \
+     --base-url <静态发布目录URL> \
+     --notes "修复代理规则导入性能" \
+     --out /tmp/kuaw-build/dist/latest.json \
+     /tmp/kuaw-build/dist/
+   ```
+3. **在应用中接入响应式 `useUpdater()`（或命令式 `checkUpdate` / `downloadAndInstall`）**：
+   ```vue
+   <script setup lang="ts">
+   import { Button, Text, View } from '@kuaw/vue'
+   import { useUpdater } from '@kuaw/updater'
+
+   const updater = useUpdater({
+     manifestUrl: MANIFEST_URL,
+     publicKey: '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60',
+     currentVersion: '1.1.0',
+     appId: 'com.example.workbench',
+   })
+   </script>
+   <template>
+     <View class="row items-center gap-8">
+       <Button @click="updater.check()">检查更新</Button>
+       <Button v-if="updater.latest.value?.available" @click="updater.updateNow({ restart: true })">
+         升级至 v{{ updater.latest.value.version }} 并重启
+       </Button>
+       <Text v-if="updater.downloading.value">
+         下载中 {{ (updater.progress.value?.percent ?? 0).toFixed(1) }}%
+       </Text>
+       <Text v-if="updater.error.value" class="text-bad">{{ updater.error.value.code }}</Text>
+     </View>
+   </template>
+   ```
+
+安全边界与宿主替换行为：
+
+- **先验签，再拉二进制**：客户端拿到 `latest.json` 后先用内置 RFC 8032 / ZIP-215 Ed25519 校验 `kuaw-update-v1` 域隔离签名记录（同时锁死 `appId`、`version`、`platform`、`size`、`sha256`，拒绝非规范曲线点与 `S >= L` 可延展签名）并校验 SemVer 2.0.0 严格高于 `currentVersion`；清单被篡改、跨应用重放或降级时立即抛 `UpdaterError`，**不会向二进制下载地址发出哪怕 1 个字节的请求**。
+- **流式增量 SHA-256 与体积硬上限**：下载过程走原生流式 `fetch`，边写同卷临时文件 `.kuaw-upd-<pid>.tmp`（利用 `@kuaw/vue` / `@kuaw/runtime` 导出的二进制 `fs.writeBytes` / `fs.readBytes`）边增量计算 FIPS 180-4 SHA-256；一旦响应字节超过已签名 `size` 立即中止流并清理残留文件，杜绝磁盘打满攻击。
+- **跨平台原子自替换与 `kuaw dev` 护栏**：macOS 与 Linux 采用同目录新建临时 inode + 原子 `rename` 覆盖原路径（不原地覆写运行中 vnode，规避 Linux `ETXTBSY` 与 Apple Silicon `amfid` 代码签名页缓存 `SIGKILL`）；Windows 利用运行中 `.exe` 允许目录项改名的机制，经 `MoveFileExW` 将当前程序移至 `<exe>.old`、移入新 `.exe`（第二步失败自动回滚 `.old`），新进程启动时静默清理 `<exe>.old`。在 `kuaw dev` 开发模式下，`getExecutablePath()` 默认返回空串（除非显式指定 `KUAW_UPDATER_EXE`），从根源防止误替换宿主机 `node`。
 
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
 

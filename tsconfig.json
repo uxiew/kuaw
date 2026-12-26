@@ -23,6 +23,7 @@
       "@kuaw/vue/jsx-runtime": ["./packages/vue/src/jsx-runtime.ts"],
       "@kuaw/vue/hmr": ["./packages/vue/src/hmr.ts"],
       "@kuaw/charts": ["./packages/charts/src/index.ts"],
+      "@kuaw/updater": ["./packages/updater/src/index.ts"],
       "@kuaw/runtime": ["./packages/runtime/src/index.ts"],
       "@kuaw/runtime/node-host": ["./packages/runtime/src/node-host.ts"],
       "@kuaw/runtime/qjs-prelude": ["./packages/runtime/src/qjs-prelude.ts"]

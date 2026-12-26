@@ -48,7 +48,7 @@ export type {
 };
 export {
   base64ToBytes, blurField, bytesToBase64, callExtension, callExtensionSync, clipboard, currentTheme, defineTheme,
-  encodeRichSpans, encodeSqlParams, focusNode, fs, getSelectedText, getWindowBounds, hasExtension, hideWindow, highlightCode, highlightMatches,
+  encodeRichSpans, encodeSqlParams, focusNode, fs, getExecutablePath, getPlatformTarget, getSelectedText, getWindowBounds, hasExtension, hideWindow, highlightCode, highlightMatches,
   httpAbort, httpRequest, httpStream,
   keychain, listExtensions, listExtensionsAsync, MAX_RICH_SPANS, MAX_RICH_TEXT_CHARS, maximizeWindow, measureNode, minimizeWindow, onExtensionEvent,
   onTrayEvent, openDatabase, openFileDialog, openFilesDialog, parseHotkeyChord, parseNdjson, parseSse, quitApp,

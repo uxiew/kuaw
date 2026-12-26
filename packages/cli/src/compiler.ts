@@ -17,13 +17,18 @@ async function compilerSfc(): Promise<typeof Sfc> {
 const SOURCES: Record<string, string> = {
   '@kuaw/vue': 'vue/src/index.ts', '@kuaw/vue/vue': 'vue/src/vue.ts', '@kuaw/vue/jsx-runtime': 'vue/src/jsx-runtime.ts', '@kuaw/vue/jsx-dev-runtime': 'vue/src/jsx-runtime.ts', '@kuaw/vue/hmr': 'vue/src/hmr.ts',
   '@kuaw/charts': 'charts/src/index.ts',
+  '@kuaw/updater': 'updater/src/index.ts',
   '@kuaw/runtime': 'runtime/src/index.ts', '@kuaw/runtime/node-host': 'runtime/src/node-host.ts', '@kuaw/runtime/qjs-prelude': 'runtime/src/qjs-prelude.ts',
 };
 let alias: Record<string, string> | undefined;
 /** 框架自己的包，以及全仓只能有一份的 Vue 核心 */
 export const ALIAS = (): Record<string, string> => {
   if (alias) return alias;
-  const A = Object.fromEntries(Object.entries(SOURCES).map(([id, src]) => [id, IN_REPO ? join(ROOT, 'packages', src) : depFile(id)]));
+  const A: Record<string, string> = {};
+  for (const [id, src] of Object.entries(SOURCES)) {
+    if (IN_REPO) A[id] = join(ROOT, 'packages', src);
+    else { try { A[id] = depFile(id); } catch {} }
+  }
   return (alias = { ...A, vue: A['@kuaw/vue/vue']!, '@vue/runtime-core': depFile('@vue/runtime-core/dist/runtime-core.esm-bundler.js') });
 };
 export const baseOptions = (dev: boolean): Esbuild.BuildOptions => ({

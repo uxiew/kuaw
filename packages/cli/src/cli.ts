@@ -18,6 +18,9 @@ const HELP = `用法：
   kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--ext …] [--out <目录>]
                                                                                       出正式安装包：.app/.dmg、带图标和版本信息的 .exe/.zip、.deb/.tar.gz、.xcframework、.aar
                                                                                       （iOS / Android 没有工具链时用 --prebuilt-ios、--prebuilt-android 给现成的库）
+  kuaw update-keygen [--out <目录>]                                                    生成 @kuaw/updater 用的 Ed25519 私钥种子与客户端公钥
+  kuaw update-sign --update-version <x.y.z> [--key <私钥>] [--base-url <URL>] [--app-id <id>] [--notes <说明>] [--out latest.json] <平台=文件|目录…>
+                                                                                      为单文件程序生成带 Ed25519 域隔离签名的 latest.json 自更新清单
   kuaw npm-pack [--out <目录>]                                                         把 @kuaw/* 和 create-kuaw 打成可发布的 npm 包（只在仓库里用）
   kuaw test [名字…]                                                                    跑全部门禁，或只跑几项（只在仓库里用）
   kuaw doctor                                                                          检查本机编译器、跨编译链与预编译基底缓存
@@ -65,6 +68,12 @@ export async function main(argv: string[]) {
       standalone: { type: 'boolean' },
       'prebuilt-ios': { type: 'string' },
       'prebuilt-android': { type: 'string' },
+      'update-version': { type: 'string' },
+      'base-url': { type: 'string' },
+      'app-id': { type: 'string' },
+      notes: { type: 'string' },
+      date: { type: 'string' },
+      key: { type: 'string' },
       ext: { type: 'string', multiple: true },
       version: { type: 'boolean', short: 'v' },
       help: { type: 'boolean', short: 'h' },
@@ -73,6 +82,29 @@ export async function main(argv: string[]) {
   if (v.version) return console.log(CLI_VERSION);
   if (v.help || !cmd) return console.log(HELP);
   if (cmd === 'doctor') return doctor();
+  if (cmd === 'update-keygen') {
+    (await import('./update-sign.ts')).runUpdateKeygenCli(v.out ?? rest[0]);
+    return;
+  }
+  if (cmd === 'update-sign') {
+    const ver = v['update-version'];
+    if (!ver || !rest.length) {
+      throw Error('用法：kuaw update-sign --update-version <x.y.z> [--key <私钥文件>] [--base-url <URL>] [--app-id <id>] [--notes <说明>] [--out latest.json] <平台=文件|目录…>');
+    }
+    const outFile = v.out ?? 'latest.json';
+    const res = (await import('./update-sign.ts')).buildSignedUpdateManifest({
+      version: ver,
+      privateKey: v.key ?? process.env.KUAW_UPDATE_PRIVKEY ?? '',
+      inputs: rest,
+      baseUrl: v['base-url'],
+      appId: v['app-id'],
+      notes: v.notes,
+      pubDate: v.date,
+      outFile,
+    });
+    console.log(`已签名生成 ${outFile}（版本 ${res.manifest.version}，公钥 ${res.publicKeyHex.slice(0, 16)}…，覆盖平台：${Object.keys(res.manifest.platforms).join(', ')}）`);
+    return;
+  }
   if ((cmd === 'test' || cmd === 'npm-pack') && !IN_REPO) throw Error(`kuaw ${cmd} 只能在 kuaw 仓库里用`);
   if (cmd === 'npm-pack') {
     ensureDeps();

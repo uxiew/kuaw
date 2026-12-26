@@ -218,8 +218,10 @@ async function inspectorSuite() {
   await c('wait 35');
 
   await c(`dropfiles over 420 260 ${dropA}`);
+  await c('wait 25');
   const dOver = await c('dump');
   await c(`dropfiles drop 420 260 ${dropA}\\n${dropB}`);
+  await c('wait 25');
   const dDropped = await c('dump');
 
   // 选中导入的第 1 条报文（#801 POST ingest_trace_v2），在右侧 <ScrollView selectable> 详情面板中双击选词并 Mod+C 复制；

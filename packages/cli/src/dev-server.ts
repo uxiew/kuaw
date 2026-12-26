@@ -39,12 +39,24 @@ class Graph {
   /** Vue 和框架自己：只能有一份实例，一次打好，公共部分拆成共享块 */
   async vendor() {
     const A = ALIAS();
+    const entryPoints: Record<string, string> = {
+      vue: A.vue!, 'kuaw-vue': A['@kuaw/vue']!, jsx: A['@kuaw/vue/jsx-runtime']!, hmr: A['@kuaw/vue/hmr']!,
+      runtime: A['@kuaw/runtime']!, core: A['@vue/runtime-core']!,
+      client: fileURLToPath(new URL(`dev-client${extname(import.meta.url)}`, import.meta.url)),
+      'node-host': A['@kuaw/runtime/node-host']!,
+    };
+    if (A['@kuaw/charts']) entryPoints.charts = A['@kuaw/charts'];
+    if (A['@kuaw/updater']) entryPoints.updater = A['@kuaw/updater'];
     await this.es.build({
       ...baseOptions(true), platform: 'node', splitting: true, outdir: join(this.out, 'lib'), outExtension: { '.js': '.mjs' }, chunkNames: 'chunk-[hash]', absWorkingDir: ROOT, plugins: [aliasPlugin()],
-      entryPoints: { vue: A.vue!, 'kuaw-vue': A['@kuaw/vue']!, charts: A['@kuaw/charts']!, jsx: A['@kuaw/vue/jsx-runtime']!, hmr: A['@kuaw/vue/hmr']!, runtime: A['@kuaw/runtime']!, core: A['@vue/runtime-core']!, client: fileURLToPath(new URL(`dev-client${extname(import.meta.url)}`, import.meta.url)), 'node-host': A['@kuaw/runtime/node-host']! },
+      entryPoints,
     });
   }
-  private vendorName(id: string): string | undefined { return ({ vue: 'vue', '@vue/runtime-core': 'core', '@kuaw/vue': 'kuaw-vue', '@kuaw/charts': 'charts', '@kuaw/vue/jsx-runtime': 'jsx', '@kuaw/vue/jsx-dev-runtime': 'jsx', '@kuaw/runtime': 'runtime' } as Record<string, string>)[id]; }
+  private vendorName(id: string): string | undefined {
+    const A = ALIAS();
+    if ((id === '@kuaw/charts' || id === '@kuaw/updater') && !A[id]) return undefined;
+    return ({ vue: 'vue', '@vue/runtime-core': 'core', '@kuaw/vue': 'kuaw-vue', '@kuaw/charts': 'charts', '@kuaw/updater': 'updater', '@kuaw/vue/jsx-runtime': 'jsx', '@kuaw/vue/jsx-dev-runtime': 'jsx', '@kuaw/runtime': 'runtime' } as Record<string, string>)[id];
+  }
   /** 第三方包（pinia 之类）：每个包打一份，互相之间也走外部引用，保证单例 */
   private async dep(id: string, from: string): Promise<string> {
     const v = this.vendorName(id);

@@ -8,7 +8,7 @@ import { esbuild } from './compiler.ts';
 import { BUILD_DIR, CLI_VERSION, load, modulesDir, ROOT } from './workspace.ts';
 
 /** 发布顺序：被依赖的在前 */
-const PACKAGES = ['runtime', 'vue', 'charts', 'cli', 'create-kuaw'];
+const PACKAGES = ['runtime', 'vue', 'charts', 'updater', 'cli', 'create-kuaw'];
 const P = join(ROOT, 'packages'), NATIVE = join(ROOT, 'native');
 const posix = (p: string) => p.replaceAll('\\', '/');
 /** 只在仓库里用的模块，不发布 */

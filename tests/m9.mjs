@@ -164,10 +164,10 @@ async function churn() { for (let i = 0; i < 600; i++) { on.value = !on.value; a
 // ============================================================================
 // 2. npm 包与脱离仓库独立使用
 // ============================================================================
-const NAMES = ['kuaw-runtime', 'kuaw-vue', 'kuaw-charts', 'kuaw-cli', 'create-kuaw'], tgzOf = (d, n) => join(d, `${n}-${CLI_VERSION}.tgz`);
+const NAMES = ['kuaw-runtime', 'kuaw-vue', 'kuaw-charts', 'kuaw-updater', 'kuaw-cli', 'create-kuaw'], tgzOf = (d, n) => join(d, `${n}-${CLI_VERSION}.tgz`);
 async function npmPart() {
   const p1 = join(W, 'npm1'), p2 = join(W, 'npm2'), r1 = await kuaw(['npm-pack', '--out', p1]), r2 = await kuaw(['npm-pack', '--out', p2]);
-  check('kuaw npm-pack 打出 5 个包，重复打逐字节相同', r1.code === 0 && r2.code === 0 && NAMES.every(n => existsSync(tgzOf(p1, n)) && sha(readFileSync(tgzOf(p1, n))) === sha(readFileSync(tgzOf(p2, n)))), [r1.out, r2.out]);
+  check('kuaw npm-pack 打出 6 个包，重复打逐字节相同', r1.code === 0 && r2.code === 0 && NAMES.every(n => existsSync(tgzOf(p1, n)) && sha(readFileSync(tgzOf(p1, n))) === sha(readFileSync(tgzOf(p2, n)))), [r1.out, r2.out]);
   note(`npm 包（${r1.ms} ms）：${NAMES.map(n => `${n} ${(statSync(tgzOf(p1, n)).size / 1024).toFixed(1)} KB`).join('，')}`);
   const x = join(W, 'unpacked'), bad = [];
   for (const n of NAMES) {
@@ -200,7 +200,7 @@ async function npmPart() {
   check('create-kuaw 生成独立项目：依赖写正式版本号，带 dev / pack / build / release 脚本', made.code === 0 && pj.type === 'module' && pj.kuaw.title === '独立应用' && pj.dependencies['@kuaw/vue'] === `^${CLI_VERSION}` && pj.dependencies['@kuaw/cli'] === `^${CLI_VERSION}` && pj.dependencies.vue === '^3.5.48' && ['dev', 'pack', 'build', 'release'].every(k => pj.scripts[k] === `kuaw ${k} .`), [made.out, pj]);
   const nm = join(app, 'node_modules'), seen = new Set(), from = modulesDir();
   const need = n => { if (seen.has(n) || n.startsWith('@kuaw/')) return; const src = join(from, n); if (!existsSync(src)) return; seen.add(n); cpSync(src, join(nm, n), { recursive: true, mode: 2 }); const p = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8')); for (const d of Object.keys({ ...p.dependencies, ...p.optionalDependencies })) need(d); };
-  for (const n of NAMES.slice(0, 4)) { const src = join(x, n, 'package'), p = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8')); cpSync(src, join(nm, p.name), { recursive: true }); Object.keys(p.dependencies ?? {}).forEach(need); }
+  for (const n of NAMES.slice(0, 5)) { const src = join(x, n, 'package'), p = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8')); cpSync(src, join(nm, p.name), { recursive: true }); Object.keys(p.dependencies ?? {}).forEach(need); }
   need('vue');
   const inst = join(nm, '@kuaw/cli/bin/kuaw.mjs'), out = join(W, 'alone-app');
   const no = spawnSync('clang', ['--version'], { env }).error?.code, r = await sh(node, [inst, 'pack', '.', '--target', 'macos', '--out', out], { cwd: app, env }), a = existsSync(out) ? audit(out) : null;

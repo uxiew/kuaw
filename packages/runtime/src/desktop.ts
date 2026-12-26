@@ -467,11 +467,25 @@ export async function saveFileDialog(options?: SaveFileOptions): Promise<string 
 export const fs = {
   readText: (path: string): string | null => kuaw.readFile(path),
   writeText: (path: string, content: string): boolean => kuaw.writeFile(path, content),
+  readBytes: (path: string): Uint8Array | null => {
+    const ab = kuaw.readBytes(path);
+    return ab ? new Uint8Array(ab) : null;
+  },
+  writeBytes: (path: string, data: Uint8Array | ArrayBuffer, options?: { append?: boolean }): boolean => {
+    if (data instanceof ArrayBuffer) return kuaw.writeBytes(path, data, 0, data.byteLength, Boolean(options?.append));
+    return kuaw.writeBytes(path, data.buffer as ArrayBuffer, data.byteOffset, data.byteLength, Boolean(options?.append));
+  },
   exists: (path: string): boolean => kuaw.existsFile(path),
   mkdir: (path: string): boolean => kuaw.mkdirp(path),
   remove: (path: string): boolean => kuaw.removeFile(path),
   dataDir: (appName = 'kuaw'): string => kuaw.dataDir(appName),
 };
+
+/** 返回当前单文件可执行程序的磁盘绝对路径（kuaw dev 开发态默认返回空串以保护系统 node，可通过 KUAW_UPDATER_EXE 指定测试目标） */
+export const getExecutablePath = (): string => (typeof kuaw !== 'undefined' && kuaw.exePath ? kuaw.exePath() : '');
+
+/** 返回当前原生宿主的平台架构标识（如 'macos-arm64' | 'macos-x64' | 'windows-x64' | 'linux-x64' | 'linux-arm64'） */
+export const getPlatformTarget = (): string => (typeof kuaw !== 'undefined' && kuaw.platformInfo ? kuaw.platformInfo() : '');
 
 /** 编程式将系统原生输入焦点切入指定 <Input> 节点（nodeId = 0 时收起当前输入框焦点） */
 export async function focusNode(nodeId: number): Promise<boolean> {

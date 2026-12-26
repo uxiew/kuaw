@@ -240,6 +240,15 @@ importers:
 
   packages/runtime: {}
 
+  packages/updater:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@vue/runtime-core':
+        specifier: 3.5.48
+        version: 3.5.48
+
   packages/vue:
     dependencies:
       '@kuaw/runtime':

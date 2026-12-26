@@ -55,6 +55,12 @@ export interface KuawHost {
   mkdirp(path: string): boolean;
   removeFile(path: string): boolean;
   dataDir(appName?: string): string;
+  platformInfo(): string;
+  exePath(): string;
+  readBytes(path: string): ArrayBuffer | null;
+  writeBytes(path: string, buf: ArrayBuffer, byteOffset?: number, byteLength?: number, append?: boolean): boolean;
+  replaceExe(stagedPath: string, targetPath?: string): string;
+  relaunch(targetPath?: string, argsNewline?: string): boolean;
   submit(buf: ArrayBuffer, bytes: number): void;
   strs(list: (number | string)[], buf: ArrayBuffer, n: number, offset: number): number;
   extList?(): string;

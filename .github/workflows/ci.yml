@@ -38,12 +38,12 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run full headless, sanitizer, fuzz, cross-compile, pack, m5, init, m8, m9, m10, m11, m12, m13, m14 & hygiene gates
+      - name: Run full headless, sanitizer, fuzz, cross-compile, pack, m5, init, m8, m9, m10, m11, m12, m13, m14, m15 & hygiene gates
         run: |
           node tests/run.mjs \
             build-native build-macos build-windows build-linux \
             unit types fuzz-1 fuzz-2 \
-            headless asan-headless pack m5 init m8 m9 m10 m11 m12 m13 m14 hygiene
+            headless asan-headless pack m5 init m8 m9 m10 m11 m12 m13 m14 m15 hygiene
 
       - name: Build and audit prebuilt zero-compiler stubs (macOS / Windows / Linux)
         run: |
@@ -105,6 +105,6 @@ jobs:
           export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc"
           echo "//registry.npmjs.org/:_authToken=\${NPM_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
           VERSION="${GITHUB_REF_NAME#v}"
-          for name in kuaw-runtime kuaw-vue kuaw-charts kuaw-cli create-kuaw; do
+          for name in kuaw-runtime kuaw-vue kuaw-charts kuaw-updater kuaw-cli create-kuaw; do
             npm publish "/tmp/kuaw-npm/$name-$VERSION.tgz" --access public
           done

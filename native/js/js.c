@@ -90,12 +90,20 @@ static void datadir_utf8(const char *app, char *out, size_t cap) {
 }
 #else
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <TargetConditionals.h>
 #include <pthread/qos.h>
+#if !TARGET_OS_IPHONE
+#include <mach-o/dyld.h>
+#include <spawn.h>
+#include <sys/xattr.h>
+extern char **environ;
+#endif
 #endif
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv;
@@ -333,6 +341,330 @@ FN(f_data_dir) {
   datadir_utf8(app ? app : "kuaw", out, sizeof out);
   if (app) JS_FreeCString(c, app);
   return JS_NewString(c, out);
+}
+
+static const char *platform_info_str(void) {
+#if defined(_WIN32)
+#if defined(__aarch64__) || defined(_M_ARM64)
+  return "windows-arm64";
+#else
+  return "windows-x64";
+#endif
+#elif defined(__ANDROID__)
+#if defined(__aarch64__)
+  return "android-arm64";
+#else
+  return "android-x64";
+#endif
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+  return "ios-arm64";
+#elif defined(__APPLE__)
+#if defined(__aarch64__)
+  return "macos-arm64";
+#else
+  return "macos-x64";
+#endif
+#else
+#if defined(__aarch64__)
+  return "linux-arm64";
+#else
+  return "linux-x64";
+#endif
+#endif
+}
+
+static bool self_exe_utf8(char *out, size_t cap) {
+  if (!out || cap < 4) return false;
+  out[0] = 0;
+#ifdef _WIN32
+  wchar_t ew[1024];
+  DWORD en = GetEnvironmentVariableW(L"KUAW_UPDATER_EXE", ew, 1024);
+  if (en > 0 && en < 1024 && WideCharToMultiByte(CP_UTF8, 0, ew, -1, out, (int)cap, NULL, NULL) > 1) return true;
+  DWORD n = GetModuleFileNameW(NULL, ew, 1024);
+  return n > 0 && n < 1024 && WideCharToMultiByte(CP_UTF8, 0, ew, -1, out, (int)cap, NULL, NULL) > 1;
+#else
+  const char *ov = getenv("KUAW_UPDATER_EXE");
+  if (ov && ov[0]) {
+    snprintf(out, cap, "%s", ov);
+    return true;
+  }
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+  char raw[2048], real[2048];
+  uint32_t sz = sizeof raw;
+  if (_NSGetExecutablePath(raw, &sz) != 0) return false;
+  const char *use = realpath(raw, real) ? real : raw;
+  snprintf(out, cap, "%s", use);
+  return out[0] != 0;
+#elif !defined(__APPLE__) && !defined(__ANDROID__)
+  ssize_t r = readlink("/proc/self/exe", out, cap - 1);
+  if (r <= 0) return false;
+  out[r] = 0;
+  return true;
+#else
+  return false;
+#endif
+#endif
+}
+
+static void cleanup_old_exe(void) {
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+  char exe[1024], oldp[1040];
+  if (!self_exe_utf8(exe, sizeof exe)) return;
+  snprintf(oldp, sizeof oldp, "%s.old", exe);
+#ifdef _WIN32
+  wchar_t w[1040];
+  if (MultiByteToWideChar(CP_UTF8, 0, oldp, -1, w, 1040) && GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES) {
+    for (int i = 0; i < 4 && !DeleteFileW(w); i++) Sleep(35);
+  }
+#else
+  if (exists_utf8(oldp)) (void)unlink(oldp);
+#endif
+#endif
+}
+
+static void *qjs_raw_buf_realloc(JSRuntime *r, void *opaque, void *ptr, size_t size) {
+  (void)r;
+  (void)opaque;
+  if (size == 0) {
+    free(ptr);
+    return NULL;
+  }
+  return realloc(ptr, size);
+}
+
+FN(f_platform_info) { return JS_NewString(c, platform_info_str()); }
+FN(f_exe_path) {
+  char out[1024];
+  return JS_NewString(c, self_exe_utf8(out, sizeof out) ? out : "");
+}
+FN(f_read_bytes) {
+  const char *p = JS_ToCString(c, av[0]);
+  if (!p) return JS_EXCEPTION;
+  size_t n = 0;
+  char *b = slurp(p, &n);
+  JS_FreeCString(c, p);
+  if (!b) return JS_NULL;
+  JSValue ab = JS_NewArrayBuffer(c, (uint8_t *)b, n, 0, qjs_raw_buf_realloc, NULL, false);
+  if (JS_IsException(ab)) free(b);
+  return ab;
+}
+FN(f_write_bytes) {
+  const char *p = JS_ToCString(c, av[0]);
+  if (!p) return JS_EXCEPTION;
+  size_t cap = 0;
+  uint8_t *base = ac > 1 ? JS_GetArrayBuffer(c, &cap, av[1]) : NULL;
+  uint32_t off = 0, len = (uint32_t)cap;
+  if (!base || (ac > 2 && !JS_IsUndefined(av[2]) && JS_ToUint32(c, &off, av[2])) ||
+      (ac > 3 && !JS_IsUndefined(av[3]) && JS_ToUint32(c, &len, av[3])) ||
+      (size_t)off > cap || (size_t)len > cap - (size_t)off) {
+    JS_FreeCString(c, p);
+    return JS_ThrowRangeError(c, "writeBytes slice");
+  }
+  bool append = ac > 4 && JS_ToBool(c, av[4]) > 0;
+  FILE *f = open_utf8(p, append ? "ab" : "wb");
+  bool ok = f && (!len || fwrite(base + off, 1, len, f) == len) && fclose(f) == 0;
+  if (f && !ok) fclose(f);
+  JS_FreeCString(c, p);
+  return JS_NewBool(c, ok);
+}
+
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+static bool valid_target_exe_magic(const uint8_t *h, size_t n) {
+#ifdef _WIN32
+  return n >= 64 && h[0] == 'M' && h[1] == 'Z';
+#elif defined(__APPLE__)
+  if (n < 32) return false;
+  bool thin64 = h[0] == 0xcf && h[1] == 0xfa && h[2] == 0xed && h[3] == 0xfe;
+  bool fat = h[0] == 0xca && h[1] == 0xfe && h[2] == 0xba && h[3] == 0xbe && h[7] >= 1 && h[7] <= 8;
+  return thin64 || fat;
+#else
+  return n >= 64 && h[0] == 0x7f && h[1] == 'E' && h[2] == 'L' && h[3] == 'F' && h[4] == 2;
+#endif
+}
+
+static const char *replace_exe_utf8(const char *staged, const char *target_arg) {
+  if (!staged || !staged[0]) return "ERR_NO_STAGED";
+  char self_buf[1024];
+  const char *target = (target_arg && target_arg[0]) ? target_arg : (self_exe_utf8(self_buf, sizeof self_buf) ? self_buf : NULL);
+  if (!target || !target[0]) return "ERR_NO_TARGET";
+  FILE *sf = open_utf8(staged, "rb");
+  if (!sf) return "ERR_NO_STAGED";
+  uint8_t hdr[64];
+  size_t rd = fread(hdr, 1, sizeof hdr, sf);
+  fclose(sf);
+  if (!valid_target_exe_magic(hdr, rd)) return "ERR_BAD_BINARY";
+
+#ifdef _WIN32
+  wchar_t sw[1024], tw[1024], ow[1048], pw[1048];
+  if (!MultiByteToWideChar(CP_UTF8, 0, staged, -1, sw, 1024) || !MultiByteToWideChar(CP_UTF8, 0, target, -1, tw, 1024)) return "ERR_BAD_PATH";
+  _snwprintf(ow, 1048, L"%ls.old", tw);
+  _snwprintf(pw, 1048, L"%ls.kuaw-swap", tw);
+  if (!MoveFileExW(sw, pw, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) {
+    return GetLastError() == ERROR_ACCESS_DENIED ? "ERR_PERMISSION_DENIED" : "ERR_STAGE_FAILED";
+  }
+  if (GetFileAttributesW(ow) != INVALID_FILE_ATTRIBUTES && !DeleteFileW(ow)) {
+    wchar_t aw[1064];
+    _snwprintf(aw, 1064, L"%ls.%lu", ow, (unsigned long)GetTickCount());
+    (void)MoveFileExW(ow, aw, MOVEFILE_REPLACE_EXISTING);
+  }
+  bool had_target = GetFileAttributesW(tw) != INVALID_FILE_ATTRIBUTES;
+  if (had_target && !MoveFileExW(tw, ow, MOVEFILE_REPLACE_EXISTING)) {
+    DWORD err = GetLastError();
+    (void)DeleteFileW(pw);
+    return err == ERROR_ACCESS_DENIED ? "ERR_PERMISSION_DENIED" : "ERR_BACKUP_FAILED";
+  }
+  if (!MoveFileExW(pw, tw, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (had_target) (void)MoveFileExW(ow, tw, MOVEFILE_REPLACE_EXISTING);
+    (void)DeleteFileW(pw);
+    return "ERR_SWAP_FAILED";
+  }
+  (void)DeleteFileW(ow);
+  return NULL;
+#else
+  struct stat tst;
+  mode_t mode = (stat(target, &tst) == 0 ? (tst.st_mode & 0777) : 0755) | 0755;
+  int sfd = open(staged, O_RDONLY);
+  if (sfd >= 0) {
+    (void)fsync(sfd);
+    close(sfd);
+  }
+  if (chmod(staged, mode) != 0) return "ERR_CHMOD_FAILED";
+#ifdef __APPLE__
+  (void)removexattr(staged, "com.apple.quarantine", 0);
+#endif
+  if (rename(staged, target) == 0) return NULL;
+  if (errno == EACCES || errno == EPERM || errno == EROFS) return "ERR_PERMISSION_DENIED";
+  if (errno != EXDEV) return "ERR_RENAME_FAILED";
+  char swap_p[1064];
+  snprintf(swap_p, sizeof swap_p, "%s.kuaw-swap.%d", target, (int)getpid());
+  size_t sz = 0;
+  char *raw = slurp(staged, &sz);
+  if (!raw) return "ERR_NO_STAGED";
+  FILE *wf = fopen(swap_p, "wb");
+  if (!wf) {
+    int e = errno;
+    free(raw);
+    return (e == EACCES || e == EPERM || e == EROFS) ? "ERR_PERMISSION_DENIED" : "ERR_STAGE_FAILED";
+  }
+  bool copied = (!sz || fwrite(raw, 1, sz, wf) == sz) && fflush(wf) == 0 && fsync(fileno(wf)) == 0;
+  (void)fchmod(fileno(wf), mode);
+  if (fclose(wf) != 0) copied = false;
+  free(raw);
+  if (!copied) {
+    (void)unlink(swap_p);
+    return "ERR_STAGE_FAILED";
+  }
+#ifdef __APPLE__
+  (void)removexattr(swap_p, "com.apple.quarantine", 0);
+#endif
+  if (rename(swap_p, target) != 0) {
+    int e = errno;
+    (void)unlink(swap_p);
+    return (e == EACCES || e == EPERM || e == EROFS) ? "ERR_PERMISSION_DENIED" : "ERR_RENAME_FAILED";
+  }
+  (void)unlink(staged);
+  return NULL;
+#endif
+}
+
+static bool relaunch_exe_utf8(const char *target_arg, const char *raw_args) {
+  char self_buf[1024];
+  const char *target = (target_arg && target_arg[0]) ? target_arg : (self_exe_utf8(self_buf, sizeof self_buf) ? self_buf : NULL);
+  if (!target || !target[0]) return false;
+  char *dup_args = (raw_args && raw_args[0]) ? strdup(raw_args) : NULL;
+  char *argv[20];
+  int argc = 0;
+  argv[argc++] = (char *)target;
+  if (dup_args) {
+    char *cur = dup_args;
+    while (*cur && argc < 19) {
+      char *nl = strchr(cur, '\n');
+      if (nl) *nl = 0;
+      if (*cur) argv[argc++] = cur;
+      if (!nl) break;
+      cur = nl + 1;
+    }
+  }
+  argv[argc] = NULL;
+#ifdef _WIN32
+  wchar_t tw[1024], cmdw[4096];
+  if (!MultiByteToWideChar(CP_UTF8, 0, target, -1, tw, 1024)) { free(dup_args); return false; }
+  size_t pos = (size_t)_snwprintf(cmdw, 4096, L"\"%ls\"", tw);
+  for (int i = 1; i < argc && pos + 8 < 4096; i++) {
+    wchar_t aw[512];
+    if (MultiByteToWideChar(CP_UTF8, 0, argv[i], -1, aw, 512)) {
+      pos += (size_t)_snwprintf(cmdw + pos, 4096 - pos, L" \"%ls\"", aw);
+    }
+  }
+  STARTUPINFOW si;
+  PROCESS_INFORMATION pi;
+  memset(&si, 0, sizeof si);
+  memset(&pi, 0, sizeof pi);
+  si.cb = sizeof si;
+  BOOL ok = CreateProcessW(tw, cmdw, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+  if (ok) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+  free(dup_args);
+  return ok != 0;
+#elif defined(__APPLE__)
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+  posix_spawnattr_t at;
+  posix_spawnattr_init(&at);
+  posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT);
+  pid_t pid = 0;
+  int rc = posix_spawn(&pid, target, &fa, &at, argv, environ);
+  posix_spawnattr_destroy(&at);
+  posix_spawn_file_actions_destroy(&fa);
+  free(dup_args);
+  return rc == 0;
+#else
+  pid_t pid = fork();
+  if (pid < 0) { free(dup_args); return false; }
+  if (pid == 0) {
+    (void)setsid();
+    int devnull = open("/dev/null", O_RDONLY);
+    if (devnull >= 0) {
+      (void)dup2(devnull, 0);
+      if (devnull > 2) close(devnull);
+    }
+    for (int fd = 3; fd < 256; fd++) close(fd);
+    execv(target, argv);
+    _exit(127);
+  }
+  free(dup_args);
+  return true;
+#endif
+}
+#endif
+
+FN(f_replace_exe) {
+  const char *staged = ac > 0 ? JS_ToCString(c, av[0]) : NULL;
+  if (!staged) return JS_EXCEPTION;
+  const char *target = (ac > 1 && !JS_IsUndefined(av[1]) && !JS_IsNull(av[1])) ? JS_ToCString(c, av[1]) : NULL;
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+  const char *err = replace_exe_utf8(staged, target);
+#else
+  const char *err = "ERR_UNSUPPORTED_MOBILE";
+#endif
+  JS_FreeCString(c, target);
+  JS_FreeCString(c, staged);
+  return JS_NewString(c, err ? err : "");
+}
+FN(f_relaunch) {
+  const char *target = (ac > 0 && !JS_IsUndefined(av[0]) && !JS_IsNull(av[0])) ? JS_ToCString(c, av[0]) : NULL;
+  const char *args = (ac > 1 && !JS_IsUndefined(av[1]) && !JS_IsNull(av[1])) ? JS_ToCString(c, av[1]) : NULL;
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+  bool ok = relaunch_exe_utf8(target, args);
+#else
+  bool ok = false;
+#endif
+  JS_FreeCString(c, args);
+  JS_FreeCString(c, target);
+  return JS_NewBool(c, ok);
 }
 
 static void report(const char *what, JSValueConst x) {
@@ -606,11 +938,14 @@ static bool boot(const char *path) {
   } fs[] = {
     {"now", f_now, 0}, {"cpu", f_cpu, 0}, {"submit", f_submit, 2}, {"strs", f_strs, 4},
     {"log", f_log, 1}, {"mem", f_mem, 0}, {"readFile", f_read_file, 1}, {"writeFile", f_write_file, 2},
-    {"existsFile", f_exists_file, 1}, {"mkdirp", f_mkdirp, 1}, {"removeFile", f_remove_file, 1}, {"dataDir", f_data_dir, 1}
+    {"existsFile", f_exists_file, 1}, {"mkdirp", f_mkdirp, 1}, {"removeFile", f_remove_file, 1}, {"dataDir", f_data_dir, 1},
+    {"platformInfo", f_platform_info, 0}, {"exePath", f_exe_path, 0}, {"readBytes", f_read_bytes, 1},
+    {"writeBytes", f_write_bytes, 5}, {"replaceExe", f_replace_exe, 2}, {"relaunch", f_relaunch, 2}
 #ifdef KUAW_WITH_EXT
     , {"extList", f_ext_list, 0}, {"extSync", f_ext_sync, 7}, {"extAsync", f_ext_async, 8}
 #endif
   };
+  cleanup_old_exe();
 #ifdef KUAW_WITH_EXT
   kuaw_ext_set_event_sink(on_qjs_ext_event);
   kuaw_ext_init_all();
