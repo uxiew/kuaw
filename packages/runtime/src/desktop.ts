@@ -28,6 +28,10 @@ let extEventHook: ((raw: string) => void) | null = null;
 export function bindExtEventDispatcher(fn: (raw: string) => void) { extEventHook = fn; }
 export function dispatchExtEventFromNative(raw: string) { extEventHook?.(raw); }
 
+let lifecycleHook: ((seq: number, raw: string) => void) | null = null;
+export function bindLifecycleDispatcher(fn: (seq: number, raw: string) => void) { lifecycleHook = fn; }
+export function dispatchLifecycleFromNative(seq: number, raw: string) { lifecycleHook?.(seq, raw); }
+
 function ensureFallbackEventHook() {
   if (typeof kuaw !== 'undefined' && !kuaw.onevent) {
     kuaw.onevent = (kind, id, seq, text) => {
@@ -37,6 +41,7 @@ function ensureFallbackEventHook() {
       else if (kind === EV.GLOBAL_KEY) dispatchSystemGlobalKey(id, seq, text);
       else if (kind === EV.EXT) extEventHook?.(text);
       else if (kind === EV.ANIM_DONE) dispatchAnimDone(id, seq);
+      else if (kind === EV.LIFECYCLE) lifecycleHook?.(seq, text);
     };
   }
 }

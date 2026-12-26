@@ -27,6 +27,7 @@ static bool g_ios_use_multi, g_ios_use_pass;
 static FrameInfo g_fi;
 static uint32_t g_frames, g_rejects, g_draws;
 static NSString *g_ios_mem_clip;
+static NSMutableArray *g_ios_obs;
 
 // ---------- CoreText 文字与 CoreGraphics 矢量绘制 ----------
 static CTFontRef ios_font(float size, bool bold, bool mono) {
@@ -581,6 +582,57 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     });
     return;
   }
+  if (cmd == CMD_SHARE) {
+    const char *p0 = s ? s : "";
+    const char *end = p0 + len;
+    const char *nl0 = memchr(p0, '\n', (size_t)(end - p0));
+    const char *nl1 = nl0 ? memchr(nl0 + 1, '\n', (size_t)(end - (nl0 + 1))) : NULL;
+    const char *nl2 = nl1 ? memchr(nl1 + 1, '\n', (size_t)(end - (nl1 + 1))) : NULL;
+    NSString *title = nl0 ? ios_str(p0, (uint32_t)(nl0 - p0)) : ios_str(p0, len);
+    NSString *urlStr = (nl0 && nl1) ? ios_str(nl0 + 1, (uint32_t)(nl1 - (nl0 + 1))) : @"";
+    NSString *filesLine = (nl1 && nl2) ? ios_str(nl1 + 1, (uint32_t)(nl2 - (nl1 + 1))) : @"";
+    NSString *bodyText = nl2 ? ios_str(nl2 + 1, (uint32_t)(end - (nl2 + 1))) : @"";
+    float fx = -1.f, fy = -1.f;
+    if (a != 0xffffffffu) memcpy(&fx, &a, 4);
+    if (b != 0xffffffffu) memcpy(&fy, &b, 4);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      UIViewController *vc = g_ios_vc;
+      NSMutableArray *items = [NSMutableArray array];
+      if (bodyText.length > 0) [items addObject:bodyText];
+      if (urlStr.length > 0) {
+        NSURL *u = [NSURL URLWithString:urlStr];
+        [items addObject:(u ?: urlStr)];
+      }
+      if (filesLine.length > 0) {
+        for (NSString *fp in [filesLine componentsSeparatedByString:@"\t"]) {
+          if (fp.length > 0) [items addObject:[NSURL fileURLWithPath:fp]];
+        }
+      }
+      if (items.count == 0 && title.length > 0) [items addObject:title];
+      if (!vc || items.count == 0) {
+        host_emit(EV_REPLY, req_id, 0, "", 0);
+        return;
+      }
+      UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
+      if (title.length > 0) [avc setValue:title forKey:@"subject"];
+      avc.completionWithItemsHandler = ^(NSString *actType, BOOL completed, NSArray *returnedItems, NSError *activityError) {
+        (void)returnedItems;
+        (void)activityError;
+        const char *u = completed ? ((actType.length ? actType.UTF8String : NULL) ?: "ios.share") : "";
+        host_emit(EV_REPLY, req_id, completed ? 1u : 0u, u, (uint32_t)strlen(u));
+      };
+      UIPopoverPresentationController *pop = avc.popoverPresentationController;
+      if (pop && g_ios_view) {
+        CGRect bnd = g_ios_view.bounds;
+        CGFloat ax = fx >= 0.f ? fx : CGRectGetMidX(bnd);
+        CGFloat ay = fy >= 0.f ? fy : CGRectGetMidY(bnd);
+        pop.sourceView = g_ios_view;
+        pop.sourceRect = CGRectMake(ax, ay, 2, 2);
+      }
+      [vc presentViewController:avc animated:YES completion:nil];
+    });
+    return;
+  }
   if (cmd == CMD_HTTP_STREAM) {
     kuaw_http_stream(req_id, a, s, len);
     return;
@@ -892,13 +944,62 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
 }
 @end
 
+void kuaw_ios_notify_lifecycle(uint32_t state) {
+  core_lifecycle(state);
+  if (state == LIFE_BACKGROUND && g_ios_view) {
+    [g_ios_view renderNow];
+  }
+}
+
+static void ios_watch(NSNotificationName name, void (^block)(NSNotification *note)) {
+  id tok = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:block];
+  if (tok) [g_ios_obs addObject:tok];
+}
+
 KuawIOSViewController *kuaw_ios_make_root_controller(const char *title, const char *js_path) {
+  if (g_ios_obs) {
+    for (id tok in g_ios_obs) [NSNotificationCenter.defaultCenter removeObserver:tok];
+    [g_ios_obs removeAllObjects];
+  } else {
+    g_ios_obs = [NSMutableArray array];
+  }
   core_reset();
   core_set_reduce_motion(UIAccessibilityIsReduceMotionEnabled());
-  [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
+  ios_watch(UIAccessibilityReduceMotionStatusDidChangeNotification, ^(NSNotification *x) {
     (void)x;
     core_set_reduce_motion(UIAccessibilityIsReduceMotionEnabled());
-  }];
+  });
+  ios_watch(UIKeyboardWillChangeFrameNotification, ^(NSNotification *note) {
+    NSValue *val = note.userInfo[UIKeyboardFrameEndUserInfoKey];
+    CGRect kbEnd = val ? val.CGRectValue : CGRectZero;
+    KuawIOSView *v = g_ios_view;
+    CGRect inView = v ? [v convertRect:kbEnd fromView:nil] : kbEnd;
+    CGFloat vh = v ? v.bounds.size.height : UIScreen.mainScreen.bounds.size.height;
+    CGFloat overlap = (vh > 0.0 && inView.size.height > 0.0) ? MIN(vh, MAX(0.0, vh - inView.origin.y)) : 0.0;
+    core_keyboard_inset((float)overlap);
+    if (v) [v renderNow];
+  });
+  ios_watch(UIKeyboardWillHideNotification, ^(NSNotification *note) {
+    (void)note;
+    core_keyboard_inset(0.f);
+    if (g_ios_view) [g_ios_view renderNow];
+  });
+  ios_watch(UIApplicationDidBecomeActiveNotification, ^(NSNotification *note) {
+    (void)note;
+    kuaw_ios_notify_lifecycle(LIFE_ACTIVE);
+  });
+  ios_watch(UIApplicationWillResignActiveNotification, ^(NSNotification *note) {
+    (void)note;
+    kuaw_ios_notify_lifecycle(LIFE_INACTIVE);
+  });
+  ios_watch(UIApplicationDidEnterBackgroundNotification, ^(NSNotification *note) {
+    (void)note;
+    kuaw_ios_notify_lifecycle(LIFE_BACKGROUND);
+  });
+  ios_watch(UIApplicationDidReceiveMemoryWarningNotification, ^(NSNotification *note) {
+    (void)note;
+    kuaw_ios_notify_lifecycle(LIFE_MEMORY_WARNING);
+  });
   CGFloat sc = UIScreen.mainScreen.scale;
   core_scale(sc > 0 ? (float)sc : 3.0f);
   KuawIOSViewController *vc = [KuawIOSViewController new];

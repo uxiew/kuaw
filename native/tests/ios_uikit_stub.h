@@ -70,6 +70,11 @@ enum {
 @property(nonatomic, strong) UIScreen *screen;
 @end
 
+@interface NSValue (KuawUIKitStub)
++ (NSValue *)valueWithCGRect:(CGRect)rect;
+@property(nonatomic, readonly) CGRect CGRectValue;
+@end
+
 @class UIView;
 
 @interface UITouch : NSObject
@@ -127,6 +132,7 @@ enum {
 - (void)layoutSubviews;
 - (void)safeAreaInsetsDidChange;
 - (void)drawRect:(CGRect)rect;
+- (CGRect)convertRect:(CGRect)rect fromView:(UIView *)view;
 - (BOOL)becomeFirstResponder;
 - (BOOL)endEditing:(BOOL)force;
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event;
@@ -204,6 +210,14 @@ enum {
 - (void)addAction:(UIAlertAction *)action;
 @end
 
+@interface UIActivityViewController : NSObject
+@property(nonatomic, copy, readonly) NSArray *activityItems;
+@property(nonatomic, copy) NSString *subject;
+@property(nonatomic, strong) UIPopoverPresentationController *popoverPresentationController;
+@property(nonatomic, copy) void (^completionWithItemsHandler)(NSString *activityType, BOOL completed, NSArray *returnedItems, NSError *activityError);
+- (instancetype)initWithActivityItems:(NSArray *)activityItems applicationActivities:(NSArray *)applicationActivities;
+@end
+
 @interface UIViewController : NSObject
 @property(nonatomic, strong) UIView *view;
 @property(nonatomic, copy) NSString *title;
@@ -226,6 +240,13 @@ enum {
 
 CGContextRef UIGraphicsGetCurrentContext(void);
 static NSNotificationName const UIAccessibilityReduceMotionStatusDidChangeNotification = @"KuawStubReduceMotion";
+static NSNotificationName const UIKeyboardWillChangeFrameNotification = @"KuawStubKeyboardWillChangeFrame";
+static NSNotificationName const UIKeyboardWillHideNotification = @"KuawStubKeyboardWillHide";
+static NSString *const UIKeyboardFrameEndUserInfoKey = @"KuawStubKeyboardFrameEndKey";
+static NSNotificationName const UIApplicationDidBecomeActiveNotification = @"KuawStubAppDidBecomeActive";
+static NSNotificationName const UIApplicationWillResignActiveNotification = @"KuawStubAppWillResignActive";
+static NSNotificationName const UIApplicationDidEnterBackgroundNotification = @"KuawStubAppDidEnterBackground";
+static NSNotificationName const UIApplicationDidReceiveMemoryWarningNotification = @"KuawStubAppMemoryWarning";
 static BOOL g_stub_reduce;
 static inline BOOL UIAccessibilityIsReduceMotionEnabled(void) { return g_stub_reduce; }
 void KuawIOSSetTestContext(CGContextRef ctx);

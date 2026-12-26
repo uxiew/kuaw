@@ -5,7 +5,7 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchExtEventFromNative, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, dropAnimation, encodeRichSpans, ensureBlueprint, EV, extractSpanPatch, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, MAX_RICH_TEXT_CHARS, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, spanRangesToRaw, staticBlueprint, SVG_MODE, TAG_STYLE, truncateRichText, type Color, type NodeRect, type RawPatchSpan, type SpanPatch, type SpanRange, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchExtEventFromNative, dispatchHttpStream, dispatchLifecycleFromNative, dispatchSystemGlobalKey, dispatchTrayEvent, drop, dropAnimation, encodeRichSpans, ensureBlueprint, EV, extractSpanPatch, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, MAX_RICH_TEXT_CHARS, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, spanRangesToRaw, staticBlueprint, SVG_MODE, TAG_STYLE, truncateRichText, type Color, type NodeRect, type RawPatchSpan, type SpanPatch, type SpanRange, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
 import { dispatchFileDropFromNative, resetFileDropState } from './drop.ts';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import type { PointerModifiers } from './primitives.ts';
@@ -647,6 +647,7 @@ kuaw.onevent = (kind, id, seq, text) => {
       case EV.EXT: return dispatchExtEventFromNative(text);
       case EV.ANIM_DONE: return dispatchAnimDone(id, seq);
       case EV.DROP: return dispatchFileDropFromNative(n ?? root, seq, text);
+      case EV.LIFECYCLE: return dispatchLifecycleFromNative(seq, text);
       case EV.VIEWPORT: return updateViewportFromNative(text);
       case EV.KEY: {
         let stop = false;

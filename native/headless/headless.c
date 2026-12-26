@@ -333,7 +333,7 @@ void plat_destroy(uint32_t id) { (void)id; }
 void plat_damage(uint32_t id) { (void)id; }
 
 // ---------- 桌面能力模拟与真实无头异步 HTTP（剪贴板 / 菜单 / 文件对话框完全隔离在进程内）----------
-static char *g_mock_menu, *g_mock_dialog, *g_mock_http, *g_last_menu, *g_last_http, *g_mem_clip, *g_last_tray;
+static char *g_mock_menu, *g_mock_dialog, *g_mock_http, *g_mock_share, *g_last_menu, *g_last_http, *g_last_share, *g_mem_clip, *g_last_tray;
 static char g_tray_title[128], g_tray_tip[256];
 static uint32_t g_mock_http_code, g_mock_hang_req;
 static bool g_mock_http_hang;
@@ -446,6 +446,31 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       host_emit(EV_REPLY, req_id, pl > 0, p, pl);
       free(p);
     } else host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  if (cmd == CMD_SHARE) {
+    set_str_slot(&g_last_share, s ? s : "", len);
+    bool has_any = false;
+    for (uint32_t i = 0; i < len; i++) {
+      if (s[i] != '\n' && s[i] != '\t') { has_any = true; break; }
+    }
+    if (!has_any) {
+      host_emit(EV_REPLY, req_id, 0, "", 0);
+      return;
+    }
+    if (g_mock_share) {
+      char *m = g_mock_share;
+      g_mock_share = NULL;
+      if (!strcmp(m, "cancel") || !strcmp(m, "0")) {
+        host_emit(EV_REPLY, req_id, 0, "", 0);
+      } else {
+        host_emit(EV_REPLY, req_id, 1, m, (uint32_t)strlen(m));
+      }
+      free(m);
+    } else {
+      const char *act = "headless.share";
+      host_emit(EV_REPLY, req_id, 1, act, (uint32_t)strlen(act));
+    }
     return;
   }
   if (cmd == CMD_HTTP_ABORT) {
@@ -1428,6 +1453,29 @@ static void run_cmd(const char *line) {
     fputs("}\n", stdout);
     goto done;
   }
+  if (!strcmp(cmd, "mockshare")) {
+    set_str_slot(&g_mock_share, arg[0] ? arg : NULL, (uint32_t)strlen(arg));
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "lastshare")) {
+    const char *raw = g_last_share ? g_last_share : "";
+    size_t rl = strlen(raw);
+    const char *end = raw + rl;
+    const char *n0 = memchr(raw, '\n', rl);
+    const char *n1 = n0 ? memchr(n0 + 1, '\n', (size_t)(end - (n0 + 1))) : NULL;
+    const char *n2 = n1 ? memchr(n1 + 1, '\n', (size_t)(end - (n1 + 1))) : NULL;
+    fputs("{\"ok\":true,\"title\":", stdout);
+    jstr_n(raw, n0 ? (uint32_t)(n0 - raw) : (uint32_t)rl);
+    fputs(",\"url\":", stdout);
+    jstr_n(n0 && n1 ? n0 + 1 : "", n0 && n1 ? (uint32_t)(n1 - (n0 + 1)) : 0u);
+    fputs(",\"files\":", stdout);
+    jstr_n(n1 && n2 ? n1 + 1 : "", n1 && n2 ? (uint32_t)(n2 - (n1 + 1)) : 0u);
+    fputs(",\"text\":", stdout);
+    jstr_n(n2 ? n2 + 1 : "", n2 ? (uint32_t)(end - (n2 + 1)) : 0u);
+    fputs("}\n", stdout);
+    goto done;
+  }
   if (!strcmp(cmd, "clip")) {
     fputs("{\"ok\":true,\"text\":", stdout);
     jstr(g_mem_clip ? g_mem_clip : "");
@@ -1651,6 +1699,42 @@ static void run_cmd(const char *line) {
     hl_render();
     hl_pump(15);
     fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "keyboard")) {
+    float kb = nw > 0 ? (float)atof(w[0]) : 0.f;
+    core_keyboard_inset(kb);
+    hl_render();
+    hl_pump(25);
+    hl_render();
+    fprintf(stdout, "{\"ok\":true,\"keyboard\":%.1f}\n", core_keyboard_height());
+    goto done;
+  }
+  if (!strcmp(cmd, "lifecycle")) {
+    const char *st = nw > 0 ? w[0] : "";
+    uint32_t code = !strcmp(st, "active") ? LIFE_ACTIVE
+                  : !strcmp(st, "inactive") ? LIFE_INACTIVE
+                  : !strcmp(st, "background") ? LIFE_BACKGROUND
+                  : (!strcmp(st, "memory-warning") || !strcmp(st, "memory")) ? LIFE_MEMORY_WARNING
+                  : (uint32_t)atoi(st);
+    if (code < LIFE_ACTIVE || code > LIFE_MEMORY_WARNING) {
+      fputs("{\"ok\":false}\n", stdout);
+      goto done;
+    }
+    core_lifecycle(code);
+    hl_render();
+    hl_pump(25);
+    hl_render();
+    static const char *const names[] = {"", "active", "inactive", "background", "memory-warning"};
+    fprintf(stdout, "{\"ok\":true,\"state\":\"%s\"}\n", names[code]);
+    goto done;
+  }
+  if (!strcmp(cmd, "touchbegin")) {
+    float x = nw > 0 ? (float)atof(w[0]) : 0.f, y = nw > 1 ? (float)atof(w[1]) : 0.f;
+    uint32_t out_id = 0;
+    core_touch_down(x, y, kuaw_now(), &out_id);
+    hl_render();
+    fprintf(stdout, "{\"ok\":true,\"id\":%u,\"downNode\":%u}\n", out_id, g_down_node);
     goto done;
   }
   if (!strcmp(cmd, "touchtap")) {
@@ -1903,8 +1987,10 @@ int main(int ac, char **av) {
   free(g_mock_menu);
   free(g_mock_dialog);
   free(g_mock_http);
+  free(g_mock_share);
   free(g_last_menu);
   free(g_last_http);
+  free(g_last_share);
   free(g_mem_clip);
   free(g_last_tray);
 #ifdef KUAW_WITH_EXT

@@ -13,7 +13,11 @@ async function one(f) {
   await c('wait 150');
   if (n === '01') { await c('type 你好'); await c('wait 80'); }
   if (n === '07') { await c('click 点我 1'); await c('wait 50'); }
-  const u = await c('dump'), d = u.text;
+  let u = await c('dump'), d = u.text;
+  for (let t = 0; t < 1500 && (!d.includes('OK') || d.some(x => x.startsWith('NO'))); t += 40) {
+    await c('wait 40');
+    u = await c('dump'); d = u.text;
+  }
   await h.quit();
   const err = h.err.trim().split('\n')[0], join_ = d.join('|');
   if (err) return err;

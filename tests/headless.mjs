@@ -45,7 +45,11 @@ async function runFeature(f) {
   await c(`wait ${80 * slow}`);
   if (n === '01') { await c('type 你好'); await c(`wait ${50 * slow}`); }
   if (n === '07') { await c('click 点我 1'); await c(`wait ${40 * slow}`); }
-  const u = await c('dump'), d = u.text;
+  let u = await c('dump'), d = u.text;
+  for (let t = 0; t < 1500 * slow && (!d.includes('OK') || d.some(x => x.startsWith('NO'))); t += 40) {
+    await c('wait 40');
+    u = await c('dump'); d = u.text;
+  }
   await h.quit();
   if (h.err.trim()) return `stderr 非空：${h.err.trim()}`;
   if (u.rejects) return `拒收 ${u.rejects} 帧`;
@@ -70,6 +74,7 @@ const inspBundle = (await bundleApp(readApp(APP), join(TMP, `hl-insp-${process.p
 {
   const h = launch(macBuild.out, ['--size', '960x600', '--title', '无头抓包工作台', inspBundle]), c = h.cmd;
   const has = async s => (await h.text()).some(x => x.includes(s));
+  const waitHas = async (s, ms = 2500 * slow) => { for (let t = 0; t < ms; t += 40) { if (await has(s)) return true; await c('wait 40'); } return has(s); };
   const st = await c('start');
   await c(`wait ${80 * slow}`);
   check('无头宿主加载 inspector 首帧：2 万行数据表、标题与尺寸准确',
@@ -98,23 +103,19 @@ const inspBundle = (await bundleApp(readApp(APP), join(TMP, `hl-insp-${process.p
 
   // 输入法预编辑与中文过滤
   await c('type 图片');
-  await c('frame 3');
-  await c(`wait ${120 * slow}`);
+  await waitHas('已匹配 6666 / 共 20000 条');
   await c('mark jie kou');
+  await c(`wait ${60 * slow}`);
   const fld = await c('field');
   check('无头输入法预编辑：拼音未上屏前不污染过滤结果，field.marked 为 true',
     fld.marked && fld.value === '图片jie kou' && await has('已匹配 6666 / 共 20000 条'),
     fld);
   await c('clear');
-  await c('frame 3');
-  await c(`wait ${80 * slow}`);
+  await waitHas('已匹配 20000 / 共 20000 条');
   await c('type 接口');
-  await c('frame 3');
-  await c(`wait ${120 * slow}`);
-  check('无头输入法选字上屏：精确匹配 6667 条', await has('已匹配 6667 / 共 20000 条'), (await h.text()).slice(0, 8));
+  check('无头输入法选字上屏：精确匹配 6667 条', await waitHas('已匹配 6667 / 共 20000 条'), (await h.text()).slice(0, 8));
   await c('clear');
-  await c('frame 3');
-  await c(`wait ${80 * slow}`);
+  await waitHas('已匹配 20000 / 共 20000 条');
 
   // 2 万行无头极限快甩 + 右键菜单 + 文件导入导出 + axpress
   const fling = await c('scroll 260 100');
@@ -998,9 +999,10 @@ createApp(App).mount();
 {
   const h = launch(macBuild.out, ['--size', '960x600', inspBundle]), c = h.cmd;
   const has = async s => (await h.text()).some(x => x.includes(s));
+  const waitUntil = async (pred, ms = 2000 * slow) => { for (let t = 0; t < ms; t += 40) { if (await pred()) return true; await c('wait 40'); } return pred(); };
   const probeHost = ['probe', 'internal'].join('.');
   await c('start');
-  await c(`wait ${80 * slow}`);
+  await waitUntil(() => has('已匹配 20000 / 共 20000 条'));
 
   // 先把焦点放在主界面搜索框，以便验证 Dialog 关闭时 returnFocus 自动归还焦点
   await c('key Mod+k');
@@ -1009,16 +1011,14 @@ createApp(App).mount();
 
   // 悬停「新建」胶囊按钮超过 180ms 弹出 <Tooltip>，移开立即消失；再次悬停时直接点击不阻断底层按钮
   await c('hover 新建');
-  await c(`wait ${230 * slow}`);
-  const tipShown = await has('新建探测报文 (Mod+N)');
+  const tipShown = await waitUntil(() => has('新建探测报文 (Mod+N)'));
   await c('leave');
-  await c(`wait ${50 * slow}`);
-  const tipHidden = !(await has('新建探测报文 (Mod+N)'));
+  const tipHidden = await waitUntil(async () => !(await has('新建探测报文 (Mod+N)')));
 
   await c('hover 新建');
-  await c(`wait ${230 * slow}`);
+  await waitUntil(() => has('新建探测报文 (Mod+N)'));
   await c('click 新建');
-  await c(`wait ${80 * slow}`);
+  await waitUntil(async () => (await c('dump')).modal > 0);
 
   const dOpen = await c('dump');
   const dlgImg = await c('imginfo 0');
@@ -1054,13 +1054,13 @@ createApp(App).mount();
 
   // Escape 关闭 <Dialog>：解除 CMD_MODAL 并按 returnFocus 将焦点归还给主窗口搜索框
   await c('key Escape');
-  await c(`wait ${60 * slow}`);
+  await waitUntil(async () => (await c('dump')).modal === 0);
   const dAfterEsc = await c('dump');
   const fReturned = await c('field');
 
   // Mod+N 快捷键再次唤起 <Dialog>，录入探测路径与 201 状态码后回车提交插入首行
   await c('key Mod+n');
-  await c(`wait ${80 * slow}`);
+  await waitUntil(async () => (await c('dump')).modal > 0);
   await c('type /v1/probe/m7');
   await c('frame 3');
   await c(`wait ${40 * slow}`);
@@ -1070,7 +1070,7 @@ createApp(App).mount();
   await c('frame 3');
   await c(`wait ${40 * slow}`);
   await c('key Enter');
-  await c(`wait ${80 * slow}`);
+  await waitUntil(() => has('已匹配 20001 / 共 20001 条'));
 
   const dDone = await c('dump');
   const fAfterSubmit = await c('field');

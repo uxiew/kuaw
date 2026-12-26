@@ -4,6 +4,7 @@ import {
 } from './components.ts';
 import { useFileDrop, type FileDropState, type UseFileDropOptions } from './drop.ts';
 import { useHotkey, type HotkeyOptions, type KeyEvent } from './hotkeys.ts';
+import { useAppLifecycle, type UseAppLifecycleState } from './lifecycle.ts';
 import {
   flushPersistedState, readPersistedValue, usePersistedState, useWindowPersist, writePersistedValue,
   type PersistedStateOptions, type PersistedWindowState, type WindowPersistHandle, type WindowPersistOptions,
@@ -34,7 +35,7 @@ export const createApp = (root: Component, props?: Record<string, unknown> | nul
 export {
   Button, Dialog, flushPersistedState, Icon, ICONS, Image, Input, KuawTransition, Overlay, overlayRoot, Popover,
   readPersistedValue, RichText, ScrollView, Select, Span, Split, Svg, Text, Tooltip, Transition,
-  useAnimate, useFileDrop, useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
+  useAnimate, useAppLifecycle, useFileDrop, useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
   View, VirtualList, VirtualTable, WebView, writePersistedValue,
 };
 export type {
@@ -45,22 +46,22 @@ export type {
 } from './components.ts';
 export type {
   FileDropState, GlobalHotkeyOptions, HotkeyOptions, KeyEvent, PersistedStateOptions, PersistedWindowState,
-  SafeInsets, UseFileDropOptions, UseTrayConfig, ViewportState, WebViewHandle, WebViewProps, WindowPersistHandle, WindowPersistOptions,
+  SafeInsets, UseAppLifecycleState, UseFileDropOptions, UseTrayConfig, ViewportState, WebViewHandle, WebViewProps, WindowPersistHandle, WindowPersistOptions,
 };
 export {
   base64ToBytes, blurField, bytesToBase64, callExtension, callExtensionSync, clipboard, currentTheme, defineTheme,
-  encodeRichSpans, encodeSqlParams, focusNode, fs, getExecutablePath, getPlatformTarget, getSelectedText, getWindowBounds, hasExtension, hideWindow, highlightCode, highlightMatches,
+  encodeRichSpans, encodeSqlParams, focusNode, fs, getAppLifecycleState, getExecutablePath, getPlatformTarget, getSelectedText, getWindowBounds, hasExtension, hideWindow, highlightCode, highlightMatches,
   httpAbort, httpRequest, httpStream,
-  keychain, listExtensions, listExtensionsAsync, MAX_RICH_SPANS, MAX_RICH_TEXT_CHARS, maximizeWindow, measureNode, minimizeWindow, onExtensionEvent,
+  keychain, listExtensions, listExtensionsAsync, MAX_RICH_SPANS, MAX_RICH_TEXT_CHARS, maximizeWindow, measureNode, minimizeWindow, onAppLifecycle, onExtensionEvent,
   onTrayEvent, openDatabase, openFileDialog, openFilesDialog, parseHotkeyChord, parseNdjson, parseSse, quitApp,
   registerGlobalHotkey, removeTray, restoreWindow, saveFileDialog, setModalRoot, setTheme, setTray, setWindowBounds,
-  setWindowBackdrop, setWindowTitle, showMenu, showWindow, SqliteBinaryTable, sqliteVersion, toggleWindow, truncateRichText, unregisterAllGlobalHotkeys,
+  setWindowBackdrop, setWindowTitle, share, showMenu, showWindow, SqliteBinaryTable, sqliteVersion, toggleWindow, truncateRichText, unregisterAllGlobalHotkeys,
   webview, windowControl,
-  type AnimSpec, type AnimValues, type ByteStreamSource, type CodeLanguage, type CodePalette, type Color, type Easing, type EncodedSpans,
+  type AnimSpec, type AnimValues, type AppLifecycleEvent, type AppLifecycleState, type ByteStreamSource, type CodeLanguage, type CodePalette, type Color, type Easing, type EncodedSpans,
   type ExtensionCallOptions, type ExtensionInfo, type ExtensionResult,
   type GlobalHotkeyHandle, type GlobalKeyEvent, type HighlightCodeOptions, type HighlightMatchOptions, type HttpRequestOptions, type HttpResponse, type HttpStreamCallbacks,
   type HttpStreamController, type KeychainBackend, type KeychainBackendInfo, type MenuItem, type NodeRect,
-  type OpenFileOptions, type RichTextTruncateResult, type SaveFileOptions, type SpanRange, type SpanStyle, type SqliteBatchResult, type SqliteDatabase, type SqliteOpenOptions,
+  type OpenFileOptions, type RichTextTruncateResult, type SaveFileOptions, type ShareOptions, type ShareResult, type SpanRange, type SpanStyle, type SqliteBatchResult, type SqliteDatabase, type SqliteOpenOptions,
   type SqliteRunResult, type SqlValue, type SseMessage, type StyleProps, type Theme, type TrayAction,
   type TrayEvent, type TrayOptions, type WebViewBackend, type WebViewBackendInfo, type WebViewCreateOptions, type WebViewErrorEvent,
   type WebViewEventMap, type WebViewInspectInfo, type WebViewLoadEvent, type WebViewMessageEvent, type WebViewPlatform, type WebViewTitleEvent,

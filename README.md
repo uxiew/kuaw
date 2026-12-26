@@ -14,7 +14,7 @@ npm run dev        # 开窗口，改代码立刻生效
 
 `npm run pack` 打成一个约 1 MB 的单文件程序，`npm run release` 出带图标和版本信息的正式安装包（`.dmg` / `.exe` / `.deb`……）。
 
-## 多端实测指标（v2.3.0 / M16）
+## 多端实测指标（v2.4.0 / M17）
 
 所有数据均基于同一套 **20,000+ 行 50 条/秒实时抓包流 + 详情面板静态文字零控件划词复制（`<ScrollView selectable>`）+ 外部抓包文件直接拖入窗口导入（`useFileDrop`）+ 系统状态栏托盘菜单常驻与关闭隐藏拦截（`useTray`）+ 全局热键后台唤醒（`useGlobalHotkey`）+ 跨重启窗口几何与 `<Split>` 分栏比例零闪烁自动恢复（`useWindowPersist` / `persist-key`）+ `<Dialog>` 微内核模态焦点陷阱 + `<Tooltip>` 悬停提示 + OS 原生 `<Image>` 固有纵横比位图 + 顶层浮动 `<Select>` 筛选 + `<VirtualTable>` 首尾冻结列/三态排序/零泄漏拖拽列宽/多行框选 CSV&TSV 导出 + `@kuaw/charts` 实时耗时 `<Sparkline>` + 原生菜单/文件批量导入导出 + 跨平台统一无障碍树 + `.vue` / `.tsx` 混写界面** 示例应用 `examples/inspector` 实测：
 
@@ -38,6 +38,7 @@ npm run dev        # 开窗口，改代码立刻生效
 - **桌面主力生产力交互三件套（M13）**：静态文本零控件开销鼠标划词选中与复制（`<Text selectable>` / `<RichText selectable>` / `<View selectable>` / `getSelectedText()`，`+0 B` `Node` 膨胀，完整支持双击智能选词、三击全选、`Shift+Click`、`Mod+C` / `Mod+A` / `Escape` 与跨 `<Span>` 半透明选区渲染）、操作系统外部文件拖入窗口（`<View @file-drop @file-drag-over @file-drag-leave>` 与 `useFileDrop()`，含 Windows `ChangeWindowMessageFilterEx` 提权拖放兼容与模态防穿透）以及 Windows 120Hz+ `DwmFlush` 按需垂直同步帧时钟（静止 0% CPU、0 唤醒）。
 - **轻量单文件安全自更新（`@kuaw/updater` + `kuaw update-keygen` / `kuaw update-sign`，M15）**：`0` 新增 C 微内核指令，无需引入 Electron Squirrel / Sparkle 等重型更新器，同时支持零编译器 `kuaw pack` 与 `kuaw build --ext` 单文件应用；远端仅需静态托管 `latest.json` 与单文件二进制，客户端先通过内置 RFC 8032 / ZIP-215 Ed25519（`kuaw-update-v1` 域隔离签名锁死 `appId / version / platform / size / sha256`）与 SemVer 2.0.0 防降级校验清单（验签失败时 **0 字节**拉取二进制），再流式增量计算 FIPS 180-4 SHA-256 写入同卷临时文件，校验无误后执行跨平台原子自替换（macOS / Linux 同卷新 inode `rename` 规避 `ETXTBSY` 与 Apple Silicon `amfid` 页哈希 `SIGKILL`，Windows `MoveFileExW` `.old` 移位加失败回滚与重启自动清理）并平滑拉起新版本（[用法](./docs/guide.md#65-单文件安全自更新kuawupdater-与-kuaw-update-sign)）。
 - **按需系统原生 WebView 逃生舱（`--ext webview` + `<WebView>`，M16）**：`0` 新增 C 微内核指令，默认应用与四端预编译 `kuaw-stub-*` 严格保持 **`+0 B`**（未引用时 JS 运行时与组件 100% 摇树剥离）；仅当业务确需内嵌第三方 OAuth 2.0 网页授权、扫码鉴权或富 HTML 报表预览时，通过 `--ext webview` 按需接入 `WvBackendOps` 统一后端接口，运行时动态绑定系统内置 `WKWebView`（macOS / iOS `dlopen` `WebKit.framework` + KVO 实时标题监听）、`WebView2`（Windows 动态 COM vtable + `SetWindowRgn` 裁剪）与 `WebKitGTK 6.0`（Linux `dlopen` + `GtkFixed` + `notify::title`），在 `<Split>` 拖拽缩放、`<ScrollView>` 滚动裁剪与 `<Dialog>` 模态遮挡下由 C 主线程实时同步原生子视图几何与显隐，内置 `window.kuaw.{postMessage, onMessage}` 双向消息桥、`initScript` 文档起点注入与 `evaluateJavaScript`（含 JS 异常透传），四端单文件（macOS arm64 `1.17 MB`、Windows x64 `1.35 MB`、Linux x64 `1.19 MB` / arm64 `1.13 MB`）保持 **0 非系统动态库依赖**（[用法](./docs/guide.md#66-可选系统原生-webview-逃生舱--ext-webview-与-webview)）。
+- **移动端独立上架壳工程导出与输入/生命周期/分享闭环（`kuaw eject ios|android`，M17）**：桌面四端预编译 `kuaw-stub-*` 与默认单文件应用严格保持 **`+0 B`**（`KUAW_MOBILE_CAP` 编译门控 + 未引用时 JS 100% 摇树剥离）；`kuaw eject` 一键导出可直接提交 App Store Connect 与 Google Play 的完整 Xcode 工程（`ios/`：通过 `plutil -lint` 的确定性 `project.pbxproj`、`SceneDelegate`、`LaunchScreen.storyboard`、防 `ITMS-91053` 的 `PrivacyInfo.xcprivacy`、防 `ITMS-90717` 的 24 位无透明通道 `1024×1024` 图标与 `KuawCore.xcframework`）及 Android Studio / Gradle 工程（`android/`：`compileSdk/targetSdk = 35`、`16 KB` 页对齐 `useLegacyPackaging = false` / `extractNativeLibs="false"`、`adjustResize` + `WindowInsets.Type.ime()` 与无 NDK 自动回退的内置 `CMakeLists.txt`），并提供 `--sync` 增量刷新业务包而不覆盖用户手改签名与权限；内置 `useViewport().keyboardHeight` / `keyboardOpen` 与 `<ScrollView>` 聚焦 `<Input>` 软键盘双向自动避让（含短表单动态滚动余量与收起归位）、`useAppLifecycle` / `onAppLifecycle` 前后台与低内存状态流（进后台自动取消未闭合触屏手势）及 `share()` 系统原生分享面板（iOS `UIActivityViewController` 含 iPad Popover 锚点、Android `Intent.createChooser`）（[用法](./docs/guide.md#67-移动端独立上架壳工程kuaw-eject与软键盘避让--生命周期--系统分享)）。
 - **一条命令出安装包（`kuaw release`）**：macOS `.app` / `.dmg`（可同时支持 Intel 和 Apple 芯片）、Windows `.exe` / `.zip`、Linux `.deb` / `.tar.gz`、iOS `.xcframework`、Android `.aar`，附 `SHA256SUMS.txt`。Windows 和 Linux 的包在任何系统上都能出，不需要额外工具。
 - **M1–M8 & M16 全平台原生组件、宿主无关 C 扩展插件 ABI（`kuaw_ext_v1` / 按需静态编入 `ext-sqlite`、`ext-keychain` & `ext-webview`）、系统托盘/全局热键/跨重启布局恢复、顶层浮层/模态焦点陷阱、OS 原生位图、零膨胀矢量微图表、触屏物理、读屏无障碍与系统/网络服务矩阵**：
   - **布局、顶层浮动平面（`<Overlay>` / `<Popover>` / `<Select>` / `<Tooltip>` / `<Dialog>`）、文本对齐与工作台键盘引擎（`useHotkey()` / `useGlobalHotkey()`）**：`<View>`（支持 `floating` 顶层绝对定位平面与 `@drag` 跨端拖拽手柄）、`<Overlay>` / `<Popover>` / 泛型 `<Select>` / `<Tooltip>`（可配置悬停延迟、自动翻转钳制与 `backdrop=false` 全点击穿透）/ `<Dialog>`（基于 LIFO 模态栈与微内核 `CMD_MODAL = 12` 锁定 `Tab` / `Shift+Tab` 键盘焦点陷阱、自动聚焦首个 `<Input>`、关闭自动归还 `returnFocus`，并将读屏树严格隔离至当前模态框及模态内打开的顶层 `<Select>` / `<Popover>` 浮层）、`<Text>`（`text-left` / `text-center` / `text-right` 零重排对齐）、`<RichText>` / `<Span>`、`<Button>`、`<Input>`（`placeholder`、`multiline`、`password` UTF-8 码点脱敏、拼音安全 `@enter` 与 `focus()/blur()`），在 `100%..300%` 缩放下全树严格对齐物理整像素。
@@ -48,7 +49,7 @@ npm run dev        # 开窗口，改代码立刻生效
   - **系统原生服务、实时流式 `fetch`（SSE / NDJSON）与本地数据目录持久化（`OP_CMD` / `EV_REPLY` / `EV_HTTP_STREAM` 统一通道）**：单文件发布态内置与 Node 24 开发态 100% 同构的流式 `fetch`（响应头到达即兑现 `Response.body` `ReadableStream<Uint8Array>`，支持 `getReader()` / `tee()` / `for await`、跨 TCP 分片多字节 UTF-8 无损拼接、`parseSse` 与 `parseNdjson<T>` 流式解析，以及 `AbortController.abort()` / `break` 即时关闭底层系统套接字 / `WinHTTP` 句柄 / `libcurl` 会话），完整配备 `Headers`、`URL` / `URLSearchParams`、`TextEncoder` / `TextDecoder`（`{ stream: true }`）、`btoa` / `atob`、`base64ToBytes` / `bytesToBase64`、`structuredClone`、`performance.now()`、`windowControl`、`setTray`、`registerGlobalHotkey`、`setWindowTitle`、`setModalRoot`、`clipboard.readText/writeText`、`showMenu`、`openFileDialog`、`openFilesDialog`、`saveFileDialog`、`focusNode`/`blurField`、`getExecutablePath`、`getPlatformTarget` 以及 `fs.{readText, writeText, readBytes, writeBytes, exists, mkdir, remove, dataDir}`。
   - **零默认膨胀原生 C 扩展插件 ABI（`native/include/kuaw_ext.h`，`KUAW_EXT_ABI_V1`）与可选社区引擎桥（`ext-sqlite` / `ext-keychain`）**：插件仅依赖纯 C11 公开头文件，不耦合 QuickJS 或 OS GUI 头文件，由双线程后台 C 工作池（支持 `KUAW_EXT_SERIAL` 插件级 FIFO 串行保序）、零拷贝 `ArrayBuffer` 双向直通桥（支持 `{ transfer: true }` 原地移交与 `0 memcpy` 自定义释放输出缓冲）、`emit_event`（`EV_EXT = 18`）与 LIFO 逆序 `on_cleanup` 驱动；不传 `--ext` 时四端 `kuaw-stub-*` 严格保持 **`0` 字节增长**。按需传入 `--ext sqlite,keychain`（或 `package.json` `kuaw.extensions` / 自定义 `./plugin.c`）即可静态编入官方 **SQLite 3.49.1**（WAL 并发文件库、FTS5、JSON1、`KSQLP`/`KSQL` 二进制绑定与零拷贝 BLOB 视图，后台 C 线程扫描 **1,000,000 行**本地数据时 UI 主线程 120Hz 虚拟表滚动帧耗时增量仅 **`0.09 ms` `< 0.2 ms`**、**0 白屏**）与系统级加密凭据库 **`ext-keychain`**（macOS/iOS `dlopen` `Security.framework`、Win32 `crypt32.dll` DPAPI、Linux `dlopen` `libsecret` 与 256-bit CSPRNG + HMAC-SHA256 认证加密本地保险库，磁盘密文篡改 1 比特立即拒收），且 `kuaw dev --ext`（`--child node` `CMD_EXT = 16`）与单文件发布态 100% 同构。
   - **零 sysroot Linux 双架构交叉编译、Android 单缓冲 JNI 与零编译器秒级封包**：Linux 宿主通过类型化 `dlopen` 绑定系统 GTK4 / PangoCairo / GdkPixbuf，在 macOS 或 Windows 上仅用 `zig 0.17`（自动裁剪非调试展开表）即可直接交叉编译出 **`1.09～1.14 MB`** 的 `linux-arm64` 与 `linux-x64` 单文件 ELF64 程序；Android 宿主将整帧绘制指令一次性编码进单块 `DirectByteBuffer`（**每帧仅 1 次 JNI 调用** + `KDL_IMAGE` 按 `rev` 门控仅首帧传字节 + C 侧 512 槽位文字测量缓存 + Android 15–17 `16 KB` 页对齐）；`kuaw pack` 支持在无任何 C 编译器的机器上 `< 0.65 秒` 生成 macOS / Windows / Linux 单文件应用（支持 `KUAW_STUB_URL` 镜像自动拉取与 `KUAW_STUB_SHA256` 校验）。
-- **双线程二进制帧协议（`KUAW` v1，23 条指令 + 17 类系统/扩展命令）**：40 万帧 `ASan + UBSan` 畸形帧（覆盖全部 23 条指令与 17 类系统服务/选区/文件拖放/托盘/全局热键/窗口几何/流式网络/模态焦点陷阱/按需扩展管道命令、触屏手势、惯性步进、安全区与无障碍树遍历）模糊测试 **0 崩溃、0 越界、0 泄漏**。
+- **双线程二进制帧协议（`KUAW` v1，23 条指令 + 18 类系统/扩展命令）**：40 万帧 `ASan + UBSan` 畸形帧（覆盖全部 23 条指令与 18 类系统服务/系统分享/选区/文件拖放/托盘/全局热键/窗口几何/流式网络/模态焦点陷阱/按需扩展管道命令、软键盘避让、前后台生命周期、触屏手势、惯性步进、安全区与无障碍树遍历）模糊测试 **0 崩溃、0 越界、0 泄漏**。
 - **构建缓存与产物 100% 仓外隔离**：第三方源码（`Yoga`、`QuickJS-NG`）、`.o` 目标文件、Zig 交叉编译缓存与打包产物统一放置在 `${KUAW_BUILD_DIR:-/tmp/kuaw-build}`；仓库保持 **零 Rust/Cargo、零 CommonJS、零二进制构建残留**。
 
 ## 快速上手
@@ -85,13 +86,14 @@ pnpm build:windows
 pnpm build:linux
 node packages/cli/bin/kuaw.mjs build ./my-workbench --ext sqlite,keychain,webview
 
-# 4. 出正式安装包、生成 Ed25519 自更新签名清单 latest.json、把 @kuaw/* 打成 npm 包
+# 4. 出正式安装包、导出 iOS/Android 独立上架壳工程、生成 Ed25519 自更新签名清单 latest.json、把 @kuaw/* 打成 npm 包
 node packages/cli/bin/kuaw.mjs release ./my-workbench --target macos --arch universal
+node packages/cli/bin/kuaw.mjs eject ./my-workbench --target all
 node packages/cli/bin/kuaw.mjs update-keygen --out ./keys
 node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/kuaw-update.key --base-url <静态发布目录URL> /tmp/kuaw-build/dist/
 node packages/cli/bin/kuaw.mjs npm-pack
 
-# 5. 运行全套自动化验收门禁（35 步 954 项，约 3 分钟；CI 跑其中 23 步 674 项）
+# 5. 运行全套自动化验收门禁（36 步 979 项，约 3 分钟；CI 跑其中 24 步 699 项）
 pnpm test
 ```
 
@@ -146,18 +148,18 @@ kuaw/
 │   ├── headless/headless.c  # 零 GUI 依赖纯 C11 跨平台无头测试宿主（JSON-line REPL）
 │   └── platform/            # 五端原生渲染与输入宿主（macos / windows / linux / ios / android）
 ├── packages/
-│   ├── runtime/             # @kuaw/runtime：帧编码器、16 位可变/驻留样式表、系统服务/流式 HTTP（desktop.ts）、二进制文件流与平台探针、C 扩展同构桥与 SQLite/Keychain/WebView SDK、同构 SSE/NDJSON、分层 Web 标准前奏（prelude/*）
-│   ├── vue/                 # @kuaw/vue：Vue 3 createRenderer、分层组件（primitives/icons/split/transition/overlay/virtual/webview）、托盘/热键（tray）、布局持久化（persist）、useViewport/useHotkey、HMR 与严格 jsx-runtime
+│   ├── runtime/             # @kuaw/runtime：帧编码器、16 位可变/驻留样式表、系统服务/流式 HTTP（desktop.ts）、移动端生命周期与系统分享（mobile.ts）、二进制文件流与平台探针、C 扩展同构桥与 SQLite/Keychain/WebView SDK、同构 SSE/NDJSON、分层 Web 标准前奏（prelude/*）
+│   ├── vue/                 # @kuaw/vue：Vue 3 createRenderer、分层组件（primitives/icons/split/transition/overlay/virtual/webview）、托盘/热键（tray）、布局持久化（persist）、useViewport（含软键盘高度）/useAppLifecycle/useHotkey、HMR 与严格 jsx-runtime
 │   ├── charts/              # @kuaw/charts：零 C 体积膨胀的 LTTB 保峰降采样硬件矢量微图表包（Sparkline / BarChart）
 │   ├── updater/             # @kuaw/updater：单文件安全自更新包（RFC 8032 / ZIP-215 Ed25519 验签、SemVer 2.0.0 防降级、流式 FIPS 180-4 SHA-256、原子自替换与 useUpdater）
-│   ├── cli/                 # @kuaw/cli：脚手架（init）、开发服务（dev）、SFC/TSX 编译与静态下沉、封包（pack）、源码编译（build --ext）、安装包（release）、自更新密钥/清单签名（update-keygen / update-sign）、npm 打包（npm-pack）与二进制审计
+│   ├── cli/                 # @kuaw/cli：脚手架（init）、开发服务（dev）、SFC/TSX 编译与静态下沉、封包（pack）、源码编译（build --ext）、安装包（release）、iOS/Android 上架壳工程导出（eject）、自更新密钥/清单签名（update-keygen / update-sign）、npm 打包（npm-pack）与二进制审计
 │   └── create-kuaw/         # create-kuaw：npm create kuaw 用的零依赖脚手架
 ├── examples/
 │   └── inspector/           # 跨桌面与移动端自适应报文检视工作台（50/s 实时流、系统托盘与全局热键唤醒、跨重启窗口/分栏恢复、Dialog 模态新建、Tooltip、Image、顶层 Select、冻结列/多选导出/排序/调列宽 VirtualTable、Sparkline 趋势）
 ├── tests/                   # 端到端自动化门禁套件（单测、40 万帧 Fuzz、类型反查、无头回归、封包、脚手架、移动端、C 扩展、静态下沉与发布包、动画与毛玻璃、富文本、脏矩形与黄金像素、划词复制与文件拖放、ProxyDesk 实战长尾门禁、单文件自更新门禁、系统 WebView 逃生舱门禁、仓库洁癖）
 └── docs/
-    ├── guide.md             # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport/useHotkey、fetch/系统服务、C 扩展、单文件自更新、系统 WebView 逃生舱、无障碍与无头 REPL）
-    ├── architecture.md      # 微内核 v1 工程化分层设计、模块边界与 M2–M16 架构约束
+    ├── guide.md             # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport/useAppLifecycle/useHotkey、fetch/系统服务/share、C 扩展、单文件自更新、系统 WebView 逃生舱、kuaw eject、无障碍与无头 REPL）
+    ├── architecture.md      # 微内核 v1 工程化分层设计、模块边界与 M2–M17 架构约束
     ├── production-plan.md   # 走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）
     ├── m9-report.md         # M9（v2.0）实施方案、五项避坑契约与全平台验收报告
     ├── m1-report.md         # M1 正式建仓与 macOS / Windows 11 双端真机实测报告

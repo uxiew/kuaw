@@ -9,6 +9,7 @@ import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -17,6 +18,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
@@ -62,6 +64,11 @@ class KuawView(
       System.loadLibrary("kuaw")
     }
 
+    const val LIFE_ACTIVE = 1
+    const val LIFE_INACTIVE = 2
+    const val LIFE_BACKGROUND = 3
+    const val LIFE_MEMORY_WARNING = 4
+
     private const val KDL_MAGIC = 0x4C44574B
     private const val KDL_VERSION = 3
     private const val KDL_END = 0
@@ -98,7 +105,12 @@ class KuawView(
     fun onFileDialog(isSave: Boolean, multi: Boolean, directory: Boolean, title: String, defaultName: String, reply: (String?) -> Unit)
   }
 
+  fun interface ShareHandler {
+    fun onShare(title: String, text: String, url: String, files: List<String>, reply: (Boolean, String) -> Unit)
+  }
+
   var fileDialogHandler: FileDialogHandler? = null
+  var shareHandler: ShareHandler? = null
 
   private val density: Float = resources.displayMetrics.density.coerceAtLeast(1f)
   private var dlBuffer: ByteBuffer = ByteBuffer.allocateDirect(256 * 1024).order(ByteOrder.LITTLE_ENDIAN)
@@ -116,6 +128,7 @@ class KuawView(
   private var safeRight = 0f
   private var safeBottom = 0f
   private var safeLeft = 0f
+  private var imeBottom = 0f
 
   private var suppressWatcher = false
   private var activeMode = -1
@@ -173,20 +186,29 @@ class KuawView(
   override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+      val ime = insets.getInsets(WindowInsets.Type.ime())
       safeTop = sys.top / density
       safeRight = sys.right / density
       safeBottom = sys.bottom / density
       safeLeft = sys.left / density
+      imeBottom = (ime.bottom / density).coerceAtLeast(0f)
     } else {
       @Suppress("DEPRECATION")
       safeTop = insets.systemWindowInsetTop / density
       @Suppress("DEPRECATION")
       safeRight = insets.systemWindowInsetRight / density
       @Suppress("DEPRECATION")
-      safeBottom = insets.systemWindowInsetBottom / density
+      val rawBot = insets.systemWindowInsetBottom / density
+      if (rawBot > 96f) {
+        imeBottom = rawBot
+      } else {
+        safeBottom = rawBot
+        imeBottom = 0f
+      }
       @Suppress("DEPRECATION")
       safeLeft = insets.systemWindowInsetLeft / density
     }
+    nativeKeyboard(imeBottom)
     if (width > 0 && height > 0) {
       nativeResize(width / density, height / density, density, safeTop, safeRight, safeBottom, safeLeft)
       postInvalidateOnAnimation()
@@ -213,6 +235,13 @@ class KuawView(
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
     super.onWindowFocusChanged(hasWindowFocus)
     if (hasWindowFocus) syncReduceMotion()
+  }
+
+  /** 由宿主 Activity（onResume / onPause / onStop / onTrimMemory）同步应用前后台与内存告警生命周期 */
+  fun notifyLifecycle(state: Int) {
+    if (state == LIFE_ACTIVE) syncReduceMotion()
+    nativeLifecycle(state)
+    postInvalidateOnAnimation()
   }
 
   @Suppress("unused")
@@ -676,6 +705,60 @@ class KuawView(
           (context as? android.app.Activity)?.title = payload
           nativeReplyCmd(reqId, 1, "")
         }
+        18 -> {
+          val n0 = payload.indexOf('\n')
+          val n1 = if (n0 >= 0) payload.indexOf('\n', n0 + 1) else -1
+          val n2 = if (n1 >= 0) payload.indexOf('\n', n1 + 1) else -1
+          val title = if (n0 >= 0) payload.substring(0, n0) else payload
+          val url = if (n0 >= 0 && n1 >= 0) payload.substring(n0 + 1, n1) else ""
+          val filesRaw = if (n1 >= 0 && n2 >= 0) payload.substring(n1 + 1, n2) else ""
+          val text = if (n2 >= 0) payload.substring(n2 + 1) else ""
+          val files = if (filesRaw.isEmpty()) emptyList() else filesRaw.split('\t').filter { it.isNotEmpty() }
+          val sh = shareHandler
+          if (sh != null) {
+            sh.onShare(title, text, url, files) { ok, activity ->
+              nativeReplyCmd(reqId, if (ok) 1 else 0, activity)
+              postInvalidateOnAnimation()
+            }
+          } else {
+            val body = when {
+              text.isNotEmpty() && url.isNotEmpty() -> "$text\n$url"
+              text.isNotEmpty() -> text
+              url.isNotEmpty() -> url
+              else -> title
+            }
+            if (body.isEmpty() && files.isEmpty()) {
+              nativeReplyCmd(reqId, 0, "")
+            } else {
+              try {
+                val uris = ArrayList<Uri>(files.size)
+                for (fp in files) {
+                  uris.add(if (fp.startsWith("content:")) Uri.parse(fp) else Uri.fromFile(java.io.File(fp)))
+                }
+                val send = Intent(if (uris.size > 1) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND).apply {
+                  type = if (uris.isNotEmpty()) "*/*" else "text/plain"
+                  if (title.isNotEmpty()) putExtra(Intent.EXTRA_SUBJECT, title)
+                  if (body.isNotEmpty()) putExtra(Intent.EXTRA_TEXT, body)
+                  if (uris.size == 1) {
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                  } else if (uris.size > 1) {
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                  }
+                }
+                val chooser = Intent.createChooser(send, title.ifEmpty { null }).apply {
+                  if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+                nativeReplyCmd(reqId, 1, "android.intent.action.SEND")
+              } catch (_: Throwable) {
+                nativeReplyCmd(reqId, 0, "")
+              }
+            }
+            postInvalidateOnAnimation()
+          }
+        }
         else -> nativeReplyCmd(reqId, 0, "")
       }
     }
@@ -809,6 +892,8 @@ class KuawView(
   private external fun nativeReduceMotion(on: Boolean)
   private external fun nativeDestroy()
   private external fun nativeResize(w: Float, h: Float, scale: Float, top: Float, right: Float, bottom: Float, left: Float)
+  private external fun nativeKeyboard(heightDip: Float)
+  private external fun nativeLifecycle(state: Int)
   private external fun nativeStep(nowNs: Long, directBuf: ByteBuffer): Int
   private external fun nativeTouch(action: Int, x: Float, y: Float, timeNs: Long): Boolean
   private external fun nativeLongPress(x: Float, y: Float): Boolean

@@ -21,7 +21,7 @@ import { injectPeResources } from './pe-resource.ts';
 import { BUILD_DIR, DIST, ROOT } from './workspace.ts';
 
 export interface ReleaseOptions { dir: string; target: string; arch?: string; out?: string; exts?: readonly string[]; prebuiltIos?: string; prebuiltAndroid?: string }
-interface Meta {
+export interface ReleaseMeta {
   app: AppConfig; exts: string[];
   /** 文件名、命令名、包名用的：只有小写字母、数字和 . - */
   bin: string;
@@ -29,11 +29,12 @@ interface Meta {
   title: string;
   appId: string; version: string; copyright: string; description: string; maintainer: string; icon: IconSet;
 }
+type Meta = ReleaseMeta;
 type Log = (s: string) => void;
 const TARGETS = ['macos', 'windows', 'linux', 'ios', 'android'] as const;
 type Target = (typeof TARGETS)[number];
 
-function readMeta(opts: ReleaseOptions): Meta {
+export function readMeta(opts: Pick<ReleaseOptions, 'dir' | 'exts'>): Meta {
   const app = readApp(opts.dir), p = JSON.parse(readFileSync(join(app.dir, 'package.json'), 'utf8')), k = p.kuaw ?? {};
   const slug = (s: unknown) => String(s ?? '').replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
   const bin = [slug(app.name), slug(p.name)].find(s => s.length > 1) ?? 'kuaw-app'; // Debian 包名至少两个字符
@@ -192,16 +193,16 @@ Description: ${m.description}
 }
 
 // ---------- iOS / Android ----------
-class NoToolchain extends Error {}
+export class NoToolchain extends Error {}
 async function mobileLib(m: Meta, target: 'ios' | 'android', tmp: string, simulator = false): Promise<Buffer> {
   const js = await bundleApp(m.app, join(tmp, `${target}.mjs`)), out = join(tmp, `${target}${simulator ? '-sim' : ''}.lib`);
   await buildNative({ target, arch: 'arm64', kind: 'app', bundle: js.outfile, exts: m.exts, extBaseDir: m.app.dir, simulator, out, window: m.app });
   return readFileSync(out);
 }
 /** 某个平台的 SDK 在不在 */
-const appleSdk = (name: string) => process.platform === 'darwin' && spawnSync('xcrun', ['--sdk', name, '--show-sdk-path'], { encoding: 'utf8' }).status === 0;
+export const appleSdk = (name: string) => process.platform === 'darwin' && spawnSync('xcrun', ['--sdk', name, '--show-sdk-path'], { encoding: 'utf8' }).status === 0;
 
-async function ios(m: Meta, out: string, tmp: string, prebuilt: string | undefined, log: Log): Promise<string[]> {
+export async function writeIosXcframework(m: Meta, dir: string, tmp: string, prebuilt: string | undefined, log: Log): Promise<void> {
   const DEVICE = 'ios-arm64', SIM = 'ios-arm64-simulator', libs = new Map<string, Buffer>();
   if (prebuilt) { // 一个 .a 当真机版；或者一个目录，里面按 ios-arm64/libkuaw.a、ios-arm64-simulator/libkuaw.a 放
     const p = resolve(prebuilt);
@@ -216,7 +217,7 @@ async function ios(m: Meta, out: string, tmp: string, prebuilt: string | undefin
     else log('  没有模拟器 SDK，.xcframework 只含真机版');
   }
   for (const [id, b] of libs) if (b.toString('latin1', 0, 8) !== '!<arch>\n') throw Error(`${id} 的库不是静态库（.a）`);
-  const dir = join(out, `${fileName(m.title)}.xcframework`), native = join(ROOT, 'native');
+  const native = join(ROOT, 'native');
   rmSync(dir, { recursive: true, force: true });
   const headers = [join(native, 'include/kuaw.h'), join(native, 'include/kuaw_ext.h'), join(native, 'platform/ios/ios.h')];
   for (const at of ['Headers', ...[...libs.keys()].map(id => `${id}/Headers`)]) { // Xcode 只认每个架构目录里的那份；最外面一份给手工集成的人
@@ -238,12 +239,17 @@ ${[...libs.keys()].map(id => `    <dict>
   <key>CFBundlePackageType</key><string>XFWK</string>
   <key>XCFrameworkFormatVersion</key><string>1.0</string>
 </dict>`));
+}
+
+async function ios(m: Meta, out: string, tmp: string, prebuilt: string | undefined, log: Log): Promise<string[]> {
+  const dir = join(out, `${fileName(m.title)}.xcframework`);
+  await writeIosXcframework(m, dir, tmp, prebuilt, log);
   const z = join(out, `${m.bin}-${m.version}.xcframework.zip`);
   writeFileSync(z, zip(entriesOf(dir)));
   return [dir, z];
 }
 
-async function android(m: Meta, out: string, tmp: string, prebuilt: string | undefined, log: Log): Promise<string[]> {
+export async function resolveAndroidSo(m: Meta, tmp: string, prebuilt: string | undefined): Promise<Buffer> {
   let so: Buffer;
   if (prebuilt) so = readFileSync(resolve(prebuilt));
   else {
@@ -255,6 +261,11 @@ async function android(m: Meta, out: string, tmp: string, prebuilt: string | und
   const a = auditElf(probe);
   if (!a.arm64) throw Error(`libkuaw.so 要是 arm64 的，现在是 ${a.arch}`);
   if ((a.pageAlign ?? 0) < 16384) throw Error(`libkuaw.so 的段对齐是 ${a.pageAlign}，要 16384：Android 15 起有 16 KB 内存页的设备，对齐不够加载不了。链接时加 -Wl,-z,max-page-size=16384`);
+  return so;
+}
+
+async function android(m: Meta, out: string, tmp: string, prebuilt: string | undefined, log: Log): Promise<string[]> {
+  const so = await resolveAndroidSo(m, tmp, prebuilt);
   log('  KuawView.kt 以源码形式放在 .aar 里（没有内置 Kotlin 编译器）：把它拷进自己的 App 工程一起编译');
   const file = join(out, `${m.bin}-${m.version}.aar`), pkg = m.appId.replaceAll('-', '_'); // Android 的包名不许有 -
   writeFileSync(file, zip([

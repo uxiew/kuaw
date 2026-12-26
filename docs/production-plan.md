@@ -1,16 +1,16 @@
 # `kuaw` 走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）
 
 核对日期：2026-12-26
-配套文档：[`../README.md`](../README.md)（项目总览）、[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核架构规范）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M16 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 验收报告）
+配套文档：[`../README.md`](../README.md)（项目总览）、[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核架构规范）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M17 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 验收报告）
 
-## 1. 当前项目真实状态同步（M0–M16 已收官）
+## 1. 当前项目真实状态同步（M0–M17 / P0–P6 已全量收官）
 
 已完成对仓库历史、单文件体积余量与全量自动化门禁的核查：
 
-### 1.1 主线里程碑基线（M0 → M16）
+### 1.1 主线里程碑基线（M0 → M17）
 
-- **里程碑完成度**：M0 至 M16（即下方 P0、P1、P2、P3、P4 与 P5）均已完成，全量自动化门禁扩展至 **35 步、954 项断言**（CI 子集 23 步 674 项）。
-- **最近八项关键交付**：
+- **里程碑完成度**：M0 至 M17（即下方 P0 → P6 全部七个阶段）均已 100% 完成，全量自动化门禁扩展至 **36 步、979 项断言**（CI 子集 24 步 699 项）。
+- **最近九项关键交付**：
   1. **M9（`7b989eb`，`v2.0`）**：`.vue` 编译期静态子树自动蓝图化（100 张卡片首帧指令 `-93.4%`、内联 `v-for` 挂载提速 `3.7x`）、Pure ESM 1 对 1 转译 `kuaw npm-pack` + `create-kuaw`、五端零重型外部依赖发布打包器 `kuaw release`。
   2. **M10（`8068e5a`，`v2.1` 第一阶段）**：C 主线程 `OP_ANIM` 属性插值动画引擎（`native/core/anim.c`，合成通道零 Yoga 重排、中途打断无缝折返、静止态 0 唤醒停表）、Vue `<Transition>` / `useAnimate` 与系统原生窗口毛玻璃材质（macOS `NSVisualEffectView` + Windows 11 DWM `mica / acrylic / tabbed`）。
   3. **M11 + Windows 11 真机闭环（`f443ad9`、`a63cb47`，`v2.1` 第二阶段）**：零额外原生节点的段内富文本 `<RichText>` / `<Span>`（`OP_SPANS = 23`）、等宽字体 `S_MONO`（`font-mono`）、`highlightMatches` / `highlightCode` 五端渲染；并在 **Windows 11 25H2（Build 26200，150% DPI）真机**完成 `ID2D1DCRenderTarget` + 32 位预乘 DIB 双缓冲、`opaque_edit` Alpha=255 防云母透底、单行截断省略号前止高亮裁剪及 `--self-test` 全绿验证。
@@ -19,12 +19,13 @@
   6. **P2 `v2.1.0` 正式打标 & P3 / M14 ProxyDesk 吃狗粮实战（`1d2252d` → `9bcd23f` `v2.1.1`，✅ 已推送）**：完成 `v2.1.0` 与 `v2.1.1` 公网标签推送；在**不新增任何 C 微内核指令**的前提下落地独立 `@kuaw/*` **ProxyDesk** 原生代理抓包与规则工作台，根治 10 项真实长尾边缘缺陷并锁入 `native/tests/unit.c`（225 项）与 `tests/m14.mjs`（23 项）。
   7. **P4 / M15 单文件安全自更新（`@kuaw/updater` + `kuaw update-keygen` / `kuaw update-sign`，`1bbac6b`，`v2.2.0`，✅ 已推送）**：`0` 新增 C 微内核指令，同时兼容零编译器 `kuaw pack` 与 `kuaw build --ext` 单文件应用；交付 `kuaw-update-v1` 域隔离 RFC 8032 / ZIP-215 Ed25519 验签（未过验签 `0` 字节拉取二进制）、SemVer 2.0.0 防降级、流式增量 FIPS 180-4 SHA-256 + `size` 硬上限、三端运行中二进制原子自替换（macOS / Linux 同目录新 inode `rename`，Windows `MoveFileExW` `.old` 移位回滚 + 启动自清理）与平滑重启，沉淀 `tests/m15.mjs`（20 项）并推送 `v2.2.0` 标签。
   8. **P5 / M16 可选系统原生 WebView 逃生舱（`--ext webview` + `<WebView>`，`v2.3.0`，✅ 已完成）**：`0` 新增 C 微内核指令，默认无 `--ext` 单文件与四端 `kuaw-stub-*` 严格 **`+0 B`**（JS 包 100% 摇树剥离）；采用 `WvBackendOps` 多后端解耦架构（`native/ext/webview/` 6 模块分离）按需动态绑定系统内置 `WKWebView`（macOS / iOS `dlopen` + KVO 实时标题监听）、`WebView2`（Windows 动态 COM vtable + `SetWindowRgn` 裁剪）与 `WebKitGTK 6.0`（Linux `dlopen` + `GtkFixed`），跟随 `<Split>` / `<ScrollView>` / `<Dialog>` 模态遮挡实时同步原生子视图裁剪与显隐，内置双向 `postMessage`、`initScript`、`evaluateJavaScript`（含异常传播）与四端单文件 `0` 非系统动态库审计，沉淀 `tests/m16.mjs`（10 项）并统一升版至 `2.3.0`。
-- **M16（`v2.3.0`）交付后默认单文件体积与红线余量（不含 `--ext`，基于完整 `examples/inspector`，较 `v2.2.0` 逐字节 `+0 B`）**：
+  9. **P6 / M17 移动端独立上架壳工程与软键盘避让 / 生命周期 / 系统分享（`kuaw eject ios|android` + `useViewport().keyboardHeight` + `useAppLifecycle` + `share`，`v2.4.0`，✅ 已完成）**：`0` 新增下行帧指令，四端桌面预编译 `kuaw-stub-*` 严格保持 **`+0 B`**（`KUAW_MOBILE_CAP` 编译期门控 + 未引用时 JS 模块 100% 摇树剥离）；交付 `kuaw eject` 导出可直接提交 App Store Connect 与 Google Play 的完整 Xcode 工程（`ios/`：`plutil -lint` 全通过、24 位无透明通道 `1024×1024` RGB 图标防 `ITMS-90717`、`PrivacyInfo.xcprivacy` 防 `ITMS-91053`、`KuawCore.xcframework`）与 Android Studio/Gradle 工程（`android/`：SDK 35、`16 KB` 页对齐 `useLegacyPackaging=false` / `extractNativeLibs="false"`、`adjustResize` + 内置 `CMakeLists.txt` 源码构建回退）及 `--sync` 无损增量同步；微内核与 iOS/Android 宿主原生支持软键盘高度上报、短表单 `<ScrollView>` 聚焦 `<Input>` 双向自动避让与收起归位、`EV_LIFECYCLE` 前后台/低内存告警（进后台自动取消未闭合触屏手势）与 `CMD_SHARE` 系统原生分享面板（含 iPad Popover 锚点），沉淀 `tests/m17.mjs`（18 项）并统一升版至 `2.4.0`。
+- **M17（`v2.4.0`）交付后默认单文件体积与红线余量（不含 `--ext`，基于完整 `examples/inspector`，四端预编译 `kuaw-stub-*` 严格 `+0 B`）**：
   - **macOS arm64**：`1,192,256 B`（`1.14 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`64.5 KB`**，较 M15 **`+0 B`**）
   - **Linux arm64**：`1,167,896 B`（`1.11 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`88.3 KB`**，较 M15 **`+0 B`**）
   - **Linux x64**：`1,223,112 B`（`1.17 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`34.4 KB`**，较 M15 **`+0 B`**）
   - **Windows x64**：`1,393,664 B`（`1.33 MB`，距 `< 1.50 MB` / `1,572,864 B` 红线余 **`175.0 KB`**，较 M15 **`+0 B`**）
-- **发布标签现状**：公网 `v2.1.0`（`1d2252d`）、`v2.1.1`（`9bcd23f`）与 `v2.2.0`（`1bbac6b`）标签均已推送；P5（M16 / `v2.3.0`）代码与 35 步 954 项自动化门禁已收口，待按需推送 `v2.3.0` 标签或按需推进 P6。
+- **发布标签现状**：公网 `v2.1.0`（`1d2252d`）、`v2.1.1`（`9bcd23f`）与 `v2.2.0`（`1bbac6b`）标签均已推送；P5（M16 / `v2.3.0`，`0c54243`）与 P6（M17 / `v2.4.0`）代码及全量 36 步 979 项自动化门禁已全部收口，待按需推送至远端并打 `v2.4.0` 标签。
 
 ## 2. 走向主力生产的按序实施总表（P0 → P6）
 
@@ -38,7 +39,7 @@
 | **第 4 步（✅ 已推送 `v2.1.1`）** | **P3：M14 首个真实主力业务应用实战（吃狗粮）** | 用真实高频桌面客户端 **ProxyDesk** 检验长尾手感，消灭焦点、模态快捷键、超长富文本与脏区毛刺 | 实测 `+4.44 KB`（`1.16 MB < 1.17 MB`） | 0 新增微内核指令交付外部 npm 包驱动的 ProxyDesk 工作台，根治 10 项长尾缺陷并沉淀 `tests/m14.mjs`（23 项），`v2.1.1`（`9bcd23f`）已推送远端 |
 | **第 5 步（✅ 已推送 `v2.2.0`）** | **P4：M15 轻量单文件安全自更新（`@kuaw/updater`）** | 解决桌面客户端发出去之后的在线热升级闭环（无需 Electron Squirrel/Sparkle 重框架） | 实测 macOS `+832 B`、Linux x64 `+4.23 KB`（`1.17 MB < 1.20 MB`） | `kuaw-update-v1` Ed25519 + 流式 SHA-256 校验通过后三端原子替换自身二进制并平滑重启；`tests/m15.mjs` 20 项全绿，`v2.2.0`（`1bbac6b`）已推送远端 |
 | **第 6 步（✅ 已完成）** | **P5：M16 可选系统 WebView 逃生舱（`--ext webview`）** | 兜底第三方 OAuth 网页登录、扫码鉴权与富 HTML 预览场景 | 实测默认基底 **`+0 B`**（开启后 Linux x64 `1.19 MB`、macOS `1.17 MB`、Win `1.35 MB`，0 非系统库） | `WvBackendOps` 动态绑定 `WKWebView` / `WebView2` / `WebKitGTK 6.0` 到指定 `<View>` 裁剪区，支持 OAuth 跳转、双向消息桥、异常传播与模态隔离；`tests/m16.mjs` 10 项全绿，全量 35 步 954 项全绿并升版至 `2.3.0` |
-| **第 7 步** | **P6：M17 移动端独立上架壳工程与软键盘避让** | 打通 iOS App Store 与 Google Play 独立 App 打包上架最后一公里 | 桌面基底 **`+0 B`** | `kuaw eject ios\|android` 生成完整 Xcode / Gradle 工程；软键盘弹出自动上推获焦 `<Input>`；前后台生命周期与系统分享 |
+| **第 7 步（✅ 已完成）** | **P6：M17 移动端独立上架壳工程与软键盘避让** | 打通 iOS App Store 与 Google Play 独立 App 打包上架最后一公里 | 实测四端桌面 `kuaw-stub-*` **`+0 B`** | `kuaw eject ios\|android` 生成合规 Xcode / Gradle 工程（支持 `--sync`）；软键盘弹出自动上推获焦 `<Input>`；前后台生命周期与系统分享；`tests/m17.mjs` 18 项全绿，全量 36 步 979 项全绿并升版至 `2.4.0` |
 
 ## 3. P0 详细实施方案：收尾在途 M12（细粒度脏矩形裁剪与黄金像素门禁）
 
@@ -148,9 +149,9 @@
 2. **P5（M16：可选系统 WebView 逃生舱 `--ext webview`，✅ 已完成，`v2.3.0`）**：
    - 已交付 `WvBackendOps` 模块化后端插件 `native/ext/webview/`（`webview_internal.h`、`webview_apple.h`、`webview_win32.h`、`webview_linux.h`、`webview_headless.h`、`ext_webview.c`）、`@kuaw/runtime` `webview` SDK 与 `@kuaw/vue` `<WebView>` 纯组件（`/* @__PURE__ */`，未引用项目 100% 摇树剥离，默认单文件与四端 `kuaw-stub-*` 严格 **`+0 B`**）；
    - 按需动态绑定系统内置 `WKWebView`（macOS/iOS `dlopen` `WebKit.framework` + KVO `@title-change`）、`WebView2`（Windows 动态 COM vtable + `SetWindowRgn` 裁剪）与 `WebKitGTK 6.0`（Linux `dlopen` + `GtkFixed` + `notify::title`），各宿主主线程回调前自动排空待处理帧队列以实时同步 `<Split>` / `<ScrollView>` 裁剪框与 `<Dialog>` 模态遮挡（自动隐藏背景 WebView 并放行弹窗内 WebView），提供 `window.kuaw.{postMessage, onMessage}` 双向消息桥、`initScript` 与 `evaluateJavaScript`（含 JS 异常传播）；`tests/m16.mjs` 10 项（含真实 macOS `WKWebView` 本地 OAuth 授权跳转与四目标单文件 `0` 非系统库审计）全部通过。
-3. **P6（M17：iOS / Android 独立上架工程脚手架与移动端输入体验闭环）**：
-   - 新增 `kuaw eject ios` / `kuaw eject android`，基于 `kuaw release` 的 `.xcframework` 与 `16 KB` 页对齐 `.aar` 自动生成配好图标、启动屏、包名、权限清单与构建脚本的原生宿主工程；
-   - 在 `ios.m`（`UIKeyboardWillChangeFrameNotification`）与 `KuawView.kt`（`WindowInsets.Type.ime()`）上报软键盘高度至 `useViewport().keyboardHeight`，并在 `<ScrollView>` 内获焦 `<Input>` 被软键盘遮挡时自动平滑滚入可视区域；补齐应用前后台切换事件与系统原生分享面板。
+3. **P6（M17：iOS / Android 独立上架工程脚手架与移动端输入体验闭环，✅ 已完成，`v2.4.0`）**：
+   - 已交付 `kuaw eject`（`packages/cli/src/eject.ts` + `packages/cli/src/icon.ts` `opaquePng`），一键导出商店合规的 Xcode（`ios/`：`plutil -lint` 校验、24 位无透明通道 `1024×1024` RGB 图标防 `ITMS-90717`、`PrivacyInfo.xcprivacy` 防 `ITMS-91053`、`SceneDelegate` 与 `KuawCore.xcframework`）与 Android Studio/Gradle（`android/`：SDK 35、`16 KB` 页对齐 `useLegacyPackaging=false` / `extractNativeLibs="false"`、`adjustResize`、包名保留字清洗与无 NDK 自动回退的内置 `CMakeLists.txt`）宿主工程，并提供 `--sync` 增量同步保护开发者手改原生配置；
+   - 微内核在 `KUAW_MOBILE_CAP` 隔离门控下（桌面四端 `kuaw-stub-*` 严格 **`+0 B`**）接入 `ios.m`（`UIKeyboardWillChangeFrameNotification`）与 `KuawView.kt`（`WindowInsets.Type.ime()`）软键盘高度上报至 `useViewport().keyboardHeight` / `keyboardOpen`，支持短表单 `<ScrollView>` 聚焦 `<Input>` 双向自动滚入可见区与收起归位、`EV_LIFECYCLE = 21`（`useAppLifecycle` / `onAppLifecycle`，进后台自动取消未闭合触屏手势）及 `CMD_SHARE = 18`（`share()`，iOS `UIActivityViewController` 含 iPad Popover 锚点 + Android `Intent.createChooser`）；`tests/m17.mjs` 18 项（含无头、`ASan + UBSan`、`--child node`、`plutil -lint`、16KB ELF64 校验与独立 `npm-pack` 沙箱导出）全部通过。
 
 ## 8. 跨会话按序执行的工程纪律（每次推进必查）
 

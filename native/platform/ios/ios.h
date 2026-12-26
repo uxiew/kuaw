@@ -21,6 +21,8 @@ extern "C" {
 #endif
 /** 创建承载当前 kuaw 业务树的 iOS 根视图控制器（自动同步灵动岛/底部手势条安全区内边距与 2x/3x Retina 缩放） */
 KuawIOSViewController *kuaw_ios_make_root_controller(const char *title, const char *js_path);
+/** SceneDelegate / AppDelegate 显式上报前后台与内存告警状态（LIFE_ACTIVE / LIFE_INACTIVE / LIFE_BACKGROUND / LIFE_MEMORY_WARNING） */
+void kuaw_ios_notify_lifecycle(uint32_t state);
 #ifdef __cplusplus
 }
 #endif

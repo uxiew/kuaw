@@ -53,6 +53,17 @@ void KuawIOSSetTestContext(CGContextRef ctx) { g_test_cg = ctx; }
 @implementation UIWindow
 @end
 
+@implementation NSValue (KuawUIKitStub)
++ (NSValue *)valueWithCGRect:(CGRect)rect {
+  return [NSValue valueWithBytes:&rect objCType:@encode(CGRect)];
+}
+- (CGRect)CGRectValue {
+  CGRect r = CGRectZero;
+  [self getValue:&r];
+  return r;
+}
+@end
+
 @implementation UITouch
 - (CGPoint)locationInView:(UIView *)view { (void)view; return _pt; }
 @end
@@ -118,6 +129,10 @@ static void stub_reset_dirty(void) {
 - (void)layoutSubviews {}
 - (void)safeAreaInsetsDidChange {}
 - (void)drawRect:(CGRect)rect { (void)rect; }
+- (CGRect)convertRect:(CGRect)rect fromView:(UIView *)view {
+  (void)view;
+  return rect;
+}
 - (BOOL)becomeFirstResponder { _isFirstResponder = YES; return YES; }
 - (BOOL)endEditing:(BOOL)force {
   (void)force;
@@ -190,6 +205,17 @@ static void stub_reset_dirty(void) {
   return c;
 }
 - (void)addAction:(UIAlertAction *)action { if (action) [_actions addObject:action]; }
+@end
+
+@implementation UIActivityViewController
+- (instancetype)initWithActivityItems:(NSArray *)activityItems applicationActivities:(NSArray *)applicationActivities {
+  (void)applicationActivities;
+  if ((self = [super init])) {
+    _activityItems = [activityItems copy];
+    _popoverPresentationController = [UIPopoverPresentationController new];
+  }
+  return self;
+}
 @end
 
 @implementation UIViewController
@@ -557,6 +583,38 @@ int main(void) {
     core_clear_selection();
     IOS_VERIFY_PIXDIFF("m13-sel-off", 0.20, 1);
     #undef IOS_VERIFY_PIXDIFF
+
+    // M17：iOS 软键盘通知避让、前后台生命周期与 UIActivityViewController（含 iPad Popover 锚点防崩溃）验证
+    g_ios_ev_n = 0;
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillChangeFrameNotification
+                                                      object:nil
+                                                    userInfo:@{UIKeyboardFrameEndUserInfoKey: [NSValue valueWithCGRect:CGRectMake(0, 508, 390, 336)]}];
+    if (fabsf(core_keyboard_height() - 336.f) > 0.1f || g_ios_ev[0] != EV_VIEWPORT || !strstr(g_ios_payload, ",336.0")) {
+      fprintf(stderr, "iOS M17 软键盘高度同步失败: kb=%.1f ev=%u payload=%s\n", core_keyboard_height(), g_ios_ev[0], g_ios_payload);
+      return 22;
+    }
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillHideNotification object:nil];
+    if (core_keyboard_height() != 0.f || g_ios_ev[0] != EV_VIEWPORT || strstr(g_ios_payload, ",336.0") != NULL) return 23;
+
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+    if (g_ios_ev[0] != EV_LIFECYCLE || g_ios_ev[2] != LIFE_BACKGROUND || strcmp(g_ios_payload, "background") != 0) return 24;
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+    if (g_ios_ev[0] != EV_LIFECYCLE || g_ios_ev[2] != LIFE_MEMORY_WARNING || strcmp(g_ios_payload, "memory-warning") != 0) return 25;
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+    if (g_ios_ev[0] != EV_LIFECYCLE || g_ios_ev[2] != LIFE_ACTIVE || strcmp(g_ios_payload, "active") != 0) return 26;
+
+    const char *ios_share = "诊断快照\n\n/tmp/snap.json\n内存峰值 18.2 MB\n零异常";
+    plat_cmd(717, CMD_SHARE, 0xffffffffu, 0xffffffffu, ios_share, (uint32_t)strlen(ios_share));
+    pump_main_queue();
+    UIActivityViewController *avc = [vc.presentedVC isKindOfClass:UIActivityViewController.class] ? (UIActivityViewController *)vc.presentedVC : nil;
+    if (!avc || avc.activityItems.count != 2 || ![avc.subject isEqualToString:@"诊断快照"] ||
+        avc.popoverPresentationController.sourceView != view || !avc.completionWithItemsHandler) {
+      fprintf(stderr, "iOS M17 UIActivityViewController 或 iPad Popover 锚点缺失\n");
+      return 27;
+    }
+    avc.completionWithItemsHandler(@"com.apple.UIKit.activity.AirDrop", YES, nil, nil);
+    if (g_ios_ev[0] != EV_REPLY || g_ios_ev[1] != 717 || g_ios_ev[2] != 1 ||
+        strcmp(g_ios_payload, "com.apple.UIKit.activity.AirDrop") != 0) return 28;
 
     CGContextRelease(inc_cg);
     CGContextRelease(ref_cg);

@@ -721,6 +721,16 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeResize(
   core_safe_insets(top, right, bottom, left);
 }
 
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeKeyboard(JNIEnv *env, jobject thiz, jfloat heightDip) {
+  bind_view(env, thiz);
+  core_keyboard_inset(heightDip);
+}
+
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeLifecycle(JNIEnv *env, jobject thiz, jint state) {
+  bind_view(env, thiz);
+  core_lifecycle((uint32_t)state);
+}
+
 JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject thiz, jlong nowNs, jobject directBuf) {
   bind_view(env, thiz);
   drain_frames_android();

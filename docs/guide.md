@@ -1,7 +1,7 @@
 # `kuaw` 开发者手册与全量 API 参考
 
 核对日期：2026-12-26
-配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M16 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
+配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M17 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
 
@@ -41,6 +41,7 @@ node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|
 
 # 6. 出正式安装包（见 1.2）
 node packages/cli/bin/kuaw.mjs release ./my-app --target macos --arch universal
+node packages/cli/bin/kuaw.mjs eject ./my-app --target all [--ext sqlite,webview] [--sync] [--force]
 
 # 7. 生成 Ed25519 自更新密钥对，并对多平台单文件产物签名生成 latest.json（见 6.5）
 node packages/cli/bin/kuaw.mjs update-keygen [--out ./keys]
@@ -49,9 +50,9 @@ node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/k
 # 8. 把 @kuaw/*（含 @kuaw/updater）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
 node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
-# 9. 运行全套或单项自动化验收门禁（全量 35 步 954 项）
+# 9. 运行全套或单项自动化验收门禁（全量 36 步 979 项）
 node packages/cli/bin/kuaw.mjs test
-node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 hygiene
+node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 hygiene
 ```
 
 `kuaw init` 默认生成放在本仓库里跑的项目；加 `--standalone` 就和 `npm create kuaw` 生成的一样，用 npm 装依赖。
@@ -718,6 +719,61 @@ async function readHeading() {
 - **宿主发往网页**：调用 `await wvRef.value.postMessage(data)`，网页可通过 `const off = window.kuaw.onMessage(raw => ...)` 或 `window.addEventListener('kuaw-message', e => console.log(e.detail))` 订阅。
 - **原生层叠与裁剪边界**：系统 WebView 是挂载在宿主窗口上的真实 OS 子视图（macOS / iOS `WKWebView` + 裁剪容器 `NSView`/`UIView`、Windows `WebView2` 子 `HWND` + `SetWindowRgn`、Linux `WebKitGTK 6.0` + `GtkFixed`）。C 主线程在每次布局、`<Split>` 拖拽、`<ScrollView>` 滚动与 `<Dialog>` 模态栈变化后自动同步裁剪框与显隐：当顶层 `<Dialog>` 打开遮挡背景时，背景 `<WebView>` 自动隐藏防穿透，而放在 `<Dialog>` 内部的 `<WebView>` 正常放行显示。由于启用了原生 C 扩展，打包发布时需使用 `kuaw build --ext webview`（或 `kuaw release --ext webview`），`kuaw pack` 会主动拦截并给出明确提示。
 
+### 6.7 移动端独立上架壳工程（`kuaw eject`）与软键盘避让 / 生命周期 / 系统分享
+
+1. **导出与增量同步 iOS / Android 上架壳工程（`kuaw eject`）**：
+
+```bash
+# 同时导出 ios/（Xcode 工程）与 android/（Android Studio / Gradle Kotlin DSL 工程）
+kuaw eject ./my-app
+
+# 仅导出单平台（支持位置简写与 --ext 静态扩展编入）
+kuaw eject ios ./my-app --ext sqlite,webview
+kuaw eject android ./my-app --ext sqlite
+
+# 业务 .vue/.tsx 修改后仅刷新打包载荷与微内核库，不覆盖已手改的证书签名、Info.plist 或 AndroidManifest.xml
+kuaw eject ./my-app --sync
+```
+
+- **iOS 壳工程（`ios/`）**：自动生成确定性 `<ProjectName>.xcodeproj/project.pbxproj`、共享 `xcscheme`、`AppDelegate` / `SceneDelegate`、`LaunchScreen.storyboard`、符合 App Store 必填原因 API 规范的 `PrivacyInfo.xcprivacy`（`35F9.1` 与 `C617.1`，规避 `ITMS-91053`）、24 位无透明通道 `1024×1024` 商店主图标（`colorType = 2`，规避 `ITMS-90717`）及 `Frameworks/KuawCore.xcframework`（无 Xcode `iphoneos` SDK 的机器可先导出壳工程或传 `--prebuilt-ios`，后续执行 `node ios/scripts/sync-bundle.mjs` 补齐）。
+- **Android 壳工程（`android/`）**：默认配置 `compileSdk = 35`、`minSdk = 24`、`targetSdk = 35`、`abiFilters = ["arm64-v8a"]`、`useLegacyPackaging = false`、`android:extractNativeLibs="false"`（满足 Android 15+ `16 KB` 内存页设备与 Google Play 上架要求）与 `android:windowSoftInputMode="adjustResize"`；本机已设 `ANDROID_NDK_HOME`（或传 `--prebuilt-android`）时直接写入审计通过的 `app/src/main/jniLibs/arm64-v8a/libkuaw.so`，未设 NDK 时自动启用内置 `app/src/main/cpp/CMakeLists.txt` 源码构建。
+
+2. **软键盘避让（`useViewport().keyboardHeight`）、前后台生命周期（`useAppLifecycle`）与系统原生分享（`share`）**：
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue'
+import { Button, Input, ScrollView, share, Text, useAppLifecycle, useViewport, View } from '@kuaw/vue'
+
+const vp = useViewport()
+const note = ref('')
+const life = useAppLifecycle(ev => {
+  if (ev.isMemoryWarning) console.log('收到系统低内存告警，可释放非必要缓存')
+})
+
+async function onShare() {
+  const res = await share({
+    title: '巡检报告',
+    text: `当前状态：${life.state}\n备注：${note.value}`,
+    files: ['/tmp/report.json'],
+  })
+  console.log('分享完成:', res.shared, res.activity)
+}
+</script>
+
+<template>
+  <View class="col grow">
+    <Text>{{ `前后台=${life.state} 软键盘=${vp.keyboardOpen ? vp.keyboardHeight : 0} DIP` }}</Text>
+    <!-- 软键盘弹出或输入框切换焦点时，C 微内核自动滚动祖先 ScrollView 使活跃 Input 保持在键盘上方 12 DIP -->
+    <ScrollView class="col grow p-12 gap-12">
+      <View class="h-520 bg-panel rounded-8" />
+      <Input v-model="note" class="h-44 px-10 border-1 border-line rounded-6" placeholder="底部备注（弹键盘自动上推）" />
+      <Button @click="onShare">调用系统分享面板</Button>
+    </ScrollView>
+  </View>
+</template>
+```
+
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
 
 ### 7.1 跨平台统一无障碍属性
@@ -746,10 +802,11 @@ C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility
 | `trayinfo` / `trayclick [id]` / `winclose` | 查询系统托盘标题/Tooltip/菜单与热键槽位数、点击托盘主图标或指定菜单项（自动拒收禁用项）、模拟点击窗口关闭按钮检验 `closeToTray` 拦截 |
 | `wheel <x> <y> <dy>` / `scroll <step> <n>` | 滚轮滚动（支持嵌套冒泡）、高速连续滚动并统计每步耗时与白屏行数（`worstBlank`） |
 | `size <w> <h>` / `movewin <x> <y> [w h]` / `wininfo` | 动态改变窗口宽高或屏幕坐标、查询窗口当前坐标/宽高/可见态/最小化与最大化状态 |
-| `scale <dpi>` / `insets <t> <r> <b> <l>` | 动态改变 DPI 缩放或移动端安全区（实时触发 `EV_VIEWPORT` 与 `useViewport()`） |
-| `touchtap <文本或坐标>` / `touchpan ...` / `touchfling <x> <y> <vy> <frames>` | 移动端触屏轻点、跟手滑动与 120Hz 帧率无关指数衰减惯性飞滚基准压测 |
+| `scale <dpi>` / `insets <t> <r> <b> <l>` / `keyboard <dip>` | 动态改变 DPI 缩放、移动端安全区或软键盘遮挡高度（实时触发 `EV_VIEWPORT`、`useViewport().keyboardHeight` 与 `<ScrollView>` 聚焦输入框自动避让） |
+| `lifecycle <active\|inactive\|background\|memory-warning>` | 派发应用前后台切换与系统内存告警事件 `EV_LIFECYCLE`（进后台自动取消未闭合触屏手势） |
+| `touchbegin <x> <y>` / `touchtap <文本或坐标>` / `touchpan ...` / `touchfling <x> <y> <vy> <frames>` | 移动端触屏按下保持、轻点、跟手滑动与 120Hz 帧率无关指数衰减惯性飞滚基准压测 |
 | `ax` / `axtree` / `axpress <标签>` | 统计读屏节点分类数量、导出完整无障碍树 JSON、通过读屏标签直接触发控件默认动作 |
 | `sel [clear]` / `multiclick <2\|3> <x> <y>` / `shiftclick <x> <y>` | 查询或清空当前活跃静态文本选区（返回 `{ id, lo, hi, text }`）、在指定坐标执行双击选词/三击全选与 `Shift+Click` 扩选 |
 | `dropfiles <over\|leave\|drop> <x> <y> [path1\npath2]` | 模拟操作系统外部文件悬停、移出或投放到窗口坐标 `(x, y)`，验证 `<View @file-*>` 冒泡与 `useFileDrop` |
 | `damage [reset]` / `pixdiff [on\|off]` / `golden <x> <y> <w> <h> [dx]` | 读取/重置 `KDamage` 细粒度脏矩形面积与累计节省率、校验持久帧缓冲增量绘制 vs 全量绘制逐像素零误差、提取黄金区域色彩/边缘指纹 |
-| `mockmenu <id>` / `mockdialog <path1\npath2>` / `mockhttp[hang] <code> <body>` | 进程内隔离模拟原生菜单点选、单/多文件对话框返回路径、细粒度 Base64 分块流式或长挂起 HTTP 响应（配合 `lastmenu` / `lasthttp` / `clip` 断言） |
+| `mockmenu <id>` / `mockdialog <path1\npath2>` / `mockshare <activity\|cancel>` / `mockhttp[hang] <code> <body>` | 进程内隔离模拟原生菜单点选、文件对话框、系统分享面板目标/取消与细粒度 Base64 分块流式 HTTP 响应（配合 `lastmenu` / `lastshare` / `lasthttp` / `clip` 断言） |

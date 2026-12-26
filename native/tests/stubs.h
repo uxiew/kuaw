@@ -146,6 +146,8 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   } else if (cmd == CMD_TITLE) {
     snprintf(title_text, sizeof title_text, "%.*s", (int)len, len ? s : "");
     host_emit(EV_REPLY, req_id, 1, "", 0);
+  } else if (cmd == CMD_SHARE) {
+    host_emit(EV_REPLY, req_id, len > 0 ? 1u : 0u, len > 0 ? "stub.share" : "", len > 0 ? 10u : 0u);
   } else {
     host_emit(EV_REPLY, req_id, 0, "", 0);
   }

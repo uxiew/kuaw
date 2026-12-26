@@ -4,6 +4,20 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifndef KUAW_MOBILE_CAP
+#if defined(__ANDROID__) || defined(KUAW_IOS_STUB_HEADER) || defined(KUAW_MOBILE_HOST) || defined(KUAW_TEST)
+#define KUAW_MOBILE_CAP 1
+#elif defined(__APPLE__)
+#include <TargetConditionals.h>
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#define KUAW_MOBILE_CAP 1
+#else
+#define KUAW_MOBILE_CAP 0
+#endif
+#else
+#define KUAW_MOBILE_CAP 0
+#endif
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -75,11 +89,13 @@ enum {
   EV_EXT,         // 原生 C 扩展插件异步推送事件：payload 为 "ext\tevent\njson"
   EV_ANIM_DONE,   // 动画自然播完：seq 是 OP_ANIM 给的序号。中途被换掉、取消、节点被删都不发，所以收到的一定不是过期的
   EV_DROP,        // 操作系统外部文件拖入窗口：node 为命中节点，seq 为 DROP_* 阶段，payload 为 "x,y\n/abs/path1\n..."
+  EV_LIFECYCLE,   // 应用前后台与系统内存告警生命周期：seq 为 LIFE_* 阶段，payload 为 "active"|"inactive"|"background"|"memory-warning"
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
 };
 enum { DROP_OVER = 1, DROP_LEAVE = 2, DROP_DROP = 3 };
+enum { LIFE_ACTIVE = 1, LIFE_INACTIVE = 2, LIFE_BACKGROUND = 3, LIFE_MEMORY_WARNING = 4 };
 enum {
   KMOD_CTRL = 1,
   KMOD_META = 2,
@@ -113,6 +129,7 @@ enum {
   CMD_EXT = 16,         // 原生 C 扩展插件跨进程管道回退调用（仅在启用 --ext 时开放；默认空壳基底 0 字节增长）
 #endif
   CMD_SEL_GET = 17,     // 读取当前活跃静态文本选区 UTF-8 字符串（无选区回 seq=0, ""）
+  CMD_SHARE = 18,       // 系统原生分享面板（UIActivityViewController / Intent.ACTION_SEND）：前三行 title/url/files，第 4 行起为正文
   CMD_MAX
 };
 #define KSEL_BG 0x3b82f655u
@@ -335,6 +352,12 @@ bool core_wheel(float x, float y, float dy);                                  //
 bool core_context(float x, float y);                                          // 右键或长按菜单事件（支持冒泡与表格行）
 bool core_dragging(void);                                                     // 是否正在拖拽滚动条或分栏条
 void core_safe_insets(float top, float right, float bottom, float left);      // 移动端刘海/灵动岛/底部手势条安全区内边距（零业务代码改动）
+#if KUAW_MOBILE_CAP
+void core_keyboard_inset(float kb_h);                                         // 移动端软键盘遮挡高度（DIP）：驱动视口上报与聚焦输入框自动避让滚动
+float core_keyboard_height(void);                                             // 当前生效的移动端软键盘遮挡高度（DIP）
+bool core_ensure_field_visible(void);                                         // 软键盘展开时自动滚动祖先 ScrollView 使活跃 K_INPUT 保持在键盘上方 12 DIP
+void core_lifecycle(uint32_t state);                                          // 派发应用前后台与内存告警生命周期 EV_LIFECYCLE（进后台自动取消未闭合触屏手势）
+#endif
 int core_touch_down(float x, float y, uint64_t t_ns, uint32_t *out_id);       // 触屏按下（自动区分轻点、分栏拖拽、列表滑动与急停惯性）
 bool core_touch_move(float x, float y, uint64_t t_ns, bool *need_layout);     // 触屏移动（超过阈值自动切入 1:1 跟手滚动并支持嵌套冒泡）
 bool core_touch_up(float x, float y, uint64_t t_ns);                          // 触屏抬起；返回 true 表示进入惯性滑行（需驱动 core_fling_tick）

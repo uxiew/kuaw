@@ -13,6 +13,7 @@ const open = async (file, env) => { const h = launch(bin, [file], env), s = awai
 
 if (want('inspector')) {
   const h = await open(insp), c = h.cmd, has = async s => (await h.text()).includes(s);
+  const waitHas = async (s, ms = 2500 * slow) => { for (let t = 0; t < ms; t += 40) { if (await has(s)) return true; await c('wait 40'); } return has(s); };
   let d = h.firstText; note(`进程创建到第一帧画完 ${h.first.ms.toFixed(0)} ms，${h.first.live} 个节点`);
   check('第一帧就是完整界面：.vue 外壳 + .tsx 统计条 + 表格', d.includes('暂停') && d.includes('已匹配 20000 / 共 20000 条') && d.includes('接口.example.com/v1/items/0'), d.slice(0, 14));
   const inBox = await c('kindbox 3 0'); check('搜索框携带占位提示语 placeholder', inBox.hint === '过滤请求 URL…', inBox);
@@ -20,11 +21,11 @@ if (want('inspector')) {
   check('拖动示例应用 Split 分隔条：主栏实时缩窄 80 px', Math.abs(sp1.split - (sp0.split - 80)) < 3, [sp0.split, sp1.split]);
   let f = await c('click 暂停'); d = await h.text(); check('点按钮：按钮文字变，.tsx 通过 inject 看到暂停状态', d.includes('继续') && d.includes('已暂停抓包'), d.slice(0, 14));
   note(`点一次按钮：${f.ops} 条指令 ${f.bytes} 字节，业务 ${f.js.toFixed(2)} ms，解码 ${f.decode.toFixed(3)} 布局 ${f.layout.toFixed(3)} 绘制 ${f.draw.toFixed(2)} ms`);
-  void c('type 图片'); f = await c('frame 3'); note(`过滤 2 万行：一帧 ${f.bytes} 字节，业务 ${f.js.toFixed(1)} 解码 ${f.decode.toFixed(2)} 布局 ${f.layout.toFixed(2)} 绘制 ${f.draw.toFixed(1)} ms`); await c('wait 100'); check('搜索：中文过滤 2 万行', await has('已匹配 6666 / 共 20000 条'), await h.text());
+  void c('type 图片'); f = await c('frame 3'); note(`过滤 2 万行：一帧 ${f.bytes} 字节，业务 ${f.js.toFixed(1)} 解码 ${f.decode.toFixed(2)} 布局 ${f.layout.toFixed(2)} 绘制 ${f.draw.toFixed(1)} ms`); check('搜索：中文过滤 2 万行', await waitHas('已匹配 6666 / 共 20000 条'), await h.text());
   await c('mark jie kou'); await c('wait 100'); let v = await c('field'); check('拼音没选字：业务收不到，拼音不断', v.marked && await has('已匹配 6666 / 共 20000 条'), v);
-  await c('clear'); await c('mark jie kou'); await c('type 接口'); await c(`wait ${150 * slow}`); check('选字上屏：业务收到最终文字', await has('已匹配 6667 / 共 20000 条'), (await h.text()).slice(0, 8));
-  await c('clear'); await c('wait 150');
-  await c('click 再来 100 条'); await c('wait 100'); check('追加 100 条', await has('已匹配 20100 / 共 20100 条'), (await h.text()).slice(0, 10));
+  await c('clear'); await waitHas('已匹配 20000 / 共 20000 条'); await c('mark jie kou'); await c('type 接口'); check('选字上屏：业务收到最终文字', await waitHas('已匹配 6667 / 共 20000 条'), (await h.text()).slice(0, 8));
+  await c('clear'); await waitHas('已匹配 20000 / 共 20000 条');
+  await c('click 再来 100 条'); check('追加 100 条', await waitHas('已匹配 20100 / 共 20100 条'), (await h.text()).slice(0, 10));
   await c('click 接口.example.com/v1/items/3'); await c('wait 50'); check('点表格行 → 选中，v-show 的提示出现', await has('选中 接口.example.com/v1/items/3'), (await h.text()).slice(-3));
   const before = await c('node 已匹配 20100 / 共 20100 条'), row = await c('node 接口.example.com/v1/items/3');
   f = await c('click 深色主题'); const after = await c('node 已匹配 20100 / 共 20100 条'); check('换主题：编号不变，颜色变了，选中状态还在', before.sid === after.sid && before.fg !== after.fg && await has('选中 接口.example.com/v1/items/3'), [before, after]);

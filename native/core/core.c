@@ -25,6 +25,11 @@ static bool *redo, redo_any; // 这一帧里被重新定义、还没同步到节
 static uint32_t style_cap, g_modal_id;
 static YGConfigRef cfg;
 static float last_w, last_h, cur_scale = 2.f, safe_pad[4], vp_w = -1.f, vp_h = -1.f, vp_scale = -1.f, vp_pad[4];
+#if KUAW_MOBILE_CAP
+static float kb_pad, vp_kb;
+static uint32_t g_life_state;
+static bool kb_dirty;
+#endif
 typedef struct {
   uint32_t kind, parent, sf, slots, off, len;
 } BpNode;
@@ -634,6 +639,12 @@ void core_reset(void) {
   last_w = last_h = vp_w = vp_h = vp_scale = -1.f;
   memset(safe_pad, 0, sizeof safe_pad);
   memset(vp_pad, 0, sizeof vp_pad);
+#if KUAW_MOBILE_CAP
+  kb_pad = 0.f;
+  vp_kb = 0.f;
+  g_life_state = 0;
+  kb_dirty = false;
+#endif
   dmg_full = true;
   dmg_n = 0;
   for (uint32_t i = 0; i < dirty_n; i++)
@@ -680,6 +691,65 @@ void core_safe_insets(float top, float right, float bottom, float left) {
     last_w = -1.f;
   }
 }
+#if KUAW_MOBILE_CAP
+static float scroll_max_of(const Node *n) {
+  const Scroll *sc = n->sc;
+  if (!sc) return 0.f;
+  if (kb_pad > 0.05f && last_h > 0.f) {
+    float box[4], clip[4];
+    float top = core_rest_box((uint32_t)(n - g_nodes), box, clip) ? box[1] : n->y;
+    float eff_h = fminf(n->h, fmaxf(32.f, (last_h - kb_pad - 16.f) - top));
+    return fmaxf(0.f, sc->content_h - eff_h);
+  }
+  return fmaxf(0.f, sc->content_h - n->h);
+}
+void core_keyboard_inset(float kb_h) {
+  float v = isfinite(kb_h) ? fminf(fmaxf(kb_h, 0.f), 2000.f) : 0.f;
+  if (fabsf(kb_pad - v) <= 0.05f) return;
+  kb_pad = v;
+  kb_dirty = true;
+}
+float core_keyboard_height(void) { return kb_pad; }
+bool core_ensure_field_visible(void) {
+  if (kb_pad <= 0.05f || last_h <= 0.f || !core_alive(g_field)) return false;
+  bool any = false;
+  float kb_top = last_h - kb_pad;
+  for (uint32_t p = g_nodes[g_field].parent; p; p = g_nodes[p].parent) {
+    if (!g_nodes[p].sc) continue;
+    float fbox[4], fclip[4], sbox[4], sclip[4];
+    if (!core_rest_box(g_field, fbox, fclip) || !core_rest_box(p, sbox, sclip)) break;
+    float vis_top = fmaxf(0.f, sbox[1] + 8.f);
+    float vis_bot = fminf(sbox[1] + sbox[3] - 8.f, kb_top - 12.f);
+    if (vis_bot <= vis_top) break;
+    float delta = 0.f;
+    if (fbox[1] + fbox[3] > vis_bot) delta = (fbox[1] + fbox[3]) - vis_bot;
+    if (fbox[1] - delta < vis_top) delta = fbox[1] - vis_top;
+    if (fabsf(delta) > 0.5f && core_scroll(p, g_nodes[p].sc->scroll + delta)) {
+      core_emit_scroll(p);
+      any = true;
+    }
+  }
+  return any;
+}
+void core_lifecycle(uint32_t state) {
+  const char *name = NULL;
+  switch (state) {
+  case LIFE_ACTIVE: name = "active"; break;
+  case LIFE_INACTIVE: name = "inactive"; break;
+  case LIFE_BACKGROUND:
+    name = "background";
+    core_touch_cancel();
+    break;
+  case LIFE_MEMORY_WARNING: name = "memory-warning"; break;
+  default: return;
+  }
+  if (state != LIFE_MEMORY_WARNING) {
+    if (g_life_state == state) return;
+    g_life_state = state;
+  }
+  host_emit(EV_LIFECYCLE, 1, state, name, (uint32_t)strlen(name));
+}
+#endif
 
 // ---------- 虚拟列表与通用滚动容器 ----------
 static void park(VList *v, uint32_t s) {
@@ -776,7 +846,11 @@ bool core_scroll(uint32_t id, float to) {
   Scroll *sc = g_nodes[id].sc;
   if (sc) {
     Node *n = &g_nodes[id];
+#if KUAW_MOBILE_CAP
+    float max = scroll_max_of(n), was = sc->scroll;
+#else
     float max = fmaxf(0, sc->content_h - n->h), was = sc->scroll;
+#endif
     sc->scroll = fminf(fmaxf(0, to), max);
     if (sc->scroll != was) core_notify_damage(id);
     return sc->scroll != was;
@@ -1377,7 +1451,11 @@ static bool sync_scrolls(uint32_t id) {
       YGNodeCalculateLayout(sc->yg, iw, YGUndefined, YGDirectionLTR);
       sc->last_w = iw;
       sc->content_h = num(YGNodeLayoutGetHeight(sc->yg));
+#if KUAW_MOBILE_CAP
+      float max_s = scroll_max_of(n);
+#else
       float max_s = fmaxf(0.f, sc->content_h - nh);
+#endif
       if (sc->scroll > max_s) sc->scroll = max_s;
       if (sc->scroll != old_sc) {
         dmg_node(id, DMG_SELF);
@@ -1391,6 +1469,17 @@ static bool sync_scrolls(uint32_t id) {
       for (uint32_t c = first; c; c = g_nodes[c].next) place(c, cx, cy, true);
       changed = true;
     }
+#if KUAW_MOBILE_CAP
+    else {
+      float max_s = scroll_max_of(n);
+      if (sc->scroll > max_s + 0.01f) {
+        sc->scroll = max_s;
+        dmg_node(id, DMG_SELF);
+        core_emit_scroll(id);
+        changed = true;
+      }
+    }
+#endif
   }
   for (uint32_t c = g_nodes[id].first; c; c = g_nodes[c].next)
     if (sync_scrolls(c)) changed = true;
@@ -1416,6 +1505,30 @@ bool core_layout(float w, float h) {
     if (!step) break;
     laid = true;
   }
+#if KUAW_MOBILE_CAP
+  if (kb_dirty) {
+    kb_dirty = false;
+    if (sync_scrolls(1)) laid = true;
+  }
+  if (core_ensure_field_visible()) laid = true;
+  if (g_live > 1 && (fabsf(w - vp_w) > 0.05f || fabsf(h - vp_h) > 0.05f || fabsf(cur_scale - vp_scale) > 0.005f ||
+                     fabsf(safe_pad[0] - vp_pad[0]) > 0.05f || fabsf(safe_pad[1] - vp_pad[1]) > 0.05f ||
+                     fabsf(safe_pad[2] - vp_pad[2]) > 0.05f || fabsf(safe_pad[3] - vp_pad[3]) > 0.05f ||
+                     fabsf(kb_pad - vp_kb) > 0.05f)) {
+    vp_w = w;
+    vp_h = h;
+    vp_scale = cur_scale;
+    vp_kb = kb_pad;
+    memcpy(vp_pad, safe_pad, sizeof vp_pad);
+    char vp[112];
+    int n = kb_pad > 0.05f
+      ? snprintf(vp, sizeof vp, "%.1f,%.1f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f",
+                 w, h, cur_scale, safe_pad[0], safe_pad[1], safe_pad[2], safe_pad[3], kb_pad)
+      : snprintf(vp, sizeof vp, "%.1f,%.1f,%.2f,%.1f,%.1f,%.1f,%.1f",
+                 w, h, cur_scale, safe_pad[0], safe_pad[1], safe_pad[2], safe_pad[3]);
+    if (n > 0) host_emit(EV_VIEWPORT, 1, 0, vp, (uint32_t)n);
+  }
+#else
   if (g_live > 1 && (fabsf(w - vp_w) > 0.05f || fabsf(h - vp_h) > 0.05f || fabsf(cur_scale - vp_scale) > 0.005f ||
                      fabsf(safe_pad[0] - vp_pad[0]) > 0.05f || fabsf(safe_pad[1] - vp_pad[1]) > 0.05f ||
                      fabsf(safe_pad[2] - vp_pad[2]) > 0.05f || fabsf(safe_pad[3] - vp_pad[3]) > 0.05f)) {
@@ -1427,6 +1540,7 @@ bool core_layout(float w, float h) {
     int n = snprintf(vp, sizeof vp, "%.1f,%.1f,%.2f,%.1f,%.1f,%.1f,%.1f", w, h, cur_scale, safe_pad[0], safe_pad[1], safe_pad[2], safe_pad[3]);
     if (n > 0) host_emit(EV_VIEWPORT, 1, 0, vp, (uint32_t)n);
   }
+#endif
   return laid;
 }
 

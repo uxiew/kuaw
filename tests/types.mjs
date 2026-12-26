@@ -30,6 +30,8 @@ const m15 = run('m15', [`${ROOT}/tests/fixtures/m15`, `${ROOT}/packages/vue/src/
 check('M15 单文件安全自更新工作台（@kuaw/updater useUpdater）严格模板类型检查：0 错误', m15.ok, m15.out.slice(0, 3000));
 const m16 = run('m16', [`${ROOT}/tests/fixtures/m16`, `${ROOT}/packages/vue/src/env.d.ts`]);
 check('M16 系统 WebView 逃生舱（<WebView> .vue + .tsx + WebViewHandle）严格模板类型检查：0 错误', m16.ok, m16.out.slice(0, 3000));
+const m17 = run('m17', [`${ROOT}/tests/fixtures/m17`, `${ROOT}/packages/vue/src/env.d.ts`]);
+check('M17 移动端软键盘避让、前后台生命周期与系统分享（.vue + .tsx）严格模板类型检查：0 错误', m17.ok, m17.out.slice(0, 3000));
 if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那一行
   const cases = [
     ['.vue 模板里属性类型写错', 'App.vue', ':matched="shown.length"', ':matched="keyword"'],
@@ -85,6 +87,9 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['useUpdater 的只读 status 状态枚举防非法比较', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { useUpdater } from '@kuaw/updater'; const _u = useUpdater({ manifestUrl: 'u', currentVersion: '1.0.0', publicKey: 'k' }); const _bad: boolean = _u.status.value === 'unknown-state'"],
     ['WebView 的 url 字符串属性类型写错', 'App.vue', "} from '@kuaw/vue'", "WebView } from '@kuaw/vue'"],
     ['webview.create 的 nodeId 数值参数类型写错', 'App.vue', "} from '@kuaw/vue'", "webview } from '@kuaw/vue'; void webview.create({ nodeId: 'bad-id' })"],
+    ['useViewport 的只读 keyboardHeight 字段禁止篡改', 'App.vue', 'const vp = useViewport()', 'const vp = useViewport(); vp.keyboardHeight = 300'],
+    ['share 的 files 附件路径元素类型写错', 'App.vue', "} from '@kuaw/vue'", "share } from '@kuaw/vue'; void share({ title: 'x', files: [123] })"],
+    ['useAppLifecycle 的只读 state 字段禁止篡改', 'App.vue', "} from '@kuaw/vue'", "useAppLifecycle } from '@kuaw/vue'; const _l = useAppLifecycle(); _l.state = 'background'"],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([n, f, a, b], i) => {

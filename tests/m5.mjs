@@ -131,6 +131,7 @@ check('iOS UIKit + 真 CoreGraphics/CoreText 光栅化 + 120Hz 惯性 + VoiceOve
 
 const rAndroidAsan = buildAndRunAsanHost('android-jni', [
   '-std=gnu11',
+  '-DKUAW_MOBILE_HOST',
   `-I${join(ROOT, 'native/platform/android')}`,
   join(ROOT, 'native/platform/android/android_jni.c'),
   join(ROOT, 'native/tests/m5_android_smoke.c'),

@@ -27,6 +27,42 @@ function encode({ size, px }: Image): Buffer {
   return Buffer.concat([SIG, chunk('IHDR', head), chunk('IDAT', deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
+/**
+ * 生成无 Alpha 通道的 24 位不透明 RGB PNG（IHDR colorType = 2）。
+ * Apple App Store Connect（ITMS-90717）强制要求 1024×1024 商店主图标不得包含透明通道。
+ */
+export function opaquePng(icon: IconSet, size: number, bg: readonly [number, number, number] = [15, 23, 42]): Buffer {
+  const src = icon.rgba(size);
+  const stride = size * 3;
+  const raw = Buffer.alloc((stride + 1) * size);
+  for (let y = 0; y < size; y++) {
+    const rowOff = y * (stride + 1);
+    raw[rowOff] = 0;
+    for (let x = 0; x < size; x++) {
+      const s = (y * size + x) * 4;
+      const d = rowOff + 1 + x * 3;
+      const a = src[s + 3]! / 255;
+      raw[d] = Math.round(src[s]! * a + bg[0] * (1 - a));
+      raw[d + 1] = Math.round(src[s + 1]! * a + bg[1] * (1 - a));
+      raw[d + 2] = Math.round(src[s + 2]! * a + bg[2] * (1 - a));
+    }
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const b = Buffer.alloc(12 + data.length);
+    b.writeUInt32BE(data.length, 0);
+    b.write(type, 4, 'latin1');
+    data.copy(b, 8);
+    b.writeUInt32BE(crc32(b.subarray(4, 8 + data.length)), 8 + data.length);
+    return b;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(size, 0);
+  head.writeUInt32BE(size, 4);
+  head[8] = 8; // 每通道 8 位
+  head[9] = 2; // 24 位 RGB（无 Alpha 通道）
+  return Buffer.concat([SIG, chunk('IHDR', head), chunk('IDAT', deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
+}
+
 function decode(file: string): Image {
   const b = readFileSync(file), fail = (why: string) => Error(`图标 ${file} ${why}`);
   if (!b.subarray(0, 8).equals(SIG)) throw fail('不是 PNG');

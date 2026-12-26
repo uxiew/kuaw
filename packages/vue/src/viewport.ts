@@ -22,6 +22,10 @@ export interface ViewportState {
   readonly compact: boolean;
   /** 竖屏比例（height > width） */
   readonly portrait: boolean;
+  /** 移动端软键盘当前遮挡高度（逻辑 DIP；收起或桌面端恒为 0） */
+  readonly keyboardHeight: number;
+  /** 移动端软键盘当前是否处于展开态（keyboardHeight > 0.5） */
+  readonly keyboardOpen: boolean;
 }
 
 const COMPACT_WIDTH = 680;
@@ -40,6 +44,8 @@ const state = reactive({
   insets: insetsState,
   compact: false,
   portrait: false,
+  keyboardHeight: 0,
+  keyboardOpen: false,
 });
 
 const view = readonly(state) as ViewportState;
@@ -55,6 +61,8 @@ export function updateViewportFromNative(payload: string): void {
   const rt = +(parts[4] ?? 0) || 0;
   const bt = +(parts[5] ?? 0) || 0;
   const lf = +(parts[6] ?? 0) || 0;
+  const kb = Math.max(0, +(parts[7] ?? 0) || 0);
+  const kbOpen = kb > 0.5;
   if (state.width !== w) state.width = w;
   if (state.height !== h) state.height = h;
   if (state.scale !== sc) state.scale = sc;
@@ -66,6 +74,8 @@ export function updateViewportFromNative(payload: string): void {
   const portrait = h > w;
   if (state.compact !== compact) state.compact = compact;
   if (state.portrait !== portrait) state.portrait = portrait;
+  if (state.keyboardHeight !== kb) state.keyboardHeight = kb;
+  if (state.keyboardOpen !== kbOpen) state.keyboardOpen = kbOpen;
 }
 
 /** 读取跨平台实时响应式视口尺寸、DPI 缩放与移动端安全区状态 */

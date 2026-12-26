@@ -18,6 +18,8 @@ const HELP = `用法：
   kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--ext …] [--out <目录>]
                                                                                       出正式安装包：.app/.dmg、带图标和版本信息的 .exe/.zip、.deb/.tar.gz、.xcframework、.aar
                                                                                       （iOS / Android 没有工具链时用 --prebuilt-ios、--prebuilt-android 给现成的库）
+  kuaw eject [ios|android|all] <应用目录> [--target ios|android|all] [--ext …] [--out <目录>] [--force] [--sync]
+                                                                                      导出可独立上架的 Xcode（ios/）与 Android Studio/Gradle（android/）原生宿主壳工程
   kuaw update-keygen [--out <目录>]                                                    生成 @kuaw/updater 用的 Ed25519 私钥种子与客户端公钥
   kuaw update-sign --update-version <x.y.z> [--key <私钥>] [--base-url <URL>] [--app-id <id>] [--notes <说明>] [--out latest.json] <平台=文件|目录…>
                                                                                       为单文件程序生成带 Ed25519 域隔离签名的 latest.json 自更新清单
@@ -66,6 +68,8 @@ export async function main(argv: string[]) {
       host: { type: 'string' },
       title: { type: 'string' },
       standalone: { type: 'boolean' },
+      force: { type: 'boolean' },
+      sync: { type: 'boolean' },
       'prebuilt-ios': { type: 'string' },
       'prebuilt-android': { type: 'string' },
       'update-version': { type: 'string' },
@@ -120,6 +124,28 @@ export async function main(argv: string[]) {
     const res = (await import('./init.ts')).initProject({ dir: targetDir, title: v.title, version: standalone ? CLI_VERSION : undefined });
     console.log(`已初始化 kuaw 项目：${res.dir}（${res.files.length} 个文件）\n${standalone ? `  cd ${targetDir} && npm install\n  开发调试：npm run dev\n  秒级封包：npm run pack` : `  开发调试：kuaw dev ${targetDir}\n  秒级封包：kuaw pack ${targetDir}`}`);
     return;
+  }
+  if (cmd === 'eject') {
+    const firstIsTarget = (rest[0] === 'ios' || rest[0] === 'android' || rest[0] === 'all') && !existsSync(rest[0]);
+    const ejTarget = (v.target ?? (firstIsTarget ? rest[0] : 'all')) as 'ios' | 'android' | 'all';
+    const ejDir = firstIsTarget ? (rest[1] ?? '.') : (rest[0] ?? '.');
+    if (!ejDir || !existsSync(ejDir) || !statSync(ejDir).isDirectory()) throw Error(`要给一个应用目录。\n${HELP}`);
+    ensureDeps();
+    try {
+      await (await import('./eject.ts')).eject({
+        dir: ejDir,
+        target: ejTarget,
+        out: v.out,
+        exts: v.ext,
+        prebuiltIos: v['prebuilt-ios'],
+        prebuiltAndroid: v['prebuilt-android'],
+        force: Boolean(v.force),
+        syncOnly: Boolean(v.sync),
+      });
+      return;
+    } catch (e) {
+      throw Error(explain(e));
+    }
   }
   const dir = rest[0];
   if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) throw Error(`要给一个应用目录。\n${HELP}`);

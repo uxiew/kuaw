@@ -13,6 +13,8 @@ void Java_dev_kuaw_KuawView_nativeInit(JNIEnv *env, jobject thiz, jstring jsPath
 void Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject thiz);
 void Java_dev_kuaw_KuawView_nativeReduceMotion(JNIEnv *env, jobject thiz, jboolean on);
 void Java_dev_kuaw_KuawView_nativeResize(JNIEnv *env, jobject thiz, jfloat w, jfloat h, jfloat scale, jfloat top, jfloat right, jfloat bottom, jfloat left);
+void Java_dev_kuaw_KuawView_nativeKeyboard(JNIEnv *env, jobject thiz, jfloat heightDip);
+void Java_dev_kuaw_KuawView_nativeLifecycle(JNIEnv *env, jobject thiz, jint state);
 jint Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject thiz, jlong nowNs, jobject directBuf);
 jboolean Java_dev_kuaw_KuawView_nativeTouch(JNIEnv *env, jobject thiz, jint action, jfloat x, jfloat y, jlong timeNs);
 jboolean Java_dev_kuaw_KuawView_nativeLongPress(JNIEnv *env, jobject thiz, jfloat x, jfloat y);
@@ -418,6 +420,27 @@ int main(void) {
   free(clip_cmd);
   Java_dev_kuaw_KuawView_nativeReplyCmd(&env, &dummy_view, 0, 1, (jstring)"");
   if (g_and_ev_n != 0) return 32;
+
+  // 7. M17 Android IME 软键盘高度同步、Activity 前后台生命周期与 CMD_SHARE 分享面板队列验证
+  Java_dev_kuaw_KuawView_nativeKeyboard(&env, &dummy_view, 310.f);
+  (void)Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 9200000000ll, &db);
+  if (fabsf(core_keyboard_height() - 310.f) > 0.1f || g_and_ev[0] != EV_VIEWPORT || !strstr(g_and_payload, ",310.0")) return 33;
+  Java_dev_kuaw_KuawView_nativeKeyboard(&env, &dummy_view, 0.f);
+  (void)Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 9300000000ll, &db);
+  if (core_keyboard_height() != 0.f || g_and_ev[0] != EV_VIEWPORT || strstr(g_and_payload, ",310.0") != NULL) return 34;
+
+  Java_dev_kuaw_KuawView_nativeLifecycle(&env, &dummy_view, LIFE_BACKGROUND);
+  if (g_and_ev[0] != EV_LIFECYCLE || g_and_ev[2] != LIFE_BACKGROUND || strcmp(g_and_payload, "background") != 0) return 35;
+  Java_dev_kuaw_KuawView_nativeLifecycle(&env, &dummy_view, LIFE_ACTIVE);
+  if (g_and_ev[0] != EV_LIFECYCLE || g_and_ev[2] != LIFE_ACTIVE || strcmp(g_and_payload, "active") != 0) return 36;
+
+  sc_cmd(&f, 818, CMD_SHARE, 0xffffffffu, 0xffffffffu, "Android 分享\n\n/sdcard/log.txt\n首行\n次行");
+  if (fb_apply(&f)) return 37;
+  jstring share_cmd = Java_dev_kuaw_KuawView_nativeTakePendingCmd(&env, &dummy_view);
+  if (!share_cmd || strncmp((const char *)share_cmd, "818\t18\t", 7) != 0 || !strstr((const char *)share_cmd, "\n首行\n次行")) return 38;
+  free(share_cmd);
+  Java_dev_kuaw_KuawView_nativeReplyCmd(&env, &dummy_view, 818, 1, (jstring)"android.intent.action.SEND");
+  if (g_and_ev[0] != EV_REPLY || g_and_ev[1] != 818 || g_and_ev[2] != 1 || strcmp(g_and_payload, "android.intent.action.SEND") != 0) return 39;
 
   Java_dev_kuaw_KuawView_nativeDestroy(&env, &dummy_view);
   free(dl_mem);

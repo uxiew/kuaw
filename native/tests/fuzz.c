@@ -186,6 +186,8 @@ int main(int ac, char **av) {
     }
     if (!rnd(400)) core_set_reduce_motion(rnd(3) == 0);
     if (!rnd(80)) core_safe_insets((float)rnd(64), (float)rnd(16), (float)rnd(40), (float)rnd(16));
+    if (!rnd(45)) core_keyboard_inset(rnd(3) ? (float)rnd(360) : 0.f);
+    if (!rnd(55)) core_lifecycle(rnd(6));
     uint32_t h = core_hit(mx, my, &l);
     if (h && !rnd(5)) core_row(h, &row), core_press(h);
     if (h && !rnd(8)) field_enter(h);

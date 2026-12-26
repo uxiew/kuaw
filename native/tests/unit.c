@@ -2277,6 +2277,90 @@ static void m16_webview_ext(void) {
   core_reset();
 }
 
+static void m17_mobile_keyboard_lifecycle_share(void) {
+  core_reset();
+  // 1. 短表单 ScrollView（内容总高 620 < 容器高 740）：软键盘展开 320 DIP 后，底部输入框自动上滚至键盘上方 12 DIP，收起键盘后自动夹回 0
+  Fb f = {0};
+  sc_style(&f, 1, 0, 390, 844, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 390, 44, 0, 0, 0xf1f5f9ffu, SC_INK);
+  sc_style(&f, 3, 0, 390, 740, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 4, 0, 358, 510, 0, 0, 0xf8fafcffu, SC_INK);
+  sc_style(&f, 5, (1u << S_BORDER) | (6u << S_RADIUS), 358, 44, 8, 6, SC_WHITE, SC_INK);
+  sc_node(&f, 20, K_BOX, 1, 1, NULL);
+  sc_node(&f, 21, K_BOX, 2, 20, NULL);
+  sc_node(&f, 22, K_SCROLL, 3, 20, NULL);
+  sc_node(&f, 23, K_INPUT, 5, 22, "顶部账号");
+  sc_node(&f, 24, K_BOX, 4, 22, NULL);
+  sc_node(&f, 25, K_INPUT, 5, 22, "底部备注");
+  fb_apply(&f);
+  core_layout(390, 844);
+
+  float b0[4] = {0}, cl0[4] = {0};
+  bool pre_ok = core_rest_box(25, b0, cl0) && core_scroll_pos(22) == 0.f && b0[1] > 580.f;
+  field_enter(25);
+  ev_n = 0;
+  core_keyboard_inset(320.f);
+  core_layout(390, 844);
+  field_sync();
+  float b1[4] = {0}, cl1[4] = {0};
+  bool kb_open_ok = core_keyboard_height() == 320.f && core_scroll_pos(22) > 100.f &&
+                    core_rest_box(25, b1, cl1) && (b1[1] + b1[3]) <= (844.f - 320.f - 11.5f) &&
+                    ev_last[0] == EV_VIEWPORT && strstr(ev_text, ",320.0") != NULL;
+
+  // 软键盘已展开状态下切换焦点至顶部输入框 23，再切回底部输入框 25：field_enter 即刻驱动双向自动避让
+  field_enter(23);
+  float bt[4] = {0}, clt[4] = {0}, sb[4] = {0}, scl[4] = {0};
+  bool switch_top_ok = core_scroll_pos(22) == 0.f && core_rest_box(23, bt, clt) && core_rest_box(22, sb, scl) &&
+                       bt[1] >= sb[1] - 0.1f && (bt[1] + bt[3]) <= (844.f - 320.f - 11.5f);
+  field_enter(25);
+  float bb[4] = {0}, clb[4] = {0};
+  bool switch_bot_ok = core_rest_box(25, bb, clb) && (bb[1] + bb[3]) <= (844.f - 320.f - 11.5f);
+
+  // 收起软键盘：短表单额外避让余量消除，ScrollView 自动归位 0.0 且视口恢复 7 字段无键盘态
+  ev_n = 0;
+  core_keyboard_inset(0.f);
+  core_layout(390, 844);
+  field_sync();
+  bool kb_close_ok = core_keyboard_height() == 0.f && core_scroll_pos(22) == 0.f &&
+                     ev_n >= 1 && ev_last[0] == EV_VIEWPORT && strstr(ev_text, ",320.0") == NULL;
+  ok("M17 软键盘高度上报与短表单 ScrollView 聚焦输入框双向自动避让/收起归位全准确",
+     pre_ok && kb_open_ok && switch_top_ok && switch_bot_ok && kb_close_ok);
+
+  // 2. EV_LIFECYCLE 前后台状态机：进后台自动取消未闭合触屏按下态，连续同态去重，memory-warning 不去重
+  FB_OP(&f, OP_CREATE, 26, K_BUTTON, 2 | (NF_CLICK << 16));
+  FB_OP(&f, OP_INSERT, 20, 26, 22);
+  sc_text(&f, 26, "提交");
+  fb_apply(&f);
+  core_layout(390, 844);
+  uint32_t out_id = 0;
+  core_touch_down(g_nodes[26].x + 20.f, g_nodes[26].y + 16.f, 1000000ull, &out_id);
+  bool was_down = out_id == 26;
+  ev_n = 0;
+  core_lifecycle(LIFE_BACKGROUND);
+  bool bg_ok = ev_n == 1 && ev_last[0] == EV_LIFECYCLE && ev_last[2] == LIFE_BACKGROUND &&
+               !strcmp(ev_text, "background") && g_down_node == 0;
+  core_lifecycle(LIFE_BACKGROUND);
+  bool dedup_ok = ev_n == 1;
+  core_lifecycle(LIFE_MEMORY_WARNING);
+  core_lifecycle(LIFE_MEMORY_WARNING);
+  bool mem_warn_ok = ev_n == 3 && ev_last[2] == LIFE_MEMORY_WARNING && !strcmp(ev_text, "memory-warning");
+  core_lifecycle(LIFE_ACTIVE);
+  bool fg_ok = ev_n == 4 && ev_last[2] == LIFE_ACTIVE && !strcmp(ev_text, "active");
+  ok("M17 EV_LIFECYCLE 进后台自动打断触屏手势、连续同态去重与内存告警即时派发通过",
+     was_down && bg_ok && dedup_ok && mem_warn_ok && fg_ok);
+
+  // 3. CMD_SHARE 原生系统分享面板指令载荷透传
+  const char *share_wire = "导出报表\n/share/report\n/tmp/a.csv\t/tmp/b.png\n第一行摘要\n第二行详情";
+  sc_cmd(&f, 917, CMD_SHARE, 0xffffffffu, 0xffffffffu, share_wire);
+  fb_apply(&f);
+  bool share_ok = cmd_last[0] == 917 && cmd_last[1] == CMD_SHARE &&
+                  !strcmp(cmd_text, share_wire) &&
+                  ev_last[0] == EV_REPLY && ev_last[1] == 917 && ev_last[2] == 1 &&
+                  !strcmp(ev_text, "stub.share");
+  ok("M17 CMD_SHARE 系统分享多行 UTF-8 与多文件载荷二进制帧透传准确", share_ok);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -2299,6 +2383,7 @@ int main(void) {
   m12_damage_rects();
   m13_selection_and_drop();
   m16_webview_ext();
+  m17_mobile_keyboard_lifecycle_share();
   shims();
   free(ed_text);
   free(clip_text);

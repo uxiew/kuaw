@@ -23,11 +23,11 @@ export const CORE_SOURCES = ['core/core.c', 'core/input.c', 'core/a11y.c', 'core
 const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
 const SRC = join(BUILD_DIR, 'src'), GEN = join(BUILD_DIR, 'gen');
-const LOCK = {
+export const LOCK = {
   quickjs: { repo: 'quickjs-ng/quickjs', commit: 'd7215b0ad3fc2c562e8317fd9bca058fd4863804' }, // v0.18.0
   yoga: { repo: 'facebook/yoga', commit: '314274dac769a0be8ceea2251c80009823fecbd9' },
 };
-const SQLITE_LOCK = {
+export const SQLITE_LOCK = {
   version: '3490100',
   year: '2025',
   sha256: '6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3',
@@ -239,6 +239,7 @@ export function pruneBuildCache(maxAgeMs = 10 * 60_000, includeZigCache = false)
       const d = join(BUILD_DIR, sub);
       if (!existsSync(d)) continue;
       for (const f of readdirSync(d)) {
+        if (sub === 'test' && (f === 'selftest' || f === 'summary.json')) continue;
         const p = join(d, f);
         if (expired(p)) rmSync(p, { recursive: true, force: true });
       }
@@ -329,7 +330,8 @@ export async function buildNative(o) {
   const CXX = ['-std=c++20', '-fno-exceptions', '-fno-rtti'];
   const warn = ['-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-misleading-indentation', '-Wno-unused-function', '-Werror'];
   const extDefs = withExt ? ['-DKUAW_WITH_EXT', ...(resolvedExts.length > 0 ? ['-DKUAW_HAS_COMPILED_EXTS'] : [])] : [];
-  const defs = [...((test || headless) ? ['-DKUAW_TEST'] : []), ...extDefs];
+  const mobDefs = (ios || android || headless || lib || test) ? ['-DKUAW_MOBILE_HOST'] : [];
+  const defs = [...((test || headless) ? ['-DKUAW_TEST'] : []), ...mobDefs, ...extDefs];
 
   if (withJs) {
     const js = o.bundle ? readFileSync(o.bundle) : Buffer.from('export {};\n');
@@ -344,10 +346,10 @@ export async function buildNative(o) {
 
   // [名字, 源文件, 参数, own(1=NATIVE相对路径, 2=外部源码按内容哈希, 0=第三方锁定版本)]
   const jobs = [
-    ['core', 'core/core.c', ['-std=c11', ...warn, ...extDefs], 1],
+    ['core', 'core/core.c', ['-std=c11', ...warn, ...mobDefs, ...extDefs], 1],
     ['input', 'core/input.c', ['-std=c11', ...warn], 1],
     ['a11y', 'core/a11y.c', ['-std=c11', ...warn], 1],
-    ['field', 'core/field.c', ['-std=c11', ...warn, ...extDefs], 1],
+    ['field', 'core/field.c', ['-std=c11', ...warn, ...mobDefs, ...extDefs], 1],
     ['anim', 'core/anim.c', ['-std=c11', ...warn], 1],
     ['svg', 'core/svg.c', ['-std=c11', ...warn], 1],
     ['image', 'core/image.c', ['-std=c11', ...warn], 1],
@@ -404,7 +406,7 @@ export async function buildNative(o) {
     }
     jobs.push(['js', 'js/js.c', ['-std=gnu11', ...warn, ...defs], 1]);
   }
-  if (lib) jobs.push([kind, `tests/${kind}.c`, ['-std=gnu11', ...warn, '-Wno-unused-value', '-Wno-comma', ...extDefs], 1]);
+  if (lib) jobs.push([kind, `tests/${kind}.c`, ['-std=gnu11', ...warn, '-Wno-unused-value', '-Wno-comma', ...mobDefs, ...extDefs], 1]);
   else if (headless) jobs.push(['headless', 'headless/headless.c', ['-std=gnu11', ...warn, ...defs], 1]);
   else if (win) jobs.push(['win', 'platform/windows/win.cpp', [...CXX, ...warn, '-Wno-dangling-else', ...defs], 1]);
   else if (linux) jobs.push(['linux', 'platform/linux/linux.c', ['-std=gnu11', `-I${join(NATIVE, 'platform/linux')}`, ...warn, ...defs], 1]);

@@ -126,6 +126,9 @@ void field_enter(uint32_t id) {
   g_field_veiled = false;
   dressed_mode = g_nodes[id].flags & (NF_PASS | NF_MULTI);
   memset(&dress, 0xff, sizeof dress); // 强制重新穿一遍
+#if KUAW_MOBILE_CAP
+  core_ensure_field_visible();
+#endif
   field_sync();
   if (!g_field) return;
   set_control(g_nodes[id].text ? g_nodes[id].text : "", g_nodes[id].len);
