@@ -24,6 +24,8 @@ const m12 = run('m12', [`${ROOT}/tests/fixtures/m12`, `${ROOT}/packages/vue/src/
 check('M12 黄金像素工作台 Golden.vue 严格模板类型检查：0 错误', m12.ok, m12.out.slice(0, 3000));
 const m13 = run('m13', [`${ROOT}/tests/fixtures/m13`, `${ROOT}/packages/vue/src/env.d.ts`]);
 check('M13 桌面主力生产力交互三件套 Workbench.vue 严格模板类型检查：0 错误', m13.ok, m13.out.slice(0, 3000));
+const m14 = run('m14', [`${ROOT}/tests/fixtures/m14`, `${ROOT}/packages/vue/src/env.d.ts`]);
+check('M14 代理抓包与规则实战工作台（.vue + .tsx + SQLite）严格模板类型检查：0 错误', m14.ok, m14.out.slice(0, 3000));
 if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那一行
   const cases = [
     ['.vue 模板里属性类型写错', 'App.vue', ':matched="shown.length"', ':matched="keyword"'],
@@ -42,6 +44,7 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['无障碍 role 角色枚举值写错', 'App.vue', 'aria-label="搜索图标"', 'aria-label="搜索图标" role="invalid-role"'],
     ['useViewport 只读视口字段禁止直接篡改', 'App.vue', 'const vp = useViewport()', 'const vp = useViewport(); vp.width = 500'],
     ['useHotkey 的 allowInInput 选项类型写错', 'App.vue', '{ allowInInput: true }', "{ allowInInput: 'yes' }"],
+    ['useHotkey 的 global 模态穿透布尔选项类型写错', 'App.vue', '{ allowInInput: true }', "{ allowInInput: true, global: 'yes' }"],
     ['样式对象 textAlign 枚举值写错', 'StatusBadge.tsx', '<View class="row', "<View style={{ textAlign: 'justify' }} class=\"row"],
     ['Select 泛型选项与 v-model 类型不匹配', 'App.vue', 'v-model="methodFilter" :options="METHOD_OPTIONS"', 'v-model="picked" :options="METHOD_OPTIONS"'],
     ['Sparkline 的 data 数值数组类型写错', 'SummaryBar.tsx', 'data={props.latencies}', 'data={["bad"]}'],
@@ -66,7 +69,9 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['setWindowBackdrop 的材质名写错', 'App.vue', "} from '@kuaw/vue'", "setWindowBackdrop } from '@kuaw/vue'; void setWindowBackdrop('glass')"],
     ['callExtension 的 transfer 布尔选项类型写错', 'App.vue', "} from '@kuaw/vue'", "callExtension } from '@kuaw/vue'; void callExtension('sqlite', 'version', '', { transfer: 'yes' })"],
     ['highlightCode 的语法语言名写错', 'App.vue', "} from '@kuaw/vue'", "highlightCode } from '@kuaw/vue'; void highlightCode('{}', 'python')"],
+    ['highlightCode 的 maxSpans 分段上限类型写错', 'App.vue', "} from '@kuaw/vue'", "highlightCode } from '@kuaw/vue'; void highlightCode('{}', 'json', undefined, { maxSpans: 'many' })"],
     ['RichText 的 spans 属性类型写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<RichText :spans="123" /><View class="col grow rounded-6 border-1 border-line bg-panel">'],
+    ['RichText 的 maxChars 截断上限数值类型写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<RichText :max-chars="\'bad\'" /><View class="col grow rounded-6 border-1 border-line bg-panel">'],
     ['Span 的 bold 布尔属性类型写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<RichText><Span :bold="123">hi</Span></RichText><View class="col grow rounded-6 border-1 border-line bg-panel">'],
     ['样式对象 fontFamily 枚举值写错', 'StatusBadge.tsx', '<View class="row', "<View style={{ fontFamily: 'cursive' }} class=\"row"],
     ['ScrollView 的 selectable 布尔属性类型写错', 'PacketDetail.tsx', 'selectable', 'selectable={123}'],

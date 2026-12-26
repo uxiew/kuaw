@@ -172,8 +172,14 @@ export class FrameBatch {
     this.settle();
     this.pending = false;
     if (!this.ops) return;
-    this.open(5);
-    this.pending = false;
+    if (typeof kuaw === 'undefined') {
+      this.p = 4;
+      this.ops = 0;
+      this.strs = [];
+      return;
+    }
+    if ((this.p + 5) * 4 > this.buf.byteLength) this.grow((this.p + 5) * 4);
+    this.ops++;
     const at = this.p;
     this.p += 5;
     this.u[at] = OP.STAMP;

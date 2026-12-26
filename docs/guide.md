@@ -1,7 +1,7 @@
 # `kuaw` 开发者手册与全量 API 参考
 
-核对日期：2026-12-25
-配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M13 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
+核对日期：2026-12-26
+配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M14 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
 
@@ -170,7 +170,7 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 | --- | --- | --- |
 | `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。支持 `selectable?: boolean`（整块容器子文本可划词选中）、`floating?: boolean`（`NF_FLOAT` 顶层绝对定位层）、`@drag`（`NF_DRAG` 拖拽手柄）以及 `@file-drop` / `@file-drag-over` / `@file-drag-leave` 外部文件拖入事件。 |
 | `<Text>` | `K_TEXT` | 原生硬件排版文本（CoreText / DirectWrite / Pango / StaticLayout）。支持 `selectable?: boolean` 零控件开销鼠标拖选复制、多段插值自动合并、`wrap` 中英文折行、`ellipsis` 单行省略号及 `text-left` / `text-center` / `text-right` 水平对齐。 |
-| `<RichText>` / `<Span>` | `K_TEXT` + `OP_SPANS` | 一段文字里混排颜色、底色、粗体、等宽，支持 `selectable?: boolean` 跨分段鼠标划词复制。属性：`text`、`spans`；`<Span>` 有 `color`、`background-color`、`bold`、`mono`。见 [3.4](#34-富文本搜索高亮与代码着色) 与 [3.5](#35-静态文字划词复制与外部文件拖放)。 |
+| `<RichText>` / `<Span>` | `K_TEXT` + `OP_SPANS` | 一段文字里混排颜色、底色、粗体、等宽，支持 `selectable?: boolean` 跨分段鼠标划词复制与 `maxChars?: number`（默认 `65536` UTF-16 字符安全截断保护，`:max-chars="0"` 可关闭）。属性：`text`、`spans`、`maxChars`；`<Span>` 有 `color`、`background-color`、`bold`、`mono`。见 [3.4](#34-富文本搜索高亮与代码着色) 与 [3.5](#35-静态文字划词复制与外部文件拖放)。 |
 | `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中（可用 `text-left` / `text-right` 显式覆盖）。 |
 | `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`@enter="(v: string) => void"`、`placeholder`、`multiline`、`password`；模板 `ref`（`InputHandle`）提供 `focus()`、`blur()` 与 `measure()`。 |
 | `<ScrollView>` | `K_SCROLL` | 双 Yoga 根通用滚动容器（内部纵向子项绝不被压缩，内置自绘可拖拽滚动条，支持桌面滚轮与移动端触屏嵌套触底冒泡）。属性：`scrollTop?: number`、`@scroll="(top: number) => void"`。 |
@@ -324,14 +324,14 @@ const spans = computed(() => highlightMatches(log.value, q.value.split(' ')))
 
 | 函数 | 说明 |
 | --- | --- |
-| `highlightMatches(text, query, style?, options?)` | 找出关键词。`query` 是字符串或字符串数组，默认不分大小写（`{ caseSensitive: true }` 改掉），按原样匹配，不当正则。`style` 默认是主题强调色加淡黄底、粗体 |
-| `highlightCode(text, lang, palette?)` | 给代码着色。`lang` 是 `'json'`、`'http'`（请求或响应全文，正文是 JSON 也一起着色）或 `'log'`。`palette` 只写要改的颜色：`key`、`string`、`number`、`keyword`、`punctuation`、`method`、`ok`、`warn`、`error`、`muted` |
+| `highlightMatches(text, query, style?, options?)` | 找出关键词。`query` 是字符串或字符串数组，默认不分大小写（`{ caseSensitive: true }` 改掉，`maxMatches` 默认 `65536`），按原样匹配，不当正则。`style` 默认是主题强调色加淡黄底、粗体 |
+| `highlightCode(text, lang, palette?, options?)` | 给代码着色。`lang` 是 `'json'`、`'http'`（请求或响应全文，正文是 JSON 也一起着色）或 `'log'`。`palette` 只写要改的颜色：`key`、`string`、`number`、`keyword`、`punctuation`、`method`、`ok`、`warn`、`error`、`muted`；`options.maxSpans` 默认 `65536`（超长报文可传如 `{ maxSpans: 16384 }` 封顶） |
 
 代码面板一般这么写：`<RichText class="wrap font-mono" :text="body" :spans="spans" />`。`font-mono` 是等宽字体，`<Text>`、`<Input>` 也能用：macOS / iOS 用 SF Mono，Windows 用 Consolas，Linux 和 Android 用系统设的等宽字体。
 
 用之前要知道的几件事：
 
-- **`spans` 要放进 `computed`。** 直接在模板里写 `:spans="highlightCode(...)"`，组件每次更新都会重算一遍。32 KB 的 JSON（7200 段）着色一次约 80 毫秒。
+- **`spans` 要放进 `computed`。** 直接在模板里写 `:spans="highlightCode(...)"`，组件每次更新都会重算一遍。单调无重叠词法分段走 O(N) 快速通道，48,000 段 JSON 编码约 10 毫秒；`<RichText>` 默认在 `MAX_RICH_TEXT_CHARS = 65536` 处按合法 UTF-16 代理对边界自动截断并附灰色提示（传 `:max-chars="0"` 或自行调用 `truncateRichText()` 可定制）。
 - **`<Span>` 只管颜色、底色、粗细、等宽。** 字号、边距、点击事件都不生效；要点击就拆成几个 `<Text>` 放进 `row`。
 - **`<RichText>` 里只能放文字和 `<Span>`。** 放 `<View>`、`<Icon>` 只会取里面的文字，终端会提醒。
 - **底色块的圆角**只有 macOS、iOS、Windows 有，Linux 和 Android 是直角。

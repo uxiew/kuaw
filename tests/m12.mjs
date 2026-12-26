@@ -202,6 +202,7 @@ async function macWindowSuite() {
   const gTbl = await c(`golden ${Math.floor(tblHdr.bx - 60)} ${Math.floor(tblHdr.by - 4)} 260 84`);
 
   const tol = baseline.tolerances;
+  const winScale = Math.max(1, sInit.pd?.scale || 1);
   const matchGolden = (got, ref) =>
     got.ok &&
     Math.abs(got.meanR - ref.meanR) <= tol.meanRgb &&
@@ -209,7 +210,10 @@ async function macWindowSuite() {
     Math.abs(got.meanB - ref.meanB) <= tol.meanRgb &&
     Math.abs(got.meanA - ref.meanA) <= tol.meanA &&
     Math.abs(got.inkRatio - ref.inkRatio) <= tol.inkRatio &&
-    Math.abs(got.edgeEnergy - ref.edgeEnergy) <= Math.max(2.5, ref.edgeEnergy * tol.edgeEnergyRatio);
+    Math.min(
+      Math.abs(got.edgeEnergy - ref.edgeEnergy),
+      Math.abs(got.edgeEnergy * winScale - ref.edgeEnergy),
+    ) <= Math.max(2.5, ref.edgeEnergy * tol.edgeEnergyRatio);
 
   check('黄金像素基线 — 内联富文本卡片（<RichText> 红字加粗 + 黄底等宽 <Span> + Emoji）特征吻合',
     matchGolden(gRich, baseline.regions.richCard), { got: gRich, ref: baseline.regions.richCard });

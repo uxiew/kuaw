@@ -1,9 +1,43 @@
 // 跨平台桌面与外接键盘工作台快捷键引擎（useHotkey）：
 // - 统一由 C 微内核 core_key 过滤掉输入法拼音组词期按键与系统输入框原生复制/粘贴/撤销热键后通过 EV_KEY 下发；
-// - 支持 'Mod+K'（macOS/iOS 映射 ⌘，Windows/Linux/Android 映射 Ctrl）、'Ctrl+Shift+P'、'ArrowDown'、'Escape'、'/' 等单键或多组合数组；
-// - 输入框获焦时默认自动屏蔽无修饰符单键（如 '/'、'ArrowDown'），确保正常打字零干扰；组件卸载时自动注销监听。
-import { getCurrentInstance, onBeforeUnmount } from '@vue/runtime-core';
+// - 支持 'Mod+K'（macOS/iOS 映射 ⌘，Windows/Linux/Android 映射 Ctrl）、'Ctrl+Shift+P'、'Mod++'、'ArrowDown'、'Escape'、'/' 等单键或多组合数组；
+// - 输入框获焦时默认自动屏蔽无修饰符单键（如 '/'、'ArrowDown'），确保正常打字零干扰；
+// - <Dialog> 模态框打开期间自动将快捷键作用域隔离至栈顶模态子树（除非显式声明 global: true），防止穿透误触背景页面；组件卸载时自动注销监听。
+import { getCurrentInstance, inject, onBeforeUnmount, type InjectionKey } from '@vue/runtime-core';
 import { KMOD } from '@kuaw/runtime';
+
+export const KUAW_MODAL_SCOPE: InjectionKey<number> = Symbol('kuaw-modal-scope');
+interface ModalScopeEntry {
+  scopeId: number;
+  wrapperUid: number;
+}
+const activeModalScopes: ModalScopeEntry[] = [];
+let nextModalScope = 1;
+
+export function allocHotkeyModalScope(): number {
+  return nextModalScope++;
+}
+
+export function pushHotkeyModalScope(scopeId: number, wrapperUid = -1): void {
+  if (!scopeId) return;
+  const idx = activeModalScopes.findIndex(x => x.scopeId === scopeId);
+  if (idx >= 0) activeModalScopes.splice(idx, 1);
+  activeModalScopes.push({ scopeId, wrapperUid });
+}
+
+export function popHotkeyModalScope(scopeId: number): void {
+  if (!scopeId) return;
+  const idx = activeModalScopes.findIndex(x => x.scopeId === scopeId);
+  if (idx >= 0) activeModalScopes.splice(idx, 1);
+}
+
+export function topHotkeyModalScope(): number {
+  return activeModalScopes[activeModalScopes.length - 1]?.scopeId ?? 0;
+}
+
+function topHotkeyModalEntry(): ModalScopeEntry | undefined {
+  return activeModalScopes[activeModalScopes.length - 1];
+}
 
 export interface KeyEvent {
   readonly type: 'keydown';
@@ -25,6 +59,10 @@ export interface HotkeyOptions {
   allowInInput?: boolean;
   /** 动态启用条件（支持布尔值或响应式谓词 () => boolean） */
   enabled?: boolean | (() => boolean);
+  /** 为 true 时跨出 <Dialog> 模态焦点陷阱始终响应（默认 false，模态打开时自动暂停背景层快捷键） */
+  global?: boolean;
+  /** 显式绑定所属模态作用域编号（供异步事件或 watch 回调中使用 setup 期捕获的作用域） */
+  scopeId?: number;
 }
 
 interface ParsedChord {
@@ -70,8 +108,20 @@ function normKey(raw: string): string {
   return KEY_ALIASES[low] ?? low;
 }
 
+function splitChordParts(spec: string): string[] {
+  const t = spec.trim();
+  if (!t) return [];
+  if (t === '+') return ['+'];
+  const plusTail = /^(.*?)\+\s*\+$/.exec(t);
+  if (plusTail) {
+    const head = plusTail[1]!.split('+').map(s => s.trim()).filter(Boolean);
+    return [...head, '+'];
+  }
+  return t.split('+').map(s => s.trim()).filter(Boolean);
+}
+
 function parseChord(spec: string): ParsedChord {
-  const parts = spec.trim() === '+' ? ['+'] : spec.split('+').map(s => s.trim()).filter(Boolean);
+  const parts = splitChordParts(spec);
   let mod = false, ctrl = false, meta = false, alt = false, shift = false, key = '';
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i]!, low = p.toLowerCase();
@@ -87,25 +137,41 @@ function parseChord(spec: string): ParsedChord {
 }
 
 function matchChord(c: ParsedChord, e: KeyEvent): boolean {
-  if (!c.key || normKey(e.key) !== c.key) return false;
+  const ek = normKey(e.key);
+  const keyOk = ek === c.key || (c.key === '+' && c.hasCommandMod && ek === '=');
+  if (!c.key || !keyOk) return false;
   if (c.alt !== ((e.mods & KMOD.ALT) !== 0)) return false;
   // 符号键（如 '?' / '+'）在不同键盘布局可能自带 Shift，仅当组合显式声明 Shift 或为字母/功能键时强校验 Shift
   const checkShift = c.shift || c.key.length > 1 || (c.key >= 'a' && c.key <= 'z');
   if (checkShift && c.shift !== ((e.mods & KMOD.SHIFT) !== 0)) return false;
-  if (c.mod) return (e.mods & KMOD.PRIMARY) !== 0;
+  if (c.mod) {
+    if ((e.mods & KMOD.PRIMARY) === 0) return false;
+    const bothCtrlMeta = (e.mods & (KMOD.CTRL | KMOD.META)) === (KMOD.CTRL | KMOD.META);
+    if (bothCtrlMeta && !c.ctrl && !c.meta) return false;
+    if (c.ctrl && (e.mods & KMOD.CTRL) === 0) return false;
+    if (c.meta && (e.mods & KMOD.META) === 0) return false;
+    return true;
+  }
   return c.ctrl === ((e.mods & KMOD.CTRL) !== 0) && c.meta === ((e.mods & KMOD.META) !== 0);
 }
 
 interface Entry {
   chords: ParsedChord[];
   handler: (e: KeyEvent) => void;
+  scopeId: number;
+  ownerUid: number;
   opts?: HotkeyOptions;
 }
 const listeners: Entry[] = [];
 
 export function dispatchGlobalKey(e: KeyEvent, isStopped: () => boolean) {
+  const top = topHotkeyModalEntry();
   for (let i = listeners.length - 1; i >= 0 && !isStopped(); i--) {
     const it = listeners[i]!;
+    if (top && !it.opts?.global) {
+      const inTop = it.scopeId === top.scopeId || (top.wrapperUid >= 0 && it.ownerUid === top.wrapperUid);
+      if (!inTop) continue;
+    }
     const en = it.opts?.enabled;
     if (en === false || (typeof en === 'function' && !en())) continue;
     for (let k = 0; k < it.chords.length; k++) {
@@ -125,13 +191,16 @@ export function useHotkey(
   handler: (e: KeyEvent) => void,
   options?: HotkeyOptions,
 ): () => void {
+  const inst = getCurrentInstance();
+  const scopeId = options?.scopeId !== undefined ? options.scopeId : (inst ? inject(KUAW_MODAL_SCOPE, 0) : 0);
+  const ownerUid = inst ? inst.uid : -1;
   const specs = typeof combo === 'string' ? [combo] : combo;
-  const entry: Entry = { chords: specs.map(parseChord), handler, opts: options };
+  const entry: Entry = { chords: specs.map(parseChord), handler, scopeId, ownerUid, opts: options };
   listeners.push(entry);
   const stop = () => {
     const idx = listeners.indexOf(entry);
     if (idx >= 0) listeners.splice(idx, 1);
   };
-  if (getCurrentInstance()) onBeforeUnmount(stop);
+  if (inst) onBeforeUnmount(stop);
   return stop;
 }

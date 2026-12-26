@@ -1,6 +1,6 @@
-# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M13）
+# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M14）
 
-核对日期：2026-12-25
+核对日期：2026-12-26
 配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
 
 ## 1. 核心路线辨析：`createRenderer`（V-A）与非 DOM `Vapor IR`（V-B）
@@ -86,7 +86,7 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
 
 1. **正式签名与公证**：代码路径都在，但需要 Apple Developer ID 证书和 Windows 代码签名证书才能实测。
 2. **Windows 11 真机已复核发布包**：已在 Windows 11 25H2（Build 26200，150% DPI）真机核验 `100% / 125% / 150% / 200%` 四档 32 位图标精确选档与 `--self-test` `36/36` 全绿；带真实商业证书的 `signtool` 签名待接入证书后补测。
-3. **首次发布 npm 包**：打 `v2.1.0` 标签前先在仓库里配好 `NPM_TOKEN`；不配的话 CI 只把 `.tgz` 传到 GitHub Release。
+3. **公网标签与 npm 发布**：已推送 `v2.1.0` 正式标签触发 GitHub Release 资产构建，并完成 M14 ProxyDesk 实战吃狗粮与 `v2.1.1` 稳定补丁版收口；若未配置 `NPM_TOKEN`，CI 会自动将 5 个 `.tgz` 上传至 GitHub Release。
 
 ## 5. 与跨端四大流派的边界对比及 `v2.1+` 演进储备
 
@@ -94,7 +94,7 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
 
 `kuaw` 不隶属于任一传统单一流派，而是**「C 微内核 + OS 原生硬件 2D 矢量/文字/位图光栅化 + 单一获焦共享系统原生输入控件 + 双线程二进制帧驱动官方 Vue 3 / TSX」**的混合架构：
 
-| 对比维度 | 流派一：WebView 套壳派（Electron / Tauri） | 流派二：GPU / Skia 全自绘派（Flutter / Freya / Fyne） | 流派三：OS 真原生控件树派（NSH / NSGo / React Native） | 流派四：纯 CPU 即时自绘派（CPUI / Dear ImGui） | `kuaw`（v2.1 第四阶段实测） |
+| 对比维度 | 流派一：WebView 套壳派（Electron / Tauri） | 流派二：GPU / Skia 全自绘派（Flutter / Freya / Fyne） | 流派三：OS 真原生控件树派（NSH / NSGo / React Native） | 流派四：纯 CPU 即时自绘派（CPUI / Dear ImGui） | `kuaw`（v2.1.1 / M14 实测） |
 | --- | --- | --- | --- | --- | --- |
 | **桌面单文件体积** | Electron `> 100 MB`；Tauri `3～8 MB`（依赖系统 WebView） | `20～35 MB`（静态捆绑 Skia / Impeller / HarfBuzz / ICU） | Go / Rust 真原生视图树 `8～18 MB` | `2.5～4 MB`（自带字体光栅化） | **macOS `1.14 MB` / Linux `1.11～1.16 MB` / Win11 `1.32 MB`**（0 外部运行时库） |
 | **2 万行实时表内存** | `180～500+ MB` | `120～160 MB` | `70～200 MB`（原生视图实例重） | **`25～40 MB`**（无保留树） | **Win11 `37 MB` / macOS `38.7 MB`**（C 主线程槽位直绑，0 白屏） |
@@ -124,10 +124,10 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
    - 实测：4K（`3840×2160`）视口单处角标更新重绘面积仅 **`0.0170%`**（1 个物理整像素对齐小矩形），左上+右下对角同时更新仅 **`0.0340%`**（保持 2 个不相交矩形），单帧 5 处并发更新按最小空白面积归并为 4 个不相交矩形仅 **`0.2926%`**，局部交互累计节省 **`99.78%`** 像素面积。
    - 像素等价与门禁：macOS 真窗口 16 个交互阶段（含 `<Tooltip>` / `<Select>` / `<Dialog>` 动画、`<Split>` 拖拽、`<VirtualTable>` 滚动与毛玻璃透明合成）、iOS `390×844 @ 3x` Retina 7 阶段与 Linux GTK4 HiDPI Cairo 持久后备缓冲局部重绘 vs 全量重绘全部 **0 像素误差**；新增 `m12` 27 项，全量 **31 步 851 项**。
    - 体积代价：和 M11 相比，单文件 macOS `+17.1 KB`（`1.12 MB`）、Windows `+11.1 KB`（`1.31 MB`）、Linux x64 `+7.1 KB`（`1.15 MB`）/ arm64 `+5.7 KB`（`1.10 MB`），0 个新增依赖。
-4. **静态文本零控件划词复制、外部文件拖放与 Windows 120Hz+ 垂直同步**（✅ M13 已完成，2026-12-25）：
+4. **静态文本零控件划词复制、外部文件拖放、Windows 120Hz+ 垂直同步与 M14 ProxyDesk 吃狗粮长尾收口**（✅ M13–M14 / `v2.1.1` 已完成，2026-12-26）：
    - 用法见 [`guide.md` 3.5](./guide.md#35-静态文字划词复制与外部文件拖放)，内核约定见 [`architecture.md` 第 14 节](./architecture.md#14-m13v21静态文本零控件选区复制外部文件拖放与-windows-高刷垂直同步)。
-   - `sizeof(Node)` 保持 `184 B`（`+0 B`），不挂载隐藏原生输入控件；支持 `<Text selectable>` / `<RichText selectable>` / `<View selectable>` 鼠标拖选、ASCII/CJK 双击选词、三击选整段、`Shift+Click`、`Mod+C` / `Mod+A` / `Escape`、`getSelectedText()`；三端桌面外部文件拖入上报 `EV_DROP = 20`（含模态隔离与 Win32 UIPI 提权放行）；Windows 升级按需 `DwmFlush` 垂直同步线程（静止态 `0` 唤醒）。
-   - 门禁与体积代价：新增 `m13` 23 项，全量 **32 步 886 项**；和 M12 相比，单文件 macOS `+16.9 KB`（`1.14 MB`）、Windows `+11.0 KB`（`1.32 MB`）、Linux x64 `+9.09 KB`（`1.16 MB < 1.17 MB`）/ arm64 `+9.14 KB`（`1.11 MB`），0 个新增依赖。
+   - `sizeof(Node)` 保持 `184 B`（`+0 B`），不挂载隐藏原生输入控件；支持 `<Text selectable>` / `<RichText selectable>` / `<View selectable>` 鼠标拖选、ASCII/CJK 双击选词、三击选整段、`Shift+Click`、`Mod+C` / `Mod+A` / `Escape`、`getSelectedText()`（点击工具栏 `<Button>` 时保留当前选区）；三端桌面外部文件拖入上报 `EV_DROP = 20`（含模态隔离与 Win32 UIPI 提权放行）；Windows 升级按需 `DwmFlush` 垂直同步线程（静止态 `0` 唤醒）；M14 以 0 新增 C 微内核指令完成独立 **ProxyDesk** 应用吃狗粮实战，根治 10 项真实长尾边界（含 160 KB 无空格载荷 `O(N)` 折行与 `<RichText>` 代理对安全截断、`<ScrollView>` 滚动条显隐脏区同步、单根 SFC 包装 `<Dialog>` 模态热键隔离、`Mod++` 快捷键解析及多显示器缩放浮层跟随）。
+   - 门禁与体积代价：新增 `m13`（23 项）与 `m14`（23 项），全量 **33 步 915 项**；`v2.1.1` 默认单文件 macOS `1.14 MB`（`1,191,424 B`）、Windows `1.32 MB`（`1,389,056 B`）、Linux x64 `1.16 MB`（`1,218,776 B < 1.17 MB`）/ arm64 `1.11 MB`（`1,163,656 B`），0 个新增依赖。
 5. **按需内嵌系统 WebView 逃生舱插件（`--ext webview`，基于 `kuaw_ext_v1`）**：
    - 针对 OAuth 第三方网页登录、富 HTML 邮件预览或第三方重型 Web 画布，作为可选 C 扩展桥接系统自带 `WKWebView` / `WebView2` / `WebKitGTK`，挂载在指定 `<View>` 矩形区域内；不传 `--ext webview` 的默认应用保持 **`0` 字节体积增长**。
 

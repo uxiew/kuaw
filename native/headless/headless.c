@@ -153,7 +153,7 @@ static void hl_measure_impl(const Node *nd, const char *s, uint32_t n, float siz
     if (maxw > 0 && cp > ' ' && cp < 0x80 && cur > 0) {
       float ww = glyph_adv_ex(cp, size, b0, m0);
       uint32_t j = i, sp2 = sp_idx;
-      while (j < n) {
+      while (j < n && ww <= maxw) {
         uint32_t k = j, c2 = next_cp(s, n, &k);
         if (c2 <= ' ' || c2 >= 0x80) break;
         bool b2 = base_bold, m2 = base_mono;
@@ -224,7 +224,7 @@ uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
     if (maxw > 0.f && cp > ' ' && cp < 0x80 && cur > 0.f) {
       float ww = glyph_adv_ex(cp, size, b0, m0);
       uint32_t j = i, sp2 = sp_idx;
-      while (j < nd->len) {
+      while (j < nd->len && ww <= maxw) {
         uint32_t k = j, c2 = next_cp(nd->text, nd->len, &k);
         if (c2 <= ' ' || c2 >= 0x80) break;
         bool b2 = base_bold, m2 = base_mono;

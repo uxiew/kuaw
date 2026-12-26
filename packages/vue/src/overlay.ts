@@ -2,11 +2,11 @@
 // 基于微内核 NF_FLOAT（顶层绝对定位平面 + 透明空白区穿透 + 下层 Split 防误抢）、CMD_RECT（measureNode 视口几何查询）
 // 与 CMD_MODAL（微内核模态键盘焦点陷阱 + 读屏无障碍树隔离），通过 <Teleport :to="overlayRoot"> 将浮层挂载到窗口最顶层。
 import {
-  computed, defineComponent, h, nextTick, onBeforeUnmount, ref, shallowRef, Teleport, watch,
-  type PropType, type SlotsType, type VNode, type VNodeChild,
+  Comment, computed, defineComponent, getCurrentInstance, h, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, Teleport, watch,
+  type ComponentInternalInstance, type PropType, type SlotsType, type VNode, type VNodeChild,
 } from '@vue/runtime-core';
 import { FLAG, KIND, setModalRoot, type NodeRect, type StyleProps } from '@kuaw/runtime';
-import { useHotkey } from './hotkeys.ts';
+import { allocHotkeyModalScope, KUAW_MODAL_SCOPE, popHotkeyModalScope, pushHotkeyModalScope, useHotkey } from './hotkeys.ts';
 import { Icon } from './icons.ts';
 import type { BaseProps, ClickEvent, InputHandle, NodeHandle } from './primitives.ts';
 import { root as overlayRoot, type HostNode } from './renderer.ts';
@@ -58,6 +58,7 @@ export const Overlay = defineComponent({
   emits: ['update:open', 'close'],
   slots: Object as SlotsType<{ default: { close: () => void } }>,
   setup(p, { emit, slots }) {
+    const inheritedScopeId = inject(KUAW_MODAL_SCOPE, 0);
     let stopEsc: (() => void) | null = null;
     const close = () => {
       emit('update:open', false);
@@ -77,7 +78,7 @@ export const Overlay = defineComponent({
           stopEsc = useHotkey('Escape', e => {
             e.stopPropagation();
             close();
-          }, { allowInInput: true });
+          }, { allowInInput: true, scopeId: inheritedScopeId });
         }
       },
       { immediate: true },
@@ -252,9 +253,10 @@ export const Popover = defineComponent({
       void measureAndPlace(t);
     }, { immediate: true });
 
-    watch([() => vp.width, () => vp.height], () => {
-      if (isOpen.value) void measureAndPlace(++token);
-    });
+    watch(
+      () => [vp.width, vp.height, vp.scale, vp.insets.top, vp.insets.right, vp.insets.bottom, vp.insets.left] as const,
+      () => { if (isOpen.value) void measureAndPlace(++token); },
+    );
 
     return () => {
       const w = p.width ?? (p.matchTriggerWidth ? anchorW.value : undefined);
@@ -398,9 +400,10 @@ export const Tooltip = defineComponent({
       }
     });
 
-    watch([() => vp.width, () => vp.height], () => {
-      if (isOpen.value) void measureAndPlace(++token);
-    });
+    watch(
+      () => [vp.width, vp.height, vp.scale, vp.insets.top, vp.insets.right, vp.insets.bottom, vp.insets.left] as const,
+      () => { if (isOpen.value) void measureAndPlace(++token); },
+    );
 
     return () => {
       const hasBody = !!slots.content || (p.content !== undefined && p.content !== '');
@@ -466,6 +469,19 @@ function findFirstInput(node: HostNode | null): HostNode | null {
   return null;
 }
 
+function detectDialogWrapperUid(inst: ComponentInternalInstance | null): number {
+  const parent = inst?.parent;
+  if (!parent) return -1;
+  const sub = parent.subTree;
+  if (!sub) return -1;
+  if (sub === inst.vnode || sub.component === inst) return parent.uid;
+  if (Array.isArray(sub.children)) {
+    const real = sub.children.filter((c: any) => c && typeof c === 'object' && c.type !== Comment);
+    if (real.length === 1 && (real[0] === inst.vnode || (real[0] as any).component === inst)) return parent.uid;
+  }
+  return -1;
+}
+
 export interface DialogProps {
   open?: boolean;
   'onUpdate:open'?: (open: boolean) => void;
@@ -521,7 +537,10 @@ export const Dialog = defineComponent({
   }>,
   setup(p, { emit, slots }) {
     const vp = useViewport();
+    const selfInst = getCurrentInstance();
     const dialogEl = ref<HostNode | null>(null);
+    const modalScopeId = allocHotkeyModalScope();
+    provide(KUAW_MODAL_SCOPE, modalScopeId);
     let lockedId = 0;
     let openSeq = 0;
 
@@ -538,6 +557,7 @@ export const Dialog = defineComponent({
     };
 
     const unlockModal = (restore: boolean) => {
+      popHotkeyModalScope(modalScopeId);
       const wasLocked = lockedId;
       lockedId = 0;
       if (wasLocked) popModalRoot(wasLocked);
@@ -552,11 +572,14 @@ export const Dialog = defineComponent({
       async (now, was) => {
         const mySeq = ++openSeq;
         if (!now) {
+          popHotkeyModalScope(modalScopeId);
           if (was || lockedId) unlockModal(!!was);
           return;
         }
+        pushHotkeyModalScope(modalScopeId, detectDialogWrapperUid(selfInst));
         await nextTick();
         if (mySeq !== openSeq || !p.open) return;
+        pushHotkeyModalScope(modalScopeId, detectDialogWrapperUid(selfInst));
         const el = dialogEl.value;
         if (el?.id) {
           if (lockedId && lockedId !== el.id) popModalRoot(lockedId);
@@ -573,6 +596,7 @@ export const Dialog = defineComponent({
 
     onBeforeUnmount(() => {
       openSeq++;
+      popHotkeyModalScope(modalScopeId);
       if (lockedId) unlockModal(false);
     });
 
@@ -652,11 +676,13 @@ const SelectImpl = defineComponent({
   props: ['modelValue', 'options', 'placeholder', 'disabled', 'dropdownWidth', 'maxHeight', 'transition', 'ariaLabel', 'aria-label', 'class', 'style', 'hoverClass', 'hoverStyle', 'onUpdate:modelValue', 'onChange'] as any,
   setup(p: SelectProps<any>) {
     const vp = useViewport();
+    const inheritedScopeId = inject(KUAW_MODAL_SCOPE, 0);
     const open = shallowRef(false);
     const ready = shallowRef(false);
     const activeIdx = shallowRef(0);
     const posX = shallowRef(0), posY = shallowRef(0), trigW = shallowRef(96);
     const triggerEl = ref<NodeHandle | null>(null);
+    const popupEl = ref<NodeHandle | null>(null);
     let token = 0;
     const keyStops: (() => void)[] = [];
 
@@ -698,6 +724,32 @@ const SelectImpl = defineComponent({
       }
     };
 
+    async function measureAndPlace(myToken: number) {
+      const rect = await triggerEl.value?.measure();
+      if (myToken !== token || !open.value) return;
+      const maxH = p.maxHeight ?? 220;
+      const estH = Math.min(maxH, p.options.length * 28 + 8);
+      if (rect) {
+        trigW.value = Math.max(88, Math.round(rect.width));
+        const popW = p.dropdownWidth ?? trigW.value;
+        const pos = clampPopoverPosition(rect, popW, estH, 'bottom-start', 4, vp);
+        posX.value = pos.x;
+        posY.value = pos.y;
+      }
+      ready.value = true;
+      await nextTick();
+      const pop = await popupEl.value?.measure();
+      if (myToken !== token || !open.value || !rect || !pop) return;
+      const refined = clampPopoverPosition(rect, pop.width, pop.height, 'bottom-start', 4, vp);
+      posX.value = refined.x;
+      posY.value = refined.y;
+    }
+
+    watch(
+      () => [vp.width, vp.height, vp.scale, vp.insets.top, vp.insets.right, vp.insets.bottom, vp.insets.left] as const,
+      () => { if (open.value) void measureAndPlace(++token); },
+    );
+
     async function openMenu() {
       if (p.disabled || !p.options.length) return;
       if (open.value) {
@@ -711,27 +763,16 @@ const SelectImpl = defineComponent({
 
       clearKeys();
       keyStops.push(
-        useHotkey('ArrowDown', e => { e.stopPropagation(); stepCursor(1); }, { allowInInput: true }),
-        useHotkey('ArrowUp', e => { e.stopPropagation(); stepCursor(-1); }, { allowInInput: true }),
+        useHotkey('ArrowDown', e => { e.stopPropagation(); stepCursor(1); }, { allowInInput: true, scopeId: inheritedScopeId }),
+        useHotkey('ArrowUp', e => { e.stopPropagation(); stepCursor(-1); }, { allowInInput: true, scopeId: inheritedScopeId }),
         useHotkey(['Enter', 'Space'], e => {
           e.stopPropagation();
           const opt = p.options[activeIdx.value];
           if (opt && !opt.disabled) pick(opt);
-        }, { allowInInput: true }),
+        }, { allowInInput: true, scopeId: inheritedScopeId }),
       );
 
-      const rect = await triggerEl.value?.measure();
-      if (myToken !== token || !open.value) return;
-      const maxH = p.maxHeight ?? 220;
-      const estH = Math.min(maxH, p.options.length * 28 + 8);
-      if (rect) {
-        trigW.value = Math.max(88, Math.round(rect.width));
-        const popW = p.dropdownWidth ?? trigW.value;
-        const pos = clampPopoverPosition(rect, popW, estH, 'bottom-start', 4, vp);
-        posX.value = pos.x;
-        posY.value = pos.y;
-      }
-      ready.value = true;
+      await measureAndPlace(myToken);
     }
 
     return () => {
@@ -786,6 +827,7 @@ const SelectImpl = defineComponent({
           'onUpdate:open': (v: boolean) => { if (!v) close(); },
         }, {
           default: () => h('view', {
+            ref: popupEl as any,
             class: 'col p-4 gap-2 rounded-6 border-1 border-line bg-panel',
             style: { width: popW },
           }, [

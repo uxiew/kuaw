@@ -1931,6 +1931,24 @@ static void m12_damage_rects(void) {
   FB_OP(&sp_same, OP_SPLIT, SC_M2_SPLIT, sc_f(240.f), sc_f(140.f), sc_f(160.f));
   bool sp_noop = !fb_apply(&sp_same) && !core_layout(640, 320) && !core_take_damage(640, 320, &d);
   ok("重复发送相同参数的 OP_SPLIT 幂等零脏区（不误触发整块分栏重绘）", sp_noop);
+
+  // ScrollView 内部带 padding 子节点内容增高越过视口高度时，自动标脏右侧 12 DIP 自绘滚动条窄带（防增量画布漏画新滚动条滑块）
+  core_reset();
+  Fb fs = {0};
+  sc_style(&fs, 1, 0, 1000, 600, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&fs, 2, 0, 400, 200, 12, 0, SC_WHITE, SC_INK);
+  sc_style(&fs, 3, 0, 360, 40, 0, 0, 0xeeeeeeffu, SC_INK);
+  sc_style(&fs, 4, 0, 360, 600, 0, 0, 0xeeeeeeffu, SC_INK);
+  sc_node(&fs, 10, K_SCROLL, 2, 1, NULL);
+  sc_node(&fs, 11, K_BOX, 3, 10, NULL);
+  fb_apply(&fs);
+  core_layout(1000, 600);
+  core_take_damage(1000, 600, &d);
+  FB_OP(&fs, OP_STYLE, 11, 4);
+  fb_apply(&fs);
+  core_layout(1000, 600);
+  bool sb_dmg = core_take_damage(1000, 600, &d) && !d.full && dmg_covers_rect(&d, 392.f, 4.f, 5.f, 40.f);
+  ok("ScrollView 子内容高度越过视口触发滚动条现身时，右侧滚动条窄带自动纳入局部脏矩形", sb_dmg);
   core_reset();
 }
 
@@ -2037,6 +2055,14 @@ static void m13_selection_and_drop(void) {
   bool tri_all_ok = core_selection_range(11, &sl, &sh) && sl == 0 && sh == g_nodes[11].len;
   bool esc_clr_ok = core_key("Escape", 0) && core_selected_text(&slen, &sn)[0] == 0 && slen == 0 && sn == 0;
   core_select_range(11, 0, 4);
+  // 点击普通动作按钮（如工具栏"智能复制"）时不提前抹掉静态文本选区，点击空白背景才清空选区
+  core_pointer_down(g_nodes[12].x + 8.f, g_nodes[12].y + 8.f, &hid, &nl);
+  core_pointer_up(g_nodes[12].x + 8.f, g_nodes[12].y + 8.f);
+  bool btn_keeps_sel = core_selection_range(11, &sl, &sh) && sl == 0 && sh == 4;
+  core_pointer_down(470.f, 310.f, &hid, &nl);
+  core_pointer_up(470.f, 310.f);
+  bool blank_clears_sel = core_selected_text(&slen, &sn)[0] == 0 && sn == 0;
+  core_select_range(11, 0, 4);
   bool moda_ok = core_key("a", KMOD_PRIMARY) && core_selection_range(11, &sl, &sh) && sl == 0 && sh == g_nodes[11].len;
   field_enter(13);
   bool input_clears_sel = g_field == 13 && core_selected_text(&slen, &sn)[0] == 0 && sn == 0;
@@ -2045,8 +2071,8 @@ static void m13_selection_and_drop(void) {
   sc_text(&f, 11, "更新后文本自动清空旧选区");
   fb_apply(&f);
   bool text_mut_clears = core_selected_text(&slen, &sn)[0] == 0 && sn == 0;
-  ok("双击选词（中日韩/ASCII 分段）、三击整段、Mod+A、Escape、输入框获焦与文本更新自动清理全准确",
-     dbl_cjk_ok && tri_all_ok && esc_clr_ok && moda_ok && input_clears_sel && text_mut_clears);
+  ok("双击选词（中日韩/ASCII 分段）、三击整段、按钮点击保留选区、空白点击/Esc/输入框获焦/文本更新清理全准确",
+     dbl_cjk_ok && tri_all_ok && esc_clr_ok && btn_keeps_sel && blank_clears_sel && moda_ok && input_clears_sel && text_mut_clears);
 
   // 3. EV_DROP 外部文件拖放命中、多路径拼接与 CMD_MODAL 模态隔离防穿透
   ev_n = 0;

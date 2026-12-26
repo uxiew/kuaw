@@ -106,11 +106,22 @@ static uint32_t ct_hit_index(const Node *n, CFAttributedStringRef a, int align, 
   if (ly < -6.f) { CFRelease(a); return 0; }
   if (ly > h + 6.f) { CFRelease(a); return n->len; }
   CFIndex all = CFAttributedStringGetLength(a), u16 = 0;
-  CTLineRef l = CTLineCreateWithAttributedString(a);
-  CGFloat up = 0, down = 0, gap = 0, tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
-  if (!core_single(n) && (ceil(tw) > w || memchr(n->text, '\n', n->len))) {
+  CTLineRef l = NULL;
+  CGFloat up = 0, down = 0, gap = 0, tw = 0;
+  bool multi = false;
+  if (!core_single(n)) {
+    if (memchr(n->text, '\n', n->len) || (n->kind != K_INPUT && n->tw >= 0 && ceilf(n->tw) > w)) multi = true;
+    else if (n->kind == K_INPUT || n->tw < 0) {
+      l = CTLineCreateWithAttributedString(a);
+      tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
+      multi = ceil(tw) > w;
+    }
+  }
+  if (multi) {
+    if (l) { CFRelease(l); l = NULL; }
+    CGFloat fh = MIN((CGFloat)h + 4.0, MAX(64.0, ceil((CGFloat)ly) + 64.0));
     CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(a);
-    CGPathRef p = CGPathCreateWithRect(CGRectMake(0, 0, w, h + 4), NULL);
+    CGPathRef p = CGPathCreateWithRect(CGRectMake(0, 0, w, fh), NULL);
     CTFrameRef fr = CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), p, NULL);
     CFArrayRef lines = CTFrameGetLines(fr);
     CFIndex cnt = CFArrayGetCount(lines);
@@ -122,7 +133,7 @@ static uint32_t ct_hit_index(const Node *n, CFAttributedStringRef a, int align, 
         CTLineRef li = (CTLineRef)CFArrayGetValueAtIndex(lines, i);
         CGFloat ai = 0, di = 0, gi = 0;
         CTLineGetTypographicBounds(li, &ai, &di, &gi);
-        CGFloat bot = (h + 4.0) - (o[i].y - di - gi);
+        CGFloat bot = fh - (o[i].y - di - gi);
         if (ly <= bot || i == cnt - 1) { pick = i; break; }
       }
       CTLineRef pl = (CTLineRef)CFArrayGetValueAtIndex(lines, pick);
@@ -148,6 +159,10 @@ static uint32_t ct_hit_index(const Node *n, CFAttributedStringRef a, int align, 
     CGPathRelease(p);
     CFRelease(fs);
   } else {
+    if (!l) {
+      l = CTLineCreateWithAttributedString(a);
+      tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
+    }
     float dx = align == KTA_CENTER ? (float)MAX(0.f, roundf((w - (float)tw) * 0.5f))
              : align == KTA_RIGHT  ? (float)MAX(0.f, roundf(w - (float)tw))
              : 0.f;
@@ -158,10 +173,10 @@ static uint32_t ct_hit_index(const Node *n, CFAttributedStringRef a, int align, 
       CFIndex idx = CTLineGetStringIndexForPosition(l, CGPointMake(rx, 0));
       u16 = idx == kCFNotFound ? 0 : idx;
     }
+    CFRelease(l);
   }
   if (u16 < 0) u16 = 0;
   if (u16 > all) u16 = all;
-  CFRelease(l);
   CFRelease(a);
   return core_u16_to_u8(n->text, n->len, (uint32_t)u16);
 }

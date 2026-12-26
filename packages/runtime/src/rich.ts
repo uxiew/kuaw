@@ -22,6 +22,46 @@ export interface RawPatchSpan {
   patch: SpanPatch;
 }
 
+/** 微内核 OP_SPANS 单节点分段数硬上限（C 端超过 65536 会拒收整帧，编码层在此上限内安全截断） */
+export const MAX_RICH_SPANS = 65536;
+
+/** <RichText> 单节点默认最大渲染字符数保护上限（64K UTF-16 码元，防止百 KB 级单行无换行 JSON 阻塞系统原生排版引擎） */
+export const MAX_RICH_TEXT_CHARS = 65536;
+
+export interface RichTextTruncateResult {
+  text: string;
+  raw: RawPatchSpan[];
+  truncated: boolean;
+  originalLength: number;
+}
+
+/** 在不劈开 UTF-16 代理对（如 4 字节 Emoji）的前提下安全截断超长富文本，并追加静音提示段 */
+export function truncateRichText(
+  text: string,
+  raw: readonly RawPatchSpan[],
+  maxChars = MAX_RICH_TEXT_CHARS,
+): RichTextTruncateResult {
+  const fullLen = text.length;
+  if (!(maxChars > 0 && Number.isFinite(maxChars)) || fullLen <= maxChars) {
+    return { text, raw: raw as RawPatchSpan[], truncated: false, originalLength: fullLen };
+  }
+  let cut = Math.max(1, Math.trunc(maxChars));
+  if (cut < fullLen) {
+    const hi = text.charCodeAt(cut - 1), lo = text.charCodeAt(cut);
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) cut--;
+  }
+  const suffix = `\n… [已截断，共 ${fullLen} 字符]`;
+  const outText = text.slice(0, cut) + suffix;
+  const outRaw: RawPatchSpan[] = [];
+  for (const r of raw) {
+    if (r.start >= cut) continue;
+    const ed = Math.min(cut, r.end);
+    if (ed > r.start) outRaw.push(ed === r.end ? r : { start: r.start, end: ed, patch: r.patch });
+  }
+  outRaw.push({ start: cut + 1, end: outText.length, patch: { fg: 'muted', bold: false } });
+  return { text: outText, raw: outRaw, truncated: true, originalLength: fullLen };
+}
+
 export interface EncodedSpans {
   /** OP.SPANS 负载词：[count, ...count × (startByte, byteLen, sid | mask << 16)] */
   words: number[];
@@ -36,52 +76,104 @@ export function encodeRichSpans(text: string, raw: readonly RawPatchSpan[]): Enc
   const n16 = text.length;
   if (!n16 || !raw.length) return { words: [0], sids: [], sig: '' };
 
-  // 收集所有有效切分点，按扫描线合成不重叠分段
-  const cutsSet = new Set<number>();
-  const valid: { start: number; end: number; patch: SpanPatch }[] = [];
-  for (const r of raw) {
-    const st = Math.max(0, Math.min(n16, r.start | 0));
-    const ed = Math.max(0, Math.min(n16, r.end | 0));
-    if (ed <= st) continue;
-    if (r.patch.fg === undefined && r.patch.bg === undefined && r.patch.bold === undefined && r.patch.mono === undefined) continue;
-    cutsSet.add(st);
-    cutsSet.add(ed);
-    valid.push({ start: st, end: ed, patch: r.patch });
-  }
-  if (!valid.length) return { words: [0], sids: [], sig: '' };
-
-  const cuts = [...cutsSet].sort((a, b) => a - b);
   // 确保切分点不劈开 UTF-16 高低代理对（例如 4 字节 Emoji）
-  const safeCuts = cuts.map(pos => {
+  const snapSafe = (pos: number): number => {
     if (pos > 0 && pos < n16) {
       const hi = text.charCodeAt(pos - 1), lo = text.charCodeAt(pos);
       if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) return pos - 1;
     }
     return pos;
-  });
+  };
+  const snapStart = (pos: number): number => {
+    if (pos > 0 && pos < n16) {
+      const hi = text.charCodeAt(pos - 1), lo = text.charCodeAt(pos);
+      if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) return pos + 1;
+    }
+    return pos;
+  };
+
+  // 单遍检测输入是否已按严格递增且不重叠排列（highlightCode / highlightMatches 的输出 100% 命中此快路径，省去 Set + 双重排序）
+  const valid: { start: number; end: number; patch: SpanPatch }[] = [];
+  let monotonic = true, prevValidEnd = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const r = raw[i]!;
+    const st = Math.max(0, Math.min(n16, r.start | 0));
+    const ed = Math.max(0, Math.min(n16, r.end | 0));
+    if (ed <= st) continue;
+    if (r.patch.fg === undefined && r.patch.bg === undefined && r.patch.bold === undefined && r.patch.mono === undefined) continue;
+    if (st < prevValidEnd) monotonic = false;
+    prevValidEnd = ed;
+    valid.push({ start: st, end: ed, patch: r.patch });
+  }
+  if (!valid.length) return { words: [0], sids: [], sig: '' };
 
   const flat: { start: number; end: number; sid: number; mask: number }[] = [], held: number[] = [];
-  // 从左往右扫，手里只留盖得住当前这一小段的区间。每一小段都去翻全部区间的话，32 KB 的 JSON 高亮要卡业务线程 3 秒
-  const queue = valid.map((v, order) => ({ ...v, order })).sort((x, y) => x.start - y.start || x.order - y.order);
-  let active: typeof queue = [], q = 0;
-  for (let i = 0; i + 1 < safeCuts.length; i++) {
-    const a = safeCuts[i]!, b = safeCuts[i + 1]!;
-    if (b <= a) continue;
-    active = active.filter(v => v.end >= b);
-    const kept = active.length;
-    for (; q < queue.length && queue[q]!.start <= a; q++) if (queue[q]!.end >= b) active.push(queue[q]!);
-    if (kept && active.length > kept) active.sort((x, y) => x.order - y.order); // 谁盖谁看传进来的先后，不看起点
-    let merged: SpanPatch | null = null;
-    for (const v of active) merged = mergeSpanPatch(merged, v.patch);
-    if (!merged) continue;
-    const { sid, mask } = internSpanPatch(merged);
-    if (!mask) continue;
-    held.push(hold(sid)); // 后面几段还要申请编号，不占住会被回收掉重发，几种颜色就变成了同一种
-    const prev = flat[flat.length - 1];
-    if (prev && prev.end === a && prev.sid === sid && prev.mask === mask) {
-      prev.end = b;
-    } else {
-      flat.push({ start: a, end: b, sid, mask });
+  const patchCache = new Map<string, { sid: number; mask: number }>();
+  const internCached = (p: SpanPatch): { sid: number; mask: number } => {
+    const pkey = `${p.fg ?? ''}|${p.bg ?? ''}|${p.bold ?? ''}|${p.mono ?? ''}`;
+    let hit = patchCache.get(pkey);
+    if (!hit) {
+      hit = internSpanPatch(p);
+      patchCache.set(pkey, hit);
+      if (hit.mask) held.push(hold(hit.sid)); // 占住本批用到的每种样式，防止扫描中途触发 SOFT 回收撞号
+    }
+    return hit;
+  };
+
+  if (monotonic) {
+    for (let i = 0; i < valid.length; i++) {
+      const v = valid[i]!;
+      const a = snapStart(v.start), b = snapSafe(v.end);
+      if (b <= a) continue;
+      const { sid, mask } = internCached(v.patch);
+      if (!mask) continue;
+      const prev = flat[flat.length - 1];
+      if (prev && prev.end === a && prev.sid === sid && prev.mask === mask) {
+        prev.end = b;
+      } else {
+        if (flat.length >= MAX_RICH_SPANS) break;
+        flat.push({ start: a, end: b, sid, mask });
+      }
+    }
+  } else {
+    // 收集所有有效切分点，按扫描线合成不重叠分段
+    const cutsSet = new Set<number>();
+    for (let i = 0; i < valid.length; i++) {
+      cutsSet.add(valid[i]!.start);
+      cutsSet.add(valid[i]!.end);
+    }
+    const safeCuts = [...cutsSet].sort((a, b) => a - b).map(snapSafe);
+    // 从左往右扫，手里只留盖得住当前这一小段的区间；原地紧缩 active + 样式指纹缓存
+    const queue = valid.map((v, order) => ({ ...v, order })).sort((x, y) => x.start - y.start || x.order - y.order);
+    const active: typeof queue = [];
+    let q = 0;
+    for (let i = 0; i + 1 < safeCuts.length; i++) {
+      const a = safeCuts[i]!, b = safeCuts[i + 1]!;
+      if (b <= a) continue;
+      let w = 0;
+      for (let k = 0; k < active.length; k++) {
+        const it = active[k]!;
+        if (it.end >= b) active[w++] = it;
+      }
+      active.length = w;
+      const kept = w;
+      for (; q < queue.length && queue[q]!.start <= a; q++) if (queue[q]!.end >= b) active.push(queue[q]!);
+      if (!active.length) continue;
+      if (kept && active.length > kept) active.sort((x, y) => x.order - y.order); // 谁盖谁看传进来的先后，不看起点
+      let merged: SpanPatch | null = active.length === 1 ? active[0]!.patch : null;
+      if (active.length > 1) {
+        for (let k = 0; k < active.length; k++) merged = mergeSpanPatch(merged, active[k]!.patch);
+      }
+      if (!merged) continue;
+      const { sid, mask } = internCached(merged);
+      if (!mask) continue;
+      const prev = flat[flat.length - 1];
+      if (prev && prev.end === a && prev.sid === sid && prev.mask === mask) {
+        prev.end = b;
+      } else {
+        if (flat.length >= MAX_RICH_SPANS) break;
+        flat.push({ start: a, end: b, sid, mask });
+      }
     }
   }
   for (const sid of held) drop(sid); // 归还后排在回收队伍的最后，调用方马上 hold 就不会丢
@@ -90,6 +182,7 @@ export function encodeRichSpans(text: string, raw: readonly RawPatchSpan[]): Enc
   // 单遍线性扫描 text（UTF-16 → UTF-8 字节长度累计），O(text.length) 算出所有分段的 UTF-8 [startByte, byteLen]
   const words: number[] = [flat.length];
   const sids: number[] = [];
+  let h1 = 0x811c9dc5, h2 = 0x9e3779b1;
   let u16 = 0, u8 = 0;
   const advanceTo = (target16: number): number => {
     while (u16 < target16) {
@@ -125,9 +218,16 @@ export function encodeRichSpans(text: string, raw: readonly RawPatchSpan[]): Enc
     const sm = (seg.sid | (seg.mask << 16)) >>> 0;
     words.push(b0, blen, sm);
     sids.push(seg.sid);
+    h1 = Math.imul(h1 ^ b0, 0x01000193);
+    h1 = Math.imul(h1 ^ blen, 0x01000193);
+    h1 = Math.imul(h1 ^ sm, 0x01000193);
+    h2 = Math.imul(h2 ^ (b0 + 0x9e3779b9), 0x85ebca6b);
+    h2 = Math.imul(h2 ^ blen, 0xc2b2ae35);
+    h2 = Math.imul(h2 ^ sm, 0x27d4eb2f);
   }
   words[0] = sids.length;
-  return { words, sids, sig: sids.length ? words.join(',') : '' };
+  const sig = !sids.length ? '' : (words.length <= 64 ? words.join(',') : `${words.length}#${h1 >>> 0}#${h2 >>> 0}`);
+  return { words, sids, sig };
 }
 
 export function spanRangesToRaw(ranges: readonly SpanRange[]): RawPatchSpan[] {
@@ -141,6 +241,8 @@ export function spanRangesToRaw(ranges: readonly SpanRange[]): RawPatchSpan[] {
 // ---------- 搜索关键字多词命中染色（零正则注入、支持大小写不敏感与重叠合并）----------
 export interface HighlightMatchOptions {
   caseSensitive?: boolean;
+  /** 最大命中高亮分段数（默认 MAX_RICH_SPANS = 65536，超出后安全截断以对齐 OP_SPANS 上限） */
+  maxMatches?: number;
 }
 const DEFAULT_MATCH_STYLE: SpanStyle = {
   color: 'accent',
@@ -166,6 +268,7 @@ export function highlightMatches(
   if (!text) return [];
   const list = (typeof query === 'string' ? [query] : query).filter(q => q.length > 0);
   if (!list.length) return [];
+  const cap = Math.max(1, Math.min(MAX_RICH_SPANS, Math.trunc(options?.maxMatches ?? MAX_RICH_SPANS)));
   const cs = !!options?.caseSensitive;
   const hay = cs ? text : fold(text);
   const hits: [number, number][] = [];
@@ -173,11 +276,12 @@ export function highlightMatches(
   for (const rawNeedle of list) {
     const needle = cs ? rawNeedle : fold(rawNeedle);
     if (!needle) continue;
-    let from = 0;
-    while (from <= hay.length - needle.length) {
+    let from = 0, found = 0;
+    while (from <= hay.length - needle.length && found < cap) {
       const at = hay.indexOf(needle, from);
       if (at < 0) break;
       hits.push([at, at + needle.length]);
+      found++;
       from = at + Math.max(1, needle.length);
     }
   }
@@ -190,6 +294,7 @@ export function highlightMatches(
     if (last && st <= last.end) {
       if (ed > last.end) last.end = ed;
     } else {
+      if (merged.length >= cap) break;
       merged.push({ start: st, end: ed, ...style });
     }
   }
@@ -226,9 +331,14 @@ const DEFAULT_PALETTE: CodePalette = {
 const isDigit = (c: number) => c >= 48 && c <= 57;
 const isWord = (c: number) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 45;
 
-function lexJsonRange(text: string, from: number, to: number, p: CodePalette, out: SpanRange[]) {
+export interface HighlightCodeOptions {
+  /** 最大语法着色分段数（默认 MAX_RICH_SPANS = 65536；超出部分保留纯文本，防止超出 OP_SPANS 上限） */
+  maxSpans?: number;
+}
+
+function lexJsonRange(text: string, from: number, to: number, p: CodePalette, out: SpanRange[], cap: number) {
   let i = from;
-  while (i < to) {
+  while (i < to && out.length < cap) {
     const c = text.charCodeAt(i);
     if (c <= 32) { i++; continue; }
     if (c === 34) { // '"'
@@ -276,10 +386,10 @@ function lexJsonRange(text: string, from: number, to: number, p: CodePalette, ou
   }
 }
 
-function lexHttp(text: string, p: CodePalette, out: SpanRange[]) {
+function lexHttp(text: string, p: CodePalette, out: SpanRange[], cap: number) {
   const n = text.length;
   let lineStart = 0, firstLine = true;
-  while (lineStart < n) {
+  while (lineStart < n && out.length < cap) {
     let nl = text.indexOf('\n', lineStart);
     if (nl < 0) nl = n;
     const lineEnd = nl > lineStart && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
@@ -288,7 +398,7 @@ function lexHttp(text: string, p: CodePalette, out: SpanRange[]) {
       let k = bodyStart;
       while (k < n && text.charCodeAt(k) <= 32) k++;
       if (k < n && (text.charCodeAt(k) === 123 || text.charCodeAt(k) === 91)) {
-        lexJsonRange(text, k, n, p, out);
+        lexJsonRange(text, k, n, p, out, cap);
       }
       break;
     }
@@ -299,18 +409,20 @@ function lexHttp(text: string, p: CodePalette, out: SpanRange[]) {
       if (sp1 > 0) {
         if (line.startsWith('HTTP/')) {
           out.push({ start: lineStart, end: lineStart + sp1, color: p.muted });
-          const sp2 = line.indexOf(' ', sp1 + 1);
-          const codeEnd = sp2 > 0 ? sp2 : line.length;
-          const code = +line.slice(sp1 + 1, codeEnd) || 0;
-          const col = code >= 500 || code >= 400 ? p.error : code >= 300 ? p.warn : p.ok;
-          out.push({ start: lineStart + sp1 + 1, end: lineStart + line.length, color: col, bold: true });
+          if (out.length < cap) {
+            const sp2 = line.indexOf(' ', sp1 + 1);
+            const codeEnd = sp2 > 0 ? sp2 : line.length;
+            const code = +line.slice(sp1 + 1, codeEnd) || 0;
+            const col = code >= 400 ? p.error : code >= 300 ? p.warn : p.ok;
+            out.push({ start: lineStart + sp1 + 1, end: lineStart + line.length, color: col, bold: true });
+          }
         } else {
           out.push({ start: lineStart, end: lineStart + sp1, color: p.method, bold: true });
           const sp2 = line.indexOf(' ', sp1 + 1);
           if (sp2 > sp1) {
-            out.push({ start: lineStart + sp1 + 1, end: lineStart + sp2, color: p.string, bold: true });
-            out.push({ start: lineStart + sp2 + 1, end: lineEnd, color: p.muted });
-          } else {
+            if (out.length < cap) out.push({ start: lineStart + sp1 + 1, end: lineStart + sp2, color: p.string, bold: true });
+            if (out.length < cap) out.push({ start: lineStart + sp2 + 1, end: lineEnd, color: p.muted });
+          } else if (out.length < cap) {
             out.push({ start: lineStart + sp1 + 1, end: lineEnd, color: p.string, bold: true });
           }
         }
@@ -319,20 +431,20 @@ function lexHttp(text: string, p: CodePalette, out: SpanRange[]) {
       const colIdx = text.indexOf(':', lineStart);
       if (colIdx > lineStart && colIdx < lineEnd) {
         out.push({ start: lineStart, end: colIdx, color: p.key, bold: true });
-        out.push({ start: colIdx, end: colIdx + 1, color: p.punctuation });
+        if (out.length < cap) out.push({ start: colIdx, end: colIdx + 1, color: p.punctuation });
         let vs = colIdx + 1;
         while (vs < lineEnd && text.charCodeAt(vs) === 32) vs++;
-        if (vs < lineEnd) out.push({ start: vs, end: lineEnd, color: p.string });
+        if (vs < lineEnd && out.length < cap) out.push({ start: vs, end: lineEnd, color: p.string });
       }
     }
     lineStart = nl + 1;
   }
 }
 
-function lexLog(text: string, p: CodePalette, out: SpanRange[]) {
+function lexLog(text: string, p: CodePalette, out: SpanRange[], cap: number) {
   const n = text.length;
   let lineStart = 0;
-  while (lineStart < n) {
+  while (lineStart < n && out.length < cap) {
     let nl = text.indexOf('\n', lineStart);
     if (nl < 0) nl = n;
     let i = lineStart;
@@ -350,7 +462,7 @@ function lexLog(text: string, p: CodePalette, out: SpanRange[]) {
         i = j;
       }
     }
-    while (i < nl) {
+    while (i < nl && out.length < cap) {
       const c = text.charCodeAt(i);
       if (c === 34) {
         let j = i + 1;
@@ -397,12 +509,19 @@ function lexLog(text: string, p: CodePalette, out: SpanRange[]) {
   }
 }
 
-export function highlightCode(text: string, lang: CodeLanguage = 'json', palette?: Partial<CodePalette>): SpanRange[] {
+export function highlightCode(
+  text: string,
+  lang: CodeLanguage = 'json',
+  palette?: Partial<CodePalette>,
+  options?: HighlightCodeOptions,
+): SpanRange[] {
   if (!text) return [];
+  const cap = Math.max(1, Math.min(MAX_RICH_SPANS, Math.trunc(options?.maxSpans ?? MAX_RICH_SPANS)));
   const p: CodePalette = palette ? { ...DEFAULT_PALETTE, ...palette } : DEFAULT_PALETTE;
   const out: SpanRange[] = [];
-  if (lang === 'json') lexJsonRange(text, 0, text.length, p, out);
-  else if (lang === 'http') lexHttp(text, p, out);
-  else lexLog(text, p, out);
+  if (lang === 'json') lexJsonRange(text, 0, text.length, p, out, cap);
+  else if (lang === 'http') lexHttp(text, p, out, cap);
+  else lexLog(text, p, out, cap);
+  if (out.length > cap) out.length = cap;
   return out;
 }

@@ -88,6 +88,8 @@ export interface RichTextProps extends BaseProps {
   text?: string;
   /** 数据驱动富文本：按 JavaScript string UTF-16 下标给出的区间着色表（配合 highlightMatches / highlightCode） */
   spans?: readonly SpanRange[];
+  /** 单节点最大渲染字符数保护上限（默认 MAX_RICH_TEXT_CHARS = 65536；超出时在合法码点边界安全截断并附带提示，传 0 或 Infinity 关闭截断） */
+  maxChars?: number;
 }
 export interface SpanProps {
   key?: string | number | symbol;

@@ -236,10 +236,20 @@ const GLOBAL_KEY_ALIASES: Record<string, string> = {
   '+': '=',
 };
 
+function splitGlobalChordParts(trimmed: string): string[] {
+  if (trimmed === '+') return ['+'];
+  const plusTail = /^(.*?)\+\s*\+$/.exec(trimmed);
+  if (plusTail) {
+    const head = plusTail[1]!.split('+').map(s => s.trim()).filter(Boolean);
+    return [...head, '+'];
+  }
+  return trimmed.split('+').map(s => s.trim()).filter(Boolean);
+}
+
 export function parseHotkeyChord(spec: string): { mods: number; key: string } | null {
   const trimmed = String(spec ?? '').trim();
   if (!trimmed) return null;
-  const parts = trimmed === '+' ? ['+'] : trimmed.split('+').map(s => s.trim()).filter(Boolean);
+  const parts = splitGlobalChordParts(trimmed);
   if (!parts.length) return null;
   let mods = 0;
   let rawKey = '';

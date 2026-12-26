@@ -1,7 +1,7 @@
 # `kuaw` 微内核 v1 工程化与 Vue/TSX 开发体验架构规范
 
-核对日期：2026-12-25
-配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M13 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
+核对日期：2026-12-26
+配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M14 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
 
 ## 1. M0 双关收官基线与 M1 守门红线
 
@@ -65,7 +65,7 @@ kuaw/
 │   ├── production-plan.md       # 走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）
 │   ├── m9-report.md             # M9（v2.0）实施方案、五项避坑契约与全平台验收报告
 │   ├── m1-report.md             # macOS arm64 与 Windows 11 x64 双端实测报告
-│   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用、M0–M13 演进与后续储备
+│   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用、M0–M14 演进与后续储备
 ├── native/                      # 原生微内核与跨平台宿主（零 Rust，C11 + C++20）
 │   ├── include/
 │   │   ├── kuaw.h               # 跨平台微内核公共 ABI、KUAW v1 二进制协议（23 条指令）、17 类系统/扩展命令与封包契约
@@ -96,7 +96,7 @@ kuaw/
 │   │   ├── ios/                 # ios.h + ios.m（免 JIT QuickJS-NG + UIKit + CoreText/CoreGraphics/ImageIO + 120Hz CADisplayLink + VoiceOver + NSURLSession 流式）
 │   │   └── android/             # jni_abi.h + android_jni.c + KuawView.kt + CMakeLists.txt（单 DirectByteBuffer JNI + StaticLayout + BitmapFactory LRU + 16KB 页对齐 + TalkBack）
 │   ├── tests/
-│   │   ├── unit.c               # 微内核与原生扩展 ABI 全子系统单元测试（224 项）
+│   │   ├── unit.c               # 微内核与原生扩展 ABI 全子系统单元测试（225 项）
 │   │   ├── fuzz.c               # 协议畸形帧模糊测试器（40 万帧 ASan+UBSan 覆盖全部 23 条指令、17 类命令、选区/拖放、触屏、键盘与无障碍树）
 │   │   ├── m5_linux_smoke.c     # Linux GTK4 + PangoCairo + Wayland IME + Portal ASan+UBSan 全路径自检
 │   │   ├── m5_ios_smoke.m       # iOS UIKit + 真 CoreGraphics/CoreText 光栅化 + 120Hz 惯性 + VoiceOver ASan+UBSan 自检
@@ -362,15 +362,16 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 3. **Windows 按需 `DwmFlush` 垂直同步线程（`win.cpp`）**：
    - 取代受 `15.6 ms` 系统时钟粒度限制的 `SetTimer`（`~64 fps`）：工作线程在 `!g_vsync_want` 时完全阻塞在 `CONDITION_VARIABLE` 上（静止态 `0` 唤醒）；动画或惯性滑行期间对齐 `DwmFlush()`（失败时回退 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` 8ms），并用原子 `g_vsync_queued` 门控 `PostMessageW(WM_ANIM_TICK)` 防止主线程忙时消息队列积压。
 
-## 15. M1–M13 量化验收门禁
+## 15. M1–M14 量化验收门禁
 
-所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 32 步 886 项，CI 跑其中 20 步 607 项。
+所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 33 步 915 项，CI 跑其中 21 步 635 项。
 
-1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、托盘/全局热键/窗口命令契约、OS 原生位图（`OP_IMAGE` / `K_IMAGE`）、模态焦点陷阱（`CMD_MODAL`）、实时流式 HTTP、触屏物理、4K 脏矩形归并与静态选区/文件拖放全覆盖**：`unit` 微内核单测 **224/224 全过**（含 `NF_SELECT` 中英 Emoji 选词/三击/`Shift+Click`、`EV_DROP` 模态隔离、`KDamage` 4K 归并、`OP_SPLIT` 幂等零脏区、签名 PE 载荷定位、`kuaw_ext_v1` ABI 与 `ext-sqlite` / `ext-keychain` 单比特篡改拒收）；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
-2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 全栈联调及三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **51/51** 全过；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **26/26**（`ASan` **24/24**）全过；macOS 真窗口 `--self-test` **37/37** 全过；`m8` 扩展专项门禁 **12/12** 全过；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过。
-3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.14 MB`** (`1,191,264 B`)、Linux arm64 **`1.11 MB`** (`1,159,208 B`)、Linux x64 **`1.16 MB`** (`1,214,232 B`)（均 `< 1.2 MB`），Windows x64 **`1.32 MB`** (`1,384,960 B`，`< 1.5 MB`)；移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT 冷启动中位数 **`33～46 ms`**（`< 200 ms`）、2 万行 120Hz 触屏惯性飞滚平均 **`0.004～0.005 ms`/帧** 且 **0 白屏行**；40 万帧 `ASan + UBSan` Fuzz（覆盖全部 23 条指令与 17 类命令）**0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、托盘/全局热键/窗口命令契约、OS 原生位图（`OP_IMAGE` / `K_IMAGE`）、模态焦点陷阱（`CMD_MODAL`）、实时流式 HTTP、触屏物理、4K 脏矩形归并与静态选区/文件拖放全覆盖**：`unit` 微内核单测 **225/225 全过**（含 `<ScrollView>` 滚动条显隐切换 `12 DIP` 右侧脏区同步、点击工具栏 `<Button>` 保留静态文本选区、`NF_SELECT` 中英 Emoji 选词/三击/`Shift+Click`、`EV_DROP` 模态隔离、`KDamage` 4K 归并、`OP_SPLIT` 幂等零脏区、签名 PE 载荷定位、`kuaw_ext_v1` ABI 与 `ext-sqlite` / `ext-keychain` 单比特篡改拒收）；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
+2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 全栈联调及三端零编译器秒级封包**：`vue-tsc` 严格类型反查 **55/55** 全过；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **26/26**（`ASan` **24/24**）全过；macOS 真窗口 `--self-test` **37/37** 全过；`m8` 扩展专项门禁 **12/12** 全过；无编译器沙箱 `pack` **14/14** 全过；`hygiene` 仓库洁癖 **9/9** 全过。
+3. **五端体积、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.14 MB`** (`1,191,424 B`)、Linux arm64 **`1.11 MB`** (`1,163,656 B`)、Linux x64 **`1.16 MB`** (`1,218,776 B`)（均 `< 1.2 MB`），Windows x64 **`1.32 MB`** (`1,389,056 B`，`< 1.5 MB`)；移动端视口（`390×844` @ `3x` + 灵动岛安全区）无 JIT 冷启动中位数 **`33～46 ms`**（`< 200 ms`）、2 万行 120Hz 触屏惯性飞滚平均 **`0.004～0.005 ms`/帧** 且 **0 白屏行**；40 万帧 `ASan + UBSan` Fuzz（覆盖全部 23 条指令与 17 类命令）**0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
 4. **静态下沉、npm 包与发布包（`m9`，57 项）**：同一界面下沉开、关两种产物跑同一套操作，每步逐节点比整棵树，`ASan + UBSan` 下重跑一遍；`v-if` 装拆 50 轮节点和编号零泄漏；5 个 npm 包解到仓库外、在没有编译器的 `PATH` 里封包、开发、类型检查；五个平台的发布包逐个拆开核对，macOS 的真的启动，Windows 的模拟签名后确认载荷还在。
 5. **动画与毛玻璃（`m10`，70 项）**：无头宿主用虚拟时钟逐毫秒推进，进场、退场、中途反向、折叠面板、弹窗焦点、业务线程卡死、减弱动态效果逐项核对，`ASan + UBSan` 下重跑一遍；三种过渡同时连点 200 次，节点一个不漏、最大编号不涨；macOS 真窗口上确认帧时钟播完就停。
 6. **富文本与等宽（`m11`，46 项）**：20 个嵌套 `<Span>` 只多 1 个原生节点；中英 Emoji 混排的字节区间逐字节核对；换主题、分段增删 400 次、1200 种样式同时在用时编号不涨也不串色，`ASan + UBSan` 下重跑一遍；macOS 真窗口上数像素，确认折行的两行都有底色、截断行的底色停在省略号前、等宽输入框点进去字不跳。
 7. **细粒度脏矩形裁剪与黄金像素回归（`m12`，27 项）**：4K（`3840×2160`）视口无头与 `ASan + UBSan` 双宿主核验单角标（`0.0170%`）、左上+右下对角双更（`0.0340%`）与 5 处并发归并（`0.2926%`，累计节省 `99.78%`）；macOS 真窗口开启 `pixdiff on` 走完 16 个交互阶段持久增量帧缓冲与全新整窗重绘 **0 像素差异**，并核对 4 块黄金区域特征及 2px 偏移负向防漏检；iOS `3x` Retina 7 阶段、Linux GTK4 HiDPI Cairo 与 Windows `win_m12_selftest` 同步覆盖。
 8. **静态文本选区复制、外部文件拖放与高刷垂直同步（`m13`，23 项）**：无头与 `ASan + UBSan` 核验 `<View selectable>` 向下继承、`CUR_IBEAM` 与按钮点击光标分流、ASCII/CJK 双击选词、三击全选、`Shift+Click`、`Mod+C` / `getSelectedText()`、`<Dialog>` 模态框文件拖放防穿透及 `examples/inspector` 详情选区优先复制与 `.json` 拖入导入；macOS 真窗口 `pixdiff on` 核验跨行 `<RichText selectable>` 选区与取消选区持久帧缓冲 **0 像素误差**。
+9. **ProxyDesk 主力代理工作台实战吃狗粮与长尾缺陷清零（`m14`，23 项）**：不新增任何 C 微内核指令，通过外部 `kuaw npm-pack` 安装包驱动完整 **ProxyDesk** 应用（本地 HTTP NDJSON 实时流、`.har` 文件拖放、`ext-sqlite` WAL + `ext-keychain` 凭据库、2 万行 `<VirtualTable>`、`<RichText>` 160 KB 单行无空格载荷着色、`<Dialog>` 嵌套 `<Select>` 规则编辑器、`useTray` + `useGlobalHotkey` + `useWindowPersist`），在无头、`ASan + UBSan` 与 macOS 真窗口 `pixdiff on` 下验证 10 项真实长尾边界修复 **0 回归、0 像素残影**。

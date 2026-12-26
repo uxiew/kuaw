@@ -5,7 +5,7 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchExtEventFromNative, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, dropAnimation, encodeRichSpans, ensureBlueprint, EV, extractSpanPatch, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, spanRangesToRaw, staticBlueprint, SVG_MODE, TAG_STYLE, type Color, type NodeRect, type RawPatchSpan, type SpanPatch, type SpanRange, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchExtEventFromNative, dispatchHttpStream, dispatchSystemGlobalKey, dispatchTrayEvent, drop, dropAnimation, encodeRichSpans, ensureBlueprint, EV, extractSpanPatch, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, MAX_RICH_TEXT_CHARS, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, spanRangesToRaw, staticBlueprint, SVG_MODE, TAG_STYLE, truncateRichText, type Color, type NodeRect, type RawPatchSpan, type SpanPatch, type SpanRange, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
 import { dispatchFileDropFromNative, resetFileDropState } from './drop.ts';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import type { PointerModifiers } from './primitives.ts';
@@ -74,9 +74,10 @@ export interface HostNode {
   /** 正在播的动画，和动画开始前的大小 */
   motion?: Motion;
   size?: { width: number; height: number };
-  /** 数据驱动富文本属性（<RichText :text :spans>）与 <Span> 影子属性 */
+  /** 数据驱动富文本属性（<RichText :text :spans :max-chars>）与 <Span> 影子属性 */
   propText?: string;
   propSpans?: readonly SpanRange[];
+  maxChars?: number;
   spanColor?: Color;
   spanBg?: Color;
   spanBold?: boolean;
@@ -226,16 +227,24 @@ function collectRich(n: HostNode): { text: string; raw: RawPatchSpan[] } {
   return { text, raw };
 }
 function flushLeaf(n: HostNode) {
+  const isRich = n.tag === 'richtext' || n.tag === 'RichText';
+  const effMax = n.maxChars !== undefined ? n.maxChars : (isRich ? MAX_RICH_TEXT_CHARS : 0);
   if (!n.propSpans?.length && !hasSpanChild(n)) {
-    send(n, collectPlain(n));
-    if (n.spanSig) {
-      if (n.spanSids) { for (const sid of n.spanSids) drop(sid); n.spanSids = undefined; }
-      n.spanSig = '';
-      batch.op(OP.SPANS, n.id, 0);
+    const plain = collectPlain(n);
+    if (!(effMax > 0 && Number.isFinite(effMax) && plain.length > effMax)) {
+      send(n, plain);
+      if (n.spanSig) {
+        if (n.spanSids) { for (const sid of n.spanSids) drop(sid); n.spanSids = undefined; }
+        n.spanSig = '';
+        batch.op(OP.SPANS, n.id, 0);
+      }
+      return;
     }
-    return;
   }
-  const { text, raw } = collectRich(n);
+  let { text, raw } = collectRich(n);
+  if (effMax > 0 && Number.isFinite(effMax) && text.length > effMax) {
+    ({ text, raw } = truncateRichText(text, raw, effMax));
+  }
   send(n, text);
   const enc = raw.length ? encodeRichSpans(text, raw) : null;
   const nextSig = enc ? enc.sig : '';
@@ -409,6 +418,11 @@ const options = {
     if (leaf(n) && props) {
       if (props.text !== undefined) { n.propText = props.text == null ? '' : String(props.text); touch(n); }
       if (props.spans !== undefined) { n.propSpans = Array.isArray(props.spans) ? props.spans : undefined; touch(n); }
+      if (props.maxChars !== undefined || props['max-chars'] !== undefined) {
+        const mc = props.maxChars ?? props['max-chars'];
+        n.maxChars = mc == null ? undefined : +mc;
+        touch(n);
+      }
     }
     return n;
   },
@@ -476,6 +490,7 @@ const options = {
     if (leaf(n)) {
       if (key === 'text') { n.propText = next == null ? undefined : String(next); return touch(n); }
       if (key === 'spans') { n.propSpans = Array.isArray(next) ? next : undefined; return touch(n); }
+      if (key === 'maxChars' || key === 'max-chars') { n.maxChars = next == null ? undefined : +next; return touch(n); }
     }
     if (key.charCodeAt(0) === 111 && key.charCodeAt(1) === 110) { // onXxx
       (n.on ??= {})[key] = next;

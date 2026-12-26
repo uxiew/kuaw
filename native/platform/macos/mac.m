@@ -145,14 +145,27 @@ static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len,
   CGContextSaveGState(c);
   CGContextClipToRect(c, NSMakeRect(x, y, w, h));
   CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
-  CTLineRef l = CTLineCreateWithAttributedString(a);
-  CGFloat up, down, gap, tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
-  if (!core_single(n) && (ceil(tw) > w || memchr(s_ptr, '\n', s_len))) { // 多行或显式换行：CoreText 坐标朝上，翻过来画
+  CTLineRef l = NULL;
+  CGFloat up = 0, down = 0, gap = 0, tw = 0;
+  bool multi = false;
+  if (!core_single(n)) {
+    if (memchr(s_ptr, '\n', s_len) || (n->kind != K_INPUT && n->tw >= 0 && ceilf(n->tw) > w)) multi = true;
+    else if (n->kind == K_INPUT || n->tw < 0) {
+      l = CTLineCreateWithAttributedString(a);
+      tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
+      multi = ceil(tw) > w;
+    }
+  }
+  if (multi) { // 多行或显式换行：CoreText 坐标朝上，仅排版到当前可见裁剪底边，省去滚动区外数千行无效排版
+    if (l) { CFRelease(l); l = NULL; }
+    CGRect clip_box = CGContextGetClipBoundingBox(c);
+    CGFloat vis_h = ceil(CGRectGetMaxY(clip_box) - (CGFloat)y) + 64.0;
+    CGFloat fh = MIN((CGFloat)h + 4.0, MAX(64.0, vis_h));
     CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(a);
-    CGPathRef p = CGPathCreateWithRect(CGRectMake(0, 0, w, h + 4), NULL);
+    CGPathRef p = CGPathCreateWithRect(CGRectMake(0, 0, w, fh), NULL);
     CTFrameRef fr = CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), p, NULL);
     CGContextSetTextMatrix(c, CGAffineTransformIdentity);
-    CGContextTranslateCTM(c, x, y + h + 4);
+    CGContextTranslateCTM(c, x, y + fh);
     CGContextScaleCTM(c, 1, -1);
     ct_frame_bgs(c, fr, bgs, nbg);
     if (has_sel) ct_frame_bgs(c, fr, &sel_bg, 1);
@@ -161,6 +174,10 @@ static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len,
     CGPathRelease(p);
     CFRelease(fs);
   } else {
+    if (!l) {
+      l = CTLineCreateWithAttributedString(a);
+      tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
+    }
     CFIndex shown = CFAttributedStringGetLength(a);
     if (s->flags & S_ELLIPSIS && ceil(tw) > w) {
       CFAttributedStringRef dots = attr("…", 3, font_for(s), fg, KTA_LEFT);
@@ -183,8 +200,8 @@ static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len,
     if (has_sel) ct_line_bgs(c, l, 0, shown, x + dx, y + top + up, false, &sel_bg, 1);
     CGContextSetTextPosition(c, x + dx, y + top + up);
     CTLineDraw(l, c);
+    CFRelease(l);
   }
-  CFRelease(l);
   CFRelease(a);
   free(bgs);
   CGContextRestoreGState(c);

@@ -1,27 +1,28 @@
 # `kuaw` 走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）
 
-核对日期：2026-12-25
-配套文档：[`../README.md`](../README.md)（项目总览）、[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核架构规范）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M13 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 验收报告）
+核对日期：2026-12-26
+配套文档：[`../README.md`](../README.md)（项目总览）、[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核架构规范）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M14 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 验收报告）
 
-## 1. 当前项目真实状态同步（M0–M13 已收官）
+## 1. 当前项目真实状态同步（M0–M14 已收官）
 
 已完成对仓库历史、单文件体积余量与全量自动化门禁的核查：
 
-### 1.1 主线里程碑基线（M0 → M13）
+### 1.1 主线里程碑基线（M0 → M14）
 
-- **里程碑完成度**：M0 至 M13（即下方 P0 与 P1）均已完成，全量自动化门禁扩展至 **32 步、886 项断言**（CI 子集 20 步 607 项）。
-- **最近五项关键交付**：
+- **里程碑完成度**：M0 至 M14（即下方 P0、P1、P2 与 P3）均已完成，全量自动化门禁扩展至 **33 步、915 项断言**（CI 子集 21 步 635 项）。
+- **最近六项关键交付**：
   1. **M9（`7b989eb`，`v2.0`）**：`.vue` 编译期静态子树自动蓝图化（100 张卡片首帧指令 `-93.4%`、内联 `v-for` 挂载提速 `3.7x`）、Pure ESM 1 对 1 转译 `kuaw npm-pack` + `create-kuaw`、五端零重型外部依赖发布打包器 `kuaw release`。
   2. **M10（`8068e5a`，`v2.1` 第一阶段）**：C 主线程 `OP_ANIM` 属性插值动画引擎（`native/core/anim.c`，合成通道零 Yoga 重排、中途打断无缝折返、静止态 0 唤醒停表）、Vue `<Transition>` / `useAnimate` 与系统原生窗口毛玻璃材质（macOS `NSVisualEffectView` + Windows 11 DWM `mica / acrylic / tabbed`）。
   3. **M11 + Windows 11 真机闭环（`f443ad9`、`a63cb47`，`v2.1` 第二阶段）**：零额外原生节点的段内富文本 `<RichText>` / `<Span>`（`OP_SPANS = 23`）、等宽字体 `S_MONO`（`font-mono`）、`highlightMatches` / `highlightCode` 五端渲染；并在 **Windows 11 25H2（Build 26200，150% DPI）真机**完成 `ID2D1DCRenderTarget` + 32 位预乘 DIB 双缓冲、`opaque_edit` Alpha=255 防云母透底、单行截断省略号前止高亮裁剪及 `--self-test` 全绿验证。
   4. **P0 / M12（`1de122a`，`v2.1` 第三阶段，✅ 已完成）**：微内核 `KDamage` 4 槽两两不相交脏矩形累加器、`OP_SPLIT` 幂等防误标脏、五端持久帧缓冲局部裁剪（含 `win.cpp` 独立 `g_ed_dc` 与 `g_buf_dc` 物理隔离 + `4 DIP` 网格对齐、Linux HiDPI Cairo 后备缓冲、iOS `3x` Retina 持久离屏画布）及 `tests/m12.mjs` 16 阶段真窗口增量/全量 `0` 像素差异与黄金像素门禁。
-  5. **P1 / M13（`v2.1` 第四阶段，✅ 已完成）**：零额外控件开销（`sizeof(Node) == 184 B`）的静态文本鼠标划词选中与复制（`NF_SELECT = 256`、`CMD_SEL_GET = 17`、`<Text selectable>` / `<RichText selectable>` / `<View selectable>`、ASCII/CJK 双击选词、三击全选、`Shift+Click`、`Mod+C`、`getSelectedText()`）、桌面三端外部文件拖放（`EV_DROP = 20`、`useFileDrop`、模态隔离与 Win32 UIPI 提权放行）以及 Windows 按需 `DwmFlush` 120Hz+ 垂直同步帧时钟（静止态 `0` 唤醒）。
-- **M13 交付后默认单文件体积与红线余量（不含 `--ext`，基于完整 `examples/inspector`）**：
-  - **macOS arm64**：`1,191,264 B`（`1.14 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`65.5 KB`**）
-  - **Linux arm64**：`1,159,208 B`（`1.11 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`96.8 KB`**）
-  - **Linux x64**：`1,214,232 B`（`1.16 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`43.0 KB`**，严格控制在 P1 `< 1.17 MB` 预算内）
-  - **Windows x64**：`1,384,960 B`（`1.32 MB`，距 `< 1.50 MB` / `1,572,864 B` 红线余 **`183.5 KB`**）
-- **发布标签现状**：P0（M12）与 P1（M13）均已完成，当前进入 P2 统一对齐 `2.1.0` 包版本并准备 `v2.1.0` 公网发布。
+  5. **P1 / M13（`1c12fa9`，`v2.1` 第四阶段，✅ 已完成）**：零额外控件开销（`sizeof(Node) == 184 B`）的静态文本鼠标划词选中与复制（`NF_SELECT = 256`、`CMD_SEL_GET = 17`、`<Text selectable>` / `<RichText selectable>` / `<View selectable>`、ASCII/CJK 双击选词、三击全选、`Shift+Click`、`Mod+C`、`getSelectedText()`）、桌面三端外部文件拖放（`EV_DROP = 20`、`useFileDrop`、模态隔离与 Win32 UIPI 提权放行）以及 Windows 按需 `DwmFlush` 120Hz+ 垂直同步帧时钟（静止态 `0` 唤醒）。
+  6. **P2 `v2.1.0` 正式打标 & P3 / M14 ProxyDesk 吃狗粮实战（`1d2252d` → `v2.1.1`，✅ 已完成）**：完成 `v2.1.0` 包版本对齐与公网标签推送；随后在**不新增任何 C 微内核指令**的前提下落地独立 `@kuaw/*` **ProxyDesk** 原生代理抓包与规则工作台，挖掘并根治 10 项真实长尾边缘缺陷，沉淀为 `native/tests/unit.c`（225 项）与 `tests/m14.mjs`（23 项）永久回归门禁，统一升版至 `2.1.1`。
+- **M14（`v2.1.1`）交付后默认单文件体积与红线余量（不含 `--ext`，基于完整 `examples/inspector`）**：
+  - **macOS arm64**：`1,191,424 B`（`1.14 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`65.3 KB`**，较 M13 仅 `+160 B`）
+  - **Linux arm64**：`1,163,656 B`（`1.11 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`92.4 KB`**，较 M13 `+4.34 KB`）
+  - **Linux x64**：`1,218,776 B`（`1.16 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`38.6 KB`**，较 M13 `+4.44 KB`，严格控制在 `< 1.17 MB` 预算内）
+  - **Windows x64**：`1,389,056 B`（`1.32 MB`，距 `< 1.50 MB` / `1,572,864 B` 红线余 **`179.5 KB`**，较 M13 仅 `+1` 个 `4 KB` PE 节对齐页）
+- **发布标签现状**：公网 `v2.1.0` 标签（`1d2252d`）已推送；P3（M14 / `v2.1.1`）代码与 33 步自动化门禁已收口，待按需推送 `v2.1.1` 补丁标签或按需推进 P4（M15 `@kuaw/updater`）。
 
 ## 2. 走向主力生产的按序实施总表（P0 → P6）
 
@@ -31,8 +32,8 @@
 | --- | --- | --- | --- | --- |
 | **第 1 步（✅ 已完成）** | **P0：收尾 M12（脏矩形局部重绘与黄金像素门禁）** | 消除 4K/5K 大屏局部刷新时的整窗重绘带宽浪费，锁死跨平台增量渲染 0 残影 | 实测 `+7.11 KB`（`1.15 MB < 1.20 MB`） | `win.cpp` 持久 DIB 局部重绘（独立隔离 `g_ed_dc`）+ `selftest.h` 增量/全量 `0` 像素差；`tests/m12.mjs` 27 项全绿；全量 31 步 851 项门禁通过 |
 | **第 2 步（✅ 已完成）** | **P1：M13 桌面主力生产力交互三件套** | 补齐工具软件用户第一天必用的**静态文字划词复制**、**外部文件拖入窗口**与 **Win 高刷屏满帧动画** | 实测 `+9.09 KB`（`1.16 MB < 1.17 MB`） | `<Text selectable>` / `<RichText selectable>` 鼠标拖选/双击选词/`Mod+C` 复制；三端外部拖入文件上报 UTF-8 路径；Win `DwmFlush` 120Hz+ 静止 0 唤醒；`tests/m13.mjs` 23 项全绿；全量 32 步 886 项门禁通过 |
-| **第 3 步** | **P2：`v2.1.0` 首次正式打标发版与公网闭环** | 结束“0 Tag”状态，让外部无编译器机器公网跑通 `npm create kuaw@latest` 与 `kuaw pack`，验证 Linux 真机与签名流 | `+0 KB` | GitHub Release 挂出五端 `kuaw-stub-*` + 5 个 `.tgz` + 桌面安装包；npm 官方源可装；Ubuntu 24.04 Wayland 与 Win11 真机复核通过 |
-| **第 4 步** | **P3：M14 首个真实主力业务应用实战（吃狗粮）** | 用真实高频桌面客户端检验长尾手感，消灭自动化测试覆盖不到的焦点、快捷键与排版毛刺 | `+0～5 KB`（仅修缺陷） | 仓外独立仓库用 `@kuaw/*` 交付 1 个日常真实使用的桌面工具，实战暴露的框架缺陷 100% 沉淀为回归测试 |
+| **第 3 步（✅ 已打标 `v2.1.0`）** | **P2：`v2.1.0` 首次正式打标发版与公网闭环** | 结束“0 Tag”状态，让外部无编译器机器公网跑通 `npm create kuaw@latest` 与 `kuaw pack`（商业证书签名与 Linux 物理桌面待接入对应硬件证书按需补验） | `+0 KB` | `v2.1.0` 标签（`1d2252d`）已推送至远端触发五端 `kuaw-stub-*`、5 个 `.tgz` 与桌面安装包流水线 |
+| **第 4 步（✅ 已完成）** | **P3：M14 首个真实主力业务应用实战（吃狗粮）** | 用真实高频桌面客户端 **ProxyDesk** 检验长尾手感，消灭焦点、模态快捷键、超长富文本与脏区毛刺 | 实测 `+4.44 KB`（`1.16 MB < 1.17 MB`） | 0 新增微内核指令交付外部 npm 包驱动的 ProxyDesk 工作台，根治 10 项长尾缺陷并沉淀 `tests/m14.mjs`（23 项），全量 33 步 915 项全绿并升版至 `2.1.1` |
 | **第 5 步** | **P4：M15 轻量单文件安全自更新（按需）** | 解决桌面客户端发出去之后的在线热升级闭环（无需 Electron Squirrel/Sparkle 重框架） | 纯 TS 包或 `< 3 KB` C 辅助 | SHA-256 + Ed25519 签名校验通过后，macOS / Windows / Linux 原子替换自身二进制并平滑重启 |
 | **第 6 步** | **P5：M16 可选系统 WebView 逃生舱（`--ext webview`）** | 兜底第三方 OAuth 网页登录、扫码鉴权与富 HTML 预览场景 | 默认基底 **`+0 B`**（按需编译） | 挂载系统自带 `WKWebView` / `WebView2` / `WebKitGTK` 到指定 `<View>` 区域，支持 URL 导航与双向消息桥 |
 | **第 7 步** | **P6：M17 移动端独立上架壳工程与软键盘避让** | 打通 iOS App Store 与 Google Play 独立 App 打包上架最后一公里 | 桌面基底 **`+0 B`** | `kuaw eject ios\|android` 生成完整 Xcode / Gradle 工程；软键盘弹出自动上推获焦 `<Input>`；前后台生命周期与系统分享 |
@@ -120,13 +121,20 @@
    - macOS 配置 `KUAW_APPLE_SIGN_IDENTITY`（Developer ID Application）与 `KUAW_APPLE_NOTARY_PROFILE` 实测 `notarytool` 公证与 `stapler` 钉入 `.dmg`，验证异机下载双击零 Gatekeeper 拦截；
    - Windows 配置 `KUAW_WIN_SIGN_CMD` 实测 `signtool` SHA-256 签名后 `pack_pe_end` 自解压正常启动。
 
-## 6. P3 详细实施方案：M14 首个真实主力业务应用“吃狗粮”实战门禁
+## 6. P3 详细实施方案与完成台账：M14 首个真实主力业务应用“吃狗粮”实战门禁（✅ 已完成，`v2.1.1`）
 
-- **核心原则**：在 P2 发版后，**严禁闭门空想新微内核指令**，立即切换到真实用户视角，用仓外独立项目检验框架。
-- **推荐落地的首个实战标杆项目**（二选一，直接服务现有主力工程）：
-  1. **独立原生代理抓包与规则工作台**：对接本地代理后端实时流（SSE / NDJSON），用 2 万行 `<VirtualTable>` 展示请求瀑布流、`<Split>` 分栏查看 `<RichText>` 着色 HTTP 报文头与 JSON 载荷（检验 P1 划词复制半截 Header / Token 的顺手度）、支持把外部 `.har` / 规则文件直接拖入窗口导入（检验 P1 文件拖放）、用 `ext-sqlite` 存本地会话快照、用 `useTray` + `useGlobalHotkey` 常驻系统状态栏一键唤起。
-  2. **本地快捷启动器配置与插件检视面板**：管理本地插件、热键与多运行时策略，重度检验 `<Dialog>` / `<Select>` / `<Input>` 中文输入法高频切换、主题联动与跨重启窗口记忆。
-- **实战验收产出**：建立真实问题台账，凡是在实战中暴露的边缘问题（例如超长单行 100 KB JSON 在 `<RichText>` 下的截断保护、多显示器拔插瞬间的浮层坐标修正、复杂快捷键组合冲突），一律在微内核或 `@kuaw/vue` 根治并在 `tests/` 补齐永久回归用例，随后发布 `v2.1.1` 稳定补丁版。
+- **核心原则**：在 P2 发版后，**0 新增微内核指令**，直接以仓外 `kuaw npm-pack` 独立安装包构建完整 **ProxyDesk** 原生代理抓包与规则工作台（本地 HTTP NDJSON 实时流、2 万行 `<VirtualTable>`、`<Split>` 分栏 `<RichText>` 报文头/JSON 着色与 Token 划词复制、外部 `.har` 文件拖放导入、`ext-sqlite` WAL 会话持久化 + `ext-keychain` 上游凭据加密、`<Dialog>` 嵌套 `<Select>` 规则编辑器、`useTray` + `useGlobalHotkey` + `useWindowPersist`），检验真实高频长尾交互。
+- **M14 实战暴露并根治的 10 项框架长尾缺陷（已全部锁入 `native/tests/unit.c` 与 `tests/m14.mjs` 23 项永久回归门禁）**：
+  1. **无空格超长载荷 `O(N^2)` 折行卡死（`native/headless/headless.c`）**：修复 `hl_measure_impl` 与 `plat_text_hit` 在单行 160 KB Base64/压缩 JSON 越过 `maxw` 后仍继续内层全串扫描的退化，恢复 `O(N)` 线性耗时。
+  2. **CoreText 多行大文本冗余单行排版与超大排版框裁剪（`native/platform/{ct_rich.h, macos/mac.m, ios/ios.m}`）**：已知折行富文本跳过冗余单行 `CTLine` 构造，并按 `CGContextGetClipBoundingBox` 底边 `+ 64 DIP`（命中测试 `ly + 64`）钳制 `CTFrame` 高度。
+  3. **`<RichText>` 160 KB+ 巨型载荷安全截断与单调分段 `O(N)` 快速编码（`packages/runtime/src/rich.ts`、`packages/vue/src/{primitives,renderer}.ts`）**：新增 `MAX_RICH_TEXT_CHARS = 65536` / `MAX_RICH_SPANS = 65536`、`truncateRichText`（UTF-16 代理对边界安全截断 + 灰色截断提示，`:max-chars="0"` 可关闭）、`highlightCode` / `highlightMatches` 可选上限参数、无重叠单调分段 `O(N)` 快速编码通道（48,000 段 JSON 编码 `~10 ms`）以及超 64 字滚动双哈希签名。
+  4. **`<ScrollView>` 滚动条显隐临界切换右侧残影（`native/core/core.c`）**：`sync_scrolls` 在 `content_h` 跨越视口高度 `nh` 导致滚动条出现或消失时自动标脏右侧 `12 DIP` 轨道条，消除 macOS 真窗口 `pixdiff` 持久帧缓冲残影。
+  5. **点击工具栏 `<Button>` 误清静态文本选区（`native/core/input.c`）**：`core_pointer_down` 在点击非表格行按钮（`DOWN_PRESS`）时保留 `g_sel`，使“复制选中 Token”等工具栏按钮 `@click` 可直接读取 `await getSelectedText()`。
+  6. **单根 SFC 包装 `<Dialog>` 与弹窗内异步打开 `<Select>` 模态热键作用域丢失（`packages/vue/src/{hotkeys,overlay}.ts`）**：`Overlay` / `Select` 在 `setup` 期捕获 `inject(KUAW_MODAL_SCOPE)` 透传给异步事件回调注册的 `useHotkey`，并自动识别单根子组件包装模态框（如 `RuleModal.vue`），彻底隔离背景 `ArrowDown` / `Delete` / `Mod+K`。
+  7. **`Mod++` 放大字号快捷键解析与多修饰键防串扰（`packages/runtime/src/desktop.ts`、`packages/vue/src/hotkeys.ts`）**：修复末尾 `+` 主键切分、主键盘 `=`/`+` 物理键匹配，并拦截 `Ctrl+Cmd+K` 等多按冗余修饰键误触 `Mod+K`。
+  8. **无宿主纯 Node 单测微任务死锁（`packages/runtime/src/protocol.ts`）**：`FrameBatch.commit()` 在未连接原生宿主时排空 `pending` 缓冲，支持纯 Node 环境直接挂载测试组件。
+  9. **窗口拉伸、DPI 缩放或安全区变化时顶层浮层锚点悬空（`packages/vue/src/overlay.ts`）**：`<Popover>`、`<Select>` 与 `<Tooltip>` 监听 `useViewport()` 尺寸/缩放/安全区变化实时重算坐标与翻转方向。
+  10. **`<VirtualTable>` 同帧更新 `:rows` 与 `:selected` 高亮不同步（`packages/vue/src/virtual.ts`）**：补齐 `syncControlledSelection()` 在数据替换同 tick 同步刷新选中行样式。
 
 ## 7. P4 → P6 按需扩展阶段（不阻塞桌面主力应用投产）
 

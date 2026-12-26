@@ -43,6 +43,7 @@ static bool dmg_full = true;
 static void dmg_before(uint32_t id, uint8_t mode);
 static void dmg_queue(uint32_t id, uint8_t mode);
 static void dmg_node(uint32_t id, uint8_t mode);
+static void dmg_add_clipped(const float box[4], const float clip[4]);
 
 #ifdef _WIN32
 uint64_t kuaw_now(void) {
@@ -1366,13 +1367,20 @@ static bool sync_scrolls(uint32_t id) {
     float iw = n->w, nh = n->h, cx = n->x, cy = n->y;
     uint32_t first = n->first;
     if (YGNodeIsDirty(sc->yg) || fabsf(iw - sc->last_w) > 0.01f) {
+      float old_ch = sc->content_h, old_sc = sc->scroll;
       YGNodeCalculateLayout(sc->yg, iw, YGUndefined, YGDirectionLTR);
       sc->last_w = iw;
       sc->content_h = num(YGNodeLayoutGetHeight(sc->yg));
       float max_s = fmaxf(0.f, sc->content_h - nh);
-      if (sc->scroll > max_s) {
-        sc->scroll = max_s;
+      if (sc->scroll > max_s) sc->scroll = max_s;
+      if (sc->scroll != old_sc) {
         dmg_node(id, DMG_SELF);
+      } else if (fabsf(sc->content_h - old_ch) > 0.5f && (old_ch > nh + 0.5f || sc->content_h > nh + 0.5f)) {
+        float box[4], clip[4];
+        if (!dmg_full && core_box(id, box, clip)) {
+          float strip[4] = {fmaxf(box[0], box[0] + box[2] - 12.f), box[1], fminf(12.f, box[2]), box[3]};
+          dmg_add_clipped(strip, clip);
+        }
       }
       for (uint32_t c = first; c; c = g_nodes[c].next) place(c, cx, cy, true);
       changed = true;

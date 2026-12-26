@@ -14,13 +14,13 @@ npm run dev        # 开窗口，改代码立刻生效
 
 `npm run pack` 打成一个约 1 MB 的单文件程序，`npm run release` 出带图标和版本信息的正式安装包（`.dmg` / `.exe` / `.deb`……）。
 
-## 多端实测指标（v2.1.0 / M13）
+## 多端实测指标（v2.1.1 / M14）
 
 所有数据均基于同一套 **20,000+ 行 50 条/秒实时抓包流 + 详情面板静态文字零控件划词复制（`<ScrollView selectable>`）+ 外部抓包文件直接拖入窗口导入（`useFileDrop`）+ 系统状态栏托盘菜单常驻与关闭隐藏拦截（`useTray`）+ 全局热键后台唤醒（`useGlobalHotkey`）+ 跨重启窗口几何与 `<Split>` 分栏比例零闪烁自动恢复（`useWindowPersist` / `persist-key`）+ `<Dialog>` 微内核模态焦点陷阱 + `<Tooltip>` 悬停提示 + OS 原生 `<Image>` 固有纵横比位图 + 顶层浮动 `<Select>` 筛选 + `<VirtualTable>` 首尾冻结列/三态排序/零泄漏拖拽列宽/多行框选 CSV&TSV 导出 + `@kuaw/charts` 实时耗时 `<Sparkline>` + 原生菜单/文件批量导入导出 + 跨平台统一无障碍树 + `.vue` / `.tsx` 混写界面** 示例应用 `examples/inspector` 实测：
 
 | 指标 | macOS arm64 | Windows 11 x64 | Linux x64 / arm64 | iOS / Android 移动端（无 JIT） |
 | --- | --- | --- | --- | --- |
-| **单文件发布体积** | **`1.14 MB`** (`1,191,264 B`) | **`1.32 MB`** (`1,384,960 B`) | x64 **`1.16 MB`** (`1,214,232 B`) / arm64 **`1.11 MB`** (`1,159,208 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
+| **单文件发布体积** | **`1.14 MB`** (`1,191,424 B`) | **`1.32 MB`** (`1,389,056 B`) | x64 **`1.16 MB`** (`1,218,776 B`) / arm64 **`1.11 MB`** (`1,163,656 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
 | **系统库依赖** | 仅系统 AppKit / CoreText / ImageIO（Carbon 按需 `dlopen`） | 仅 Win10+ 系统自带 DLL（`Shell_NotifyIconW` / WIC COM） | 仅 `glibc 2.28`（GTK4 / GdkPixbuf 运行时 `dlopen`） | 仅系统 UIKit / ImageIO / Android NDK `liblog` |
 | **零 C 编译器秒级封包（`kuaw pack`）** | **`0.27～0.35 秒`**（纯 JS SHA-256 重签） | **`0.27～0.42 秒`**（PE Overlay） | **`0.27～0.61 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
 | **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`12.9 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`33.5 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |
@@ -87,7 +87,7 @@ node packages/cli/bin/kuaw.mjs build ./my-workbench --ext sqlite,keychain
 node packages/cli/bin/kuaw.mjs release ./my-workbench --target macos --arch universal
 node packages/cli/bin/kuaw.mjs npm-pack
 
-# 5. 运行全套自动化验收门禁（32 步 886 项，约 3 分钟；CI 跑其中 20 步 607 项）
+# 5. 运行全套自动化验收门禁（33 步 915 项，约 3 分钟；CI 跑其中 21 步 635 项）
 pnpm test
 ```
 
@@ -149,21 +149,21 @@ kuaw/
 │   └── create-kuaw/         # create-kuaw：npm create kuaw 用的零依赖脚手架
 ├── examples/
 │   └── inspector/           # 跨桌面与移动端自适应报文检视工作台（50/s 实时流、系统托盘与全局热键唤醒、跨重启窗口/分栏恢复、Dialog 模态新建、Tooltip、Image、顶层 Select、冻结列/多选导出/排序/调列宽 VirtualTable、Sparkline 趋势）
-├── tests/                   # 端到端自动化门禁套件（单测、40 万帧 Fuzz、类型反查、无头回归、封包、脚手架、移动端、C 扩展、静态下沉与发布包、动画与毛玻璃、富文本、脏矩形与黄金像素、划词复制与文件拖放、仓库洁癖）
+├── tests/                   # 端到端自动化门禁套件（单测、40 万帧 Fuzz、类型反查、无头回归、封包、脚手架、移动端、C 扩展、静态下沉与发布包、动画与毛玻璃、富文本、脏矩形与黄金像素、划词复制与文件拖放、ProxyDesk 实战长尾门禁、仓库洁癖）
 └── docs/
     ├── guide.md             # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport/useHotkey、fetch/系统服务、C 扩展与 SQLite/Keychain、无障碍与无头 REPL）
-    ├── architecture.md      # 微内核 v1 工程化分层设计、模块边界与 M2–M13 架构约束
+    ├── architecture.md      # 微内核 v1 工程化分层设计、模块边界与 M2–M14 架构约束
     ├── production-plan.md   # 走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）
     ├── m9-report.md         # M9（v2.0）实施方案、五项避坑契约与全平台验收报告
     ├── m1-report.md         # M1 正式建仓与 macOS / Windows 11 双端真机实测报告
-    └── roadmap.md           # Vue 接入路线辨析、社区轮子复用边界、M0–M13 演进与后续储备
+    └── roadmap.md           # Vue 接入路线辨析、社区轮子复用边界、M0–M14 演进与后续储备
 ```
 
 ## 深入文档
 
 - [开发者手册与全量 API 参考（组件 / 样式 / 主题 / `useViewport` / `fetch` / C 扩展 / CLI / 无头测试）](./docs/guide.md)
-- [微内核 v1 架构规范与 M2–M13 全平台能力契约](./docs/architecture.md)
+- [微内核 v1 架构规范与 M2–M14 全平台能力契约](./docs/architecture.md)
 - [走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）](./docs/production-plan.md)
 - [M9（v2.0）实施方案、五项避坑契约与全平台验收报告](./docs/m9-report.md)
 - [M1 双端（macOS arm64 & Windows 11 真机）工程化实测报告](./docs/m1-report.md)
-- [Vue 接入路线辨析、四大流派边界对比与 M0–M13 路线图](./docs/roadmap.md)
+- [Vue 接入路线辨析、四大流派边界对比与 M0–M14 路线图](./docs/roadmap.md)

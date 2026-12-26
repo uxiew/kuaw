@@ -350,6 +350,7 @@ export const VirtualTable = defineComponent({
         .map(x => x.item);
     }
 
+    let paintedSelected = p.selected !== undefined && p.selected >= 0 ? p.selected : -1;
     const isRowHighlighted = (at: number) => selectedSet.has(at) || at === p.selected;
 
     function send(start: number, rows: readonly any[]) {
@@ -451,14 +452,19 @@ export const VirtualTable = defineComponent({
         }
       }
 
+      const prevPaintedSel = paintedSelected;
+      const curSel = p.selected !== undefined && p.selected >= 0 ? p.selected : -1;
+      paintedSelected = curSel;
       const was = data.length;
       data = nextView;
       if (was !== data.length) resize(data.length);
+      const isSameRow = (k: number) =>
+        data[k] === old[k] &&
+        (prevHighlighted.has(k) || k === prevPaintedSel) === (selectedSet.has(k) || k === curSel);
       for (let i = 0; i < data.length;) {
-        const sameRow = data[i] === old[i] && prevHighlighted.has(i) === selectedSet.has(i);
-        if (sameRow) { i++; continue; }
+        if (isSameRow(i)) { i++; continue; }
         let j = i + 1;
-        while (j < data.length && (data[j] !== old[j] || prevHighlighted.has(j) !== selectedSet.has(j))) j++;
+        while (j < data.length && !isSameRow(j)) j++;
         send(i, data.slice(i, j));
         i = j;
       }
@@ -701,6 +707,7 @@ export const VirtualTable = defineComponent({
       if (p.selectedRows === undefined) {
         for (const idx of Array.from(selectedSet)) if (idx >= data.length) selectedSet.delete(idx);
       }
+      paintedSelected = p.selected !== undefined && p.selected >= 0 ? p.selected : -1;
       resize(data.length);
       send(0, data.slice(0, FIRST));
       if (data.length > FIRST) later(FIRST, data.length);
@@ -719,9 +726,13 @@ export const VirtualTable = defineComponent({
       }
     });
     watch(() => p.rows, r => { if (r && el) setRows(r); });
-    watch(() => p.selected, (now, was) => {
+    watch(() => p.selected, now => {
+      const nextSel = now !== undefined && now >= 0 ? now : -1;
+      if (nextSel === paintedSelected) return;
+      const prevSel = paintedSelected;
+      paintedSelected = nextSel;
       const changed: number[] = [];
-      for (const i of [was, now]) if (i !== undefined && i >= 0 && i < data.length) changed.push(i);
+      for (const i of [prevSel, nextSel]) if (i >= 0 && i < data.length) changed.push(i);
       resendChangedIndices(changed);
     });
     watch(() => p.selectedRows, next => {

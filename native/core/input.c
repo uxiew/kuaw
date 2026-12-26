@@ -641,14 +641,16 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
     if (out_id) *out_id = deep;
     return DOWN_SELECT;
   }
-  core_clear_selection();
   g_down_node = click;
   update_hover_chain(deep, 0);
   if (click) {
+    uint32_t row_tmp = 0;
+    if (core_row(click, &row_tmp)) core_clear_selection();
     core_notify_damage(click);
     if (out_id) *out_id = click;
     return DOWN_PRESS;
   }
+  core_clear_selection();
   return DOWN_NONE;
 }
 

@@ -211,8 +211,10 @@ static NSDictionary *run(NSString *line) {
     };
   }
   if ([c isEqual:@"use"]) return @{@"ok" : @YES, @"foot" : @(foot(getpid())), @"peak" : @(foot_peak(getpid())), @"rss" : @(rss(getpid())), @"childFoot" : @(child ? foot(child) : 0), @"live" : @(g_live), @"dropped" : @(ev_dropped)};
-  if ([c isEqual:@"node"]) {
+  if ([c isEqual:@"node"] || [c isEqual:@"spans"]) {
+    bool fuzzy = [c isEqual:@"spans"];
     uint32_t i = st_find(a.UTF8String, false);
+    if (!i && fuzzy && a.length) i = st_find(a.UTF8String, true);
     if (!i) return NO_;
     Node *n = &g_nodes[i];
     const KStyle *s = style_of(n);
@@ -224,6 +226,7 @@ static NSDictionary *run(NSString *line) {
       @"ok" : @YES, @"id" : @(i), @"kind" : @(n->kind), @"sid" : @(n->sid), @"hsid" : @(n->hsid), @"hot" : @(n->hot),
       @"x" : @(n->x), @"y" : @(n->y), @"w" : @(n->w), @"h" : @(n->h), @"bx" : @(b[0]), @"by" : @(b[1]),
       @"natural" : @(tw), @"line" : @(th), @"want" : @(fh),
+      @"text" : n->text ? @(n->text) : @"",
       @"fg" : hex(s->fg), @"bg" : hex(s->bg), @"parentBg" : hex(style_of(&g_nodes[n->parent])->bg)
     };
   }
