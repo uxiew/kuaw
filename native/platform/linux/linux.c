@@ -206,6 +206,9 @@ static bool load_gtk4(void) {
   BIND(gtk_file_dialog_select_folder); BIND(gtk_file_dialog_select_folder_finish);
   BIND(gtk_file_dialog_save); BIND(gtk_file_dialog_save_finish);
   BIND(gtk_event_controller_get_current_event_state);
+  BIND(pango_font_description_set_style); BIND(gtk_event_controller_get_current_event); BIND(gdk_keyval_to_unicode);
+  BIND(gtk_im_multicontext_new); BIND(gtk_im_context_set_client_widget); BIND(gtk_im_context_focus_in); BIND(gtk_im_context_focus_out);
+  BIND(gtk_im_context_reset); BIND(gtk_im_context_filter_keypress); BIND(gtk_im_context_get_preedit_string); BIND(gtk_im_context_set_cursor_location);
   BIND(gtk_file_chooser_native_new); BIND(gtk_native_dialog_show);
   BIND(gtk_file_chooser_get_file); BIND(gtk_file_chooser_set_current_name);
   BIND(cairo_scale); BIND(cairo_rotate); BIND(cairo_paint); BIND(cairo_paint_with_alpha); BIND(g_timeout_add);
@@ -402,6 +405,62 @@ static void draw_str_cairo(void *cr, Node *n, const char *s_ptr, uint32_t s_len,
   G.cairo_restore(cr);
   G.g_object_unref(lay);
 }
+// ---------- 自绘表面的画笔 ----------
+void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
+  if (!(rgba & 255)) return;
+  G.cairo_new_path(g);
+  G.cairo_rectangle(g, x, y, w, h);
+  set_rgba(g, rgba);
+  G.cairo_fill(g);
+}
+void plat_surface_cell(float size, float *w, float *h) {
+  int pw = 0, ph = 0;
+  ensure_measure_cr();
+  void *lay = build_pango(g_meas_cr, "MMMMMMMMMM", 10, size, false, true, 0, false, false, KTA_LEFT);
+  G.pango_layout_get_pixel_size(lay, &pw, &ph); // Pango 把每个字的宽度取整到像素，所以十个字正好是十倍，整段排也对得齐
+  G.g_object_unref(lay);
+  *w = (float)pw / 10.f;
+  *h = (float)ph;
+}
+static float surf_draw(void *cr, float x, float y, const char *s, uint32_t n, float size, uint32_t flags, uint32_t rgba) {
+  int pw = 0, ph = 0;
+  void *lay = build_pango(cr, s, n, size, (flags & SURF_BOLD) != 0, true, 0, false, false, KTA_LEFT);
+  if ((flags & SURF_ITALIC) && G.pango_font_description_set_style) {
+    void *d = G.pango_font_description_new();
+    G.pango_font_description_set_family(d, MONO_FAMILY);
+    G.pango_font_description_set_absolute_size(d, (double)size * PANGO_SCALE_K);
+    G.pango_font_description_set_weight(d, (flags & SURF_BOLD) ? PANGO_WEIGHT_SEMIBOLD_K : PANGO_WEIGHT_NORMAL_K);
+    G.pango_font_description_set_style(d, 2); // PANGO_STYLE_ITALIC
+    G.pango_layout_set_font_description(lay, d);
+    G.pango_font_description_free(d);
+  }
+  G.pango_layout_get_pixel_size(lay, &pw, &ph);
+  G.cairo_move_to(cr, x, y);
+  set_rgba(cr, rgba);
+  G.pango_cairo_show_layout(cr, lay);
+  G.g_object_unref(lay);
+  return (float)pw;
+}
+void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
+  float col = 0, right = x;
+  for (uint32_t i = 0; i < n;) {
+    uint32_t from = i, cols = 1;
+    if (cell_w <= 0) i = n;
+    else if ((uint8_t)s[i] < 0x80) {
+      while (i < n && (uint8_t)s[i] < 0x80) i++;
+      cols = i - from;
+    } else { // 可能来自后备字体，宽度说不准，逐个钉在自己的格子里
+      for (i++; i < n && ((uint8_t)s[i] & 0xC0) == 0x80;) i++;
+    }
+    float w = surf_draw(g, x + col * cell_w, y, s + from, i - from, size, flags, rgba);
+    if (cell_w <= 0) right = x + w;
+    col += (float)cols;
+  }
+  if (cell_w > 0) right = x + col * cell_w;
+  if (flags & SURF_UNDERLINE) plat_surface_fill(g, x, y + size * 1.15f, right - x, 1, rgba);
+  if (flags & SURF_STRIKE) plat_surface_fill(g, x, y + size * .75f, right - x, 1, rgba);
+}
+
 static void draw_svg_cairo(void *cr, Node *n, float al) {
   Svg *sv = n->svg;
   const KStyle *s = style_of(n);
@@ -553,6 +612,15 @@ static void paint_in(void *cr, uint32_t id, float left, float top, float right, 
       }
     }
     if (n->kind == K_SVG) draw_svg_cairo(cr, n, al);
+    if (n->kind == K_SURFACE) {
+      float x, y, w, h;
+      core_inner(n, &x, &y, &w, &h);
+      G.cairo_save(cr);
+      G.cairo_rectangle(cr, x, y, w, h);
+      G.cairo_clip(cr);
+      core_surface_paint(id, cr, (float[4]){left, top, right - left, bot - top}, al);
+      G.cairo_restore(cr);
+    }
     if (n->kind == K_IMAGE) draw_image_cairo(cr, n, rad, al);
   }
   if (!scrollable) {
@@ -760,6 +828,8 @@ static void lx_relayout(void) {
   KDamage peek;
   if (g_fi.laid || core_peek_damage((float)g_win_w, (float)g_win_h, &peek)) G.gtk_widget_queue_draw(g_area);
 }
+
+void plat_frame(void) { lx_relayout(); }
 
 // ---------- 帧队列与 --child 双管道 IPC ----------
 typedef struct Q {
@@ -1313,8 +1383,11 @@ static int on_backup_tick(void *ud) { // 窗口最小化、藏进托盘时帧时
   g_tick_backup = g_tick_id && frame_step();
   return g_tick_backup;
 }
+static float g_mx, g_my; // 滚轮事件不带坐标，用最后一次移动的位置
 static void on_motion(void *ctrl, double x, double y, void *ud) {
   (void)ctrl; (void)ud;
+  g_mx = (float)x;
+  g_my = (float)y;
   bool nl = false;
   bool dirty = core_pointer_move((float)x, (float)y, &nl);
   if (nl) lx_relayout();
@@ -1369,7 +1442,7 @@ static void on_released(void *gesture, int n_press, double x, double y, void *ud
 static int on_scroll(void *ctrl, double dx, double dy, void *ud) {
   (void)ctrl; (void)dx; (void)ud;
   // GTK4 scroll dy 为行数单位（约每格 1.0），换算为 36 DIP 步长
-  if (core_wheel((float)g_win_w * 0.5f, (float)g_win_h * 0.5f, (float)dy * 36.f)) {
+  if (core_wheel(g_mx, g_my, (float)dy * 36.f)) {
     lx_relayout();
     return 1;
   }
@@ -1400,8 +1473,60 @@ static const char *gdk_key_name(unsigned int kv, char buf[16]) {
   if (kv > 0x20 && kv < 0x7f) { buf[0] = (char)kv; buf[1] = 0; return buf; }
   return NULL;
 }
+// ---------- 自绘表面的输入法 ----------
+static void *g_im;           // GtkIMContext
+static uint32_t g_im_for;    // 输入法现在服务哪个表面
+static bool g_surf_composing;
+static void on_im_commit(void *im, const char *s, void *ud) {
+  (void)im; (void)ud;
+  g_surf_composing = false;
+  if (s) core_surface_text(s, (uint32_t)strlen(s));
+}
+static void on_im_preedit(void *im, void *ud) {
+  (void)ud;
+  char *s = NULL;
+  G.gtk_im_context_get_preedit_string(im, &s, NULL, NULL);
+  g_surf_composing = s && s[0];
+  core_surface_preedit(s ? s : "", s ? (uint32_t)strlen(s) : 0);
+  G.g_free(s);
+  lx_relayout();
+}
+static void im_follow(void) { // 焦点换了表面、光标动了，都要告诉输入法
+  if (!g_im) return;
+  if (g_im_for != g_surface) {
+    G.gtk_im_context_reset(g_im);
+    g_surf_composing = false;
+    if (g_surface) G.gtk_im_context_focus_in(g_im);
+    else G.gtk_im_context_focus_out(g_im);
+    g_im_for = g_surface;
+  }
+  float r[4];
+  if (g_surface && core_surface_caret(r)) {
+    int at[4] = {(int)r[0], (int)r[1], (int)r[2], (int)r[3]}; // GdkRectangle
+    G.gtk_im_context_set_cursor_location(g_im, at);
+  }
+}
+static bool im_filter(void *ctrl) {
+  void *ev = g_im && G.gtk_event_controller_get_current_event ? G.gtk_event_controller_get_current_event(ctrl) : NULL;
+  return ev && G.gtk_im_context_filter_keypress(g_im, ev);
+}
+static void surface_key(void *ctrl, unsigned int keyval, const char *name, uint32_t mods) {
+  im_follow();
+  if (g_surf_composing && im_filter(ctrl)) return; // 正在组词时所有按键先归输入法
+  unsigned int cp = G.gdk_keyval_to_unicode ? G.gdk_keyval_to_unicode(keyval) : 0;
+  char text[8] = {0};
+  if (cp >= 0x20 && cp != 0x7f) {
+    if (cp < 0x80) text[0] = (char)cp;
+    else if (cp < 0x800) { text[0] = (char)(0xC0 | cp >> 6); text[1] = (char)(0x80 | (cp & 63)); }
+    else if (cp < 0x10000) { text[0] = (char)(0xE0 | cp >> 12); text[1] = (char)(0x80 | (cp >> 6 & 63)); text[2] = (char)(0x80 | (cp & 63)); }
+    else { text[0] = (char)(0xF0 | cp >> 18); text[1] = (char)(0x80 | (cp >> 12 & 63)); text[2] = (char)(0x80 | (cp >> 6 & 63)); text[3] = (char)(0x80 | (cp & 63)); }
+  }
+  if (!name && !text[0]) { (void)im_filter(ctrl); return; } // 死键之类，只有输入法认得
+  KKey k = {.name = name ? name : "", .text = text, .mods = mods};
+  if (core_surface_key(&k) == SURF_KEY_TEXT && !im_filter(ctrl)) core_surface_text(text, (uint32_t)strlen(text));
+}
 static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int state, void *ud) {
-  (void)ctrl; (void)keycode; (void)ud;
+  (void)keycode; (void)ud;
   uint32_t mods = 0;
   if (state & GDK_CONTROL_MASK_K) mods |= KMOD_CTRL | KMOD_PRIMARY;
   if (state & (GDK_SUPER_MASK_K | GDK_META_MASK_K)) mods |= KMOD_META;
@@ -1409,6 +1534,11 @@ static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int sta
   if ((state & GDK_SHIFT_MASK_K) || keyval == GDK_KEY_ISO_Left_Tab_K) mods |= KMOD_SHIFT;
   char buf[16];
   const char *kn = gdk_key_name(keyval, buf);
+  if (g_surface) {
+    surface_key(ctrl, keyval, kn, mods);
+    lx_relayout();
+    return 1;
+  }
   if (kn && core_key(kn, mods)) {
     lx_relayout();
     return 1;
@@ -1550,6 +1680,13 @@ bool kuaw_linux_open(const char *title, int w, int h) {
   void *key = G.gtk_event_controller_key_new();
   G.g_signal_connect_data(key, "key-pressed", (GCallback)on_key, NULL, NULL, 0);
   G.gtk_widget_add_controller(g_win, key);
+  if (G.gtk_im_multicontext_new && G.gtk_im_context_set_client_widget && G.gtk_im_context_focus_in && G.gtk_im_context_focus_out && G.gtk_im_context_reset &&
+      G.gtk_im_context_filter_keypress && G.gtk_im_context_get_preedit_string && G.gtk_im_context_set_cursor_location) {
+    g_im = G.gtk_im_multicontext_new();
+    G.gtk_im_context_set_client_widget(g_im, g_area);
+    G.g_signal_connect_data(g_im, "commit", (GCallback)on_im_commit, NULL, NULL, 0);
+    G.g_signal_connect_data(g_im, "preedit-changed", (GCallback)on_im_preedit, NULL, NULL, 0);
+  }
 
   if (G.gtk_drop_target_new && G.gdk_file_list_get_type && G.gdk_file_list_get_files && G.g_value_get_boxed) {
     void *dt = G.gtk_drop_target_new(G.gdk_file_list_get_type(), 1 /* GDK_ACTION_COPY */);

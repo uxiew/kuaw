@@ -97,6 +97,21 @@ uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
 }
 uint32_t last_damaged;
 void plat_destroy(uint32_t id) { (void)id; }
+// 自绘表面的假画笔：把画了什么记成一行行文字，"字@列x坐标,行y坐标#颜色"和"块:x,y,宽,高#颜色"
+static char surf_log[16384];
+static int surf_frames;
+void plat_frame(void) { surf_frames++; }
+void plat_surface_cell(float size, float *w, float *h) { *w = size * .5f, *h = size; }
+void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
+  (void)g;
+  size_t n = strlen(surf_log);
+  snprintf(surf_log + n, sizeof surf_log - n, "块:%g,%g,%g,%g#%08x\n", x, y, w, h, rgba);
+}
+void plat_surface_text(void *g, float x, float y, const char *s, uint32_t len, float cell_w, float size, uint32_t flags, uint32_t rgba) {
+  (void)g, (void)size;
+  size_t n = strlen(surf_log);
+  snprintf(surf_log + n, sizeof surf_log - n, "%.*s@%g,%g%s%s#%08x\n", (int)len, s, x, y, cell_w > 0 ? "" : "整", flags ? "样式" : "", rgba);
+}
 void plat_damage(uint32_t id) {
   last_damaged = id;
   float b[4], c[4];

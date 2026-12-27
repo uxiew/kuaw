@@ -337,6 +337,10 @@ void plat_edit_hide(void) {
 }
 void plat_destroy(uint32_t id) { (void)id; }
 void plat_damage(uint32_t id) { (void)id; }
+void plat_frame(void) {}
+void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) { (void)g, (void)x, (void)y, (void)w, (void)h, (void)rgba; }
+void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) { (void)g, (void)x, (void)y, (void)s, (void)n, (void)cell_w, (void)size, (void)flags, (void)rgba; }
+void plat_surface_cell(float size, float *w, float *h) { *w = size * .6f, *h = size * 1.2f; }
 
 // ---------- 桌面能力模拟与真实无头异步 HTTP（剪贴板 / 菜单 / 文件对话框完全隔离在进程内）----------
 static char *g_mock_menu, *g_mock_dialog, *g_mock_http, *g_mock_share, *g_mock_alert;

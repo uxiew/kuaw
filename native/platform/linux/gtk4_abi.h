@@ -131,6 +131,7 @@ typedef struct Gtk4Api {
   void (*pango_font_description_set_family)(void *desc, const char *family);
   void (*pango_font_description_set_absolute_size)(void *desc, double size);
   void (*pango_font_description_set_weight)(void *desc, int weight);
+  void (*pango_font_description_set_style)(void *desc, int style);
   void (*pango_font_description_free)(void *desc);
   void (*pango_layout_set_font_description)(void *layout, const void *desc);
   void (*pango_layout_set_text)(void *layout, const char *text, int length);
@@ -186,6 +187,16 @@ typedef struct Gtk4Api {
   int (*gtk_event_controller_get_current_event_state)(void *controller);
   void *(*gtk_event_controller_scroll_new)(int flags);
   void *(*gtk_event_controller_key_new)(void);
+  void *(*gtk_event_controller_get_current_event)(void *controller);
+  unsigned int (*gdk_keyval_to_unicode)(unsigned int keyval);
+  void *(*gtk_im_multicontext_new)(void);
+  void (*gtk_im_context_set_client_widget)(void *im, void *widget);
+  void (*gtk_im_context_focus_in)(void *im);
+  void (*gtk_im_context_focus_out)(void *im);
+  void (*gtk_im_context_reset)(void *im);
+  int (*gtk_im_context_filter_keypress)(void *im, void *event);
+  void (*gtk_im_context_get_preedit_string)(void *im, char **str, void **attrs, int *cursor);
+  void (*gtk_im_context_set_cursor_location)(void *im, const void *rect);
   void *(*gtk_text_new)(void);
   void (*gtk_text_set_visibility)(void *t, int vis);
   void (*gtk_text_set_placeholder_text)(void *t, const char *ph);

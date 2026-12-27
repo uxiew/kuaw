@@ -326,6 +326,23 @@ static CTFontRef surface_font(float size, uint32_t flags) {
   if (!slant[b][i]) slant[b][i] = CTFontCreateCopyWithAttributes(up, 0, &m, NULL);
   return slant[b][i] ?: up;
 }
+/** 终端图标（Powerline、Nerd Font）用的是私有区码点，系统不会替它找后备字体，得自己从装了的字体里挑一个。没装返回 NULL */
+static CTFontRef symbol_font(float size) {
+  static NSString *family;
+  static bool looked;
+  static CTFontRef cache[128];
+  if (!looked) {
+    looked = true;
+    NSArray<NSString *> *all = CFBridgingRelease(CTFontManagerCopyAvailableFontFamilyNames()); // 别用 NSFontManager 查：它会把所有字体载进来，多占 9 MB
+    for (NSString *f in all) {
+      if (![f containsString:@"Nerd Font"]) continue;
+      if (!family || [f hasPrefix:@"Symbols"]) family = f; // 只含图标的那款优先
+    }
+  }
+  int i = MIN(127, MAX(1, (int)size));
+  if (family && !cache[i]) cache[i] = CTFontCreateWithName((__bridge CFStringRef)family, size, NULL);
+  return cache[i];
+}
 void plat_surface_cell(float size, float *w, float *h) {
   CTFontRef f = font(size, false, true);
   UniChar m = 'M';
@@ -336,6 +353,9 @@ void plat_surface_cell(float size, float *w, float *h) {
   CGFloat k = g_win.backingScaleFactor > 0 ? g_win.backingScaleFactor : 2;
   *w = (float)(round(adv.width * k) / k); // 对齐到物理像素，否则每列的字清晰度不一样
   *h = (float)ceil(CTFontGetAscent(f) + CTFontGetDescent(f) + CTFontGetLeading(f));
+}
+void plat_frame(void) {
+  if (g_doc) mac_render();
 }
 void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
   if (!(rgba & 255)) return;
@@ -379,11 +399,15 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
         CTFontDrawGlyphs(f, glyphs, at, ng, c);
         ng = 0;
       }
-    } else { // 等宽字体里没有这个字：交给 CoreText 找后备字体
-      CFAttributedStringRef a = attr(s + i, len, f, rgba, KTA_LEFT);
+    } else { // 等宽字体里没有这个字：交给 CoreText 找后备字体。它靠改文字矩阵来定位，所以攒着的要先画掉，画完再把矩阵改回来，否则后面的字全偏到屏幕外
+      if (ng) CTFontDrawGlyphs(f, glyphs, at, ng, c);
+      ng = 0;
+      bool icon = (cp >= 0xe000 && cp <= 0xf8ff) || (cp >= 0xf0000 && cp <= 0x10ffff);
+      CFAttributedStringRef a = attr(s + i, len, icon ? symbol_font(size) ?: f : f, rgba, KTA_LEFT);
       CTLineRef l = CTLineCreateWithAttributedString(a);
       CGContextSetTextPosition(c, gx, base);
       CTLineDraw(l, c);
+      CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
       if (cell_w <= 0) right = gx + (float)CTLineGetTypographicBounds(l, NULL, NULL, NULL);
       CFRelease(l);
       CFRelease(a);

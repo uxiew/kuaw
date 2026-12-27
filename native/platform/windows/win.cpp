@@ -22,6 +22,7 @@
 #include <d2d1.h>
 #include <d2d1helper.h>
 #include <dwrite.h>
+#include <dwrite_1.h>
 #include <wincodec.h>
 #include <io.h>
 #include <math.h>
@@ -580,6 +581,32 @@ static const char *win_vk_name(WPARAM w, char buf[16]) {
   return nullptr;
 }
 static void relayout(void);
+static bool g_surf_mute; // 这次按键表面已经处理了，系统随后补来的 WM_CHAR 不要再当打字
+static void surface_key(WPARAM w, LPARAM l) {
+  g_surf_mute = false;
+  if (w == VK_PROCESSKEY) return; // 输入法在用
+  char kb[16], text[2] = {0, 0};
+  const char *kn = win_vk_name(w, kb);
+  uint32_t mods = win_mods();
+  if (GetKeyState(VK_RMENU) < 0 && (mods & KMOD_CTRL)) mods &= ~(uint32_t)(KMOD_CTRL | KMOD_ALT | KMOD_PRIMARY); // 欧洲键盘的 AltGr 报成 Ctrl+Alt，其实是在打字
+  UINT ch = MapVirtualKeyW((UINT)w, MAPVK_VK_TO_CHAR) & 0x7fffffff;
+  if (ch >= 0x20 && ch != 0x7f && !(mods & KMOD_CTRL)) text[0] = ch < 0x7f ? (char)ch : '?'; // 只用来说明"这是打字"，真正的字由 WM_CHAR 给
+  if (!kn && !text[0]) return;
+  KKey k = {kn ? kn : "", text, mods, (l & (1 << 30)) != 0, false};
+  g_surf_mute = core_surface_key(&k) != SURF_KEY_TEXT;
+  relayout();
+}
+static void surface_ime_place(HWND h) { // 候选窗跟着终端光标走
+  float r[4];
+  HIMC c = core_surface_caret(r) ? ImmGetContext(h) : nullptr;
+  if (!c) return;
+  POINT at = {(LONG)(r[0] * g_scale), (LONG)((r[1] - g_scroll) * g_scale)};
+  CANDIDATEFORM cf = {0, CFS_EXCLUDE, at, {at.x, at.y, at.x + (LONG)(r[2] * g_scale), at.y + (LONG)(r[3] * g_scale)}};
+  ImmSetCandidateWindow(c, &cf);
+  COMPOSITIONFORM pf = {CFS_POINT, at, {0, 0, 0, 0}};
+  ImmSetCompositionWindow(c, &pf);
+  ImmReleaseContext(h, c);
+}
 // 开着云母/亚克力时客户区按预乘 Alpha 交给 DWM，而 RichEdit 走 GDI 画出来的像素 Alpha 全是 0，
 // 会把底下材质叠进输入框（深色泛白，浅色黑字直接隐身）；画完把 Alpha 刷回 255，RGB 一位不动
 static bool ensure_ed_buf(int w, int h) {
@@ -794,6 +821,68 @@ static void draw_text(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, const Node
   if (dyed.length) l->SetDrawingEffect(nullptr, dyed);
   for (auto &p : pen) drop(p.b);
 }
+// ---------- 自绘表面的画笔 ----------
+struct SurfPen {
+  ID2D1RenderTarget *rt;
+  ID2D1SolidColorBrush *b;
+};
+void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
+  SurfPen *p = (SurfPen *)g;
+  if (rgba & 255) fill(p->rt, p->b, D2D1::RectF(x, y, x + w, y + h), 0, rgba, 0, 0);
+}
+static float surf_advance(float size, float *h) { // 等宽字体自己的字宽
+  DWRITE_TEXT_METRICS m = DWRITE_TEXT_METRICS();
+  IDWriteTextLayout *l = make_layout("M", 1, size, false, true, 1e4f, 1e4f, false);
+  if (l) l->GetMetrics(&m);
+  drop(l);
+  if (h) *h = m.height;
+  return m.widthIncludingTrailingWhitespace;
+}
+void plat_surface_cell(float size, float *w, float *h) {
+  float k = g_scale > 0 ? g_scale : 1, ht = 0, adv = surf_advance(size, &ht);
+  *w = roundf(adv * k) / k; // 对齐到物理像素，否则每列的字清晰度不一样
+  *h = ceilf(ht);
+}
+void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
+  SurfPen *p = (SurfPen *)g;
+  float right = x, base = 0, col = 0, gap = cell_w > 0 ? cell_w - surf_advance(size, nullptr) : 0;
+  for (uint32_t i = 0; i < n;) {
+    uint32_t from = i, cols = 1;
+    if (cell_w <= 0) i = n;
+    else if ((uint8_t)s[i] < 0x80) { // 英文数字整段排，字宽和格宽的零头用字距补上
+      while (i < n && (uint8_t)s[i] < 0x80) i++;
+      cols = i - from;
+    } else { // 其他字可能来自后备字体，宽度说不准，逐个钉在自己的格子里
+      for (i++; i < n && ((uint8_t)s[i] & 0xC0) == 0x80;) i++;
+    }
+    IDWriteTextLayout *l = make_layout(s + from, i - from, size, (flags & SURF_BOLD) != 0, true, 1e4f, 1e4f, false);
+    if (!l) return;
+    DWRITE_TEXT_RANGE all = {0, 0xffffffffu};
+    if (flags & SURF_ITALIC) l->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, all);
+    IDWriteTextLayout1 *l1 = nullptr;
+    if (cols > 1 && fabsf(gap) > .001f && SUCCEEDED(l->QueryInterface(__uuidof(IDWriteTextLayout1), (void **)&l1))) l1->SetCharacterSpacing(0, gap, 0, all);
+    drop(l1);
+    p->rt->DrawTextLayout(D2D1::Point2F(x + col * cell_w, y), l, ink(p->b, rgba), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    if (flags & (SURF_UNDERLINE | SURF_STRIKE)) {
+      DWRITE_LINE_METRICS lm = DWRITE_LINE_METRICS();
+      DWRITE_TEXT_METRICS tm = DWRITE_TEXT_METRICS();
+      UINT32 nl = 0;
+      l->GetLineMetrics(&lm, 1, &nl);
+      l->GetMetrics(&tm);
+      base = lm.baseline;
+      if (cell_w <= 0) right = x + tm.widthIncludingTrailingWhitespace;
+    }
+    drop(l);
+    col += (float)cols;
+  }
+  if (cell_w > 0) right = x + col * cell_w;
+  if (flags & SURF_UNDERLINE) plat_surface_fill(g, x, y + base + 2, right - x, 1, rgba);
+  if (flags & SURF_STRIKE) plat_surface_fill(g, x, y + base - size * .3f, right - x, 1, rgba);
+}
+void plat_frame(void) {
+  if (g_win) relayout();
+}
+
 static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float left, float top, float right, float bot, uint32_t editing, float al);
 // left/top/right/bot：当前坐标系里看得见的矩形边界。al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
 static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float left, float top, float right, float bot, uint32_t editing, float al) {
@@ -833,6 +922,15 @@ static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id
     }
   }
   if (clip) rt->PushAxisAlignedClip(&f, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  if (self_vis && n->kind == K_SURFACE) {
+    SurfPen pen = {rt, b};
+    float x, y, w, h, dirty[4] = {left, top, right - left, bot - top};
+    core_inner(n, &x, &y, &w, &h);
+    D2D1_RECT_F in = D2D1::RectF(x, y, x + w, y + h);
+    rt->PushAxisAlignedClip(&in, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    core_surface_paint(id, &pen, dirty, al);
+    rt->PopAxisAlignedClip();
+  }
   if (self_vis) {
     if ((id != editing || g_field_veiled) && ((n->text && n->len) || (n->kind == K_INPUT && n->hlen))) { // 正在编辑的由 RichEdit 显示
       float x, y, w, h;
@@ -2830,6 +2928,10 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   }
   case WM_KEYDOWN: {
+    if (g_surface) {
+      surface_key(w, l);
+      return 0;
+    }
     char kb[16];
     const char *kn = win_vk_name(w, kb);
     if (kn && core_key(kn, win_mods())) {
@@ -2838,6 +2940,60 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     break;
   }
+  case WM_SYSKEYDOWN: // Alt 组合。Alt+F4、Alt+空格 是系统的，不拦
+    if (g_surface && w != VK_F4 && w != VK_SPACE && w != VK_MENU) {
+      surface_key(w, l);
+      return 0;
+    }
+    break;
+  case WM_SYSCHAR:
+    if (g_surface && w != ' ') return 0; // 不接的话系统会"叮"一声
+    break;
+  case WM_CHAR: {
+    static wchar_t high; // 一个 emoji 分两条消息来
+    if (!g_surface) break;
+    if (g_surf_mute || w < 0x20 || w == 0x7f) return 0; // 这一下已经当按键处理过了
+    wchar_t c = (wchar_t)w, pair[2] = {high, c};
+    if (c >= 0xD800 && c < 0xDC00) { high = c; return 0; }
+    bool two = high && c >= 0xDC00 && c < 0xE000;
+    high = 0;
+    uint32_t n = 0;
+    char *u = two ? utf8(pair, 2, &n) : utf8(&c, 1, &n);
+    core_surface_text(u, n);
+    free(u);
+    relayout();
+    return 0;
+  }
+  case WM_IME_STARTCOMPOSITION:
+    if (!g_surface) break;
+    surface_ime_place(h);
+    return 0; // 组字中的内容自己画，不要系统那个小白窗
+  case WM_IME_COMPOSITION: {
+    HIMC c = g_surface ? ImmGetContext(h) : nullptr;
+    if (!c) break;
+    for (int done = 1; done >= 0; done--) { // 先收上屏的字，再更新还在组的
+      DWORD what = done ? GCS_RESULTSTR : GCS_COMPSTR;
+      if (!(l & what)) continue;
+      LONG bytes = ImmGetCompositionStringW(c, what, nullptr, 0);
+      wchar_t *t = bytes > 0 ? (wchar_t *)malloc((size_t)bytes) : nullptr;
+      if (t) ImmGetCompositionStringW(c, what, t, (DWORD)bytes);
+      uint32_t n = 0;
+      char *u = t ? utf8(t, (int)(bytes / 2), &n) : nullptr;
+      if (done) core_surface_text(u, n);
+      core_surface_preedit(done ? "" : u, done ? 0 : n);
+      free(u);
+      free(t);
+    }
+    ImmReleaseContext(h, c);
+    surface_ime_place(h);
+    relayout();
+    return 0;
+  }
+  case WM_IME_ENDCOMPOSITION:
+    if (!g_surface) break;
+    core_surface_preedit("", 0);
+    relayout();
+    return 0;
   case WM_HOTKEY:
     if (w >= 1 && w <= GKEY_MAX_SLOTS && g_win_gkeys[w].active) {
       host_emit(EV_GLOBAL_KEY, (uint32_t)w, g_win_gkeys[w].mods, g_win_gkeys[w].key, (uint32_t)strlen(g_win_gkeys[w].key));

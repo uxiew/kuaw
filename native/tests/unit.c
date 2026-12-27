@@ -2731,6 +2731,177 @@ static void vt_engine_unit(void) {
   ok("终端引擎：改窗口宽度时内容重新折行，提示符位置跟着走；底色和组合 emoji 如实输出", g_vt_bad == 0);
 }
 
+// ---------- 终端直接画到界面上：按键 → PTY → 程序 → 画出来，整条链路 ----------
+static struct { void (*fn)(void *); void *ud; } g_ut_posted[256];
+static int g_ut_nposted;
+static pthread_mutex_t g_ut_post_mu = PTHREAD_MUTEX_INITIALIZER;
+static void ut_post_main(void (*fn)(void *), void *ud) { // 读线程、工作线程投递来的，和真宿主一样留到主线程跑
+  pthread_mutex_lock(&g_ut_post_mu);
+  if (g_ut_nposted < 256) { g_ut_posted[g_ut_nposted].fn = fn; g_ut_posted[g_ut_nposted++].ud = ud; }
+  pthread_mutex_unlock(&g_ut_post_mu);
+}
+static void ut_run_main(void) {
+  for (;;) {
+    pthread_mutex_lock(&g_ut_post_mu);
+    if (!g_ut_nposted) { pthread_mutex_unlock(&g_ut_post_mu); return; }
+    void (*fn)(void *) = g_ut_posted[0].fn;
+    void *ud = g_ut_posted[0].ud;
+    memmove(&g_ut_posted[0], &g_ut_posted[1], (size_t)--g_ut_nposted * sizeof g_ut_posted[0]);
+    pthread_mutex_unlock(&g_ut_post_mu);
+    fn(ud);
+  }
+}
+static bool ut_pty(const char *method, const char *json, const char *in, const char *want) {
+  KuawExtResult r = {0};
+  bool hit = ut_call_async_once("pty", method, json, (const uint8_t *)in, in ? strlen(in) : 0, &r) && (!want || (r.text && strstr(r.text, want)));
+  if (!hit) printf("  %s %s：要 %s，得到 %.400s\n", method, json, want ? want : "成功", r.text ? r.text : "(无)");
+  kuaw_ext_result_dispose(&r);
+  ut_run_main();
+  return hit;
+}
+/** 灌一段程序输出并等它传到界面：连续输出时唤醒有节流，欠着的那次由读线程稍后补上 */
+static void ut_out(const char *text) {
+  ut_pty("feedSynthetic", "{\"paneId\":1}", text, NULL);
+  usleep(45000);
+  ut_run_main();
+}
+/** 等屏幕上出现某段文字，最多 2 秒 */
+static bool ut_pty_wait(const char *want) {
+  KuawExtResult r = {0};
+  for (int i = 0; i < 100; i++) {
+    (void)ut_call_async_once("pty", "capture", "{\"paneId\":1}", NULL, 0, &r);
+    bool hit = r.text && strstr(r.text, want);
+    if (i == 99 && !hit) printf("  等不到 %s，屏幕是 %.300s\n", want, r.text ? r.text : "");
+    kuaw_ext_result_dispose(&r);
+    ut_run_main();
+    if (hit) return true;
+    usleep(20000);
+  }
+  return false;
+}
+static bool ut_painted(const char *want) {
+  surf_log[0] = 0;
+  core_surface_paint(2, NULL, (float[4]){0, 0, 400, 300}, 1.f);
+  bool hit = strstr(surf_log, want) != NULL;
+  if (!hit) printf("  没画出 %s，画了：\n%.1200s", want, surf_log);
+  return hit;
+}
+static int ut_key(const char *name, const char *text, uint32_t mods) { return core_surface_key(&(KKey){.name = name, .text = text, .mods = mods}); }
+
+static void pty_surface_unit(void) {
+  core_reset();
+  kuaw_ext_shutdown();
+  char home[256];
+  snprintf(home, sizeof home, "/tmp/kuaw-ut-surf-%d", (int)getpid());
+  setenv("KUAW_NEX_HOME", home, 1);
+  static const KuawExtUiBridge bridge = {.platform = KUAW_EXT_UI_MACOS, .run_on_main = ut_post_main};
+  kuaw_ext_set_ui_bridge(&bridge);
+  kuaw_ext_register(kuaw_ext_pty());
+  Fb f = {0};
+  FB_OP(&f, OP_CREATE, 2, K_SURFACE, 0);
+  FB_OP(&f, OP_INSERT, 1, 2, 0);
+  const char *e = fb_apply(&f);
+  core_layout(400, 300);
+
+  // cat -v 会把收到的控制字符显示成 ^C、^[ 这样，正好看按键编得对不对
+  bool up = !e && ut_pty("spawn", "{\"cols\":20,\"rows\":5,\"shell\":\"/bin/sh\",\"cmd\":\"stty raw -echo; echo ready; exec cat -v\"}", NULL, "\"id\":1") && ut_pty_wait("ready");
+#define UT_ATTACH "\"paneId\":1,\"padding\":0,\"fg\":\"#ffffff\",\"bg\":\"#000000\",\"cursor\":\"#00ff00\",\"selection\":\"#0000ff\",\"leader\":\"Ctrl+B\"," \
+  "\"palette\":\"000000,ff0000,00ff00,ffff00,0000ff,ff00ff,00ffff,ffffff,111111,222222,333333,444444,555555,666666,777777,888888\""
+  up = up && ut_pty("attach", "{\"node\":2,\"fontSize\":10," UT_ATTACH "}", NULL, "true") && ut_pty("snapshot", "{\"paneId\":1}", NULL, "\"cols\":80,\"rows\":30");
+  ut_out("\x1b[2J\x1b[Hab \x1b[31mcd\x1b[0m\xe4\xb8\xad" "e\r\n\x1b[44mxy\x1b[0mz");
+  bool drew = up && ut_painted("ab@0,0#ffffffff\n") && ut_painted("cd@15,0#ff0000ff\n") && ut_painted("\xe4\xb8\xad@25,0整#ffffffff\n") && ut_painted("e@35,0#ffffffff\n") &&
+              ut_painted("块:0,10,10,10#0000ffff\n") && ut_painted("xyz@0,10#ffffffff\n") && ut_painted("块:15,10,5,1#00ff00ff\n");
+  ok("终端表面：按节点大小定行列数，按格画字、底色、双宽字，没焦点时光标是空心框", drew);
+
+  core_surface_focus(2);
+  int typed = ut_key("h", "h", 0), eaten = ut_key("c", "", KMOD_CTRL);
+  core_surface_text("hi", 2);
+  eaten += ut_key("ArrowUp", "", 0) * 10 + ut_key("Enter", "", 0) * 100;
+  bool keys = typed == SURF_KEY_TEXT && eaten == 111 && ut_pty_wait("^Chi^[[A^M");
+  int lead = ut_key("b", "", KMOD_CTRL), next = ut_key("c", "c", 0);
+  ut_pty("resumeKeys", "{\"paneId\":1}", NULL, NULL);
+  keys = keys && lead == SURF_KEY_APP && next == SURF_KEY_APP && ut_key("c", "c", 0) == SURF_KEY_TEXT && ut_key("t", "", KMOD_META | KMOD_PRIMARY) == SURF_KEY_APP;
+  ok("终端表面：打字走输入法，控制键编码后直达程序；前缀键和 ⌘ 组合还给应用", keys);
+
+  ut_out("\x1b[2J\x1b[Hone two https://a.b/c, end\r\n");
+  float px = 22, py = 5; // 第 5 列，落在 two 上
+  uint32_t id = 0;
+  bool nl = false;
+  for (int i = 0; i < 2; i++) { core_pointer_down(px, py, &id, &nl); core_pointer_up(px, py); }
+  bool sel = ut_pty("selection", "{\"paneId\":1}", NULL, "two") && ut_painted("块:20,0,15,10#0000ffff\n");
+  core_pointer_down(1, py, &id, &nl);
+  core_pointer_move(17, py, &nl);
+  core_pointer_up(17, py);
+  sel = sel && ut_pty("selection", "{\"paneId\":1}", NULL, "one");
+  g_ut_evt_buf[0] = 0;
+  kuaw_ext_set_event_sink(ut_on_ext_event);
+  core_set_mods(KMOD_META | KMOD_PRIMARY);
+  core_pointer_down(70, py, &id, &nl);
+  core_pointer_up(70, py);
+  core_set_mods(0);
+  sel = sel && strstr(g_ut_evt_buf, "\"url\":\"https://a.b/c\"");
+  if (!sel) printf("  链接事件：%s\n", g_ut_evt_buf);
+  ok("终端表面：双击选词、拖动选字、按住 ⌘ 点网址", sel);
+
+  static char many[4000];
+  size_t n = 0;
+  for (int i = 1; i <= 200; i++) n += (size_t)snprintf(many + n, sizeof many - n, "L%d.\r\n", i);
+  ut_out(many);
+  bool scroll = ut_painted("L200.@0,280") && core_wheel(10, 10, -300) && ut_painted("L142.@0,0") && ut_painted("块:394,") && !strstr(surf_log, "L200.@"); // 往回翻 30 行
+  scroll = scroll && ut_pty("find", "{\"paneId\":1,\"query\":\"50.\"}", NULL, "{\"count\":2,\"index\":1}") && ut_pty("find", "{\"paneId\":1,\"query\":\"50.\",\"step\":1}", NULL, "\"index\":2") && ut_painted("L50.@");
+  core_surface_text("q", 1); // 一打字就回到最底下
+  scroll = scroll && ut_painted("L200.@0,280");
+  ok("终端表面：滚轮翻历史、查找跳转、一打字就回到底部", scroll);
+
+  ut_out("\x1b[2J\x1b[H\x1b[?1000h\x1b[?1006h");
+  core_pointer_down(12, 25, &id, &nl);
+  core_pointer_up(12, 25);
+  bool mouse = ut_pty_wait("^[[<0;3;3M^[[<0;3;3m");
+  core_wheel(12, 25, 10);
+  mouse = mouse && ut_pty_wait("^[[<65;3;3M");
+  ok("终端表面：程序要鼠标时，点击和滚轮按它要的格式发过去", mouse);
+
+  // 连按着灌 1 MB 输入而程序不读：主线程一下都不能等
+  ut_pty("spawn", "{\"cols\":20,\"rows\":5,\"shell\":\"/bin/sh\",\"cmd\":\"stty raw -echo; sleep 3\"}", NULL, "\"id\":2");
+  usleep(100000);
+  static char big[1 << 20];
+  memset(big, 'x', sizeof big);
+  f = (Fb){0};
+  FB_OP(&f, OP_CREATE, 3, K_SURFACE, 0);
+  FB_OP(&f, OP_INSERT, 1, 3, 0);
+  e = fb_apply(&f);
+  core_layout(400, 300);
+  ut_pty("attach", "{\"node\":3,\"paneId\":2,\"fontSize\":10}", NULL, "true");
+  core_surface_focus(3);
+  uint64_t t0 = kuaw_now();
+  core_surface_text(big, sizeof big);
+  double took = (double)(kuaw_now() - t0) / 1e6;
+  bool nowait = !e && g_surface == 3 && took < 50;
+  if (!nowait) printf("  写 1 MB 用了 %.1f ms\n", took);
+
+  // 节点删了、窗格还在往外输出；窗格关了、节点还在：都不能崩
+  f = (Fb){0};
+  FB_OP(&f, OP_REMOVE, 2);
+  e = fb_apply(&f);
+  ut_out("still here");
+  ut_pty("close", "{\"paneId\":2}", NULL, NULL);
+  surf_log[0] = 0;
+  core_surface_paint(3, NULL, (float[4]){0, 0, 400, 300}, 1.f);
+  (void)ut_key("c", "", KMOD_CTRL);
+  core_surface_text("z", 1);
+  ok("终端表面：程序不读输入时界面不等；节点先没或窗格先关都不出错", nowait && !e && ut_pty("capture", "{\"paneId\":1}", NULL, "still here"));
+  kuaw_ext_shutdown();
+  ut_run_main();
+  kuaw_ext_set_ui_bridge(NULL);
+  char p1[300];
+  static const char *const left[] = {"bin/kex", "bin/rex", "server.json"};
+  for (int i = 0; i < 3; i++) { snprintf(p1, sizeof p1, "%s/%s", home, left[i]); unlink(p1); }
+  snprintf(p1, sizeof p1, "%s/bin", home); rmdir(p1);
+  rmdir(home);
+  unsetenv("KUAW_NEX_HOME");
+  core_reset();
+}
+
 static void m24_native_app_and_motion_loops(void) {
   core_reset();
   // 1. M24 CMD_APP (Badge / Attention / Icon / Sound / Menu) 与 WIN_OP_TITLEBAR / FULLSCREEN / START_DRAG 协议校验
@@ -2883,6 +3054,7 @@ int main(void) {
   m17_mobile_keyboard_lifecycle_share();
   m21_m23_system_and_pty_ext();
   vt_engine_unit();
+  pty_surface_unit();
   m24_native_app_and_motion_loops();
   shims();
   free(ed_text);

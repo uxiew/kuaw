@@ -169,6 +169,54 @@ createApp(App).mount();
 }
 
 // ============================================================================
+// 1.5 <Terminal>：真宿主里直接画。按键送到程序、回显画出来；局部重画的结果和整窗重画逐像素一致；显示着的窗格不再惊动 JS
+// ============================================================================
+{
+  const src = join(W, 'term.ts'), js = join(W, 'term.mjs'), bin = join(W, 'term-host');
+  writeFileSync(src, `
+import { createApp, pty, Terminal, Text, View } from '@kuaw/vue';
+import { defineComponent, h, onMounted, shallowRef } from 'vue';
+createApp(defineComponent({ setup() {
+  const id = shallowRef(0), out = shallowRef('等待');
+  let dirty = 0;
+  pty.on('dirty', () => dirty++);
+  onMounted(async () => {
+    const m = await pty.spawn({ shell: '/bin/sh', cmd: "stty raw -echo; printf '\\\\033[32m中文 ready\\\\033[0m\\\\r\\\\n'; exec cat -v" });
+    id.value = m.id;
+    for (let i = 0; i < 200; i++) {
+      await new Promise(r => setTimeout(r, 25));
+      const s = await pty.capture(m.id), g = (await pty.list())[0];
+      out.value = ['屏幕', s.replaceAll('\\n', '⏎'), g.cols + 'x' + g.rows, 'dirty=' + (g.cols === 80 ? -1 : dirty)].join('|');
+    }
+  });
+  return () => h(View, { class: 'col grow' }, () => [h(Text, null, () => out.value), id.value ? h(Terminal, { paneId: id.value, autofocus: true, padding: 4, class: 'grow' }) : null]);
+} })).mount();
+`);
+  await bundleApp({ dir: ROOT, name: 'term', entry: src }, js);
+  await buildNative({ target: 'macos', kind: 'app', test: true, bundle: js, exts: ['pty'], out: bin, window: { title: 'term', width: 900, height: 500 } });
+  const h = launch(bin, [], { KUAW_NEX_HOME: join(W, 'nex-home-term') });
+  await h.cmd('start');
+  const until = async want => {
+    let s = '';
+    for (let i = 0; i < 60; i++) {
+      s = (await h.text()).find(x => x.startsWith('屏幕|')) ?? '';
+      if (want.test(s)) return s;
+      await new Promise(r => setTimeout(r, 50));
+    }
+    return s;
+  };
+  const ready = await until(/ready.*\|\d{3}x\d+/);
+  await h.cmd('pixdiff on');
+  for (const k of ['ArrowUp', 'Ctrl+c', 'Enter']) await h.cmd(`key ${k}`);
+  const typed = await until(/\^M/);
+  const px = await h.cmd('pixdiff');
+  await h.quit();
+  check('<Terminal> 真宿主：行列数按节点大小定、按键直达程序、局部重画与整窗重画逐像素一致、刷屏不惊动 JS',
+    /中文 ready⏎\^\[\[A\^C\^M/.test(typed) && /\|1\d\dx2\d\|dirty=[012]$/.test(typed) && px.diffOver1 === 0 && px.canvasOver1 === 0 && h.err === '',
+    { ready, typed, px, err: h.err });
+}
+
+// ============================================================================
 // 2. examples/pty-mini 轻量终端示例 + bin/kex (rex) 多智能体 CLI 跨进程联调（ASan + UBSan）
 // ============================================================================
 {

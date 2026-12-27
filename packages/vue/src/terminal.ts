@@ -1,0 +1,91 @@
+// 把 pty.spawn() 起的窗格显示出来的 <Terminal> 组件（需 kuaw build --ext pty 或 kuaw dev --ext pty）。
+// 画屏幕、收键盘和输入法、选字、滚动都在 C 里完成，不经过 JS：程序刷屏时这边一行代码都不跑。这里只负责把节点和窗格配对，以及复制粘贴、开链接。
+// 和 <WebView> 一样是纯组件导出、不进全局注册表：没 import 的应用一个字节都不多。
+import { defineComponent, h, onBeforeUnmount, onMounted, shallowRef, watch, type PropType } from '@vue/runtime-core';
+import { clipboard, pty, shell, type PtyTheme } from '@kuaw/runtime';
+import type { KeyEvent } from './hotkeys.ts';
+import type { BaseProps, InputHandle } from './primitives.ts';
+
+export interface TerminalHandle extends InputHandle {
+  /** 把选中的文字复制到剪贴板；没选中返回 false */
+  copy(): Promise<boolean>;
+  /** 把剪贴板的文字粘贴进去 */
+  paste(): Promise<void>;
+  /** 按下前缀键（leader）之后键盘归应用，处理完调这个还给终端 */
+  resumeKeys(): Promise<void>;
+}
+
+export interface TerminalProps extends Omit<BaseProps, 'onClick' | 'onDrag'> {
+  /** pty.spawn() 返回的窗格编号 */
+  paneId: number;
+  fontSize?: number;
+  /** 行高倍数，默认 1；调大后画表格线的字符会断开 */
+  lineHeight?: number;
+  /** 四周留白，默认 8 */
+  padding?: number;
+  theme?: PtyTheme;
+  /** 前缀键，比如 "Ctrl+B"：按下它以后，后面的按键都交给应用（从 onKeydown 冒泡出来），直到调用 resumeKeys() */
+  leader?: string;
+  /** 挂载后就拿键盘焦点 */
+  autofocus?: boolean;
+  onFocus?: () => void;
+  onBlur?: () => void;
+  /** 按住 ⌘（Windows / Linux 是 Ctrl）点了链接。不监听时用系统浏览器打开 */
+  onLink?: (url: string) => void;
+}
+
+export const Terminal = /* @__PURE__ */ defineComponent({
+  name: 'Terminal',
+  props: {
+    paneId: { type: Number, required: true },
+    fontSize: { type: Number, default: 13 },
+    lineHeight: { type: Number, default: 1 },
+    padding: { type: Number, default: 8 },
+    theme: { type: Object as PropType<PtyTheme>, default: undefined },
+    leader: { type: String, default: '' },
+    autofocus: { type: Boolean, default: false },
+    onLink: { type: Function as PropType<(url: string) => void>, default: undefined },
+  },
+  emits: ['focus', 'blur'],
+  setup(p, { attrs, emit, expose }) {
+    const box = shallowRef<(InputHandle & { id: number }) | null>(null);
+    const attach = () => {
+      if (box.value) void pty.attach(p.paneId, box.value.id, { fontSize: p.fontSize, lineHeight: p.lineHeight, padding: p.padding, theme: p.theme, leader: p.leader }).catch(() => {}); // 窗格可能刚好关了
+    };
+    const focus = () => box.value?.focus() ?? Promise.resolve(false);
+    const copy = async () => {
+      const text = await pty.selection(p.paneId).catch(() => '');
+      if (text) await clipboard.writeText(text);
+      return !!text;
+    };
+    const paste = async () => {
+      const text = await clipboard.readText();
+      if (text) await pty.write(p.paneId, text, { paste: true });
+    };
+    const onKeydown = (e: KeyEvent) => {
+      // macOS 用 ⌘C / ⌘V；其他系统 Ctrl+C 是中断程序，所以终端里的惯例是 Ctrl+Shift+C / V
+      if (e.modKey && !e.altKey && e.metaKey !== e.shiftKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'c' || k === 'v') {
+          e.stopPropagation();
+          void (k === 'c' ? copy() : paste());
+          return;
+        }
+      }
+      (attrs.onKeydown as ((e: KeyEvent) => void) | undefined)?.(e);
+    };
+    const off = pty.on('link', e => {
+      if (e.paneId !== p.paneId) return;
+      if (p.onLink) p.onLink(e.url);
+      else void shell.openExternal(e.url);
+    });
+    onMounted(() => {
+      attach();
+      if (p.autofocus) void focus();
+    });
+    onBeforeUnmount(off);
+    watch(() => [p.paneId, p.fontSize, p.lineHeight, p.padding, p.theme, p.leader], attach);
+    expose({ focus, copy, paste, resumeKeys: () => pty.resumeKeys(p.paneId), blur: () => box.value?.blur(), measure: () => box.value?.measure() });
+    return () => h('surface', { ...attrs, ref: box, onKeydown, onFocus: () => emit('focus'), onBlur: () => emit('blur') });
+  },
+});

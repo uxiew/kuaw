@@ -53,6 +53,12 @@ static PtyPane *pty_find_pane_locked(PtyState *st, uint32_t pane_id) {
   return NULL;
 }
 
+#if KUAW_PTY_MOBILE
+static void pty_surface_wake(uint32_t pane) { (void)pane; }
+#else
+#include "pty_surface.h"
+#endif
+
 static void pty_resolve_nex_home(PtyState *st, const char *requested) {
   if (requested && requested[0]) {
     snprintf(st->nex_home, sizeof st->nex_home, "%s", requested);
@@ -795,6 +801,11 @@ static void pty_ext_cleanup(const KuawExtHostApi *host, void *raw_state) {
   if (!st) return;
 
 #if !KUAW_PTY_MOBILE
+  for (int i = 0; i < KUAW_MAX_PTY_PANES; i++) {
+    if (!g_tvs[i]) continue;
+    (void)core_surface_bind(g_tvs[i]->node, NULL, NULL); // 界面节点还在，先解绑，免得退出时又来画
+    tv_free(g_tvs[i]);
+  }
   st->srv_stopping = true;
   if (st->srv_sock != PTY_BAD_SOCK) {
     PtySock s = st->srv_sock;
@@ -1096,6 +1107,78 @@ static void pty_m_search(KuawExtCall *call, KuawExtResult *res) {
   pty_buf_free(&b);
 }
 
+/** 把窗格显示到一个 <Terminal> 节点上；已经显示着的再调一次，是换字号和配色 */
+static void pty_m_attach(KuawExtCall *call, KuawExtResult *res) {
+#if !KUAW_PTY_MOBILE
+  const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
+  char *json = ui && ui->run_on_main ? (char *)malloc(call->text_len + 1) : NULL;
+  if (json) {
+    memcpy(json, call->text, call->text_len + 1);
+    ui->run_on_main(tv_attach, json);
+    kuaw_ext_ok_cstr(res, call->host, "{\"ok\":true}");
+    return;
+  }
+#endif
+  kuaw_ext_ok_cstr(res, call->host, "{\"ok\":false}"); // 无头环境没有界面可画
+}
+static void pty_m_resume_keys(KuawExtCall *call, KuawExtResult *res) {
+#if !KUAW_PTY_MOBILE
+  const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
+  if (ui && ui->run_on_main) ui->run_on_main(tv_keys_back, (void *)(uintptr_t)(uint32_t)pty_json_get_int(call->text, "paneId", 0));
+#endif
+  kuaw_ext_ok_cstr(res, call->host, "{\"ok\":true}");
+}
+
+/** 找到并锁住窗格；没有就填好错误返回 NULL */
+static PtyPane *pty_call_pane(KuawExtCall *call, KuawExtResult *res) {
+  PtyState *st = (PtyState *)call->ext_state;
+  pty_mutex_lock(&st->reg_mu);
+  PtyPane *p = pty_find_pane_locked(st, (uint32_t)pty_json_get_int(call->text, "paneId", 0));
+  if (p) pty_mutex_lock(&p->mu);
+  pty_mutex_unlock(&st->reg_mu);
+  if (!p) kuaw_ext_err(res, call->host, "终端窗格不存在");
+  return p;
+}
+static void pty_m_scroll(KuawExtCall *call, KuawExtResult *res) {
+  PtyPane *p = pty_call_pane(call, res);
+  if (!p) return;
+  char to[16];
+  pty_json_get_str(call->text, "to", to, sizeof to);
+  vt_scroll_by(p, to, pty_json_get_int(call->text, "delta", 0));
+  uint32_t id = p->shown ? p->id : 0;
+  pty_mutex_unlock(&p->mu);
+  if (id) pty_surface_wake(id);
+  kuaw_ext_ok_cstr(res, call->host, "{\"ok\":true}");
+}
+static void pty_m_find(KuawExtCall *call, KuawExtResult *res) {
+  PtyPane *p = pty_call_pane(call, res);
+  if (!p) return;
+  char needle[256], out[64];
+  size_t count, index;
+  pty_json_get_str(call->text, "query", needle, sizeof needle);
+  vt_find(p, needle, pty_json_get_int(call->text, "step", 0), &count, &index);
+  uint32_t id = p->shown ? p->id : 0;
+  pty_mutex_unlock(&p->mu);
+  if (id) pty_surface_wake(id);
+  int n = snprintf(out, sizeof out, "{\"count\":%zu,\"index\":%zu}", count, index);
+  kuaw_ext_ok_text(res, call->host, out, (size_t)n);
+}
+static void pty_m_selection(KuawExtCall *call, KuawExtResult *res) {
+  PtyPane *p = pty_call_pane(call, res);
+  if (!p) return;
+#if !KUAW_PTY_MOBILE
+  GhosttySelection sel;
+  size_t n = 0;
+  uint8_t *t = ghostty_terminal_get(p->term, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS ? vt_selection_text(p, &sel, &n) : NULL;
+  pty_mutex_unlock(&p->mu);
+  kuaw_ext_ok_text(res, call->host, t ? (const char *)t : "", n);
+  if (t) ghostty_free(NULL, t, n);
+#else
+  pty_mutex_unlock(&p->mu);
+  kuaw_ext_ok_cstr(res, call->host, "");
+#endif
+}
+
 static void pty_m_list(KuawExtCall *call, KuawExtResult *res) {
   PtyState *st = (PtyState *)call->ext_state;
   PtyBuf b;
@@ -1197,6 +1280,11 @@ static const KuawExtMethod PTY_METHODS[] = {
   {"snapshot", pty_m_snapshot, KUAW_EXT_ASYNC},
   {"capture", pty_m_capture, KUAW_EXT_ASYNC},
   {"search", pty_m_search, KUAW_EXT_ASYNC},
+  {"attach", pty_m_attach, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
+  {"resumeKeys", pty_m_resume_keys, KUAW_EXT_ASYNC},
+  {"scroll", pty_m_scroll, KUAW_EXT_ASYNC},
+  {"find", pty_m_find, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
+  {"selection", pty_m_selection, KUAW_EXT_ASYNC},
   {"list", pty_m_list, KUAW_EXT_ASYNC},
   {"clearAlerts", pty_m_clear_alerts, KUAW_EXT_ASYNC},
   {"setMeta", pty_m_set_meta, KUAW_EXT_ASYNC},

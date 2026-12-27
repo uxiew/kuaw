@@ -166,6 +166,7 @@ typedef struct PtyPane {
   int rows;
 #if !KUAW_PTY_MOBILE
   GhosttyTerminal term; // 屏幕内容、回滚、光标和各种模式都在它里面，要用时现取，不另存一份
+  GhosttySearch find;
   GhosttyRenderState view;
   GhosttyRenderStateRowIterator view_rows;
   GhosttyRenderStateRowCells view_cells;
@@ -175,6 +176,11 @@ typedef struct PtyPane {
   int prompt_count;
   int ev;              // 正在喂的这段输出触发了哪些 VT_EV_*
   PtyBuf reply;        // 要写回给程序的应答，解锁后再写
+  PtyBuf out;          // 界面线程要写、但一次没写完的输入，由读线程接着写
+  bool shown;          // 有 <Terminal> 正在显示它：有新输出就直接叫主线程重画，不再通知 JS
+  bool wake_pending;   // 已经投递、主线程还没处理
+  bool wake_owed;      // 离上次投递太近，欠着一次，由读线程空下来时补上
+  uint64_t last_wake_ns;
   uint64_t held_since; // 程序从什么时候开始画一帧（?2026），0 表示没在画
 
   // 会话、窗口与智能体协作元数据（OSC 0/2/7/9/9;4/52/133/777/7501/7577）

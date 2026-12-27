@@ -534,6 +534,7 @@ enum { SURF_BOLD = 1, SURF_ITALIC = 2, SURF_UNDERLINE = 4, SURF_STRIKE = 8 };
 void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba);
 void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba); // y 是格子上沿
 void plat_surface_cell(float size, float *w, float *h); // 等宽字体一格多大
+void plat_frame(void); // 扩展在主线程上改完东西后调：把攒着的重画区域立刻画出来。不调的话要等到下一次点击或按键才会刷新
 void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h); // maxw <= 0 不限宽
 void plat_measure_node(const Node *n, float maxw, float *w, float *h); // 算上等宽字体与内联分段的节点文字测量
 uint32_t plat_text_hit(uint32_t id, float local_x, float local_y);     // 给定节点内容区相对坐标，反查最近的 UTF-8 码点字节偏移（0..n->len）

@@ -880,6 +880,28 @@ kex agent --state attention --agent claude --msg "等待确认数据库迁移方
 kex close --pane "$PANE"                          # 任务完成后关闭协作分屏并自动回收工作台布局树
 ```
 
+把窗格显示到界面上用 `<Terminal>`：
+
+```vue
+<script setup lang="ts">
+import { onMounted, ref } from 'vue';
+import { pty, Terminal } from '@kuaw/vue';
+
+const pane = ref(0);
+onMounted(async () => { pane.value = (await pty.spawn({ cwd: '/tmp' })).id; });
+</script>
+
+<template>
+  <Terminal v-if="pane" :pane-id="pane" class="grow" autofocus :font-size="13" />
+</template>
+```
+
+- 屏幕、键盘、输入法、鼠标、选字和滚动都在 C 里处理，不经过 JS，刷屏时界面照样流畅。显示着的窗格不再发 `dirty` 事件；标题、目录、智能体状态仍通过 `meta` 和 `alert` 事件通知。
+- 行列数按节点大小自动算，不用自己调 `pty.resize()`。
+- 复制粘贴：macOS 是 `⌘C` / `⌘V`，Windows 和 Linux 是 `Ctrl+Shift+C` / `V`，因为终端里 `Ctrl+C` 要留给中断程序。同样的道理，后两个系统上应用自己的快捷键要带 `Shift`，只带 `Ctrl` 的会直接发给终端里的程序。
+- 配色用 `theme`，前缀键用 `leader="Ctrl+B"`：按下前缀键后，后面的按键从 `@keydown` 交给应用，处理完调组件的 `resumeKeys()` 还回去。忘了还的话，终端看起来像是打不了字。
+- 其他操作在 `pty` 上：`pty.scroll()`、`pty.find()`、`pty.selection()`。
+
 约 120 行的最小接入示例见仓内 **`examples/pty-mini/`**（`pnpm dev:pty` / `pnpm build:pty:macos`）；完整生产级原生终端与多智能体工作台见独立仓库 [**`uxiew/kex`**](https://github.com/uxiew/kex)（集成三级 `Session -> Window -> Block` 拓扑持久化恢复、15 套程序化应用图标、7 种合成耳标音效、10 套内置配色及 4 种外部终端配色文件一键导入）。
 
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试

@@ -217,6 +217,8 @@ static void vt_capture(PtyPane *p, int max_lines, bool history, bool trim, PtyBu
 static void vt_search_json(PtyPane *p, const char *query, bool cs, int max_hits, PtyBuf *out) {}
 static size_t vt_encode_key(PtyPane *p, const char *name, char *out, size_t cap) { return 0; }
 static void vt_encode_paste(PtyPane *p, const char *text, size_t n, bool always, PtyBuf *out) {}
+static void vt_scroll_by(PtyPane *p, const char *to, int delta) {}
+static void vt_find(PtyPane *p, const char *needle, int step, size_t *count, size_t *index) { *count = *index = 0; }
 #else
 
 // ---------- libghostty-vt 回调（都在 vt_feed 里同步触发，所以已经持锁；不能在里面写 PTY 或通知前端） ----------
@@ -415,12 +417,15 @@ static void vt_free(PtyPane *p) {
   ghostty_render_state_row_cells_free(p->view_cells);
   ghostty_render_state_row_iterator_free(p->view_rows);
   ghostty_render_state_free(p->view);
+  ghostty_search_free(p->find);
   ghostty_terminal_free(p->term);
+  p->find = NULL;
   p->view_cells = NULL;
   p->view_rows = NULL;
   p->view = NULL;
   p->term = NULL;
   pty_buf_free(&p->reply);
+  pty_buf_free(&p->out);
   free(p->clip);
   p->clip = NULL;
 }
@@ -462,6 +467,9 @@ static bool vt_init(PtyPane *p, int cols, int rows, int scrollback) {
     GhosttyResult r = ghostty_terminal_set(p->term, opts[i].opt, opts[i].val);
     if (r != GHOSTTY_SUCCESS && r != GHOSTTY_UNSUPPORTED) { vt_free(p); return false; }
   }
+  // 组合 emoji（👩‍💻 由三个码点拼成）按一个字占两格算，和 Ghostty 的默认一致；关着的话会拆成好几个
+  GhosttyTerminalModeConfig cluster = {.mode = GHOSTTY_MODE_GRAPHEME_CLUSTER, .value = true};
+  (void)ghostty_terminal_set(p->term, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &cluster);
 #ifdef _WIN32
   bool pull = false; // ConPTY 自己存着一份没有回滚的屏幕，拉高窗口时从回滚往回取行，两边内容就对不上了
   (void)ghostty_terminal_set(p->term, GHOSTTY_TERMINAL_OPT_RESIZE_PULL_SCROLLBACK, &pull);
@@ -807,6 +815,51 @@ static uint8_t *vt_text(PtyPane *p, bool history, bool trim, size_t *len) {
   if (!ok || ghostty_formatter_format_alloc(f, NULL, &text, len) != GHOSTTY_SUCCESS) { text = NULL; *len = 0; }
   ghostty_formatter_free(f);
   return text;
+}
+
+/** 选区里的文字，用 ghostty_free 释放 */
+static uint8_t *vt_selection_text(PtyPane *p, const GhosttySelection *sel, size_t *len) {
+  GhosttyFormatter f = NULL;
+  uint8_t *text = NULL;
+  bool on = true; // 折行拼回一行、去掉行尾空白：粘贴出来就是程序原本打印的样子
+  *len = 0;
+  if (ghostty_formatter_terminal_new(NULL, &f, p->term) != GHOSTTY_SUCCESS) return NULL;
+  (void)ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_UNWRAP, &on);
+  if (ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_SELECTION, sel) != GHOSTTY_SUCCESS || ghostty_formatter_format_alloc(f, NULL, &text, len) != GHOSTTY_SUCCESS) { text = NULL; *len = 0; }
+  ghostty_formatter_free(f);
+  return text;
+}
+
+/** 滚动：to 是 bottom、top，或 rows / prompt 配 delta（往上往下几行、往前往后几条提示符，负数是往回） */
+static void vt_scroll_by(PtyPane *p, const char *to, int delta) {
+  GhosttyTerminalScrollViewport s = {.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM};
+  if (!strcmp(to, "top")) s.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_TOP;
+  else if (!strcmp(to, "prompt")) { s.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT; s.value.delta_prompt = delta; }
+  else if (!strcmp(to, "rows")) { s.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA; s.value.delta = delta; }
+  (void)ghostty_terminal_scroll_viewport(p->term, s);
+}
+
+/** 查找并选中一处，屏幕跟着滚过去。step：1 往更早找，-1 往更新找，0 只换关键词；空关键词结束查找。index 从 1 起，0 = 没有 */
+static void vt_find(PtyPane *p, const char *needle, int step, size_t *count, size_t *index) {
+  GhosttyString s = {(const uint8_t *)needle, strlen(needle)};
+  GhosttySelection sel;
+  *count = *index = 0;
+  if (!p->find && (!s.len || ghostty_search_new(NULL, &p->find, p->term) != GHOSTTY_SUCCESS)) return;
+  if (!s.len) {
+    ghostty_search_free(p->find);
+    p->find = NULL;
+    (void)ghostty_terminal_set(p->term, GHOSTTY_TERMINAL_OPT_SELECTION, NULL);
+    return;
+  }
+  if (ghostty_search_set(p->find, GHOSTTY_SEARCH_OPT_NEEDLE, &s) != GHOSTTY_SUCCESS || ghostty_search_run(p->find) != GHOSTTY_SUCCESS) return;
+  bool picked = ghostty_search_get(p->find, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, index) == GHOSTTY_SUCCESS;
+  if (step < 0) (void)ghostty_search_select_prev(p->find);
+  else if (step > 0 || !picked) (void)ghostty_search_select_next(p->find);
+  (void)ghostty_search_get(p->find, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, count);
+  picked = ghostty_search_get(p->find, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, index) == GHOSTTY_SUCCESS;
+  *index = picked ? *index + 1 : 0;
+  bool got = picked && ghostty_search_get(p->find, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &sel) == GHOSTTY_SUCCESS;
+  (void)ghostty_terminal_set(p->term, GHOSTTY_TERMINAL_OPT_SELECTION, got ? &sel : NULL); // 借选区来高亮
 }
 
 static void vt_capture(PtyPane *p, int max_lines, bool history, bool trim, PtyBuf *out) {

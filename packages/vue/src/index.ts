@@ -10,6 +10,7 @@ import {
   type PersistedStateOptions, type PersistedWindowState, type WindowPersistHandle, type WindowPersistOptions,
 } from './persist.ts';
 import { createAppWith } from './renderer.ts';
+import { Terminal, type TerminalHandle, type TerminalProps } from './terminal.ts';
 import { useGlobalHotkey, useTray, type GlobalHotkeyOptions, type UseTrayConfig } from './tray.ts';
 import { useViewport, type SafeInsets, type ViewportState } from './viewport.ts';
 import { WebView, type WebViewHandle, type WebViewProps } from './webview.ts';
@@ -34,7 +35,7 @@ export const createApp = (root: Component, props?: Record<string, unknown> | nul
   );
 export {
   Button, Dialog, flushPersistedState, Icon, ICONS, Image, Input, KUAW_MODAL_SCOPE, KuawTransition, Overlay, overlayRoot, Popover,
-  readPersistedValue, RichText, ScrollView, Select, Span, Split, Svg, Text, Tooltip, Transition,
+  readPersistedValue, RichText, ScrollView, Select, Span, Split, Svg, Terminal, Text, Tooltip, Transition,
   useAnimate, useAppLifecycle, useFileDrop, useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
   View, VirtualList, VirtualTable, WebView, writePersistedValue,
 };
@@ -46,7 +47,7 @@ export type {
 } from './components.ts';
 export type {
   FileDropState, GlobalHotkeyOptions, HotkeyOptions, KeyEvent, PersistedStateOptions, PersistedWindowState,
-  SafeInsets, UseAppLifecycleState, UseFileDropOptions, UseTrayConfig, ViewportState, WebViewHandle, WebViewProps, WindowPersistHandle, WindowPersistOptions,
+  SafeInsets, TerminalHandle, TerminalProps, UseAppLifecycleState, UseFileDropOptions, UseTrayConfig, ViewportState, WebViewHandle, WebViewProps, WindowPersistHandle, WindowPersistOptions,
 };
 export {
   alertDialog, APP_ICON_VARIANTS, base64ToBytes, basename, blurField, bytesToBase64, callExtension, callExtensionSync, centerWindow, clipboard, confirmDialog, createStorage, currentTheme, defineTheme, dirname,
@@ -62,7 +63,7 @@ export {
   type ExtensionCallOptions, type ExtensionInfo, type ExtensionResult, type FileStat,
   type GlobalHotkeyHandle, type GlobalKeyEvent, type HighlightCodeOptions, type HighlightMatchOptions, type HttpRequestOptions, type HttpResponse, type HttpStreamCallbacks, type MotionProfile,
   type HttpStreamController, type KeychainBackend, type KeychainBackendInfo, type KvStorage, type MenuItem, type NodeRect, type NotifyOptions,
-  type OpenFileOptions, type OsArch, type OsPlatform, type OsRuntimeInfo, type PtyBackend, type PtyEventMap, type PtyPaneMeta, type PtyRuntimeInfo, type PtySearchMatch, type PtySearchResult, type PtyServerInfo, type PtySnapshot, type PtySnapshotLine, type PtySpanTuple, type PtySpawnOptions, type RichTextTruncateResult, type SaveFileOptions, type ShareOptions, type ShareResult, type SpanRange, type SpanStyle, type SqliteBatchResult, type SqliteDatabase, type SqliteOpenOptions,
+  type OpenFileOptions, type OsArch, type OsPlatform, type OsRuntimeInfo, type PtyAttachOptions, type PtyBackend, type PtyEventMap, type PtyPaneMeta, type PtyRuntimeInfo, type PtyTheme, type PtySearchMatch, type PtySearchResult, type PtyServerInfo, type PtySnapshot, type PtySnapshotLine, type PtySpanTuple, type PtySpawnOptions, type RichTextTruncateResult, type SaveFileOptions, type ShareOptions, type ShareResult, type SpanRange, type SpanStyle, type SqliteBatchResult, type SqliteDatabase, type SqliteOpenOptions,
   type SqliteRunResult, type SqlValue, type SseMessage, type StorageOptions, type StyleProps, type SystemSoundCue, type Theme, type TrayAction,
   type TrayEvent, type TrayOptions, type WebViewBackend, type WebViewBackendInfo, type WebViewCreateOptions, type WebViewErrorEvent,
   type WebViewEventMap, type WebViewInspectInfo, type WebViewLoadEvent, type WebViewMessageEvent, type WebViewPlatform, type WebViewTitleEvent,

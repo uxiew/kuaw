@@ -100,12 +100,32 @@ export interface PtySearchResult {
   readonly count: number;
 }
 
+/** 配色都写 #rrggbb；没给的用默认深色 */
+export interface PtyTheme {
+  readonly foreground?: string;
+  readonly background?: string;
+  readonly cursor?: string;
+  readonly selection?: string;
+  /** 16 个基本色：黑红绿黄蓝紫青白，再来一组亮色 */
+  readonly palette?: readonly string[];
+}
+
+export interface PtyAttachOptions {
+  readonly fontSize?: number;
+  readonly lineHeight?: number;
+  readonly padding?: number;
+  readonly theme?: PtyTheme;
+  readonly leader?: string;
+}
+
 export interface PtyEventMap {
   dirty: { readonly paneId: number; readonly seq: number };
   meta: { readonly paneId: number; readonly seq: number; readonly agentState?: AgentState };
   alert: { readonly paneId: number; readonly seq: number; readonly message: string };
   clipboard: { readonly paneId: number; readonly seq: number; readonly text: string };
   bell: { readonly paneId: number; readonly seq: number };
+  /** 在 <Terminal> 里按住 ⌘ / Ctrl 点了链接 */
+  link: { readonly paneId: number; readonly seq: number; readonly url: string };
   exit: { readonly paneId: number; readonly seq: number; readonly exitCode: number };
   cli_spawn: {
     readonly paneId: number;
@@ -198,6 +218,40 @@ export const pty = {
       maxHits: options?.maxHits ?? 200,
     }));
     return JSON.parse(r.text) as PtySearchResult;
+  },
+
+  /**
+   * 把窗格显示到一个 <surface> 节点上，之后画面、键盘、鼠标都由 C 直接处理，这个窗格不再发 dirty 事件。
+   * 平时用 <Terminal> 组件就行，不用直接调它。返回 false 表示没有界面（无头环境）。
+   */
+  async attach(paneId: number, node: number, o: PtyAttachOptions = {}): Promise<boolean> {
+    const t = o.theme ?? {};
+    const r = await callExtension('pty', 'attach', JSON.stringify({
+      paneId, node, fontSize: Math.round(o.fontSize ?? 13), linePct: Math.round((o.lineHeight ?? 1) * 100), padding: Math.round(o.padding ?? 8), leader: o.leader ?? '',
+      fg: t.foreground, bg: t.background, cursor: t.cursor, selection: t.selection, palette: t.palette?.map(c => c.slice(1, 7)).join(','),
+    }));
+    return (JSON.parse(r.text) as { ok: boolean }).ok;
+  },
+
+  /** 前缀键处理完了，把键盘还给终端 */
+  async resumeKeys(paneId: number): Promise<void> {
+    await callExtension('pty', 'resumeKeys', JSON.stringify({ paneId }));
+  },
+
+  /** 滚动 <Terminal>：到底、到顶，或按行数、按提示符条数滚（负数是往回翻） */
+  async scroll(paneId: number, to: 'bottom' | 'top' | 'rows' | 'prompt', delta = 0): Promise<void> {
+    await callExtension('pty', 'scroll', JSON.stringify({ paneId, to, delta }));
+  },
+
+  /** 在 <Terminal> 里查找：选中一处并滚过去。step 为 1 往更早找，-1 往更新找，0 是刚改了关键词；空关键词结束查找。index 从 1 起 */
+  async find(paneId: number, query: string, step: -1 | 0 | 1 = 0): Promise<{ count: number; index: number }> {
+    const r = await callExtension('pty', 'find', JSON.stringify({ paneId, query, step }));
+    return JSON.parse(r.text) as { count: number; index: number };
+  },
+
+  /** <Terminal> 里选中的文字，没选是空串 */
+  async selection(paneId: number): Promise<string> {
+    return (await callExtension('pty', 'selection', JSON.stringify({ paneId }))).text;
   },
 
   /** 列出当前所有活跃或已退出的终端窗格元数据 */

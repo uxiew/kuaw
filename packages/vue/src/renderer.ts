@@ -92,7 +92,7 @@ export interface HostNode {
 const STR = -1, SPAN = -2;
 const TAGS: Record<string, number> = {
   view: KIND.BOX, text: KIND.TEXT, richtext: KIND.TEXT, span: SPAN, button: KIND.BUTTON, input: KIND.INPUT, vlist: KIND.VLIST, scroll: KIND.SCROLL, split: KIND.SPLIT, svg: KIND.SVG,
-  image: KIND.IMAGE, img: KIND.IMAGE,
+  image: KIND.IMAGE, img: KIND.IMAGE, surface: KIND.SURFACE,
   View: KIND.BOX, Text: KIND.TEXT, RichText: KIND.TEXT, Span: SPAN, Button: KIND.BUTTON, Input: KIND.INPUT, ScrollView: KIND.SCROLL, Svg: KIND.SVG, Image: KIND.IMAGE,
 };
 const leaf = (n: HostNode | null) => !!n && (n.kind === KIND.TEXT || n.kind === KIND.BUTTON);
@@ -649,6 +649,7 @@ kuaw.onevent = (kind, id, seq, text) => {
       case EV.DROP: return dispatchFileDropFromNative(n ?? root, seq, text);
       case EV.LIFECYCLE: return dispatchLifecycleFromNative(seq, text);
       case EV.APP_MENU: return dispatchAppMenuFromNative(text);
+      case EV.SURFACE: return call(seq ? n?.on?.onFocus : n?.on?.onBlur);
       case EV.VIEWPORT: return updateViewportFromNative(text);
       case EV.KEY: {
         let stop = false;
