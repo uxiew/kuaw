@@ -40,11 +40,12 @@ export const baseOptions = (dev: boolean): Esbuild.BuildOptions => ({
 
 const NATIVE = ['view', 'text', 'richtext', 'span', 'button', 'input', 'scroll', 'svg', 'image'], TAGS = new Set([...NATIVE, 'img', 'vlist', 'split', 'View', 'Text', 'RichText', 'Span', 'Button', 'Input', 'ScrollView', 'Svg', 'Image']);
 const idOf = (f: string) => createHash('sha1').update(relative(ROOT, f)).digest('hex').slice(0, 8);
-export interface Compiled { code: string; map: any; template?: () => { code: string; map: any } }
+export interface VueScriptCache { key: string; code: string; map: any; bindings: any; own: string[] }
+export interface Compiled { code: string; map: any; scriptCache?: VueScriptCache; template?: () => { code: string; map: any } }
 
 /** 一个 .vue 文件。split（开发态）时模板单独成一个模块、带自己的 sourcemap，这样模板行上也能打断点。
  *  给了 stats 就做静态子树下沉（见 blueprint.ts），只在非 split 时有效：下沉后模板行和代码对不上，断点会失准 */
-export async function compileVue(file: string, source: string, split: boolean, stats?: LowerStats): Promise<Compiled> {
+export async function compileVue(file: string, source: string, split: boolean, stats?: LowerStats, prevScript?: VueScriptCache): Promise<Compiled> {
   const S = await compilerSfc();
   const opts = (native: (t: string) => boolean) => ({ isNativeTag: (t: string) => TAGS.has(t), isCustomElement: (t: string) => /^[A-Z]/.test(t) && native(t), isVoidTag: (t: string) => t === 'input' || t === 'img', hoistStatic: false, whitespace: 'condense' as const }); // hoistStatic 会把静态块变成 innerHTML，原生端没有
   // tag 只为区分缓存：compiler-sfc 按选项的文本算缓存键，函数闭包里的差别它看不出来，会拿回上一次的解析结果
@@ -53,7 +54,23 @@ export async function compileVue(file: string, source: string, split: boolean, s
   if (r.errors.length) throw r.errors[0];
   if (!r.descriptor.script && !r.descriptor.scriptSetup) r = parse((src = `${source}\n<script setup lang="ts">/**/</script>`), t => TAGS.has(t)); // 只有模板的组件；补在末尾，行号不变
   if (r.descriptor.styles.length) console.warn(`${relative(ROOT, file)}：<style> 不起作用，样式写在 class 或 style 上`);
-  const id = idOf(file), script = async (d: Sfc.SFCDescriptor, o: Partial<Sfc.SFCScriptCompileOptions>) => {
+  const id = idOf(file);
+  const scriptKey = `${r.descriptor.script?.loc.start.line ?? 0}:${r.descriptor.script?.lang ?? ''}:${r.descriptor.script?.content ?? ''}\0${r.descriptor.scriptSetup?.loc.start.line ?? 0}:${r.descriptor.scriptSetup?.lang ?? ''}:${r.descriptor.scriptSetup?.content ?? ''}`;
+  if (split && prevScript && prevScript.key === scriptKey) {
+    const d = r.descriptor, ownSet = new Set(prevScript.own);
+    const compilerOptions = opts(t => TAGS.has(t) && !ownSet.has(t));
+    return {
+      code: prevScript.code,
+      map: prevScript.map,
+      scriptCache: prevScript,
+      template: () => {
+        const t = S.compileTemplate({ source: d.template?.content ?? '', inMap: d.template?.map, filename: file, id, compilerOptions: { ...compilerOptions, bindingMetadata: prevScript.bindings, expressionPlugins: ['typescript'] } });
+        if (t.errors.length) throw t.errors[0];
+        return { code: t.code, map: { ...t.map, sources: [file] } };
+      },
+    };
+  }
+  const script = async (d: Sfc.SFCDescriptor, o: Partial<Sfc.SFCScriptCompileOptions>) => {
     const go = () => S.compileScript(d, { id, sourceMap: true, isProd: !split, inlineTemplate: false, ...o });
     try { return go(); } catch (e) {
       if (!/typescript/i.test((e as Error).message)) throw e;
@@ -68,8 +85,10 @@ export async function compileVue(file: string, source: string, split: boolean, s
   const native = (t: string) => TAGS.has(t) && !own.has(t), compilerOptions = opts(native);
   if (split) {
     const d = r.descriptor, render = `${file}?template`;
+    const code = `${S.rewriteDefault(s.content, '_c', ['typescript'])}\nimport { render as _r } from ${JSON.stringify(render)};\n_c.render = _r;\n_c.__file = ${JSON.stringify(relative(ROOT, file))};\nexport default _c;`;
+    const scriptCache: VueScriptCache = { key: scriptKey, code, map: s.map, bindings: s.bindings, own: [...own] };
     return {
-      code: `${S.rewriteDefault(s.content, '_c', ['typescript'])}\nimport { render as _r } from ${JSON.stringify(render)};\n_c.render = _r;\n_c.__file = ${JSON.stringify(relative(ROOT, file))};\nexport default _c;`, map: s.map,
+      code, map: s.map, scriptCache,
       template: () => {
         const t = S.compileTemplate({ source: d.template?.content ?? '', inMap: d.template?.map, filename: file, id, compilerOptions: { ...compilerOptions, bindingMetadata: s.bindings, expressionPlugins: ['typescript'] } });
         if (t.errors.length) throw t.errors[0];

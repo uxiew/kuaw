@@ -1,5 +1,5 @@
 // 按需挂载系统原生 WebView 逃生舱组件 <WebView>（需 kuaw build --ext webview 或 kuaw dev --ext webview）：
-// - 以单个原生 <View> 容器承载系统 WKWebView / WebView2 / WebKitGTK，C 主线程在每次布局、分栏拖拽、滚动裁剪、动画步进与模态开关时自动同步几何与显隐；
+// - 以单个原生 <View> 容器承载系统 WKWebView / WebView2 / WebKitGTK / android.webkit.WebView，C 主线程在每次布局、分栏拖拽、滚动裁剪、动画步进与模态开关时自动同步几何与显隐；
 // - 采用 /* @__PURE__ */ 纯组件导出且不注入全局 createAppWith 注册表：未 import { WebView } 的应用 100% 摇树剥离，默认单文件 +0 B。
 import {
   defineComponent, h, onBeforeUnmount, onMounted, shallowRef, watch,

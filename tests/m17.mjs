@@ -211,7 +211,7 @@ try {
   check('初始化用于 eject 验证的示例应用成功', initRes.status === 0, initRes.stderr);
   const demoPkgPath = join(ejApp, 'package.json');
   const demoPkg = JSON.parse(readFileSync(demoPkgPath, 'utf8'));
-  demoPkg.version = '0.4.1';
+  demoPkg.version = '0.5.0';
   demoPkg.kuaw = { ...demoPkg.kuaw, appId: 'com.acme.field-ops', title: '巡检助手 Pro' };
   writeFileSync(demoPkgPath, JSON.stringify(demoPkg, null, 2) + '\n');
 
@@ -281,6 +281,7 @@ try {
   );
 
   const gradleAppTxt = readFileSync(join(andDir, 'app/build.gradle.kts'), 'utf8');
+  const proguardTxt = readFileSync(join(andDir, 'app/proguard-rules.pro'), 'utf8');
   const manifestTxt = readFileSync(join(andDir, 'app/src/main/AndroidManifest.xml'), 'utf8');
   const cmakeEjected = readFileSync(join(andDir, 'app/src/main/cpp/CMakeLists.txt'), 'utf8');
   const origKt = readFileSync(join(ROOT, 'native/platform/android/KuawView.kt'), 'utf8');
@@ -288,20 +289,23 @@ try {
   const mainActPath = join(andDir, 'app/src/main/java/com/acme/field_ops/MainActivity.kt');
   const mainActTxt = existsSync(mainActPath) ? readFileSync(mainActPath, 'utf8') : '';
   check(
-    'kuaw eject android 满足 Google Play 规范：SDK 35、versionCode=401、16KB 页对齐、KuawFileProvider 注册、逗号分隔扩展拆分与 Android WebView 诚实提示',
+    'kuaw eject android 满足 Google Play 规范：SDK 35、versionCode=500、16KB 页对齐、KuawFileProvider 注册、R8 @JavascriptInterface 保护与 webview_android.h 舞台化',
     gradleAppTxt.includes('compileSdk = 35') &&
     gradleAppTxt.includes('targetSdk = 35') &&
-    gradleAppTxt.includes('versionCode = 401') &&
+    gradleAppTxt.includes('versionCode = 500') &&
     gradleAppTxt.includes('useLegacyPackaging = false') &&
+    proguardTxt.includes('JavascriptInterface') &&
+    proguardTxt.includes('@android.webkit.JavascriptInterface <methods>;') &&
     manifestTxt.includes('android:extractNativeLibs="false"') &&
     manifestTxt.includes('android:windowSoftInputMode="adjustResize"') &&
     manifestTxt.includes('dev.kuaw.KuawFileProvider') &&
     manifestTxt.includes('${applicationId}.kuaw.fileprovider') &&
-    Boolean(andReport?.note?.includes('android.webkit.WebView')) &&
+    !andReport?.note?.includes('暂未桥接') &&
     cmakeEjected.includes('max-page-size=16384') &&
     cmakeEjected.includes('KUAW_MOBILE_HOST=1') &&
     cmakeEjected.includes('ext_sqlite.c') &&
     cmakeEjected.includes('ext_webview.c') &&
+    existsSync(join(andDir, 'app/src/main/cpp/ext/webview/webview_android.h')) &&
     ejectedKt === origKt &&
     mainActTxt.includes('setDecorFitsSystemWindows(false)') &&
     mainActTxt.includes('KuawView.LIFE_BACKGROUND') &&
@@ -444,7 +448,25 @@ try {
         ['android/database/MatrixCursor.class', ['addRow']],
         ['android/provider/OpenableColumns.class', ['DISPLAY_NAME', 'SIZE']],
         ['android/os/ParcelFileDescriptor.class', ['open', 'MODE_READ_ONLY']],
+        ['android/os/Looper.class', ['getMainLooper']],
+        ['android/os/Handler.class', ['post', 'removeCallbacks']],
         ['android/webkit/MimeTypeMap.class', ['getSingleton', 'getMimeTypeFromExtension']],
+        ['android/webkit/JavascriptInterface.class', []],
+        ['android/webkit/ValueCallback.class', ['onReceiveValue']],
+        ['android/webkit/WebView.class', [
+          'getSettings', 'addJavascriptInterface', 'removeJavascriptInterface',
+          'evaluateJavascript', 'loadUrl', 'loadDataWithBaseURL', 'reload',
+          'canGoBack', 'goBack', 'canGoForward', 'goForward', 'stopLoading', 'destroy',
+          'getUrl', 'getTitle', 'setWebViewClient', 'setWebChromeClient',
+        ]],
+        ['android/webkit/WebSettings.class', [
+          'setJavaScriptEnabled', 'setDomStorageEnabled', 'setAllowFileAccess',
+          'setAllowContentAccess', 'setUserAgentString',
+        ]],
+        ['android/webkit/WebViewClient.class', ['onPageStarted', 'onPageFinished', 'onReceivedError']],
+        ['android/webkit/WebChromeClient.class', ['onReceivedTitle']],
+        ['android/webkit/WebResourceRequest.class', ['isForMainFrame', 'getUrl']],
+        ['android/webkit/WebResourceError.class', ['getDescription']],
         ['android/content/ClipData.class', ['newRawUri', 'newPlainText']],
         ['android/content/Intent.class', ['ACTION_SEND_MULTIPLE', 'EXTRA_STREAM', 'FLAG_GRANT_READ_URI_PERMISSION', 'putParcelableArrayListExtra', 'createChooser']],
         ['android/util/Base64.class', ['encodeToString', 'NO_WRAP']],
@@ -503,6 +525,8 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.text.Editable;
@@ -528,7 +552,15 @@ import android.view.accessibility.AccessibilityNodeProvider;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.PopupMenu;
@@ -580,6 +612,34 @@ public final class KuawAndroidSdkProbe {
     int comp = BaseInputConnection.getComposingSpanStart(ed);
     HttpURLConnection conn = (HttpURLConnection) new URL("https://example.com").openConnection();
     conn.disconnect();
+    Handler mainH = new Handler(Looper.getMainLooper());
+    Runnable rn = () -> {};
+    mainH.post(rn);
+    mainH.removeCallbacks(rn);
+    WebView wv = new WebView(ctx);
+    WebSettings ws = wv.getSettings();
+    ws.setJavaScriptEnabled(true);
+    ws.setDomStorageEnabled(true);
+    ws.setAllowFileAccess(false);
+    ws.setAllowContentAccess(false);
+    ws.setUserAgentString("Kuaw/0.5");
+    wv.setWebChromeClient(new WebChromeClient() {
+      @Override public void onReceivedTitle(WebView v, String t) {}
+    });
+    wv.setWebViewClient(new WebViewClient() {
+      @Override public void onPageStarted(WebView v, String u, Bitmap f2) {}
+      @Override public void onPageFinished(WebView v, String u) {}
+      @Override public void onReceivedError(WebView v, WebResourceRequest rq, WebResourceError er) {
+        if (rq.isForMainFrame() && rq.getUrl() != null && er.getDescription() != null) return;
+      }
+    });
+    ValueCallback<String> vcb = val -> {};
+    wv.evaluateJavascript("1+1", vcb);
+    wv.loadDataWithBaseURL("about:blank", "<h1>ok</h1>", "text/html", "UTF-8", null);
+    if (wv.canGoBack()) wv.goBack();
+    if (wv.canGoForward()) wv.goForward();
+    wv.removeJavascriptInterface("__kuawAndroid");
+    wv.destroy();
     if (!anim && low < 0 && chooser == null && sl.getHeight() < 0 && comp < -2) {
       throw new IllegalStateException();
     }

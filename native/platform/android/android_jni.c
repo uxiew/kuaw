@@ -8,6 +8,7 @@
 #include "kuaw.h"
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +16,9 @@
 static JavaVM *g_jvm;
 static JNIEnv *g_ui_env;
 static jobject g_view_ref;
-static jmethodID g_mid_measure, g_mid_frame;
+static jmethodID g_mid_measure, g_mid_frame, g_mid_sched_main, g_mid_wv_op;
+static pthread_t g_ui_tid;
+static atomic_bool g_ui_tid_set;
 static float g_win_w = 390.f, g_win_h = 844.f, g_scale = 3.f;
 static FrameInfo g_fi;
 static uint32_t g_frames, g_rejects, g_draws;
@@ -79,6 +82,71 @@ char *kuaw_android_utf8_to_mutf8(const char *s, size_t n) {
   return out;
 }
 
+// JNI GetStringUTFChars 返回的 Modified UTF-8（6 字节 CESU-8 代理对 ED A0..AF .. + ED B0..BF .. 与 C0 80 空字符）
+// 还原为标准 4 字节 UTF-8，保证 QuickJS-NG 与 JSON 解析器无损处理 Android 输入法/剪贴板/WebView Emoji。
+char *kuaw_android_mutf8_to_utf8(const char *s, uint32_t *out_len) {
+  if (!s) {
+    if (out_len) *out_len = 0u;
+    return strdup("");
+  }
+  size_t n = strlen(s);
+  char *out = (char *)malloc(n + 1u);
+  if (!out) {
+    if (out_len) *out_len = 0u;
+    return NULL;
+  }
+  size_t i = 0, o = 0;
+  while (i < n) {
+    uint8_t c0 = (uint8_t)s[i];
+    if (c0 == 0xC0u && i + 1 < n && (uint8_t)s[i + 1] == 0x80u) {
+      out[o++] = 0;
+      i += 2;
+    } else if (c0 == 0xEDu && i + 5 < n &&
+               ((uint8_t)s[i + 1] >= 0xA0u && (uint8_t)s[i + 1] <= 0xAFu) &&
+               (((uint8_t)s[i + 2] & 0xC0u) == 0x80u) &&
+               (uint8_t)s[i + 3] == 0xEDu &&
+               ((uint8_t)s[i + 4] >= 0xB0u && (uint8_t)s[i + 4] <= 0xBFu) &&
+               (((uint8_t)s[i + 5] & 0xC0u) == 0x80u)) {
+      uint32_t hi = (0xD000u | ((uint32_t)((uint8_t)s[i + 1] & 0x3Fu) << 6) | (uint32_t)((uint8_t)s[i + 2] & 0x3Fu));
+      uint32_t lo = (0xD000u | ((uint32_t)((uint8_t)s[i + 4] & 0x3Fu) << 6) | (uint32_t)((uint8_t)s[i + 5] & 0x3Fu));
+      uint32_t cp = 0x10000u + (((hi - 0xD800u) << 10) | (lo - 0xDC00u));
+      out[o++] = (char)(0xF0u | (cp >> 18));
+      out[o++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+      out[o++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+      out[o++] = (char)(0x80u | (cp & 0x3Fu));
+      i += 6;
+    } else if (c0 == 0xEDu && i + 2 < n &&
+               ((uint8_t)s[i + 1] >= 0xA0u && (uint8_t)s[i + 1] <= 0xBFu) &&
+               (((uint8_t)s[i + 2] & 0xC0u) == 0x80u)) {
+      out[o++] = (char)0xEFu;
+      out[o++] = (char)0xBFu;
+      out[o++] = (char)0xBDu;
+      i += 3;
+    } else {
+      out[o++] = (char)c0;
+      i++;
+    }
+  }
+  out[o] = 0;
+  if (out_len) *out_len = (uint32_t)o;
+  return out;
+}
+
+static char *jni_get_utf8_alloc(JNIEnv *env, jstring str, uint32_t *out_len) {
+  if (!env || !str) {
+    if (out_len) *out_len = 0u;
+    return strdup("");
+  }
+  const char *raw = (*env)->GetStringUTFChars(env, str, NULL);
+  char *u = kuaw_android_mutf8_to_utf8(raw ? raw : "", out_len);
+  if (raw) (*env)->ReleaseStringUTFChars(env, str, raw);
+  if (!u) {
+    if (out_len) *out_len = 0u;
+    return strdup("");
+  }
+  return u;
+}
+
 static jstring jni_new_utf8(JNIEnv *env, const char *s, size_t n) {
 #ifdef __ANDROID__
   char *mutf = kuaw_android_utf8_to_mutf8(s ? s : "", n);
@@ -95,6 +163,8 @@ static jstring jni_new_utf8(JNIEnv *env, const char *s, size_t n) {
   return jstr;
 #endif
 }
+
+static void drain_main_tasks_android(void);
 
 // ---------- 512 槽位 C 侧文字测量缓存 + Kotlin StaticLayout 回调与 UTF-8 兜底 ----------
 typedef struct {
@@ -737,11 +807,19 @@ static void bind_view(JNIEnv *env, jobject thiz) {
   g_ui_env = env;
   if (!thiz) return;
   if (!g_view_ref) {
-    g_view_ref = (*env)->NewGlobalRef(env, thiz);
-    jclass cls = (*env)->GetObjectClass(env, thiz);
-    g_mid_measure = cls ? (*env)->GetMethodID(env, cls, "measureText", "(Ljava/lang/String;FZZF[I[F)V") : NULL;
-    g_mid_frame = cls ? (*env)->GetMethodID(env, cls, "requestFrame", "()V") : NULL;
-    if (cls) (*env)->DeleteLocalRef(env, cls);
+    pthread_mutex_lock(&q_mu);
+    if (!g_view_ref) {
+      g_ui_tid = pthread_self();
+      atomic_store_explicit(&g_ui_tid_set, true, memory_order_release);
+      g_view_ref = (*env)->NewGlobalRef(env, thiz);
+      jclass cls = (*env)->GetObjectClass(env, thiz);
+      g_mid_measure = cls ? (*env)->GetMethodID(env, cls, "measureText", "(Ljava/lang/String;FZZF[I[F)V") : NULL;
+      g_mid_frame = cls ? (*env)->GetMethodID(env, cls, "requestFrame", "()V") : NULL;
+      g_mid_sched_main = cls ? (*env)->GetMethodID(env, cls, "scheduleMainTasks", "()V") : NULL;
+      g_mid_wv_op = cls ? (*env)->GetMethodID(env, cls, "webViewOp", "(IIILjava/lang/String;Ljava/lang/String;[F)Ljava/lang/String;") : NULL;
+      if (cls) (*env)->DeleteLocalRef(env, cls);
+    }
+    pthread_mutex_unlock(&q_mu);
   }
 }
 
@@ -780,10 +858,12 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject
   if (g_view_ref && env) {
     (*env)->DeleteGlobalRef(env, g_view_ref);
     g_view_ref = NULL;
-    g_mid_measure = g_mid_frame = NULL;
+    g_mid_measure = g_mid_frame = g_mid_sched_main = g_mid_wv_op = NULL;
   }
   pthread_mutex_unlock(&q_mu);
+  drain_main_tasks_android();
   g_ui_env = NULL;
+  atomic_store_explicit(&g_ui_tid_set, false, memory_order_release);
   free(g_ed_buf);
   g_ed_buf = NULL;
   g_ed_len = 0;
@@ -825,6 +905,7 @@ JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject th
   g_fi.laid = core_layout(g_win_w, g_win_h);
   g_fi.measured = g_measured;
   field_sync();
+  drain_main_tasks_android();
   KDamage dmg;
   core_take_damage(g_win_w, g_win_h, &dmg);
   g_fi.layout_ms = (double)(kuaw_now() - t0) / 1e6;
@@ -869,9 +950,10 @@ JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeLongPress(JNIEnv *env, j
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeOnInput(JNIEnv *env, jobject thiz, jstring text, jboolean composing) {
   bind_view(env, thiz);
-  const char *u = text ? (*env)->GetStringUTFChars(env, text, NULL) : "";
-  ed_store(u ? u : "", (uint32_t)strlen(u ? u : ""));
-  if (text && u) (*env)->ReleaseStringUTFChars(env, text, u);
+  uint32_t ulen = 0;
+  char *u = jni_get_utf8_alloc(env, text, &ulen);
+  ed_store(u, ulen);
+  free(u);
   g_ed_composing = composing != JNI_FALSE;
   field_changed();
 }
@@ -883,9 +965,9 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeBlurInput(JNIEnv *env, jobje
 
 JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeKey(JNIEnv *env, jobject thiz, jstring key, jint mods) {
   bind_view(env, thiz);
-  const char *u = key ? (*env)->GetStringUTFChars(env, key, NULL) : "";
-  bool handled = u && u[0] ? core_key(u, (uint32_t)mods) : false;
-  if (key && u) (*env)->ReleaseStringUTFChars(env, key, u);
+  char *u = jni_get_utf8_alloc(env, key, NULL);
+  bool handled = u[0] ? core_key(u, (uint32_t)mods) : false;
+  free(u);
   return handled ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -924,27 +1006,162 @@ JNIEXPORT jstring JNICALL Java_dev_kuaw_KuawView_nativeTakePendingCmd(JNIEnv *en
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeReplyCmd(JNIEnv *env, jobject thiz, jint reqId, jint ok, jstring payload) {
   (void)thiz;
-  const char *u = payload ? (*env)->GetStringUTFChars(env, payload, NULL) : "";
-  if (reqId != 0) host_emit(EV_REPLY, (uint32_t)reqId, ok >= 0 ? (uint32_t)ok : 0u, u ? u : "", (uint32_t)strlen(u ? u : ""));
-  if (payload && u) (*env)->ReleaseStringUTFChars(env, payload, u);
+  uint32_t ulen = 0;
+  char *u = jni_get_utf8_alloc(env, payload, &ulen);
+  if (reqId != 0) host_emit(EV_REPLY, (uint32_t)reqId, ok >= 0 ? (uint32_t)ok : 0u, u, ulen);
+  free(u);
 }
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeHttpStream(JNIEnv *env, jobject thiz, jint reqId, jint seq, jstring payload) {
   (void)thiz;
-  const char *u = payload ? (*env)->GetStringUTFChars(env, payload, NULL) : "";
-  if (reqId != 0) host_emit(EV_HTTP_STREAM, (uint32_t)reqId, seq >= 0 ? (uint32_t)seq : 0u, u ? u : "", (uint32_t)strlen(u ? u : ""));
-  if (payload && u) (*env)->ReleaseStringUTFChars(env, payload, u);
+  uint32_t ulen = 0;
+  char *u = jni_get_utf8_alloc(env, payload, &ulen);
+  if (reqId != 0) host_emit(EV_HTTP_STREAM, (uint32_t)reqId, seq >= 0 ? (uint32_t)seq : 0u, u, ulen);
+  free(u);
 }
 
 #ifdef KUAW_WITH_EXT
 #include "kuaw_ext.h"
+typedef struct MainTask {
+  struct MainTask *next;
+  void (*fn)(void *);
+  void *ud;
+} MainTask;
+static MainTask *g_main_h, **g_main_t = &g_main_h;
+static KuawAndroidWvEventFn g_and_wv_ev_cb;
+static KuawAndroidWvEvalCbFn g_and_wv_eval_cb;
+
+static JNIEnv *ui_thread_env(void) {
+  if (g_ui_env) return g_ui_env;
+  JNIEnv *env = NULL;
+  if (g_jvm && (*g_jvm)->GetEnv(g_jvm, (void **)&env, JNI_VERSION_1_6) == JNI_OK) return env;
+  return NULL;
+}
+
+static void schedule_main_wakeup_locked(void) {
+  JNIEnv *env = NULL;
+  if (!g_jvm || !g_view_ref) return;
+  if ((*g_jvm)->GetEnv(g_jvm, (void **)&env, JNI_VERSION_1_6) != JNI_OK &&
+      (*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) != JNI_OK) {
+    return;
+  }
+  if (g_mid_sched_main) (*env)->CallVoidMethod(env, g_view_ref, g_mid_sched_main);
+  else if (g_mid_frame) (*env)->CallVoidMethod(env, g_view_ref, g_mid_frame);
+}
+
+static void drain_main_tasks_android(void) {
+  pthread_mutex_lock(&q_mu);
+  bool has_tasks = g_main_h != NULL;
+  pthread_mutex_unlock(&q_mu);
+  if (!has_tasks) return;
+  if (g_view_ref && drain_frames_android()) {
+    g_measured = 0;
+    g_fi.laid = core_layout(g_win_w, g_win_h);
+    g_fi.measured = g_measured;
+    field_sync();
+    pthread_mutex_lock(&q_mu);
+    request_frame();
+    pthread_mutex_unlock(&q_mu);
+  }
+  for (;;) {
+    pthread_mutex_lock(&q_mu);
+    MainTask *t = g_main_h;
+    if (t && !(g_main_h = t->next)) g_main_t = &g_main_h;
+    pthread_mutex_unlock(&q_mu);
+    if (!t) break;
+    if (t->fn) t->fn(t->ud);
+    free(t);
+  }
+}
+
+static void android_wv_set_callbacks(KuawAndroidWvEventFn on_ev, KuawAndroidWvEvalCbFn on_eval) {
+  g_and_wv_ev_cb = on_ev;
+  g_and_wv_eval_cb = on_eval;
+}
+
+static char *android_wv_host_op(
+    int op_code, uint32_t wv_id, uint32_t aux_id, const char *s1, const char *s2, const float geom8[8]) {
+  JNIEnv *env = ui_thread_env();
+  if (!env || !g_view_ref || !g_mid_wv_op) return NULL;
+  jstring js1 = s1 ? jni_new_utf8(env, s1, strlen(s1)) : NULL;
+  jstring js2 = s2 ? jni_new_utf8(env, s2, strlen(s2)) : NULL;
+  jfloatArray jg = NULL;
+  if (geom8) {
+    jg = (*env)->NewFloatArray(env, 8);
+    if (jg) (*env)->SetFloatArrayRegion(env, jg, 0, 8, geom8);
+  }
+  jstring jret = (jstring)(*env)->CallObjectMethod(
+    env, g_view_ref, g_mid_wv_op, (jint)op_code, (jint)wv_id, (jint)aux_id, js1, js2, jg);
+  if (jg) (*env)->DeleteLocalRef(env, jg);
+  if (js2) (*env)->DeleteLocalRef(env, js2);
+  if (js1) (*env)->DeleteLocalRef(env, js1);
+  if (!jret) return NULL;
+  char *out = jni_get_utf8_alloc(env, jret, NULL);
+  (*env)->DeleteLocalRef(env, jret);
+  return out;
+}
+
+static const KuawAndroidWvHostApi g_android_wv_api = {
+  android_wv_set_callbacks,
+  android_wv_host_op,
+};
+
 static void *android_ext_root_view(void) { return (void *)g_view_ref; }
 static float android_ext_scale(void) { return g_scale > 0.f ? g_scale : 3.0f; }
 static float android_ext_page_scroll(void) { return 0.f; }
-static bool android_ext_is_main(void) { return false; }
+static bool android_ext_is_main(void) {
+  return atomic_load_explicit(&g_ui_tid_set, memory_order_acquire) &&
+         pthread_equal(pthread_self(), g_ui_tid) != 0;
+}
 static void android_ext_run_main(void (*fn)(void *), void *ud) {
-  (void)fn;
-  (void)ud;
+  if (!fn) return;
+  if (android_ext_is_main() && g_view_ref != NULL) {
+    if (drain_frames_android()) {
+      g_measured = 0;
+      g_fi.laid = core_layout(g_win_w, g_win_h);
+      g_fi.measured = g_measured;
+      field_sync();
+    }
+    fn(ud);
+    return;
+  }
+  MainTask *t = (MainTask *)malloc(sizeof *t);
+  if (!t) return;
+  t->next = NULL;
+  t->fn = fn;
+  t->ud = ud;
+  pthread_mutex_lock(&q_mu);
+  bool first = !g_main_h;
+  *g_main_t = t;
+  g_main_t = &t->next;
+  if (first) schedule_main_wakeup_locked();
+  pthread_mutex_unlock(&q_mu);
+}
+static void *android_ext_aux_api(void) { return (void *)&g_android_wv_api; }
+
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeDrainMainTasks(JNIEnv *env, jobject thiz) {
+  bind_view(env, thiz);
+  drain_main_tasks_android();
+}
+
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeWebViewEvent(
+    JNIEnv *env, jobject thiz, jint wvId, jint kind, jstring s1, jstring s2, jboolean canBack, jboolean canFwd) {
+  bind_view(env, thiz);
+  if (!g_and_wv_ev_cb || wvId <= 0) return;
+  char *u1 = jni_get_utf8_alloc(env, s1, NULL);
+  char *u2 = jni_get_utf8_alloc(env, s2, NULL);
+  g_and_wv_ev_cb((uint32_t)wvId, (int)kind, u1, u2, canBack != JNI_FALSE, canFwd != JNI_FALSE);
+  free(u1);
+  free(u2);
+}
+
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeWebViewEvalDone(
+    JNIEnv *env, jobject thiz, jint evalId, jint ok, jstring result) {
+  bind_view(env, thiz);
+  if (!g_and_wv_eval_cb || evalId <= 0) return;
+  char *u = jni_get_utf8_alloc(env, result, NULL);
+  g_and_wv_eval_cb((uint32_t)evalId, ok != 0, u);
+  free(u);
 }
 __attribute__((constructor)) static void android_ext_register_ui_bridge(void) {
   static const KuawExtUiBridge b = {
@@ -954,8 +1171,21 @@ __attribute__((constructor)) static void android_ext_register_ui_bridge(void) {
     android_ext_page_scroll,
     android_ext_is_main,
     android_ext_run_main,
-    NULL,
+    android_ext_aux_api,
   };
   kuaw_ext_set_ui_bridge(&b);
+}
+#else
+static void drain_main_tasks_android(void) {}
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeDrainMainTasks(JNIEnv *env, jobject thiz) {
+  (void)env; (void)thiz;
+}
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeWebViewEvent(
+    JNIEnv *env, jobject thiz, jint wvId, jint kind, jstring s1, jstring s2, jboolean canBack, jboolean canFwd) {
+  (void)env; (void)thiz; (void)wvId; (void)kind; (void)s1; (void)s2; (void)canBack; (void)canFwd;
+}
+JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeWebViewEvalDone(
+    JNIEnv *env, jobject thiz, jint evalId, jint ok, jstring result) {
+  (void)env; (void)thiz; (void)evalId; (void)ok; (void)result;
 }
 #endif

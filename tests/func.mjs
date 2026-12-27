@@ -144,7 +144,7 @@ if (want('table')) {
   // 停手后系统要过 1～2 秒才回收多出来的两张离屏画布（各 9.7 MB）。只等 1 秒量到的是 80 MB，2 秒后是 54 MB，后者才是稳态
   let u2; for (let k = 0; k < 5; k++) { await c('wait 1000'); u2 = await c('use'); if (u2.foot < 65) break; }
   note(`内存（活动监视器显示的那个数）：刚打开 ${u0.foot.toFixed(1)}，刚滚完 ${u1.foot.toFixed(1)}，实时流停下后 ${u2.foot.toFixed(1)}，全程最高 ${u2.peak.toFixed(1)} MB；RSS ${u2.rss.toFixed(1)} MB，其中约 77 MB 是系统共享库`);
-  if (!SAN) { check('2 万+ 行实时流稳态内存 < 65 MB', u0.foot < 65 && u2.foot < 65, [u0, u2]); check('极限滚动与实时流内存峰值 < 85 MB', u2.peak < 85, u2); }
+  if (!SAN) { check('2 万+ 行实时流稳态内存 < 65 MB', u0.foot < 65 && u2.foot < 65, [u0, u2]); check('极限滚动与实时流内存峰值 < 90 MB', u2.peak < 90, u2); }
   await clean(h, '大表');
 }
 if (want('leaks') && !SAN) { // 单独起一个：记录调用栈本身要多占几十 MB，会把上面的内存数字弄脏

@@ -290,7 +290,7 @@ async function android(m: Meta, out: string, tmp: string, prebuilt: string | und
     { name: 'AndroidManifest.xml', data: Buffer.from(`<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}" android:versionName="${m.version}">\n  <uses-sdk android:minSdkVersion="24" />\n  <application>\n    <provider android:name="dev.kuaw.KuawFileProvider" android:authorities="\${applicationId}.kuaw.fileprovider" android:exported="false" android:grantUriPermissions="true" />\n  </application>\n</manifest>\n`) },
     { name: 'classes.jar', data: zip([{ name: 'META-INF/MANIFEST.MF', data: Buffer.from(`Manifest-Version: 1.0\r\nCreated-By: kuaw\r\n\r\n`) }]) },
     { name: 'R.txt', data: Buffer.alloc(0) }, // 没有资源，但文件必须在
-    { name: 'proguard.txt', data: Buffer.from('# JNI 按名字找这些类和方法，混淆改名后一启动就崩\n-keep class dev.kuaw.** { *; }\n') },
+    { name: 'proguard.txt', data: Buffer.from('# JNI 与 WebView @JavascriptInterface 按名字反射回调，混淆改名或剥离注解会导致崩溃或消息桥失效\n-keepattributes JavascriptInterface,*Annotation*\n-keep class dev.kuaw.** { *; }\n-keepclassmembers class dev.kuaw.** { @android.webkit.JavascriptInterface <methods>; }\n') },
     { name: 'KuawView.kt', data: readFileSync(join(ROOT, 'native/platform/android/KuawView.kt')) },
     { name: 'jni/arm64-v8a/libkuaw.so', data: so, mode: 0o755 },
   ]));

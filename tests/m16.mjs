@@ -400,7 +400,7 @@ createApp(App).mount();
       join(guiAppDir, 'package.json'),
       JSON.stringify({
         name: 'mac-wk-oauth',
-        version: '0.4.0',
+        version: '0.5.0',
         type: 'module',
         kuaw: {
           title: 'WKWebView OAuth 验收',
@@ -573,7 +573,7 @@ onMounted(async () => {
     check('macOS --ext webview 单文件构建成功', bGui.status === 0 && existsSync(guiExe), `${bGui.stdout}${bGui.stderr}`);
 
     if (existsSync(guiExe)) {
-      const child = spawn(guiExe, [], { env: { ...process.env, KUAW_HIDDEN: '1' }, stdio: 'pipe' });
+      const child = spawn(guiExe, [], { env: { ...process.env, KUAW_HIDDEN: '1', KUAW_WEBVIEW_EPHEMERAL: '1' }, stdio: 'pipe' });
       let guiStderr = '';
       child.stderr.on('data', d => (guiStderr += d));
       for (let i = 0; i < 400 && !existsSync(guiProof); i++) {
@@ -616,7 +616,7 @@ onMounted(async () => {
       join(crossDir, 'package.json'),
       JSON.stringify({
         name: 'cross-webview-app',
-        version: '0.4.0',
+        version: '0.5.0',
         type: 'module',
         kuaw: {
           title: '跨端 WebView 单文件',

@@ -941,9 +941,6 @@ async function ejectAndroid(
     if (!(e instanceof NoToolchain)) throw e;
     notes.push('当前机器未设置 ANDROID_NDK_HOME：已同步内置 app/src/main/cpp/CMakeLists.txt（16KB 页对齐），用 Android Studio 打开或由 Gradle 自动拉起 NDK 即可直接编译。');
   }
-  if (m.exts.includes('webview')) {
-    notes.push('注意：--ext webview 在 Android 端暂未桥接系统 android.webkit.WebView（webview.info().nativeAvailable 为 false），桌面三端与 iOS WKWebView 已可用。');
-  }
   const note = notes.length > 0 ? notes.join(' ') : undefined;
 
   if (!opts.syncOnly) {
@@ -1057,7 +1054,7 @@ android {
     putFile(
       andDir,
       'app/proguard-rules.pro',
-      `# JNI C 微内核按方法名回调 KuawView.measureText / requestFrame，R8 混淆改名会导致启动崩溃\n-keep class dev.kuaw.** { *; }\n`,
+      `# JNI C 微内核与 WebView @JavascriptInterface 桥按方法名反射回调，R8 混淆改名或剥离注解会导致崩溃或消息桥断路\n-keepattributes JavascriptInterface,*Annotation*\n-keep class dev.kuaw.** { *; }\n-keepclassmembers class dev.kuaw.** {\n  @android.webkit.JavascriptInterface <methods>;\n}\n`,
     );
 
     putFile(

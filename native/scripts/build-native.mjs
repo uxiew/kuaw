@@ -380,9 +380,9 @@ export async function buildNative(o) {
   }
   if (kind === 'unit') {
     jobs.push(
-      ['ext_sqlite', 'ext/sqlite/ext_sqlite.c', ['-std=gnu11', ...warn], 1],
-      ['ext_keychain', 'ext/keychain/ext_keychain.c', ['-std=gnu11', ...warn], 1],
-      ['ext_webview', 'ext/webview/ext_webview.c', ['-std=gnu11', ...warn], 1],
+      ['ext_sqlite', 'ext/sqlite/ext_sqlite.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
+      ['ext_keychain', 'ext/keychain/ext_keychain.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
+      ['ext_webview', 'ext/webview/ext_webview.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
     );
   }
   if (resolvedExts.length > 0) {
@@ -395,7 +395,7 @@ export async function buildNative(o) {
     jobs.push(['ext_init', initFile, ['-std=gnu11', ...warn], 2]);
     for (const e of resolvedExts) {
       const isCxx = /\.(cc|cpp)$/i.test(e.file);
-      const eFlags = isCxx ? [...CXX, ...warn] : ['-std=gnu11', ...warn];
+      const eFlags = isCxx ? [...CXX, ...warn, ...mobDefs] : ['-std=gnu11', ...warn, ...mobDefs];
       jobs.push([`ext_${e.id}`, e.own === 1 ? relative(NATIVE, e.file) : e.file, eFlags, e.own]);
     }
   }

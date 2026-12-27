@@ -139,6 +139,19 @@ const rAndroidAsan = buildAndRunAsanHost('android-jni', [
 if (rAndroidAsan.ok) note(rAndroidAsan.out);
 check('Android 单 DirectByteBuffer 显示列表 + 512 槽测量缓存 + TalkBack JNI 宿主通过 ASan + UBSan 检验', rAndroidAsan.ok, rAndroidAsan.out);
 
+const rAndroidWvAsan = buildAndRunAsanHost('android-jni-webview', [
+  '-std=gnu11',
+  '-DKUAW_MOBILE_HOST',
+  '-DKUAW_WITH_EXT',
+  `-I${join(ROOT, 'native/platform/android')}`,
+  join(ROOT, 'native/core/ext.c'),
+  join(ROOT, 'native/ext/webview/ext_webview.c'),
+  join(ROOT, 'native/platform/android/android_jni.c'),
+  join(ROOT, 'native/tests/m5_android_smoke.c'),
+]);
+check('Android --ext webview（WV_ANDROID_OPS 多线程主从调度 / Emoji MUTF-8 双向消息桥 / JSON 代理对求值 / 模态遮挡）通过 ASan + UBSan 检验',
+  rAndroidWvAsan.ok, rAndroidWvAsan.out);
+
 // 静态校验 Android 15–17 16KB 页大小对齐配置与 Kotlin external JNI 方法 1:1 对齐
 const cmakeTxt = readFileSync(join(ROOT, 'native/platform/android/CMakeLists.txt'), 'utf8');
 const ktTxt = readFileSync(join(ROOT, 'native/platform/android/KuawView.kt'), 'utf8');
@@ -149,20 +162,33 @@ check('Android CMake 强制 16KB 页对齐（max-page-size=16384）且 KuawView.
   cmakeTxt.includes('max-page-size=16384') && allJniMatched,
   { ktExternals });
 // 这台机器上没有 Kotlin 编译器，签名和版本号两头对不上的话，编译、冒烟都发现不了，要到手机上才崩
-const JTYPE = { String: 'Ljava/lang/String;', Float: 'F', Boolean: 'Z', Int: 'I', 'IntArray?': '[I', FloatArray: '[F' };
+const JTYPE = {
+  String: 'Ljava/lang/String;',
+  'String?': 'Ljava/lang/String;',
+  Float: 'F',
+  Boolean: 'Z',
+  Int: 'I',
+  'IntArray?': '[I',
+  FloatArray: '[F',
+  'FloatArray?': '[F',
+};
 const ktMeasure = /fun measureText\(([^)]*)\)/.exec(ktTxt)?.[1].split(',').map(x => JTYPE[x.split(':')[1].trim()]).join('');
 const cMeasure = /"measureText", "\(([^)]*)\)V"/.exec(jniTxt)?.[1];
+const ktWvOp = /fun webViewOp\(([^)]*)\)\s*:\s*String\?/.exec(ktTxt)?.[1].split(',').map(x => JTYPE[x.split(':')[1].trim()]).join('');
+const cWvOp = /"webViewOp", "\(([^)]*)\)Ljava\/lang\/String;"/.exec(jniTxt)?.[1];
+const hasSchedMain = /fun scheduleMainTasks\(\)/.test(ktTxt) && jniTxt.includes('"scheduleMainTasks", "()V"');
 const abiTxt = readFileSync(join(ROOT, 'native/platform/android/jni_abi.h'), 'utf8');
 const kuawHdrTxt = readFileSync(join(ROOT, 'native/include/kuaw.h'), 'utf8');
-const ktConst = Object.fromEntries([...ktTxt.matchAll(/const val (K(?:DL|DS|AX)_\w+) = (0x[0-9A-Fa-f]+|\d+)/g)].map(m => [m[1], +m[2]]));
-const cConst = Object.fromEntries([...abiTxt.matchAll(/\b(K(?:DL|DS|AX)_\w+) = (0x[0-9A-Fa-f]+|\d+)u?/g)].map(m => [m[1], +m[2]]));
+const ktConst = Object.fromEntries([...ktTxt.matchAll(/const val ((?:K(?:DL|DS|AX)|WV_(?:OP|EV))_\w+) = (0x[0-9A-Fa-f]+|\d+)/g)].map(m => [m[1], +m[2]]));
+const cConst = Object.fromEntries([...abiTxt.matchAll(/\b((?:K(?:DL|DS|AX)|WV_(?:OP|EV))_\w+) = (0x[0-9A-Fa-f]+|\d+)u?/g)].map(m => [m[1], +m[2]]));
 const ktCmds = Object.fromEntries([...ktTxt.matchAll(/const val ((?:CMD|LIFE)_\w+) = (\d+)/g)].map(m => [m[1], +m[2]]));
 const cCmds = Object.fromEntries([...kuawHdrTxt.matchAll(/\b((?:CMD|LIFE)_\w+)\s*=\s*(\d+)/g)].map(m => [m[1], +m[2]]));
-check('KuawView.kt 与 jni_abi.h / kuaw.h 的显示指令、平台命令（CMD_* / LIFE_*）、版本号（3）及 measureText JNI 签名全部 1:1 对齐',
-  !!ktMeasure && ktMeasure === cMeasure && ktConst.KDL_VERSION === 3 && Object.keys(cConst).length > 15 &&
+check('KuawView.kt 与 jni_abi.h / kuaw.h 的显示指令、WebView 操作码（WV_OP_* / WV_EV_*）、平台命令（CMD_* / LIFE_*）及 JNI 回调签名全部 1:1 对齐',
+  !!ktMeasure && ktMeasure === cMeasure && !!ktWvOp && ktWvOp === cWvOp && hasSchedMain &&
+  ktConst.KDL_VERSION === 3 && Object.keys(cConst).length >= 30 &&
   Object.entries(cConst).every(([k, v]) => ktConst[k] === v) &&
   Object.keys(ktCmds).length >= 14 && Object.entries(ktCmds).every(([k, v]) => cCmds[k] === v),
-  { ktMeasure, cMeasure, diff: Object.entries(cConst).filter(([k, v]) => ktConst[k] !== v), cmdDiff: Object.entries(ktCmds).filter(([k, v]) => cCmds[k] !== v) });
+  { ktMeasure, cMeasure, ktWvOp, cWvOp, hasSchedMain, diff: Object.entries(cConst).filter(([k, v]) => ktConst[k] !== v), cmdDiff: Object.entries(ktCmds).filter(([k, v]) => cCmds[k] !== v) });
 
 // ---------- 4. 同一套 examples/inspector 移动端无 JIT 冷启动 (< 200 ms)、自适应布局与 2 万行 120Hz 惯性满帧 ----------
 const appMeta = readApp(APP);

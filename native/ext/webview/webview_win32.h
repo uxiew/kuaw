@@ -51,42 +51,6 @@ static char *w2_utf8(const wchar_t *ws) {
   return s;
 }
 
-static char *w2_unwrap_json_str(const char *raw) {
-  if (!raw) return wv_dup("null");
-  size_t len = strlen(raw);
-  if (len < 2 || raw[0] != '"' || raw[len - 1] != '"') return wv_dup(raw);
-  WvStr out = {0};
-  for (size_t i = 1; i + 1 < len; i++) {
-    char c = raw[i];
-    if (c == '\\' && i + 2 < len) {
-      char nx = raw[++i];
-      if (nx == '"' || nx == '\\' || nx == '/') wvs_add_ch(&out, nx);
-      else if (nx == 'n') wvs_add_ch(&out, '\n');
-      else if (nx == 'r') wvs_add_ch(&out, '\r');
-      else if (nx == 't') wvs_add_ch(&out, '\t');
-      else if (nx == 'b') wvs_add_ch(&out, '\b');
-      else if (nx == 'f') wvs_add_ch(&out, '\f');
-      else if (nx == 'u' && i + 4 < len - 1) {
-        char hex[5] = {raw[i + 1], raw[i + 2], raw[i + 3], raw[i + 4], 0};
-        uint32_t cp = (uint32_t)strtoul(hex, NULL, 16);
-        i += 4;
-        if (cp < 0x80u) {
-          wvs_add_ch(&out, (char)cp);
-        } else if (cp < 0x800u) {
-          char u[2] = {(char)(0xc0u | (cp >> 6)), (char)(0x80u | (cp & 0x3fu))};
-          wvs_add_n(&out, u, 2);
-        } else {
-          char u[3] = {(char)(0xe0u | (cp >> 12)), (char)(0x80u | ((cp >> 6) & 0x3fu)), (char)(0x80u | (cp & 0x3fu))};
-          wvs_add_n(&out, u, 3);
-        }
-      } else wvs_add_ch(&out, nx);
-    } else {
-      wvs_add_ch(&out, c);
-    }
-  }
-  return out.b ? out.b : wv_dup("");
-}
-
 static LRESULT CALLBACK w2_host_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   return g_w2.DefWindowProcW_fn ? g_w2.DefWindowProcW_fn(h, m, w, l) : 0;
 }
@@ -279,7 +243,7 @@ static HRESULT STDMETHODCALLTYPE w2_eval_done(void *self, HRESULT hr, LPCWSTR js
     return S_OK;
   }
   char *raw = w2_utf8(json_res);
-  char *unwrapped = w2_unwrap_json_str(raw);
+  char *unwrapped = wv_unwrap_json_str(raw);
   free(raw);
   if (!strncmp(unwrapped, KUAW_WV_ERR_PREFIX, KUAW_WV_ERR_PREFIX_LEN)) {
     wv_wait_complete(t, false, unwrapped + KUAW_WV_ERR_PREFIX_LEN);

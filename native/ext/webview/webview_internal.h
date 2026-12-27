@@ -251,6 +251,83 @@ static char *wv_wrap_deliver_js(const char *msg) {
   return s.b;
 }
 
+// 解包 Chromium 内核（Windows WebView2 ExecuteScript / Android WebView.evaluateJavascript）返回的外层 JSON 字符串字面量，
+// 并把 JSON 中的 UTF-16 代理对（\uD800..\uDBFF + \uDC00..\uDFFF，如 Emoji）还原为合法 4 字节 UTF-8。
+static void wvs_add_utf8_cp(WvStr *out, uint32_t cp) {
+  if (cp < 0x80u) {
+    wvs_add_ch(out, (char)cp);
+  } else if (cp < 0x800u) {
+    char u[2] = {(char)(0xc0u | (cp >> 6)), (char)(0x80u | (cp & 0x3fu))};
+    wvs_add_n(out, u, 2);
+  } else if (cp < 0x10000u) {
+    if (cp >= 0xD800u && cp <= 0xDFFFu) cp = 0xFFFDu;
+    char u[3] = {(char)(0xe0u | (cp >> 12)), (char)(0x80u | ((cp >> 6) & 0x3fu)), (char)(0x80u | (cp & 0x3fu))};
+    wvs_add_n(out, u, 3);
+  } else if (cp <= 0x10FFFFu) {
+    char u[4] = {
+      (char)(0xf0u | (cp >> 18)),
+      (char)(0x80u | ((cp >> 12) & 0x3fu)),
+      (char)(0x80u | ((cp >> 6) & 0x3fu)),
+      (char)(0x80u | (cp & 0x3fu)),
+    };
+    wvs_add_n(out, u, 4);
+  } else {
+    wvs_add_n(out, "\xEF\xBF\xBD", 3);
+  }
+}
+
+static bool wv_parse_hex4(const char *p, uint32_t *out) {
+  uint32_t v = 0;
+  for (int k = 0; k < 4; k++) {
+    uint8_t c = (uint8_t)p[k];
+    v <<= 4;
+    if (c >= '0' && c <= '9') v |= (uint32_t)(c - '0');
+    else if (c >= 'a' && c <= 'f') v |= (uint32_t)(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') v |= (uint32_t)(c - 'A' + 10);
+    else return false;
+  }
+  *out = v;
+  return true;
+}
+
+static char *wv_unwrap_json_str(const char *raw) {
+  if (!raw) return wv_dup("null");
+  size_t len = strlen(raw);
+  if (len < 2 || raw[0] != '"' || raw[len - 1] != '"') return wv_dup(raw);
+  WvStr out = {0};
+  for (size_t i = 1; i + 1 < len; i++) {
+    char c = raw[i];
+    if (c == '\\' && i + 2 < len) {
+      char nx = raw[++i];
+      if (nx == '"' || nx == '\\' || nx == '/') wvs_add_ch(&out, nx);
+      else if (nx == 'n') wvs_add_ch(&out, '\n');
+      else if (nx == 'r') wvs_add_ch(&out, '\r');
+      else if (nx == 't') wvs_add_ch(&out, '\t');
+      else if (nx == 'b') wvs_add_ch(&out, '\b');
+      else if (nx == 'f') wvs_add_ch(&out, '\f');
+      else if (nx == 'u' && i + 4 < len - 1) {
+        uint32_t cp = 0;
+        if (wv_parse_hex4(raw + i + 1, &cp)) {
+          i += 4;
+          if (cp >= 0xD800u && cp <= 0xDBFFu && i + 6 < len - 1 && raw[i + 1] == '\\' && raw[i + 2] == 'u') {
+            uint32_t lo = 0;
+            if (wv_parse_hex4(raw + i + 3, &lo) && lo >= 0xDC00u && lo <= 0xDFFFu) {
+              cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+              i += 6;
+            }
+          }
+          wvs_add_utf8_cp(&out, cp);
+        } else {
+          wvs_add_ch(&out, nx);
+        }
+      } else wvs_add_ch(&out, nx);
+    } else {
+      wvs_add_ch(&out, c);
+    }
+  }
+  return out.b ? out.b : wv_dup("");
+}
+
 // ---------- 跨线程引用计数等待器（超时或退场亦零悬垂指针） ----------
 typedef struct WvWaitTask {
   WvMutex mu;
@@ -511,3 +588,35 @@ typedef struct WvBackendOps {
   void (*eval_on_main)(void *wait_task);
   void (*inspect_on_main)(void *wait_task);
 } WvBackendOps;
+
+#ifndef KUAW_ANDROID_WV_HOST_ABI_DEFINED
+#define KUAW_ANDROID_WV_HOST_ABI_DEFINED 1
+enum {
+  WV_OP_PROBE = 0,
+  WV_OP_CREATE = 1,
+  WV_OP_DESTROY = 2,
+  WV_OP_GEOM = 3,
+  WV_OP_LOAD_URL = 4,
+  WV_OP_LOAD_HTML = 5,
+  WV_OP_RELOAD = 6,
+  WV_OP_BACK = 7,
+  WV_OP_FORWARD = 8,
+  WV_OP_EVAL = 9,
+  WV_OP_INSPECT = 10
+};
+enum {
+  WV_EV_MESSAGE = 1,
+  WV_EV_LOAD = 2,
+  WV_EV_TITLE = 3,
+  WV_EV_ERROR = 4
+};
+typedef void (*KuawAndroidWvEventFn)(
+  uint32_t wv_id, int ev_kind, const char *s1, const char *s2, bool can_back, bool can_fwd);
+typedef void (*KuawAndroidWvEvalCbFn)(
+  uint32_t eval_id, bool ok, const char *json_or_err);
+typedef struct KuawAndroidWvHostApi {
+  void (*set_callbacks)(KuawAndroidWvEventFn on_event, KuawAndroidWvEvalCbFn on_eval);
+  char *(*op)(int op_code, uint32_t wv_id, uint32_t aux_id,
+              const char *s1, const char *s2, const float geom8[8]);
+} KuawAndroidWvHostApi;
+#endif

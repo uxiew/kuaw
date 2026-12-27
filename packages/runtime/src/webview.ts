@@ -1,11 +1,11 @@
 // 官方可选系统原生 WebView 逃生舱 SDK（对接 ext-webview，需 kuaw build --ext webview 或 kuaw dev --ext webview）：
-// - macOS / iOS 动态绑定系统内置 WKWebView，Windows 动态绑定系统内置 Edge WebView2，Linux 动态绑定 WebKitGTK 6.0；
+// - macOS / iOS 动态绑定系统内置 WKWebView，Windows 动态绑定系统内置 Edge WebView2，Linux 动态绑定 WebKitGTK 6.0，Android 对接系统 android.webkit.WebView；
 // - 严格按需编译与纯函数导出（0 模块顶层副作用）：未引用应用由 esbuild 100% 摇树消除，默认单文件 +0 字节膨胀。
 import { callExtension, callExtensionSync, onExtensionEvent } from './ext.ts';
 import { utf8Encode } from './prelude/encoding.ts';
 import { batch } from './protocol.ts';
 
-export type WebViewBackend = 'wkwebview' | 'webview2' | 'webkitgtk' | 'headless' | 'unavailable';
+export type WebViewBackend = 'wkwebview' | 'webview2' | 'webkitgtk' | 'android-webview' | 'headless' | 'unavailable';
 export type WebViewPlatform = 'macos' | 'windows' | 'linux' | 'ios' | 'android' | 'headless';
 
 export interface WebViewBackendInfo {

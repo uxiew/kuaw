@@ -26,6 +26,8 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.text.Editable
@@ -53,7 +55,13 @@ import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.PopupMenu
@@ -211,6 +219,23 @@ class KuawView(
     const val CMD_HTTP_ABORT = 11
     const val CMD_SHARE = 18
 
+    const val WV_OP_PROBE = 0
+    const val WV_OP_CREATE = 1
+    const val WV_OP_DESTROY = 2
+    const val WV_OP_GEOM = 3
+    const val WV_OP_LOAD_URL = 4
+    const val WV_OP_LOAD_HTML = 5
+    const val WV_OP_RELOAD = 6
+    const val WV_OP_BACK = 7
+    const val WV_OP_FORWARD = 8
+    const val WV_OP_EVAL = 9
+    const val WV_OP_INSPECT = 10
+
+    const val WV_EV_MESSAGE = 1
+    const val WV_EV_LOAD = 2
+    const val WV_EV_TITLE = 3
+    const val WV_EV_ERROR = 4
+
     private const val KUAW_HTTP_MAX_BODY = 32 * 1024 * 1024
     private const val KDL_MAGIC = 0x4C44574B
     private const val KDL_VERSION = 3
@@ -251,6 +276,24 @@ class KuawView(
     val body: ByteArray,
   )
 
+  private class WvHolder(
+    val clip: FrameLayout,
+    val webView: WebView,
+    val preambleJs: String,
+  )
+
+  private inner class KuawJsBridge(private val wvId: Int) {
+    @JavascriptInterface
+    fun postMessage(msg: String?) {
+      val text = msg ?: ""
+      mainHandler.post {
+        if (webViews.containsKey(wvId)) {
+          nativeWebViewEvent(wvId, WV_EV_MESSAGE, text, "", false, false)
+        }
+      }
+    }
+  }
+
   fun interface FileDialogHandler {
     fun onFileDialog(isSave: Boolean, multi: Boolean, directory: Boolean, title: String, defaultName: String, reply: (String?) -> Unit)
   }
@@ -263,6 +306,9 @@ class KuawView(
   var shareHandler: ShareHandler? = null
 
   private val density: Float = resources.displayMetrics.density.coerceAtLeast(1f)
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val mainTaskRunner = Runnable { nativeDrainMainTasks() }
+  private val webViews = HashMap<Int, WvHolder>()
   private var dlBuffer: ByteBuffer = ByteBuffer.allocateDirect(256 * 1024).order(ByteOrder.LITTLE_ENDIAN)
   private var axBuffer: ByteBuffer = ByteBuffer.allocateDirect(64 * 1024).order(ByteOrder.LITTLE_ENDIAN)
   private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -331,6 +377,8 @@ class KuawView(
   }
 
   override fun onDetachedFromWindow() {
+    mainHandler.removeCallbacks(mainTaskRunner)
+    destroyAllWebViews()
     bitmapCache.clear()
     val pendingConns = ArrayList(activeHttp.values)
     activeHttp.clear()
@@ -389,6 +437,267 @@ class KuawView(
   /** 业务线程交来新帧或新平台命令时由 C 侧调，可能在任意线程 */
   @Suppress("unused")
   fun requestFrame() = postInvalidateOnAnimation()
+
+  /** 扩展后台工作线程投递主线程 UI 任务时由 C 侧调用，确保即使当前未处于动画重绘循环也立即在 UI Looper 执行 */
+  @Suppress("unused")
+  fun scheduleMainTasks() {
+    mainHandler.post(mainTaskRunner)
+  }
+
+  private fun buildWebViewPreamble(initScript: String): String {
+    val initBody = if (initScript.isNotEmpty()) "try{$initScript\n}catch(_){}" else ""
+    return "(function(){" +
+      "if(!window.kuaw||!window.kuaw.__bridged){" +
+      "var ls=[];" +
+      "window.kuaw={" +
+      "__bridged:true," +
+      "postMessage:function(m){" +
+      "var s=typeof m==='string'?m:JSON.stringify(m===undefined?null:m);" +
+      "if(window.__kuawAndroid&&typeof window.__kuawAndroid.postMessage==='function'){" +
+      "window.__kuawAndroid.postMessage(s===undefined?'null':String(s));" +
+      "}" +
+      "}," +
+      "onMessage:function(fn){" +
+      "if(typeof fn==='function')ls.push(fn);" +
+      "return function(){var i=ls.indexOf(fn);if(i>=0)ls.splice(i,1);};" +
+      "}," +
+      "_deliver:function(s){" +
+      "for(var i=0;i<ls.length;i++){try{ls[i](s);}catch(_){}}" +
+      "try{window.dispatchEvent(new MessageEvent('kuaw-message',{data:s}));}catch(_){}" +
+      "}" +
+      "};" +
+      "}" +
+      "if(!window.__kuawInitApplied){" +
+      "window.__kuawInitApplied=true;" +
+      initBody +
+      "}" +
+      "})();"
+  }
+
+  private fun escapeJsForInlineEval(js: String): String {
+    val sb = StringBuilder(js.length + 32)
+    for (ch in js) {
+      when (ch) {
+        '\\' -> sb.append("\\\\")
+        '"' -> sb.append("\\\"")
+        '/' -> sb.append("\\/")
+        '\n' -> sb.append("\\n")
+        '\r' -> sb.append("\\r")
+        '\t' -> sb.append("\\t")
+        '\u2028' -> sb.append("\\u2028")
+        '\u2029' -> sb.append("\\u2029")
+        else -> sb.append(ch)
+      }
+    }
+    return sb.toString()
+  }
+
+  private fun injectPreambleIntoHtml(rawHtml: String, preambleJs: String): String {
+    val tag = "<script>(0,eval)(\"${escapeJsForInlineEval(preambleJs)}\");</script>"
+    val lower = rawHtml.lowercase()
+    val headIdx = lower.indexOf("<head")
+    if (headIdx >= 0) {
+      val gt = rawHtml.indexOf('>', headIdx)
+      if (gt >= 0) return rawHtml.substring(0, gt + 1) + tag + rawHtml.substring(gt + 1)
+    }
+    val htmlIdx = lower.indexOf("<html")
+    if (htmlIdx >= 0) {
+      val gt = rawHtml.indexOf('>', htmlIdx)
+      if (gt >= 0) return rawHtml.substring(0, gt + 1) + tag + rawHtml.substring(gt + 1)
+    }
+    val docIdx = lower.indexOf("<!doctype")
+    if (docIdx >= 0) {
+      val gt = rawHtml.indexOf('>', docIdx)
+      if (gt >= 0) return rawHtml.substring(0, gt + 1) + tag + rawHtml.substring(gt + 1)
+    }
+    return tag + rawHtml
+  }
+
+  private fun destroySingleWebView(wvId: Int) {
+    val h = webViews.remove(wvId) ?: return
+    try {
+      h.webView.stopLoading()
+      h.webView.removeJavascriptInterface("__kuawAndroid")
+      h.webView.webChromeClient = null
+      h.webView.webViewClient = WebViewClient()
+      h.clip.removeAllViews()
+      removeView(h.clip)
+      h.webView.destroy()
+    } catch (_: Throwable) {}
+  }
+
+  private fun destroyAllWebViews() {
+    if (webViews.isEmpty()) return
+    val ids = ArrayList(webViews.keys)
+    for (id in ids) destroySingleWebView(id)
+  }
+
+  /** 由 C 侧 WV_ANDROID_OPS 在 UI 主线程同步分派全部 android.webkit.WebView 生命周期、几何裁剪、导航与 JS 求值操作 */
+  @Suppress("unused", "SetJavaScriptEnabled")
+  fun webViewOp(op: Int, wvId: Int, auxId: Int, s1: String?, s2: String?, geom: FloatArray?): String? {
+    return when (op) {
+      WV_OP_PROBE -> "1"
+      WV_OP_CREATE -> {
+        destroySingleWebView(wvId)
+        try {
+          val preamble = buildWebViewPreamble(s2 ?: "")
+          val clip = FrameLayout(context).apply {
+            clipChildren = true
+            clipToPadding = true
+            visibility = View.INVISIBLE
+          }
+          val wv = WebView(context).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            if (!s1.isNullOrEmpty()) settings.userAgentString = s1
+            addJavascriptInterface(KuawJsBridge(wvId), "__kuawAndroid")
+            webChromeClient = object : WebChromeClient() {
+              override fun onReceivedTitle(view: WebView?, title: String?) {
+                if (!webViews.containsKey(wvId) || title.isNullOrEmpty()) return
+                nativeWebViewEvent(wvId, WV_EV_TITLE, title, view?.url ?: "", false, false)
+              }
+            }
+            webViewClient = object : WebViewClient() {
+              override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (!webViews.containsKey(wvId) || view == null) return
+                view.evaluateJavascript(preamble, null)
+              }
+              override fun onPageFinished(view: WebView?, url: String?) {
+                if (!webViews.containsKey(wvId) || view == null) return
+                view.evaluateJavascript(preamble) {
+                  if (webViews.containsKey(wvId)) {
+                    nativeWebViewEvent(
+                      wvId,
+                      WV_EV_LOAD,
+                      view.url ?: url ?: "",
+                      view.title ?: "",
+                      view.canGoBack(),
+                      view.canGoForward(),
+                    )
+                  }
+                }
+              }
+              override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (!webViews.containsKey(wvId) || request?.isForMainFrame != true) return
+                val errUrl = request.url?.toString() ?: view?.url ?: ""
+                val desc = error?.description?.toString()?.takeIf { it.isNotEmpty() } ?: "Android WebView 导航失败"
+                nativeWebViewEvent(wvId, WV_EV_ERROR, errUrl, desc, false, false)
+              }
+            }
+          }
+          clip.addView(wv, LayoutParams(1, 1))
+          addView(clip, LayoutParams(1, 1))
+          if (sharedEdit.visibility == View.VISIBLE) sharedEdit.bringToFront()
+          webViews[wvId] = WvHolder(clip, wv, preamble)
+          "1"
+        } catch (_: Throwable) {
+          null
+        }
+      }
+      WV_OP_DESTROY -> {
+        destroySingleWebView(wvId)
+        "1"
+      }
+      WV_OP_GEOM -> {
+        val h = webViews[wvId] ?: return null
+        if (geom == null || geom.size < 8) return null
+        val vis = auxId != 0
+        if (!vis) {
+          if (h.clip.visibility != View.INVISIBLE) h.clip.visibility = View.INVISIBLE
+          return "1"
+        }
+        val bx = geom[0]; val by = geom[1]; val bw = geom[2]; val bh = geom[3]
+        val cx = geom[4]; val cy = geom[5]; val cw = geom[6]; val ch = geom[7]
+        val clipLp = h.clip.layoutParams as LayoutParams
+        val cLeft = (cx * density).roundToInt()
+        val cTop = (cy * density).roundToInt()
+        val cW = (cw * density).roundToInt().coerceAtLeast(1)
+        val cH = (ch * density).roundToInt().coerceAtLeast(1)
+        if (clipLp.leftMargin != cLeft || clipLp.topMargin != cTop || clipLp.width != cW || clipLp.height != cH) {
+          clipLp.leftMargin = cLeft
+          clipLp.topMargin = cTop
+          clipLp.width = cW
+          clipLp.height = cH
+          h.clip.layoutParams = clipLp
+        }
+        val wvLp = h.webView.layoutParams as LayoutParams
+        val wLeft = ((bx - cx) * density).roundToInt()
+        val wTop = ((by - cy) * density).roundToInt()
+        val wW = (bw * density).roundToInt().coerceAtLeast(1)
+        val wH = (bh * density).roundToInt().coerceAtLeast(1)
+        if (wvLp.leftMargin != wLeft || wvLp.topMargin != wTop || wvLp.width != wW || wvLp.height != wH) {
+          wvLp.leftMargin = wLeft
+          wvLp.topMargin = wTop
+          wvLp.width = wW
+          wvLp.height = wH
+          h.webView.layoutParams = wvLp
+        }
+        if (h.clip.visibility != View.VISIBLE) h.clip.visibility = View.VISIBLE
+        "1"
+      }
+      WV_OP_LOAD_URL -> {
+        val h = webViews[wvId] ?: return null
+        if (!s1.isNullOrEmpty()) h.webView.loadUrl(s1)
+        "1"
+      }
+      WV_OP_LOAD_HTML -> {
+        val h = webViews[wvId] ?: return null
+        val base = if (s2.isNullOrEmpty()) "about:blank" else s2
+        val fullHtml = injectPreambleIntoHtml(s1 ?: "", h.preambleJs)
+        h.webView.loadDataWithBaseURL(base, fullHtml, "text/html", "UTF-8", null)
+        "1"
+      }
+      WV_OP_RELOAD -> {
+        val h = webViews[wvId] ?: return null
+        h.webView.reload()
+        "1"
+      }
+      WV_OP_BACK -> {
+        val h = webViews[wvId] ?: return null
+        if (h.webView.canGoBack()) {
+          h.webView.goBack()
+          "1"
+        } else "0"
+      }
+      WV_OP_FORWARD -> {
+        val h = webViews[wvId] ?: return null
+        if (h.webView.canGoForward()) {
+          h.webView.goForward()
+          "1"
+        } else "0"
+      }
+      WV_OP_EVAL -> {
+        val h = webViews[wvId] ?: return null
+        val code = s1 ?: "null"
+        if (auxId == 0) {
+          h.webView.evaluateJavascript(code, null)
+        } else {
+          h.webView.evaluateJavascript(code) { rawJson ->
+            nativeWebViewEvalDone(auxId, 1, rawJson ?: "null")
+          }
+        }
+        "1"
+      }
+      WV_OP_INSPECT -> {
+        val h = webViews[wvId] ?: return null
+        val mounted = if (h.clip.parent != null) 1 else 0
+        val vis = if (h.clip.visibility == View.VISIBLE) 1 else 0
+        val back = if (h.webView.canGoBack()) 1 else 0
+        val fwd = if (h.webView.canGoForward()) 1 else 0
+        val lp = h.clip.layoutParams as LayoutParams
+        val cx = lp.leftMargin / density
+        val cy = lp.topMargin / density
+        val cw = lp.width.coerceAtLeast(0) / density
+        val ch = lp.height.coerceAtLeast(0) / density
+        val liveUrl = (h.webView.url ?: "").replace('\n', ' ').replace('\r', ' ')
+        val liveTitle = (h.webView.title ?: "").replace('\n', ' ').replace('\r', ' ')
+        "$mounted,$vis,$back,$fwd,$cx,$cy,$cw,$ch\n$liveUrl\n$liveTitle"
+      }
+      else -> null
+    }
+  }
 
   /** 设置 → 无障碍 → 移除动画。回到前台时重读一遍，用户可能刚改过 */
   private fun syncReduceMotion() {
@@ -1185,4 +1494,7 @@ class KuawView(
   private external fun nativeTakePendingCmd(): String?
   private external fun nativeReplyCmd(reqId: Int, ok: Int, payload: String)
   private external fun nativeHttpStream(reqId: Int, seq: Int, payload: String)
+  private external fun nativeDrainMainTasks()
+  private external fun nativeWebViewEvent(wvId: Int, kind: Int, s1: String, s2: String, canBack: Boolean, canFwd: Boolean)
+  private external fun nativeWebViewEvalDone(evalId: Int, ok: Int, result: String)
 }

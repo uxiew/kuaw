@@ -1794,7 +1794,6 @@ void mac_render(void) {
   t = kuaw_now();
   [(KView *)g_doc stale];
   [g_win displayIfNeeded];
-  [CATransaction flush];
   g_fi.draw_ms = ms(t);
 }
 // ---------- 动画时钟：有动画才走，播完就停，平时一次都不唤醒 ----------

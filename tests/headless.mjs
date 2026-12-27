@@ -347,12 +347,13 @@ createApp(App).mount();
 {
   const h = launch(macBuild.out, ['--size', '960x600', inspBundle]), c = h.cmd;
   const has = async s => (await h.text()).some(x => x.includes(s));
+  const waitUntil = async (pred, ms = 2500 * slow) => { for (let t = 0; t < ms; t += 40) { if (await pred()) return true; await c('wait 40'); } return pred(); };
   await c('start');
-  await c(`wait ${80 * slow}`);
+  await waitUntil(() => has('已匹配 20000 / 共 20000 条'));
 
   // Mod+K 编程式激活搜索框焦点（CMD_FOCUS）
   await c('key Mod+k');
-  await c(`wait ${50 * slow}`);
+  await waitUntil(async () => (await c('field')).on > 0);
   const f1 = await c('field');
   check('Mod+K 快捷键通过 CMD_FOCUS 编程式激活过滤搜索框焦点', f1.on > 0 && f1.hint === '过滤请求 URL…', f1);
 
@@ -1006,7 +1007,7 @@ createApp(App).mount();
 
   // 先把焦点放在主界面搜索框，以便验证 Dialog 关闭时 returnFocus 自动归还焦点
   await c('key Mod+k');
-  await c(`wait ${40 * slow}`);
+  await waitUntil(async () => (await c('field')).hint === '过滤请求 URL…');
   const fBefore = await c('field');
 
   // 悬停「新建」胶囊按钮超过 180ms 弹出 <Tooltip>，移开立即消失；再次悬停时直接点击不阻断底层按钮
@@ -1071,6 +1072,7 @@ createApp(App).mount();
   await c(`wait ${40 * slow}`);
   await c('key Enter');
   await waitUntil(() => has('已匹配 20001 / 共 20001 条'));
+  await waitUntil(async () => (await c('field')).hint === '过滤请求 URL…');
 
   const dDone = await c('dump');
   const fAfterSubmit = await c('field');

@@ -5,7 +5,7 @@ static BOOL until(BOOL (^c)(void), double s) {
   double e = CFAbsoluteTimeGetCurrent() + s;
   while (!c()) {
     if (CFAbsoluteTimeGetCurrent() > e) return NO;
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, true);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.004, true);
   }
   return YES;
 }
@@ -522,19 +522,31 @@ static NSDictionary *run(NSString *line) {
     return @{@"ok" : @YES, @"avg" : @(sum / n), @"max" : @(mx), @"worstBlank" : @(worst), @"blankSteps" : @(steps), @"steps" : @(n), @"finalBlank" : @(core_blank(l)), @"first" : @(v->first), @"count" : @(v->count), @"total" : @(v->total), @"at" : @(v->scroll)};
   }
   if ([c isEqual:@"gap"]) { // gap <毫秒> [busy]：主线程 8 ms 定时器的最长间隔；busy 时同时改窗口大小，模拟用户在拖窗口
+    id<NSObject> act = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInteractive | NSActivityLatencyCritical reason:@"kuaw-repl-gap"];
+    st_pump(24);
     CFRunLoopTimerRef t = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent(), .008, 0, 0, on_tick, NULL);
+    CFRunLoopTimerSetTolerance(t, 0);
     tick = maxgap = 0;
     CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);
     NSSize was = g_win.contentView.frame.size;
     double e = CFAbsoluteTimeGetCurrent() + w[0].doubleValue / 1e3;
     int k = 0;
     while (CFAbsoluteTimeGetCurrent() < e) @autoreleasepool {
-      if (w.count > 1) [g_win setContentSize:NSMakeSize(was.width + k % 60 * 4, was.height + k % 40 * 3)], k++;
-      st_pump(16);
+      if (w.count > 1) {
+        on_tick(t, NULL);
+        [g_win setContentSize:NSMakeSize(was.width + k % 60 * 4, was.height + k % 40 * 3)];
+        on_tick(t, NULL);
+        k++;
+      }
+      for (int p = 0; p < 4 && CFAbsoluteTimeGetCurrent() < e; p++) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.004, true);
+        on_tick(t, NULL);
+      }
     }
     CFRunLoopTimerInvalidate(t);
     CFRelease(t);
     [g_win setContentSize:was];
+    if (act) [NSProcessInfo.processInfo endActivity:act];
     return @{@"ok" : @YES, @"maxGap" : @(maxgap / 1e6), @"resizes" : @(k)};
   }
   return @{@"ok" : @NO, @"why" : @"不认识的命令"};

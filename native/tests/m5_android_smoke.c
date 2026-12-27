@@ -2,11 +2,17 @@
 // 构造模拟 JNIEnv 与 DirectByteBuffer，逐字节校验单帧显示列表（KDL_MAGIC / KDL_CLEAR / KDL_RRECT / KDL_TEXT / KDL_SVG /
 // KDL_CLIP_PUSH / KDL_EDIT_SYNC）、512 槽位文字测量缓存命中、120Hz 触屏惯性位标记、BaseInputConnection 拼音 composing 门控及 TalkBack 树。
 #include "../platform/android/jni_abi.h"
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+#endif
 #include "scenes.h"
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 jint JNI_OnLoad(JavaVM *vm, void *reserved);
 void Java_dev_kuaw_KuawView_nativeSetDataDir(JNIEnv *env, jobject thiz, jstring dirPath);
@@ -26,23 +32,30 @@ jboolean Java_dev_kuaw_KuawView_nativeAxPress(JNIEnv *env, jobject thiz, jint id
 jstring Java_dev_kuaw_KuawView_nativeTakePendingCmd(JNIEnv *env, jobject thiz);
 void Java_dev_kuaw_KuawView_nativeReplyCmd(JNIEnv *env, jobject thiz, jint reqId, jint ok, jstring payload);
 void Java_dev_kuaw_KuawView_nativeHttpStream(JNIEnv *env, jobject thiz, jint reqId, jint seq, jstring payload);
+void Java_dev_kuaw_KuawView_nativeDrainMainTasks(JNIEnv *env, jobject thiz);
+void Java_dev_kuaw_KuawView_nativeWebViewEvent(JNIEnv *env, jobject thiz, jint wvId, jint kind, jstring s1, jstring s2, jboolean canBack, jboolean canFwd);
+void Java_dev_kuaw_KuawView_nativeWebViewEvalDone(JNIEnv *env, jobject thiz, jint evalId, jint ok, jstring result);
 
 static uint32_t g_and_ev[4];
-static char g_and_payload[256];
-static int g_and_ev_n, g_kotlin_meas_calls, g_frame_reqs;
+static char g_and_payload[512];
+static int g_and_ev_n, g_kotlin_meas_calls;
+static atomic_int g_frame_reqs, g_sched_main_reqs;
+static pthread_mutex_t g_ev_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t g_anim_done[2];
-static char g_meas_sig[64];
+static char g_meas_sig[64], g_wv_op_sig[96];
 static int g_meas_mono, g_meas_nspan; // 最近一次 measureText 收到的等宽标志、分段数组长度（-1 = null）
 static jint g_meas_spans[12];
 
 void js_start(const char *path) { (void)path; }
 void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+  pthread_mutex_lock(&g_ev_mu);
   if (kind == EV_ANIM_DONE) g_anim_done[0] = node, g_anim_done[1] = seq;
   g_and_ev[0] = kind; g_and_ev[1] = node; g_and_ev[2] = seq; g_and_ev[3] = n;
   uint32_t c = n < sizeof g_and_payload - 1 ? n : (uint32_t)sizeof g_and_payload - 1;
   if (c && s) memcpy(g_and_payload, s, c);
   g_and_payload[c] = 0;
   g_and_ev_n++;
+  pthread_mutex_unlock(&g_ev_mu);
 }
 
 typedef struct {
@@ -51,25 +64,41 @@ typedef struct {
 } MockDirectBuf;
 
 typedef struct {
-  jfloat v[2];
+  jint n;
+  jfloat v[];
 } MockFloatArr;
 
 static jclass jni_get_cls(JNIEnv *e, jobject o) { (void)e; (void)o; return calloc(1, 4); }
 static jmethodID jni_get_mid(JNIEnv *e, jclass c, const char *n, const char *s) {
   (void)e; (void)c;
   if (!strcmp(n, "measureText")) snprintf(g_meas_sig, sizeof g_meas_sig, "%s", s);
-  return !strcmp(n, "measureText") ? (jmethodID)(uintptr_t)0x1234 : !strcmp(n, "requestFrame") ? (jmethodID)(uintptr_t)0x5678 : NULL;
+  if (!strcmp(n, "webViewOp")) snprintf(g_wv_op_sig, sizeof g_wv_op_sig, "%s", s);
+  if (!strcmp(n, "measureText")) return (jmethodID)(uintptr_t)0x1234;
+  if (!strcmp(n, "requestFrame")) return (jmethodID)(uintptr_t)0x5678;
+  if (!strcmp(n, "scheduleMainTasks")) return (jmethodID)(uintptr_t)0x9abc;
+  if (!strcmp(n, "webViewOp")) return (jmethodID)(uintptr_t)0xdef0;
+  return NULL;
 }
 static jobject jni_new_gref(JNIEnv *e, jobject o) { (void)e; return o; }
 static void jni_del_ref(JNIEnv *e, jobject o) { (void)e; (void)o; }
 static jstring jni_new_str(JNIEnv *e, const char *bytes) { (void)e; return (jstring)strdup(bytes ? bytes : ""); }
 static const char *jni_get_utf(JNIEnv *e, jstring s, jboolean *cp) { (void)e; if (cp) *cp = JNI_FALSE; return (const char *)s; }
 static void jni_rel_utf(JNIEnv *e, jstring s, const char *u) { (void)e; (void)s; (void)u; }
-static jfloatArray jni_new_farr(JNIEnv *e, jint len) { (void)e; (void)len; return calloc(1, sizeof(MockFloatArr)); }
+static jfloatArray jni_new_farr(JNIEnv *e, jint len) {
+  (void)e;
+  MockFloatArr *fa = calloc(1, sizeof *fa + (size_t)(len > 0 ? len : 2) * sizeof(jfloat));
+  fa->n = len;
+  return fa;
+}
 static void jni_get_farr(JNIEnv *e, jfloatArray arr, jint st, jint len, jfloat *buf) {
-  (void)e; (void)st;
+  (void)e;
   MockFloatArr *fa = (MockFloatArr *)arr;
-  for (jint i = 0; i < len && i < 2; i++) buf[i] = fa->v[i];
+  for (jint i = 0; i < len && st + i < fa->n; i++) buf[i] = fa->v[st + i];
+}
+static void jni_set_farr(JNIEnv *e, jfloatArray arr, jint st, jint len, const jfloat *buf) {
+  (void)e;
+  MockFloatArr *fa = (MockFloatArr *)arr;
+  for (jint i = 0; i < len && st + i < fa->n; i++) fa->v[st + i] = buf[i];
 }
 typedef struct {
   jint n, v[];
@@ -84,7 +113,8 @@ static void jni_set_iarr(JNIEnv *e, jintArray arr, jint st, jint len, const jint
 static void jni_del_local(JNIEnv *e, jobject ref) { (void)e; free(ref); }
 static void jni_call_void(JNIEnv *e, jobject obj, jmethodID mid, ...) {
   (void)e; (void)obj;
-  if (mid == (jmethodID)(uintptr_t)0x5678) g_frame_reqs++;
+  if (mid == (jmethodID)(uintptr_t)0x5678) atomic_fetch_add(&g_frame_reqs, 1);
+  if (mid == (jmethodID)(uintptr_t)0x9abc) atomic_fetch_add(&g_sched_main_reqs, 1);
   if (mid != (jmethodID)(uintptr_t)0x1234) return;
   va_list ap;
   va_start(ap, mid);
@@ -118,6 +148,189 @@ static jint jvm_attach(JavaVM *vm, JNIEnv **env, void *args) { (void)vm; (void)a
 static void *jni_buf_addr(JNIEnv *e, jobject b) { (void)e; return ((MockDirectBuf *)b)->data; }
 static jlong jni_buf_cap(JNIEnv *e, jobject b) { (void)e; return ((MockDirectBuf *)b)->cap; }
 
+#ifdef KUAW_WITH_EXT
+typedef struct {
+  bool used;
+  int id;
+  bool vis;
+  bool can_back;
+  bool can_fwd;
+  int hist_len;
+  int hist_idx;
+  float geom[8];
+  char ua[96];
+  char init_js[128];
+  char url[160];
+  char title[96];
+  char delivered[160];
+} MockAndWv;
+static MockAndWv g_mock_wvs[8];
+static int g_mock_wv_live;
+static int g_mock_dummy_view_anchor = 1;
+
+static MockAndWv *mock_wv_find(int id) {
+  for (int i = 0; i < 8; i++) if (g_mock_wvs[i].used && g_mock_wvs[i].id == id) return &g_mock_wvs[i];
+  return NULL;
+}
+
+static jobject jni_call_obj(JNIEnv *e, jobject obj, jmethodID mid, ...) {
+  (void)obj;
+  if (mid != (jmethodID)(uintptr_t)0xdef0) return NULL;
+  va_list ap;
+  va_start(ap, mid);
+  int op = va_arg(ap, jint);
+  int wv_id = va_arg(ap, jint);
+  int aux_id = va_arg(ap, jint);
+  const char *s1 = (const char *)va_arg(ap, jstring);
+  const char *s2 = (const char *)va_arg(ap, jstring);
+  const MockFloatArr *jg = (const MockFloatArr *)va_arg(ap, jfloatArray);
+  va_end(ap);
+
+  if (op == WV_OP_PROBE) return jni_new_str(e, "1");
+  if (op == WV_OP_CREATE) {
+    for (int i = 0; i < 8; i++) {
+      if (!g_mock_wvs[i].used) {
+        memset(&g_mock_wvs[i], 0, sizeof g_mock_wvs[i]);
+        g_mock_wvs[i].used = true;
+        g_mock_wvs[i].id = wv_id;
+        g_mock_wvs[i].hist_idx = -1;
+        snprintf(g_mock_wvs[i].ua, sizeof g_mock_wvs[i].ua, "%s", s1 ? s1 : "");
+        snprintf(g_mock_wvs[i].init_js, sizeof g_mock_wvs[i].init_js, "%s", s2 ? s2 : "");
+        g_mock_wv_live++;
+        return jni_new_str(e, "1");
+      }
+    }
+    return NULL;
+  }
+  MockAndWv *w = mock_wv_find(wv_id);
+  if (!w) return op == WV_OP_DESTROY ? jni_new_str(e, "1") : NULL;
+  if (op == WV_OP_DESTROY) {
+    memset(w, 0, sizeof *w);
+    g_mock_wv_live--;
+    return jni_new_str(e, "1");
+  }
+  if (op == WV_OP_GEOM) {
+    w->vis = aux_id != 0;
+    if (jg && jg->n >= 8) memcpy(w->geom, jg->v, 8 * sizeof(float));
+    return jni_new_str(e, "1");
+  }
+  if (op == WV_OP_LOAD_URL || op == WV_OP_LOAD_HTML) {
+    snprintf(w->url, sizeof w->url, "%s", op == WV_OP_LOAD_URL ? (s1 ? s1 : "") : ((s2 && s2[0]) ? s2 : "about:blank"));
+    snprintf(w->title, sizeof w->title, "%s", op == WV_OP_LOAD_HTML ? "Android 富文本" : "Android OAuth");
+    w->hist_idx++;
+    w->hist_len = w->hist_idx + 1;
+    w->can_back = w->hist_idx > 0;
+    w->can_fwd = false;
+    jstring ju = jni_new_str(e, w->url);
+    jstring jt = jni_new_str(e, w->title);
+    Java_dev_kuaw_KuawView_nativeWebViewEvent(e, &g_mock_dummy_view_anchor, wv_id, WV_EV_LOAD, ju, jt,
+                                              w->can_back ? JNI_TRUE : JNI_FALSE, JNI_FALSE);
+    jni_del_local(e, jt);
+    jni_del_local(e, ju);
+    return jni_new_str(e, "1");
+  }
+  if (op == WV_OP_BACK && w->can_back) {
+    w->hist_idx--;
+    w->can_back = w->hist_idx > 0;
+    w->can_fwd = true;
+    snprintf(w->title, sizeof w->title, "Android OAuth");
+    jstring ju = jni_new_str(e, w->url);
+    jstring jt = jni_new_str(e, w->title);
+    Java_dev_kuaw_KuawView_nativeWebViewEvent(e, &g_mock_dummy_view_anchor, wv_id, WV_EV_LOAD, ju, jt,
+                                              w->can_back ? JNI_TRUE : JNI_FALSE, JNI_TRUE);
+    jni_del_local(e, jt);
+    jni_del_local(e, ju);
+    return jni_new_str(e, "1");
+  }
+  if (op == WV_OP_FORWARD && w->can_fwd) {
+    w->hist_idx++;
+    w->can_back = true;
+    w->can_fwd = w->hist_idx + 1 < w->hist_len;
+    snprintf(w->title, sizeof w->title, "Android 富文本");
+    jstring ju = jni_new_str(e, w->url);
+    jstring jt = jni_new_str(e, w->title);
+    Java_dev_kuaw_KuawView_nativeWebViewEvent(e, &g_mock_dummy_view_anchor, wv_id, WV_EV_LOAD, ju, jt,
+                                              JNI_TRUE, w->can_fwd ? JNI_TRUE : JNI_FALSE);
+    jni_del_local(e, jt);
+    jni_del_local(e, ju);
+    return jni_new_str(e, "1");
+  }
+  if (op == WV_OP_RELOAD) return jni_new_str(e, "1");
+  if (op == WV_OP_EVAL) {
+    if (aux_id == 0) {
+      snprintf(w->delivered, sizeof w->delivered, "%s", s1 ? s1 : "");
+      return jni_new_str(e, "1");
+    }
+    // 模拟 Chromium WebView.evaluateJavascript 返回的外层 JSON 字符串（含 UTF-16 Emoji 代理对与异常前缀）
+    const char *raw_json = (s1 && strstr(s1, "boom_err"))
+      ? "\"__KUAW_WV_ERR__:boom_err\""
+      : "\"{\\\"sum\\\":42,\\\"rocket\\\":\\\"\\uD83D\\uDE80\\\"}\"";
+    jstring jr = jni_new_str(e, raw_json);
+    Java_dev_kuaw_KuawView_nativeWebViewEvalDone(e, &g_mock_dummy_view_anchor, aux_id, 1, jr);
+    jni_del_local(e, jr);
+    return jni_new_str(e, "1");
+  }
+  if (op == WV_OP_INSPECT) {
+    char buf[384];
+    snprintf(buf, sizeof buf, "1,%d,%d,%d,%.2f,%.2f,%.2f,%.2f\n%s\n%s",
+             w->vis ? 1 : 0, w->can_back ? 1 : 0, w->can_fwd ? 1 : 0,
+             w->geom[4], w->geom[5], w->geom[6], w->geom[7], w->url, w->title);
+    return jni_new_str(e, buf);
+  }
+  return NULL;
+}
+
+typedef struct {
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+  bool done;
+  bool ok;
+  char text[1024];
+} AsyncWaitBox;
+
+static void on_ext_async_done(uint32_t req_id, KuawExtResult *res, void *ud) {
+  (void)req_id;
+  AsyncWaitBox *b = (AsyncWaitBox *)ud;
+  pthread_mutex_lock(&b->mu);
+  b->ok = res->ok;
+  snprintf(b->text, sizeof b->text, "%s", res->text ? res->text : "");
+  b->done = true;
+  pthread_cond_broadcast(&b->cv);
+  pthread_mutex_unlock(&b->mu);
+  kuaw_ext_result_dispose(res);
+}
+
+static bool call_wv_pumping_ui(JNIEnv *env, jobject view, const char *method, const char *text,
+                               const char *html_in, char *out_buf, size_t out_cap) {
+  AsyncWaitBox box;
+  memset(&box, 0, sizeof box);
+  pthread_mutex_init(&box.mu, NULL);
+  pthread_cond_init(&box.cv, NULL);
+  bool queued = kuaw_ext_call_async(
+    1u, "webview", method, text ? text : "", text ? strlen(text) : 0u,
+    html_in ? (const uint8_t *)html_in : NULL, html_in ? strlen(html_in) : 0u,
+    on_ext_async_done, &box);
+  if (!queued) return false;
+  for (int tick = 0; tick < 2000; tick++) {
+    Java_dev_kuaw_KuawView_nativeDrainMainTasks(env, view);
+    pthread_mutex_lock(&box.mu);
+    bool d = box.done;
+    pthread_mutex_unlock(&box.mu);
+    if (d) break;
+    usleep(1000);
+  }
+  pthread_cond_destroy(&box.cv);
+  pthread_mutex_destroy(&box.mu);
+  if (out_buf && out_cap) snprintf(out_buf, out_cap, "%s", box.text);
+  return box.done && box.ok;
+}
+#else
+static jobject jni_call_obj(JNIEnv *e, jobject obj, jmethodID mid, ...) {
+  (void)e; (void)obj; (void)mid;
+  return NULL;
+}
+#endif
+
 int main(void) {
   struct JNINativeInterface tbl = {
     .GetObjectClass = jni_get_cls,
@@ -130,9 +343,11 @@ int main(void) {
     .ReleaseStringUTFChars = jni_rel_utf,
     .NewFloatArray = jni_new_farr,
     .GetFloatArrayRegion = jni_get_farr,
+    .SetFloatArrayRegion = jni_set_farr,
     .NewIntArray = jni_new_iarr,
     .SetIntArrayRegion = jni_set_iarr,
     .CallVoidMethod = jni_call_void,
+    .CallObjectMethod = jni_call_obj,
     .GetDirectBufferAddress = jni_buf_addr,
     .GetDirectBufferCapacity = jni_buf_cap,
   };
@@ -192,8 +407,9 @@ int main(void) {
   uint32_t magic = 0, ver = 0;
   memcpy(&magic, dl_mem + p, 4); p += 4;
   memcpy(&ver, dl_mem + p, 4); p += 4;
-  if (magic != KDL_MAGIC || ver != KDL_VERSION || ver != 3 || g_frame_reqs != 1) return 3;
+  if (magic != KDL_MAGIC || ver != KDL_VERSION || ver != 3 || atomic_load(&g_frame_reqs) != 1) return 3;
   if (strcmp(g_meas_sig, "(Ljava/lang/String;FZZF[I[F)V")) return 29; // 和 KuawView.kt 的 measureText 对得上才行，m5.mjs 会比对那一头
+  if (strcmp(g_wv_op_sig, "(IIILjava/lang/String;Ljava/lang/String;[F)Ljava/lang/String;")) return 47;
   int n_clear = 0, n_rrect = 0, n_text = 0, n_svg = 0, n_img = 0, n_img_payload = 0, n_clip = 0, n_edit = 0, saw_end = 0;
   while (p + 4 <= (size_t)bytes1) {
     uint32_t op = 0;
@@ -282,7 +498,7 @@ int main(void) {
   raw_len = fb_raw(&f, &raw);
   host_submit(raw, raw_len);
   free(raw);
-  if (g_frame_reqs != 2) return 15;
+  if (atomic_load(&g_frame_reqs) != 2) return 15;
   jint a0 = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 5000000000ll, &db), a1 = Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 5050000000ll, &db);
   if (!(a0 & (1 << 30)) || !(a1 & (1 << 30))) return 16;
   int n_push = 0, n_pop = 0;
@@ -456,13 +672,27 @@ int main(void) {
     free(mutf8);
     return 41;
   }
+  uint32_t rt_len = 0;
+  char *rt_utf8 = kuaw_android_mutf8_to_utf8(mutf8, &rt_len);
   free(mutf8);
+  if (!rt_utf8 || rt_len != 7 || memcmp(rt_utf8, "A\xF0\x9F\x9A\x80\0Z", 7) != 0) {
+    free(rt_utf8);
+    return 48;
+  }
+  free(rt_utf8);
 
-  int reqs_before_http = g_frame_reqs;
+  // 验证输入法传入 JNI Modified UTF-8 Emoji 时自动还原为标准 4 字节 UTF-8 上报 EV_INPUT
+  field_enter(21);
+  g_and_ev_n = 0;
+  Java_dev_kuaw_KuawView_nativeOnInput(&env, &dummy_view, (jstring)"Hi_\xED\xA0\xBD\xED\xBA\x80", JNI_FALSE);
+  if (g_and_ev_n != 1 || g_and_ev[0] != EV_INPUT || strcmp(g_and_payload, "Hi_\xF0\x9F\x9A\x80") != 0) return 49;
+  Java_dev_kuaw_KuawView_nativeBlurInput(&env, &dummy_view);
+
+  int reqs_before_http = atomic_load(&g_frame_reqs);
   const char *and_http_env = "POST https://api.kuaw.test/v1/stream\n\n{\"k\":1}";
   plat_cmd(950, CMD_HTTP_STREAM, 15000, 0, and_http_env, (uint32_t)strlen(and_http_env));
-  if (g_frame_reqs != reqs_before_http + 1) {
-    fprintf(stderr, "Android plat_cmd 异步入队未主动触发 requestFrame 唤醒: before=%d after=%d\n", reqs_before_http, g_frame_reqs);
+  if (atomic_load(&g_frame_reqs) != reqs_before_http + 1) {
+    fprintf(stderr, "Android plat_cmd 异步入队未主动触发 requestFrame 唤醒: before=%d after=%d\n", reqs_before_http, atomic_load(&g_frame_reqs));
     return 42;
   }
   jstring http_cmd = Java_dev_kuaw_KuawView_nativeTakePendingCmd(&env, &dummy_view);
@@ -478,6 +708,111 @@ int main(void) {
   if (g_and_ev[0] != EV_HTTP_STREAM || g_and_ev[1] != 950 || g_and_ev[2] != 1 || strcmp(g_and_payload, "SGVsbG8=") != 0) return 45;
   Java_dev_kuaw_KuawView_nativeHttpStream(&env, &dummy_view, 950, 2, (jstring)"");
   if (g_and_ev[0] != EV_HTTP_STREAM || g_and_ev[1] != 950 || g_and_ev[2] != 2) return 46;
+
+#ifdef KUAW_WITH_EXT
+  // 9. --ext webview Android 原生 WV_ANDROID_OPS 多线程全链路检验（挂载 / 双向 Emoji 消息桥 / JSON 代理对求值 / 历史栈 / <Dialog> 模态遮挡 / 销毁回收）
+  if (!kuaw_ext_register(kuaw_ext_webview())) return 50;
+  core_reset();
+  sc_style(&f, 1, 0, 412, 915, 10, 8, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 360, 220, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 3, 0, 320, 180, 0, 0, SC_WHITE, SC_INK);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  sc_node(&f, 30, K_BOX, 2, 10, NULL);
+  sc_node(&f, 40, K_BOX, 3, 10, NULL);
+  sc_node(&f, 41, K_BOX, 3, 40, NULL);
+  if (fb_apply(&f)) return 51;
+  (void)Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 9500000000ll, &db);
+
+  KuawExtResult sync_res;
+  if (!kuaw_ext_call_sync("webview", "info", "", 0, NULL, 0, &sync_res)) return 52;
+  bool info_ok = sync_res.text && strstr(sync_res.text, "\"backend\":\"android-webview\"") &&
+                 strstr(sync_res.text, "\"nativeAvailable\":true") &&
+                 strstr(sync_res.text, "\"platform\":\"android\"");
+  kuaw_ext_result_dispose(&sync_res);
+  if (!info_ok) return 53;
+
+  char wv_out[1024] = {0};
+  int sched_before = atomic_load(&g_sched_main_reqs);
+  if (!call_wv_pumping_ui(&env, &dummy_view, "create",
+                          "30\tKuawAndroidUA/0.5\nhttps://oauth.kuaw.test/authorize\n\nwindow.__init=1;",
+                          NULL, wv_out, sizeof wv_out)) {
+    return 54;
+  }
+  int wv1 = atoi(wv_out);
+  if (wv1 <= 0 || atomic_load(&g_sched_main_reqs) <= sched_before || g_mock_wv_live != 1) return 55;
+
+  // HTML 导航 -> 历史栈前进/后退
+  char arg_buf[256];
+  snprintf(arg_buf, sizeof arg_buf, "%d\nhttps://app.kuaw.test/", wv1);
+  if (!call_wv_pumping_ui(&env, &dummy_view, "setHtml", arg_buf, "<h1>报表</h1>", wv_out, sizeof wv_out)) return 56;
+  snprintf(arg_buf, sizeof arg_buf, "%d", wv1);
+  if (!call_wv_pumping_ui(&env, &dummy_view, "inspect", arg_buf, NULL, wv_out, sizeof wv_out) ||
+      !strstr(wv_out, "\"backend\":\"android-webview\"") ||
+      !strstr(wv_out, "\"canGoBack\":true") ||
+      !strstr(wv_out, "\"visible\":true")) {
+    return 57;
+  }
+  if (!call_wv_pumping_ui(&env, &dummy_view, "goBack", arg_buf, NULL, wv_out, sizeof wv_out) || strcmp(wv_out, "1") != 0) return 58;
+  if (!call_wv_pumping_ui(&env, &dummy_view, "goForward", arg_buf, NULL, wv_out, sizeof wv_out) || strcmp(wv_out, "1") != 0) return 59;
+
+  // 宿主 -> WebView postMessage 队列派发 + WebView -> 宿主 Modified UTF-8 Emoji 消息回传
+  snprintf(arg_buf, sizeof arg_buf, "%d\n{\"hello\":\"android\"}", wv1);
+  if (!call_wv_pumping_ui(&env, &dummy_view, "postMessage", arg_buf, NULL, wv_out, sizeof wv_out)) return 60;
+  Java_dev_kuaw_KuawView_nativeDrainMainTasks(&env, &dummy_view);
+  MockAndWv *mw1 = mock_wv_find(wv1);
+  if (!mw1 || !strstr(mw1->delivered, "_deliver(")) return 61;
+
+  jstring j_em_msg = jni_new_str(&env, "oauth_ok_\xED\xA0\xBD\xED\xBA\x80");
+  jstring j_empty = jni_new_str(&env, "");
+  Java_dev_kuaw_KuawView_nativeWebViewEvent(&env, &dummy_view, wv1, WV_EV_MESSAGE, j_em_msg, j_empty, JNI_FALSE, JNI_FALSE);
+  jni_del_local(&env, j_empty);
+  jni_del_local(&env, j_em_msg);
+  if (g_and_ev[0] != EV_EXT || !strstr(g_and_payload, "oauth_ok_\xF0\x9F\x9A\x80")) return 62;
+
+  // evaluateJavaScript：Chromium 外层 JSON 字符串 + \uD83D\uDE80 代理对解码 + JS 异常前缀拒绝传播
+  snprintf(arg_buf, sizeof arg_buf, "%d\n({ sum: 42 })", wv1);
+  if (!call_wv_pumping_ui(&env, &dummy_view, "eval", arg_buf, NULL, wv_out, sizeof wv_out) ||
+      !strstr(wv_out, "\"sum\":42") || !strstr(wv_out, "\xF0\x9F\x9A\x80")) {
+    return 63;
+  }
+  snprintf(arg_buf, sizeof arg_buf, "%d\nthrow new Error('boom_err')", wv1);
+  if (call_wv_pumping_ui(&env, &dummy_view, "eval", arg_buf, NULL, wv_out, sizeof wv_out) ||
+      !strstr(wv_out, "boom_err")) {
+    return 64;
+  }
+
+  // 打开 <Dialog> 模态框（作用域锁定在节点 40）：背景 WebView(节点 30) 自动隐藏，模态内 WebView(节点 41) 正常可见
+  if (!call_wv_pumping_ui(&env, &dummy_view, "create", "41\t\n\n\n", "<p>modal</p>", wv_out, sizeof wv_out)) return 65;
+  int wv2 = atoi(wv_out);
+  sc_cmd(&f, 801, CMD_MODAL, 40, 0, "");
+  if (fb_apply(&f)) return 66;
+  (void)kuaw_ext_call_sync("webview", "sync", "", 0, NULL, 0, &sync_res);
+  kuaw_ext_result_dispose(&sync_res);
+  Java_dev_kuaw_KuawView_nativeDrainMainTasks(&env, &dummy_view);
+
+  snprintf(arg_buf, sizeof arg_buf, "%d", wv1);
+  if (!call_wv_pumping_ui(&env, &dummy_view, "inspect", arg_buf, NULL, wv_out, sizeof wv_out) ||
+      !strstr(wv_out, "\"occludedByModal\":true") || !strstr(wv_out, "\"visible\":false")) {
+    return 67;
+  }
+  snprintf(arg_buf, sizeof arg_buf, "%d", wv2);
+  if (!call_wv_pumping_ui(&env, &dummy_view, "inspect", arg_buf, NULL, wv_out, sizeof wv_out) ||
+      !strstr(wv_out, "\"occludedByModal\":false") || !strstr(wv_out, "\"visible\":true")) {
+    return 68;
+  }
+
+  // 关闭模态框 -> 背景 WebView 自动恢复可见；随后卸载全部实例 -> 0 残留
+  sc_cmd(&f, 802, CMD_MODAL, 0, 0, "");
+  if (fb_apply(&f)) return 69;
+  snprintf(arg_buf, sizeof arg_buf, "%d", wv1);
+  if (!call_wv_pumping_ui(&env, &dummy_view, "inspect", arg_buf, NULL, wv_out, sizeof wv_out) ||
+      !strstr(wv_out, "\"occludedByModal\":false") || !strstr(wv_out, "\"visible\":true")) {
+    return 70;
+  }
+  kuaw_ext_shutdown();
+  Java_dev_kuaw_KuawView_nativeDrainMainTasks(&env, &dummy_view);
+  if (g_mock_wv_live != 0) return 71;
+#endif
 
   Java_dev_kuaw_KuawView_nativeDestroy(&env, &dummy_view);
   free(dl_mem);

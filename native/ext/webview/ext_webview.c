@@ -9,6 +9,9 @@
 #elif defined(__linux__) && !defined(__ANDROID__) && !defined(KUAW_MOBILE_HOST)
 #include "webview_linux.h"
 #endif
+#if defined(__ANDROID__) || defined(KUAW_MOBILE_HOST) || defined(KUAW_TEST)
+#include "webview_android.h"
+#endif
 #include "webview_headless.h"
 
 static const char *wv_platform_name(uint32_t p) {
@@ -29,6 +32,9 @@ static const WvBackendOps *wv_select_backend(uint32_t plat) {
   if (plat == KUAW_EXT_UI_WINDOWS) return &WV_WIN32_OPS;
 #elif defined(__linux__) && !defined(__ANDROID__) && !defined(KUAW_MOBILE_HOST)
   if (plat == KUAW_EXT_UI_LINUX) return &WV_LINUX_OPS;
+#endif
+#if defined(__ANDROID__) || defined(KUAW_MOBILE_HOST) || defined(KUAW_TEST)
+  if (plat == KUAW_EXT_UI_ANDROID) return &WV_ANDROID_OPS;
 #endif
   if (plat == KUAW_EXT_UI_HEADLESS) return &WV_HEADLESS_OPS;
   return NULL;

@@ -43,6 +43,7 @@ typedef struct {
   void *cls_NSURLRequest;
   void *cls_WKWebView;
   void *cls_WKWebViewConfig;
+  void *cls_WKWebsiteDataStore;
   void *cls_WKUserContentController;
   void *cls_WKUserScript;
   void *cls_ClipView;
@@ -250,6 +251,7 @@ static bool apple_wk_load(uint32_t platform) {
   g_awk.cls_NSURLRequest = g_awk.objc_getClass("NSURLRequest");
   g_awk.cls_WKWebView = g_awk.objc_getClass("WKWebView");
   g_awk.cls_WKWebViewConfig = g_awk.objc_getClass("WKWebViewConfiguration");
+  g_awk.cls_WKWebsiteDataStore = g_awk.objc_getClass("WKWebsiteDataStore");
   g_awk.cls_WKUserContentController = g_awk.objc_getClass("WKUserContentController");
   g_awk.cls_WKUserScript = g_awk.objc_getClass("WKUserScript");
   if (!g_awk.cls_NSString || !g_awk.cls_NSURL || !g_awk.cls_NSURLRequest ||
@@ -299,6 +301,21 @@ out:
 
 static void awk_noop_eval_invoke(struct WkEvalBlock *blk, void *val_obj, void *err_obj) {
   (void)blk; (void)val_obj; (void)err_obj;
+}
+
+// 当显式设置 KUAW_WEBVIEW_EPHEMERAL=1 或受限沙盒下 ~/Library 不可写时，自动降级至内存级 nonPersistentDataStore，
+// 避免 WebKit 因无法在只读容器创建持久缓存目录而中止页面加载。
+static bool awk_should_use_ephemeral_store(void) {
+  const char *ep = getenv("KUAW_WEBVIEW_EPHEMERAL");
+  if (ep && ep[0] == '1') return true;
+  const char *home = getenv("HOME");
+  if (!home || !home[0]) return true;
+  char path[1024];
+  snprintf(path, sizeof path, "%s/Library", home);
+  if (access(path, W_OK) != 0) return true;
+  snprintf(path, sizeof path, "%s/Library/WebKit", home);
+  if (access(path, F_OK) == 0 && access(path, W_OK) != 0) return true;
+  return false;
 }
 
 static const struct WkBlockDesc KUAW_WK_BLOCK_DESC = {0, sizeof(struct WkEvalBlock)};
@@ -408,6 +425,17 @@ static void awk_realize_or_sync_slot_on_main(uint32_t wv_id) {
   if (need_create) {
     void *cfg = ((void *(*)(void *, void *))g_awk.objc_msgSend_fn)(
       ((void *(*)(void *, void *))g_awk.objc_msgSend_fn)(g_awk.cls_WKWebViewConfig, g_awk.sel_alloc), g_awk.sel_init);
+    if (cfg && g_awk.cls_WKWebsiteDataStore && awk_should_use_ephemeral_store()) {
+      void *sel_np = awk_sel("nonPersistentDataStore");
+      void *sel_set_ds = awk_sel("setWebsiteDataStore:");
+      if (((signed char (*)(void *, void *, void *))g_awk.objc_msgSend_fn)(
+            g_awk.cls_WKWebsiteDataStore, awk_sel("respondsToSelector:"), sel_np) &&
+          ((signed char (*)(void *, void *, void *))g_awk.objc_msgSend_fn)(
+            cfg, awk_sel("respondsToSelector:"), sel_set_ds)) {
+        void *ds = ((void *(*)(void *, void *))g_awk.objc_msgSend_fn)(g_awk.cls_WKWebsiteDataStore, sel_np);
+        if (ds) ((void (*)(void *, void *, void *))g_awk.objc_msgSend_fn)(cfg, sel_set_ds, ds);
+      }
+    }
     void *ucc = ((void *(*)(void *, void *))g_awk.objc_msgSend_fn)(
       ((void *(*)(void *, void *))g_awk.objc_msgSend_fn)(g_awk.cls_WKUserContentController, g_awk.sel_alloc), g_awk.sel_init);
 

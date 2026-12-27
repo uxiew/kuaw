@@ -1641,16 +1641,20 @@ static void m10_anim_and_backdrop(void) {
   ok("NaN、无穷大、越界、参数不够、没定义的标记位：13 种坏帧全部拒收，节点上什么都没留下", all_bad && !n[10].anim && !core_animating());
 
   // 一万个静止节点
-  uint64_t cost[2];
+  uint64_t cost[2] = {UINT64_MAX, UINT64_MAX};
   for (int k = 0; k < 2; k++) {
     core_reset();
     sc_style(&f, 1, 0, 10, 0, 0, 0, 0, SC_INK);
     for (uint32_t i = 0; i < (k ? 10000u : 10u); i++) sc_node(&f, 100 + i, K_BOX, 1, 1, NULL);
-    SC_ANIM(&f, 100, 0, 60000, KEASE_LINEAR, KANIM_OPACITY, 0, sc_f(0), sc_f(1));
     fb_apply(&f);
-    uint64_t t = kuaw_now();
-    for (int i = 0; i < 20000; i++) m10_step(i, NULL);
-    cost[k] = kuaw_now() - t;
+    for (int rep = 0; rep < 5; rep++) {
+      SC_ANIM(&f, 100, 0, 60000, KEASE_LINEAR, KANIM_OPACITY, 0, sc_f(0), sc_f(1));
+      fb_apply(&f);
+      uint64_t t = kuaw_now();
+      for (int i = 0; i < 20000; i++) m10_step(rep * 65536 + i, NULL);
+      uint64_t dt = kuaw_now() - t;
+      if (dt < cost[k]) cost[k] = dt;
+    }
   }
   printf("   动画走一步：10 个节点时 %.0f 纳秒，1 万个静止节点时 %.0f 纳秒（ASan 版）\n", (double)cost[0] / 20000, (double)cost[1] / 20000);
   ok("1 万个静止节点 + 1 个动画：每一步的开销和只有 10 个节点时一样", cost[1] < cost[0] * 6 + 5 * MS);

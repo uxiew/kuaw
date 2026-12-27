@@ -50,7 +50,7 @@ node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/k
 # 8. 把 @kuaw/*（含 @kuaw/updater）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
 node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
-# 9. 运行全套或单项自动化验收门禁（全量 36 步 981 项）
+# 9. 运行全套或单项自动化验收门禁（全量 36 步 983 项）
 node packages/cli/bin/kuaw.mjs test
 node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 hygiene
 ```
@@ -717,7 +717,7 @@ async function readHeading() {
 
 - **网页发往宿主**：调用 `window.kuaw.postMessage(payload)`（对象会自动序列化为字符串，触发 `<WebView @message="(data, ev) => ...">`）。
 - **宿主发往网页**：调用 `await wvRef.value.postMessage(data)`，网页可通过 `const off = window.kuaw.onMessage(raw => ...)` 或 `window.addEventListener('kuaw-message', e => console.log(e.detail))` 订阅。
-- **原生层叠与裁剪边界**：系统 WebView 是挂载在宿主窗口上的真实 OS 子视图（macOS / iOS `WKWebView` + 裁剪容器 `NSView`/`UIView`、Windows `WebView2` 子 `HWND` + `SetWindowRgn`、Linux `WebKitGTK 6.0` + `GtkFixed`；注：Android `android.webkit.WebView` 后端尚未桥接，当前在 Android 上 `webview.info().nativeAvailable` 为 `false`，`kuaw eject android --ext webview` 会主动打印该提示）。C 主线程在每次布局、`<Split>` 拖拽、`<ScrollView>` 滚动与 `<Dialog>` 模态栈变化后自动同步裁剪框与显隐：当顶层 `<Dialog>` 打开遮挡背景时，背景 `<WebView>` 自动隐藏防穿透，而放在 `<Dialog>` 内部的 `<WebView>` 正常放行显示。由于启用了原生 C 扩展，打包发布时需使用 `kuaw build --ext webview`（或 `kuaw release --ext webview`），`kuaw pack` 会主动拦截并给出明确提示。
+- **原生层叠与裁剪边界**：系统 WebView 是挂载在五端宿主上的真实 OS 子视图（macOS / iOS `WKWebView` + 裁剪容器 `NSView`/`UIView`、Windows `WebView2` 子 `HWND` + `SetWindowRgn`、Linux `WebKitGTK 6.0` + `GtkFixed`、Android `android.webkit.WebView` + `FrameLayout` `clipChildren` 容器；Apple 端设置 `KUAW_WEBVIEW_EPHEMERAL=1` 或处于只读受限容器时自动切换内存级 `nonPersistentDataStore`）。UI 主线程在每次布局、`<Split>` 拖拽、`<ScrollView>` 滚动与 `<Dialog>` 模态栈变化后自动同步裁剪框与显隐：当顶层 `<Dialog>` 打开遮挡背景时，背景 `<WebView>` 自动隐藏防触摸穿透，而放在 `<Dialog>` 内部的 `<WebView>` 正常放行显示。由于启用了原生 C 扩展，打包发布时需使用 `kuaw build --ext webview`（移动端使用 `kuaw eject --ext webview` 或 `kuaw release --ext webview`），`kuaw pack` 会主动拦截并给出明确提示。
 
 ### 6.7 移动端独立上架壳工程（`kuaw eject`）与软键盘避让 / 生命周期 / 系统分享
 
@@ -729,7 +729,7 @@ kuaw eject ./my-app
 
 # 仅导出单平台（支持位置简写、逗号分隔 --ext 静态扩展与自定义 .c/.cpp 插件源码舞台化）
 kuaw eject ios ./my-app --ext sqlite,webview
-kuaw eject android ./my-app --ext sqlite,keychain
+kuaw eject android ./my-app --ext sqlite,keychain,webview
 
 # 业务 .vue/.tsx 修改后仅刷新打包载荷与微内核库，不覆盖已手改的证书签名、Info.plist 或 AndroidManifest.xml
 kuaw eject ./my-app --sync

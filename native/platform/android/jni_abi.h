@@ -41,9 +41,11 @@ struct JNINativeInterface {
   void (*ReleaseStringUTFChars)(JNIEnv *env, jstring str, const char *utf);
   jfloatArray (*NewFloatArray)(JNIEnv *env, jint length);
   void (*GetFloatArrayRegion)(JNIEnv *env, jfloatArray array, jint start, jint len, jfloat *buf);
+  void (*SetFloatArrayRegion)(JNIEnv *env, jfloatArray array, jint start, jint len, const jfloat *buf);
   jintArray (*NewIntArray)(JNIEnv *env, jint length);
   void (*SetIntArrayRegion)(JNIEnv *env, jintArray array, jint start, jint len, const jint *buf);
   void (*CallVoidMethod)(JNIEnv *env, jobject obj, jmethodID methodID, ...);
+  jobject (*CallObjectMethod)(JNIEnv *env, jobject obj, jmethodID methodID, ...);
   void *(*GetDirectBufferAddress)(JNIEnv *env, jobject buf);
   jlong (*GetDirectBufferCapacity)(JNIEnv *env, jobject buf);
 };
@@ -76,6 +78,38 @@ enum {
   KAX_MAGIC = 0x5841574Bu // 'KWAX'：TalkBack 虚拟无障碍树单缓冲区魔数
 };
 
+#ifndef KUAW_ANDROID_WV_HOST_ABI_DEFINED
+#define KUAW_ANDROID_WV_HOST_ABI_DEFINED 1
+enum {
+  WV_OP_PROBE = 0,
+  WV_OP_CREATE = 1,
+  WV_OP_DESTROY = 2,
+  WV_OP_GEOM = 3,
+  WV_OP_LOAD_URL = 4,
+  WV_OP_LOAD_HTML = 5,
+  WV_OP_RELOAD = 6,
+  WV_OP_BACK = 7,
+  WV_OP_FORWARD = 8,
+  WV_OP_EVAL = 9,
+  WV_OP_INSPECT = 10
+};
+enum {
+  WV_EV_MESSAGE = 1,
+  WV_EV_LOAD = 2,
+  WV_EV_TITLE = 3,
+  WV_EV_ERROR = 4
+};
+typedef void (*KuawAndroidWvEventFn)(
+  uint32_t wv_id, int ev_kind, const char *s1, const char *s2, bool can_back, bool can_fwd);
+typedef void (*KuawAndroidWvEvalCbFn)(
+  uint32_t eval_id, bool ok, const char *json_or_err);
+typedef struct KuawAndroidWvHostApi {
+  void (*set_callbacks)(KuawAndroidWvEventFn on_event, KuawAndroidWvEvalCbFn on_eval);
+  char *(*op)(int op_code, uint32_t wv_id, uint32_t aux_id,
+              const char *s1, const char *s2, const float geom8[8]);
+} KuawAndroidWvHostApi;
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -83,6 +117,7 @@ size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap);
 size_t kuaw_android_encode_ax(uint8_t *buf, size_t cap);
 uint32_t kuaw_android_measure_cache_hits(void);
 char *kuaw_android_utf8_to_mutf8(const char *s, size_t n);
+char *kuaw_android_mutf8_to_utf8(const char *s, uint32_t *out_len);
 #ifdef __cplusplus
 }
 #endif

@@ -12,14 +12,14 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type * as Esbuild from 'esbuild';
 import { buildNative, resolveExtensions } from '../../../native/scripts/build-native.mjs';
-import { ALIAS, aliasPlugin, baseOptions, compileVue, esbuild, explain, readApp, withMap, type AppConfig, type Compiled } from './compiler.ts';
+import { ALIAS, aliasPlugin, baseOptions, compileVue, esbuild, explain, readApp, withMap, type AppConfig, type Compiled, type VueScriptCache } from './compiler.ts';
 import type { ToChild, ToServer } from './dev-client.ts';
 import { ensureStub } from './packer.ts';
 import { BUILD_DIR, IN_REPO, ROOT } from './workspace.ts';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 10);
 const isComponent = (f: string) => /\.(vue|tsx|jsx)$/.test(f);
-interface Mod { id: string; text: string; version: number; epoch: number; locals: string[]; script?: string }
+interface Mod { id: string; text: string; version: number; epoch: number; locals: string[]; script?: string; scriptCache?: VueScriptCache; exports?: string[] }
 
 class Graph {
   readonly mods = new Map<string, Mod>();
@@ -73,10 +73,30 @@ class Graph {
   /** 编译一个源文件。返回它引用的本地文件，以及"只有模板变了"没有 */
   private async compile(file: string, version: number): Promise<{ locals: string[]; templateOnly: boolean }> {
     const old = this.mods.get(file), text = readFileSync(file, 'utf8'), id = relative(this.app.dir, file).replaceAll('\\', '/'), locals = new Set<string>();
-    const vue: Compiled | null = file.endsWith('.vue') ? await compileVue(file, text, true) : null, tpl = vue?.template?.();
+    const prevCache = old?.epoch === this.epoch ? old.scriptCache : undefined;
+    const vue: Compiled | null = file.endsWith('.vue') ? await compileVue(file, text, true, undefined, prevCache) : null, tpl = vue?.template?.();
     const templateOnly = !!vue && old?.epoch === this.epoch && old.script === vue.code;
     if (templateOnly && old) for (const l of old.locals) locals.add(l);
     const impl = isComponent(file) ? this.implOf(file, version) : this.entryOf(file), T = `${file}?template`;
+    if (templateOnly && tpl && old?.exports?.length === 1 && old.exports[0] === 'default' && /\bexport\s+function\s+render\s*\(/.test(tpl.code)) {
+      const tplImports = [...tpl.code.matchAll(/\bfrom\s+["']([^"']+)["']/g)].map(m => m[1]);
+      if (tplImports.every(s => s === 'vue')) {
+        const vueHref = JSON.stringify(pathToFileURL(this.lib('vue')).href);
+        const fastCode =
+          tpl.code
+            .replace(/\bfrom\s+["']vue["']/g, `from ${vueHref}`)
+            .replace(/\bexport\s+function\s+render\s*\(/, 'function render(') +
+          '\nexport default { render };\n';
+        const tf = await this.es.transform(withMap(fastCode, tpl.map), {
+          loader: 'ts', format: 'esm', target: 'es2023', sourcemap: 'external', sourcesContent: true, sourcefile: file,
+        });
+        mkdirSync(dirname(impl), { recursive: true });
+        writeFileSync(`${impl}.map`, tf.map);
+        writeFileSync(impl, `${tf.code}\n//# sourceMappingURL=${basename(impl)}.map\n`);
+        this.mods.set(file, { id, text, version, epoch: this.epoch, locals: old.locals, script: vue!.code, scriptCache: vue!.scriptCache, exports: old.exports });
+        return { locals: old.locals, templateOnly: true };
+      }
+    }
     const entries = templateOnly && tpl
       ? [{ in: T, out: `${basename(impl, '.mjs')}.tpl` }]
       : [{ in: file, out: basename(impl, '.mjs') }, ...(tpl ? [{ in: T, out: `${basename(impl, '.mjs')}.tpl` }] : [])];
@@ -109,12 +129,14 @@ class Graph {
     if (templateOnly && tpl) {
       writeFileSync(impl, `import { render } from './${basename(impl, '.mjs')}.tpl.mjs';\nexport default { render };\n`);
     }
+    let exportsList = old?.epoch === this.epoch ? old.exports : undefined;
     if (isComponent(file) && old?.epoch !== this.epoch) { // 外面套一层：登记组件、给函数式组件包壳
       const names = Object.values(r.metafile!.outputs).find(o => o.entryPoint && !o.entryPoint.endsWith('?template') && o.exports)!.exports;
+      exportsList = names;
       writeFileSync(this.entryOf(file), `import * as m from './${basename(impl)}';\nimport { track } from ${JSON.stringify(pathToFileURL(this.lib('hmr')).href)};\nconst x = track(${JSON.stringify(id)}, m);\n${names.map((n, i) => `const _${i} = x[${JSON.stringify(n)}]; export { _${i} as ${n} };`).join('\n')}\n`);
     }
     const localList = [...locals];
-    this.mods.set(file, { id, text, version, epoch: this.epoch, locals: localList, script: vue?.code });
+    this.mods.set(file, { id, text, version, epoch: this.epoch, locals: localList, script: vue?.code, scriptCache: vue?.scriptCache, exports: exportsList });
     return { locals: localList, templateOnly };
   }
   private readonly found = new Map<string, string>();
@@ -229,7 +251,7 @@ export async function dev(dir: string, { port = 9229, host: given, exts = [] }: 
       }
     }
     clearTimeout(queue.get(file));
-    queue.set(file, setTimeout(() => { queue.delete(file); chain = chain.then(() => changed(file)); }, 3)); // 存一次盘会触发好几个事件，合并一下
+    queue.set(file, setTimeout(() => { queue.delete(file); chain = chain.then(() => changed(file)); }, 2)); // 存一次盘会触发好几个事件，合并一下
   };
   let watcher: FSWatcher | undefined, poller: NodeJS.Timeout | undefined, fastTicker: NodeJS.Timeout | undefined;
   const fastMtimes = new Map<string, number>();
@@ -273,7 +295,7 @@ export async function dev(dir: string, { port = 9229, host: given, exts = [] }: 
           }
         } catch {}
       }
-    }, 8);
+    }, 4);
     fastTicker.unref();
   } catch { startPoll(); }
   let done = false;
