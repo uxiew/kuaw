@@ -184,6 +184,13 @@ static NSDictionary *run(NSString *line) {
     return OK;
   }
   if ([c isEqual:@"type"] || [c isEqual:@"newline"] || [c isEqual:@"mark"] || [c isEqual:@"clear"]) {
+    if (g_surface && !g_field && ([c isEqual:@"type"] || [c isEqual:@"mark"])) { // 自绘表面拿着焦点：从系统输入法的入口进，分别是上屏和正在组词
+      id<NSTextInputClient> v = (id<NSTextInputClient>)g_doc;
+      if ([c isEqual:@"type"]) [v insertText:a replacementRange:NSMakeRange(NSNotFound, 0)];
+      else [v setMarkedText:a selectedRange:NSMakeRange(a.length, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      mac_render();
+      return OK;
+    }
     if (!g_field && st_kind(K_INPUT)) field_enter(st_kind(K_INPUT));
     if (!g_field) return NO_;
     if ([c isEqual:@"type"]) st_type(a.UTF8String);

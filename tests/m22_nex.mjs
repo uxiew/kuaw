@@ -176,12 +176,17 @@ createApp(App).mount();
   writeFileSync(src, `
 import { createApp, pty, Terminal, Text, View } from '@kuaw/vue';
 import { defineComponent, h, onMounted, shallowRef } from 'vue';
+const term = shallowRef();
+// 挂载后占住 JS 60 毫秒再聚焦（聚焦会顺带提交，所以不能用 autofocus）：绑定请求走另一个线程，节点要等 JS 空下来才提交。绑定不等节点的话必然扑空，整个终端一片空白。
+// Busy 要写在 Terminal 前面：Vue 往已有列表里加节点是从后往前挂载的，写在后面就先跑完了，什么也测不到
+const Busy = defineComponent({ setup() { onMounted(() => { const t = Date.now(); while (Date.now() - t < 60); void term.value.focus(); }); return () => null; } });
 createApp(defineComponent({ setup() {
   const id = shallowRef(0), out = shallowRef('等待');
   let dirty = 0;
   pty.on('dirty', () => dirty++);
   onMounted(async () => {
     const m = await pty.spawn({ shell: '/bin/sh', cmd: "stty raw -echo; printf '\\\\033[32m中文 ready\\\\033[0m\\\\r\\\\n'; exec cat -v" });
+    await new Promise(r => setTimeout(r, 400)); // 刚启动时主线程自己在忙，绑定排不到前面去
     id.value = m.id;
     for (let i = 0; i < 200; i++) {
       await new Promise(r => setTimeout(r, 25));
@@ -189,7 +194,7 @@ createApp(defineComponent({ setup() {
       out.value = ['屏幕', s.replaceAll('\\n', '⏎'), g.cols + 'x' + g.rows, 'dirty=' + (g.cols === 80 ? -1 : dirty)].join('|');
     }
   });
-  return () => h(View, { class: 'col grow' }, () => [h(Text, null, () => out.value), id.value ? h(Terminal, { paneId: id.value, autofocus: true, padding: 4, class: 'grow' }) : null]);
+  return () => h(View, { class: 'col grow' }, () => [h(Text, null, () => out.value), id.value ? h(Busy) : null, id.value ? h(Terminal, { ref: term, paneId: id.value, padding: 4, class: 'grow' }) : null]);
 } })).mount();
 `);
   await bundleApp({ dir: ROOT, name: 'term', entry: src }, js);
@@ -208,12 +213,15 @@ createApp(defineComponent({ setup() {
   const ready = await until(/ready.*\|\d{3}x\d+/);
   await h.cmd('pixdiff on');
   for (const k of ['ArrowUp', 'Ctrl+c', 'Enter']) await h.cmd(`key ${k}`);
-  const typed = await until(/\^M/);
+  await h.cmd('mark ni'); // 正在组的词只画在光标处，不能发给程序
+  const mark = await h.cmd('pixdiff');
+  await h.cmd('type hi');
+  const typed = await until(/\^Mhi/);
   const px = await h.cmd('pixdiff');
   await h.quit();
-  check('<Terminal> 真宿主：行列数按节点大小定、按键直达程序、局部重画与整窗重画逐像素一致、刷屏不惊动 JS',
-    /中文 ready⏎\^\[\[A\^C\^M/.test(typed) && /\|1\d\dx2\d\|dirty=[012]$/.test(typed) && px.diffOver1 === 0 && px.canvasOver1 === 0 && h.err === '',
-    { ready, typed, px, err: h.err });
+  check('<Terminal> 真宿主：行列数按节点大小定、按键和输入法直达程序、局部重画与整窗重画逐像素一致、刷屏不惊动 JS',
+    /中文 ready⏎\^\[\[A\^C\^Mhi\|/.test(typed) && mark.diffOver1 === 0 && /\|1\d\dx2\d\|dirty=[012]$/.test(typed) && px.diffOver1 === 0 && px.canvasOver1 === 0 && h.err === '',
+    { ready, typed, mark, px, err: h.err });
 }
 
 // ============================================================================

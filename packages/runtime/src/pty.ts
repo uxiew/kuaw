@@ -3,6 +3,7 @@
 // - 终端引擎 libghostty-vt：主/备双屏幕、历史回滚、重新折行、中日韩/Emoji 双宽对齐，取 24-bit 真彩行快照；
 // - 原生感知 OSC 0/2/7/9/9;4/133/777/7501 编程智能体（Claude Code / Codex / Gemini CLI）状态与通知，并驱动本地认证 kex CLI。
 import { callExtension, callExtensionSync, onExtensionEvent } from './ext.ts';
+import { batch } from './protocol.ts';
 
 export type PtyBackend = 'posix-pty' | 'windows-conpty' | 'unsupported-mobile';
 export type AgentState = 'idle' | 'working' | 'blocked' | 'attention' | 'done' | 'error';
@@ -225,6 +226,7 @@ export const pty = {
    * 平时用 <Terminal> 组件就行，不用直接调它。返回 false 表示没有界面（无头环境）。
    */
   async attach(paneId: number, node: number, o: PtyAttachOptions = {}): Promise<boolean> {
+    batch.commit(); // 绑定走另一个线程，不等这一帧。不先把节点交出去就会扑空，终端一片空白，还没有任何报错
     const t = o.theme ?? {};
     const r = await callExtension('pty', 'attach', JSON.stringify({
       paneId, node, fontSize: Math.round(o.fontSize ?? 13), linePct: Math.round((o.lineHeight ?? 1) * 100), padding: Math.round(o.padding ?? 8), leader: o.leader ?? '',
