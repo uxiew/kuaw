@@ -6,7 +6,7 @@ import {
 } from '@vue/runtime-core';
 import { showMenu, type MenuItem, type StyleProps } from '@kuaw/runtime';
 import {
-  Dialog, Input, KUAW_MODAL_SCOPE, Overlay, Popover, useHotkey, useViewport,
+  Dialog, Input, KUAW_MODAL_SCOPE, KuawTransition, Overlay, Popover, useHotkey, useViewport,
   type ClickEvent, type ContextEvent, type InputHandle, type PopoverPlacement,
 } from '@kuaw/vue';
 import { Badge, Kbd, Separator } from './display.ts';
@@ -672,22 +672,30 @@ export const ToastHost = /* @__PURE__ */ defineComponent({
           h('view', { class: 'col gap-8', style: { width: w } },
             toastQueue.items.map(t => {
               const cls = toneSurfaceClass(t.tone);
-              return h('view', {
+              return h(KuawTransition, {
                 key: t.id,
-                class: `row items-start justify-between gap-8 p-10 rounded-7 border-1 ${cls}`,
-              }, [
-                h('view', { class: 'col gap-2 grow' }, [
-                  h('text', { class: 'text-12 bold' }, t.title),
-                  t.description ? h('text', { class: 'text-11 text-text wrap' }, t.description) : null,
-                ]),
-                h('view', {
-                  role: 'button',
-                  ariaLabel: '关闭通知',
-                  class: 'row items-center justify-center w-18 h-18 rounded-4',
-                  hoverClass: 'bg-control',
-                  onClick: () => dismissToast(t.id),
-                }, [h(UiIcon, { name: 'close', size: 11 })]),
-              ]);
+                preset: 'slide-up',
+                easing: 'spring',
+                duration: 190,
+                appear: true,
+              }, {
+                default: () =>
+                  h('view', {
+                    class: `row items-start justify-between gap-8 p-10 rounded-7 border-1 ${cls}`,
+                  }, [
+                    h('view', { class: 'col gap-2 grow' }, [
+                      h('text', { class: 'text-12 bold' }, t.title),
+                      t.description ? h('text', { class: 'text-11 text-text wrap' }, t.description) : null,
+                    ]),
+                    h('view', {
+                      role: 'button',
+                      ariaLabel: '关闭通知',
+                      class: 'row items-center justify-center w-18 h-18 rounded-4',
+                      hoverClass: 'bg-control',
+                      onClick: () => dismissToast(t.id),
+                    }, [h(UiIcon, { name: 'close', size: 11 })]),
+                  ]),
+              });
             }),
           ),
       });

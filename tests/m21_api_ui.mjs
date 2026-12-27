@@ -165,15 +165,21 @@ createApp(App).mount();
   await h1.cmd('wait 40');
   await h1.cmd('mockalert 1');
   await h1.cmd('clickasync 跑系统API');
-  await h1.cmd('wait 120');
+  let txt1 = [];
+  for (let i = 0; i < 30 && !txt1.some(s => s.includes('CONFIRM_YES_OK') || s.startsWith('ERR:')); i++) {
+    await h1.cmd('wait 30');
+    txt1 = await h1.text();
+  }
   const win1 = await h1.cmd('wininfo');
   const sh1 = await h1.cmd('lastshell');
   const al1 = await h1.cmd('lastalert');
   await h1.cmd('mockalert 0');
   await h1.cmd('clickasync 测取消分支');
-  await h1.cmd('wait 80');
+  for (let i = 0; i < 30 && !txt1.some(s => s.includes('CONFIRM_NO:false') || s.startsWith('ERR:')); i++) {
+    await h1.cmd('wait 30');
+    txt1 = await h1.text();
+  }
   const win2 = await h1.cmd('wininfo');
-  const txt1 = await h1.text();
   const d1 = await h1.cmd('dump');
   await h1.quit();
 
@@ -204,8 +210,11 @@ createApp(App).mount();
   await h2.cmd('wait 80');
   await h2.cmd('mockalert 1');
   await h2.cmd('clickasync 跑系统API');
-  await h2.cmd('wait 140');
-  const txt2 = await h2.text();
+  let txt2 = [];
+  for (let i = 0; i < 40 && !txt2.some(s => s.includes('CONFIRM_YES_OK') || s.startsWith('ERR:')); i++) {
+    await h2.cmd('wait 35');
+    txt2 = await h2.text();
+  }
   const d2 = await h2.cmd('dump');
   await h2.quit();
 
@@ -436,9 +445,13 @@ const summary = computed(() => [
 
   // 切换到虚拟树标签页并点击子节点
   await h.cmd('click 虚拟树与手风琴');
-  await h.cmd('wait 50');
+  for (let i = 0; i < 25 && !(await h.text()).includes('源文件 0-1.ts'); i++) {
+    await h.cmd('wait 30');
+  }
   await h.cmd('click 源文件 0-1.ts');
-  await h.cmd('wait 40');
+  for (let i = 0; i < 20 && !(await h.text()).some(s => s.includes('TREE:leaf-0-1')); i++) {
+    await h.cmd('wait 25');
+  }
 
   const tFinal = await h.text();
   const d = await h.cmd('dump');

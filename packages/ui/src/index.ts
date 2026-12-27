@@ -30,3 +30,7 @@ export {
   flattenTreeNodes, Tree,
   type FlatTreeRow, type TreeNode,
 } from './tree.ts';
+export {
+  KeySequenceHud, WindowDragRegion, WindowTitlebar,
+  type KeyHintEntry,
+} from './window.ts';

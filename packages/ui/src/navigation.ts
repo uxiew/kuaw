@@ -1,11 +1,11 @@
 // @kuaw/ui 导航与视图切换组件族：
 // Tabs (TabsList / TabsTrigger / TabsContent) / SegmentedControl / Toggle / ToggleGroup / Breadcrumb。
 import {
-  computed, defineComponent, h, inject, provide, shallowRef,
+  computed, defineComponent, h, inject, nextTick, provide, ref, shallowRef, watch,
   type FunctionalComponent, type InjectionKey, type PropType, type SlotsType, type VNode, type VNodeChild,
 } from '@vue/runtime-core';
-import type { StyleProps } from '@kuaw/runtime';
-import type { BaseProps, ClickEvent, KeyEvent } from '@kuaw/vue';
+import { getMotionProfile, type StyleProps } from '@kuaw/runtime';
+import { useAnimate, type BaseProps, type ClickEvent, type KeyEvent, type NodeHandle } from '@kuaw/vue';
 import { Badge } from './display.ts';
 import { UiIcon, type UiIconName } from './icons.ts';
 import { ensureUiTokens, SIZE_METRICS, type UiSize } from './tokens.ts';
@@ -15,6 +15,8 @@ interface TabsCtx {
   readonly select: (val: string) => void;
   readonly register: (val: string, disabled?: boolean) => void;
   readonly step: (from: string, dir: 1 | -1) => void;
+  readonly recordTriggerX: (val: string, x: number) => void;
+  readonly lastActiveX: () => number | null;
 }
 
 const TABS_KEY: InjectionKey<TabsCtx> = Symbol('kuaw-ui-tabs');
@@ -32,9 +34,13 @@ export const Tabs = /* @__PURE__ */ defineComponent({
   setup(p, { emit, slots }) {
     const inner = shallowRef(p.defaultValue);
     const items: { val: string; disabled?: boolean }[] = [];
+    const triggerXs = new Map<string, number>();
+    let prevActiveX: number | null = null;
     const active = () => (p.modelValue !== undefined ? p.modelValue : inner.value);
     const select = (val: string) => {
-      if (val === active()) return;
+      const curVal = active();
+      if (val === curVal) return;
+      prevActiveX = triggerXs.get(curVal) ?? null;
       if (p.modelValue === undefined) inner.value = val;
       emit('update:modelValue', val);
       emit('change', val);
@@ -51,7 +57,9 @@ export const Tabs = /* @__PURE__ */ defineComponent({
       const next = enabled[(cur + dir + enabled.length) % enabled.length];
       if (next) select(next.val);
     };
-    provide(TABS_KEY, { active, select, register, step });
+    const recordTriggerX = (val: string, x: number) => { triggerXs.set(val, x); };
+    const lastActiveX = () => prevActiveX;
+    provide(TABS_KEY, { active, select, register, step, recordTriggerX, lastActiveX });
     return () => h('view', { class: `col gap-10 ${p.class ?? ''}`, style: p.style }, slots.default?.());
   },
 });
@@ -87,15 +95,44 @@ export const TabsTrigger = /* @__PURE__ */ defineComponent({
   slots: Object as SlotsType<{ default?: Record<string, never> }>,
   setup(p, { emit, slots }) {
     const ctx = inject(TABS_KEY, null);
+    const pillRef = ref<NodeHandle | null>(null);
+    const anim = useAnimate();
+
+    const cachePos = () => {
+      void pillRef.value?.measure().then(r => {
+        if (r) ctx?.recordTriggerX(p.value, r.x);
+      });
+    };
+
+    watch(
+      () => ctx?.active(),
+      nowVal => {
+        void nextTick(async () => {
+          const rect = await pillRef.value?.measure();
+          if (rect) ctx?.recordTriggerX(p.value, rect.x);
+          if (nowVal === p.value && rect && getMotionProfile() !== 'off') {
+            const fromX = ctx?.lastActiveX();
+            if (fromX !== null && fromX !== undefined && Math.abs(fromX - rect.x) > 2) {
+              const delta = Math.max(-180, Math.min(180, fromX - rect.x));
+              void anim(pillRef, { from: { x: delta }, to: { x: 0 }, duration: 190, easing: 'spring' });
+            }
+          }
+        });
+      },
+      { flush: 'post' },
+    );
+
     return () => {
       ctx?.register(p.value, p.disabled);
       const isAct = ctx?.active() === p.value;
+      void nextTick(cachePos);
       const cls = p.disabled
         ? 'text-muted'
         : isAct
           ? 'bg-panel border-1 border-line bold text-text'
           : 'text-muted';
       return h('view', {
+        ref: pillRef,
         role: 'button',
         ariaLabel: p.label ?? p.value,
         class: `row items-center gap-6 px-10 h-26 rounded-5 ${cls} ${p.class ?? ''}`,

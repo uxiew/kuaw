@@ -1,36 +1,68 @@
 // @kuaw/ui 数据展示与版式容器组件族：
 // Badge / Kbd / Separator / Card (+Header/Title/Description/Content/Footer) / Alert / Avatar / Empty / Progress / Spinner / Skeleton / Collapsible / Accordion。
 import {
-  computed, defineComponent, h, onBeforeUnmount, onMounted, shallowRef,
+  computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch,
   type FunctionalComponent, type PropType, type SlotsType, type VNodeChild,
 } from '@vue/runtime-core';
-import { os, type StyleProps } from '@kuaw/runtime';
-import type { BaseProps, ClickEvent } from '@kuaw/vue';
+import { animateNode, cancelAnimation, os, type AnimSpec, type StyleProps } from '@kuaw/runtime';
+import { KuawTransition, type BaseProps, type ClickEvent } from '@kuaw/vue';
 import { UiIcon, type UiIconName } from './icons.ts';
 import { ensureUiTokens, toneDotClass, toneSurfaceClass, type UiTone } from './tokens.ts';
+
+function syncLoopAnim(target: { value: { id?: number } | null }, active: boolean, spec: AnimSpec): void {
+  const id = target.value?.id;
+  if (!id) return;
+  if (active) animateNode(id, spec);
+  else cancelAnimation(id);
+}
 
 export interface BadgeProps extends BaseProps {
   tone?: UiTone;
   dot?: boolean;
+  /** 开启后圆点或徽章在 C11 VSync 主线程做柔和呼吸闪烁（零 JS 定时器，用于 blocked/attention 提醒） */
+  pulse?: boolean;
   mono?: boolean;
   label?: string;
 }
 
+const PulseDot = /* @__PURE__ */ defineComponent({
+  props: { cls: String },
+  setup(p) {
+    const r = ref<{ id?: number } | null>(null);
+    onMounted(() =>
+      nextTick(() => {
+        if (r.value?.id) {
+          animateNode(r.value.id, {
+            from: { opacity: 0.35, scale: 0.85 },
+            to: { opacity: 1, scale: 1.15 },
+            duration: 720,
+            easing: 'ease-in-out',
+            loop: true,
+            alternate: true,
+          });
+        }
+      }),
+    );
+    onBeforeUnmount(() => { if (r.value?.id) cancelAnimation(r.value.id); });
+    return () => h('view', { ref: r, class: p.cls });
+  },
+});
+
 export const Badge: FunctionalComponent<BadgeProps> = /* @__PURE__ */ Object.assign(
   ((p: BadgeProps, { slots }: { slots: { default?: () => VNodeChild } }) => {
     const tone = p.tone ?? 'neutral';
-    const cls = toneSurfaceClass(tone);
+    const dotCls = `w-6 h-6 rounded-3 ${toneDotClass(tone)}`;
     return h('view', {
-      class: `row items-center gap-4 px-6 h-20 rounded-10 border-1 ${cls} ${p.class ?? ''}`,
+      class: `row items-center gap-4 px-6 h-20 rounded-10 border-1 ${toneSurfaceClass(tone)} ${p.class ?? ''}`,
       style: p.style,
       ariaLabel: p.ariaLabel,
       onClick: p.onClick,
     }, [
-      p.dot ? h('view', { class: `w-6 h-6 rounded-3 ${toneDotClass(tone)}` }) : null,
+      p.pulse ? h(PulseDot, { cls: dotCls }) : p.dot ? h('view', { class: dotCls }) : null,
       h('text', { class: `text-11 ${p.mono ? 'mono' : 'bold'}` }, [p.label ?? slots.default?.()]),
     ]);
   }) as FunctionalComponent<BadgeProps>,
-  { props: ['tone', 'dot', 'mono', 'label', 'class', 'style', 'ariaLabel', 'onClick'] as any },
+  { props: ['tone', 'dot', 'pulse', 'mono', 'label', 'ariaLabel', 'class', 'style', 'onClick'] as any },
 );
 
 export interface KbdProps extends BaseProps {
@@ -317,12 +349,7 @@ export const Progress: FunctionalComponent<ProgressProps> = /* @__PURE__ */ Obje
   { props: ['value', 'max', 'tone', 'height', 'showValue', 'label', 'class', 'style', 'ariaLabel'] as any },
 );
 
-const SPINNER_ARCS = [
-  'M12 2a10 10 0 0 1 10 10',
-  'M22 12a10 10 0 0 1-10 10',
-  'M12 22a10 10 0 0 1-10-10',
-  'M2 12a10 10 0 0 1 10-10',
-] as const;
+const SPINNER_ARC_PATH = 'M12 2.5a9.5 9.5 0 1 1-6.72 2.78';
 
 export const Spinner = /* @__PURE__ */ defineComponent({
   name: 'Spinner',
@@ -333,20 +360,27 @@ export const Spinner = /* @__PURE__ */ defineComponent({
     ariaLabel: { type: String, default: '加载中' },
   },
   setup(p) {
-    const frame = shallowRef(0);
-    let timer: ReturnType<typeof setInterval> | undefined;
-    onMounted(() => {
-      if (p.animated) {
-        timer = setInterval(() => { frame.value = (frame.value + 1) & 3; }, 140);
-      }
-    });
-    onBeforeUnmount(() => { if (timer) clearInterval(timer); });
+    const svgRef = ref<{ id?: number } | null>(null);
+    // 由 C11 VSync 主线程连续旋转（KANIM_ROTATE + KANIM_DLY_LOOP + KANIM_FORCE），零 JS 定时器唤醒
+    const syncSpin = () =>
+      syncLoopAnim(svgRef, p.animated, {
+        from: { rotate: 0 },
+        to: { rotate: 360 },
+        duration: 860,
+        easing: 'linear',
+        loop: true,
+        force: true,
+      });
+    onMounted(() => { void nextTick(syncSpin); });
+    watch(() => p.animated, () => { void nextTick(syncSpin); });
+    onBeforeUnmount(() => { if (svgRef.value?.id) cancelAnimation(svgRef.value.id); });
     return () =>
       h('svg', {
+        ref: svgRef,
         ariaLabel: p.ariaLabel,
         class: `w-${p.size} h-${p.size} ${p.class ?? 'text-accent'}`,
         viewBox: [24, 24],
-        d: SPINNER_ARCS[frame.value]!,
+        d: SPINNER_ARC_PATH,
         strokeWidth: 2.3,
       });
   },
@@ -356,21 +390,46 @@ export interface SkeletonProps extends BaseProps {
   width?: number;
   height?: number;
   rounded?: number;
+  animated?: boolean;
 }
 
-export const Skeleton: FunctionalComponent<SkeletonProps> = /* @__PURE__ */ Object.assign(
-  ((p: SkeletonProps) =>
-    h('view', {
-      ariaHidden: true,
-      class: `bg-control border-1 border-line rounded-${p.rounded ?? 6} ${p.class ?? ''}`,
-      style: {
-        ...p.style,
-        ...(p.width !== undefined ? { width: p.width } : {}),
-        height: p.height ?? 16,
-      },
-    })) as FunctionalComponent<SkeletonProps>,
-  { props: ['width', 'height', 'rounded', 'class', 'style'] as any },
-);
+export const Skeleton = /* @__PURE__ */ defineComponent({
+  name: 'Skeleton',
+  props: {
+    width: { type: Number, default: undefined },
+    height: { type: Number, default: 16 },
+    rounded: { type: Number, default: 6 },
+    animated: { type: Boolean, default: true },
+    class: { type: null as unknown as PropType<any>, default: undefined },
+    style: { type: Object as PropType<StyleProps>, default: undefined },
+  },
+  setup(p) {
+    const boxRef = ref<{ id?: number } | null>(null);
+    const syncBreath = () =>
+      syncLoopAnim(boxRef, p.animated, {
+        from: { opacity: 0.38 },
+        to: { opacity: 0.9 },
+        duration: 880,
+        easing: 'ease-in-out',
+        loop: true,
+        alternate: true,
+      });
+    onMounted(() => { void nextTick(syncBreath); });
+    watch(() => p.animated, () => { void nextTick(syncBreath); });
+    onBeforeUnmount(() => { if (boxRef.value?.id) cancelAnimation(boxRef.value.id); });
+    return () =>
+      h('view', {
+        ref: boxRef,
+        ariaHidden: true,
+        class: `bg-control border-1 border-line rounded-${p.rounded} ${p.class ?? ''}`,
+        style: {
+          ...p.style,
+          ...(p.width !== undefined ? { width: p.width } : {}),
+          height: p.height,
+        },
+      });
+  },
+});
 
 export const Collapsible = /* @__PURE__ */ defineComponent({
   name: 'Collapsible',
@@ -411,7 +470,9 @@ export const Collapsible = /* @__PURE__ */ defineComponent({
               h('text', { class: 'text-12 bold text-text ellipsis grow' }, p.title ?? ''),
               h(UiIcon, { name: isOpen.value ? 'chevronDown' : 'chevronRight', size: 13, class: 'text-muted' }),
             ]),
-        isOpen.value ? h('view', { class: 'col' }, slots.default?.()) : null,
+        h(KuawTransition, { preset: 'collapse', duration: 150 }, {
+          default: () => (isOpen.value ? h('view', { class: 'col' }, slots.default?.()) : null),
+        }),
       ]);
   },
 });
@@ -472,13 +533,16 @@ export const Accordion = /* @__PURE__ */ defineComponent({
                 it.badge ? h(Badge, { label: it.badge, tone: 'neutral' }) : null,
               ]),
             ]),
-            open
-              ? h('view', { class: 'col px-14 pb-12 pt-2 gap-6' }, [
-                  slots.item
-                    ? slots.item({ item: it, open })
-                    : (it.content ? h('text', { class: 'text-12 text-muted wrap' }, it.content) : null),
-                ])
-              : null,
+            h(KuawTransition, { preset: 'collapse', duration: 150 }, {
+              default: () =>
+                open
+                  ? h('view', { class: 'col px-14 pb-12 pt-2 gap-6' }, [
+                      slots.item
+                        ? slots.item({ item: it, open })
+                        : (it.content ? h('text', { class: 'text-12 text-muted wrap' }, it.content) : null),
+                    ])
+                  : null,
+            }),
           ]);
         }),
       );
