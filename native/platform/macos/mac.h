@@ -5,6 +5,7 @@ extern NSView *g_doc;
 extern NSTextField *g_edit;
 extern FrameInfo g_fi; // 最近一帧的耗时
 extern uint32_t g_frames, g_rejects, g_draws;
+extern bool g_mac_capturing; // 截图期间置 true：画布按当前状态现画
 void mac_open(const char *title, int w, int h, bool visible);
 void mac_render(void);
 void mac_apply(const uint8_t *b, size_t n); // 只执行，不画
@@ -33,6 +34,7 @@ typedef struct {
 } MacDamageStats;
 typedef struct {
   uint32_t pw, ph, diff_exact, diff_over1, max_diff, first_x, first_y;
+  uint32_t canvas_over1; // 屏幕上那张画布和全新重画相差超过 1 级的像素数；尺寸对不上记 UINT32_MAX
   double scale;
 } MacPixDiff;
 typedef struct {

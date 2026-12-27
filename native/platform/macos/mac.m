@@ -9,6 +9,7 @@
 #include <objc/message.h>
 #include <string.h>
 #include "../ct_rich.h"
+#import <IOSurface/IOSurfaceObjC.h>
 static bool mac_should_close(NSWindow *sender);
 static void mac_flush_damage(void);
 
@@ -408,6 +409,159 @@ static NSString *mac_drag_paths(id<NSDraggingInfo> sender) {
   return ps.count ? [ps componentsJoinedByString:@"\n"] : nil;
 }
 
+// ---------- 画布 ----------
+// 不用 NSView 自带的画布：只要发生过一次局部重画，CoreAnimation 就改用 GPU 搬旧画面，进程里会多出一份整窗 CPU 副本、
+// 一张整窗 IOSurface 和 Metal 的管线缓存。1240×800 @2x 的窗口点一下按钮，峰值从 36 MB 涨到 80 MB。
+// 这里自己拿着 IOSurface：画在没上屏的那张上，画完整张换上去，所以看不到半帧；停画 0.5 秒就只留屏幕上那一张。
+// 画布和窗口一样大，不和内容一样高：整页滚动时重画可见部分，否则一万像素高的页面光画布就要 100 MB。
+#define CANVAS_MAX 3 // 屏幕上一张、正在画一张；系统还没放手上一张时才会用到第三张
+#define CANVAS_STALE 8
+static void mac_clear_bg(CGContextRef ctx, NSRect r);
+static NSView *g_canvas;
+bool g_mac_capturing; // 正在截图：走 drawRect 按当前状态现画，不拿屏幕上那张
+static IOSurface *cv_surf[CANVAS_MAX];
+static CGContextRef cv_ctx[CANVAS_MAX];
+static NSRect cv_stale[CANVAS_MAX][CANVAS_STALE]; // 这张画布落后于屏幕的区域，用之前要从屏幕那张补过来
+static uint32_t cv_nstale[CANVAS_MAX];
+static int cv_front = -1;
+static size_t cv_w, cv_h;
+static CGFloat cv_scale;
+static NSPoint cv_org; // 文档原点在画布里的位置，整页滚动时会变
+static CFRunLoopTimerRef cv_idle;
+
+static void canvas_drop(int i) {
+  if (cv_ctx[i]) CGContextRelease(cv_ctx[i]);
+  cv_ctx[i] = NULL;
+  cv_surf[i] = nil;
+  cv_nstale[i] = 0;
+}
+static void on_canvas_idle(CFRunLoopTimerRef t, void *x) {
+  for (int i = 0; i < CANVAS_MAX; i++)
+    if (i != cv_front) canvas_drop(i);
+}
+static bool canvas_make(int i) {
+  IOSurface *s = [[IOSurface alloc] initWithProperties:@{
+    IOSurfacePropertyKeyWidth : @(cv_w),
+    IOSurfacePropertyKeyHeight : @(cv_h),
+    IOSurfacePropertyKeyBytesPerElement : @4,
+    IOSurfacePropertyKeyPixelFormat : @((uint32_t)'BGRA')
+  }];
+  if (!s) return false;
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CFPropertyListRef tag = CGColorSpaceCopyPropertyList(cs);
+  if (tag) { // 不标色彩空间，广色域屏幕上颜色会偏艳
+    IOSurfaceSetValue((__bridge IOSurfaceRef)s, kIOSurfaceColorSpace, tag);
+    CFRelease(tag);
+  }
+  CGContextRef c = CGBitmapContextCreate(s.baseAddress, cv_w, cv_h, 8, s.bytesPerRow, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+  CGColorSpaceRelease(cs);
+  if (!c) return false;
+  CGContextSetAllowsFontSmoothing(c, false);
+  CGContextSetShouldSmoothFonts(c, false);
+  CGContextTranslateCTM(c, 0, (CGFloat)cv_h);
+  CGContextScaleCTM(c, cv_scale, -cv_scale);
+  cv_surf[i] = s;
+  cv_ctx[i] = c;
+  cv_nstale[i] = 1;
+  cv_stale[i][0] = NSMakeRect(0, 0, cv_w / cv_scale, cv_h / cv_scale);
+  return true;
+}
+static void canvas_mark(int i, NSRect r) {
+  uint32_t n = cv_nstale[i];
+  if (n < CANVAS_STALE) cv_stale[i][cv_nstale[i]++] = r;
+  else cv_stale[i][n - 1] = NSUnionRect(cv_stale[i][n - 1], r);
+}
+static void canvas_copy(int from, int to, NSRect r) {
+  size_t x0 = (size_t)MAX(0., floor(NSMinX(r) * cv_scale)), y0 = (size_t)MAX(0., floor(NSMinY(r) * cv_scale));
+  size_t x1 = MIN(cv_w, (size_t)MAX(0., ceil(NSMaxX(r) * cv_scale))), y1 = MIN(cv_h, (size_t)MAX(0., ceil(NSMaxY(r) * cv_scale)));
+  if (x1 <= x0) return;
+  size_t sb = (size_t)cv_surf[from].bytesPerRow, db = (size_t)cv_surf[to].bytesPerRow;
+  const uint8_t *s = cv_surf[from].baseAddress;
+  uint8_t *d = cv_surf[to].baseAddress;
+  for (size_t y = y0; y < y1; y++) memcpy(d + y * db + x0 * 4, s + y * sb + x0 * 4, (x1 - x0) * 4);
+}
+static NSPoint canvas_origin(void) { return [g_canvas convertPoint:NSZeroPoint fromView:g_doc]; }
+static bool canvas_outdated(void) { // 窗口大小、缩放、整页滚动位置变了，旧画面不能再局部修补
+  NSSize z = g_canvas.bounds.size;
+  CGFloat k = g_win.backingScaleFactor;
+  return cv_front < 0 || k != cv_scale || (size_t)llround(z.width * k) != cv_w || (size_t)llround(z.height * k) != cv_h || !NSEqualPoints(canvas_origin(), cv_org);
+}
+static void canvas_present(const KDamage *dmg) {
+  NSSize z = g_canvas.bounds.size;
+  CGFloat k = g_win.backingScaleFactor;
+  size_t pw = (size_t)llround(z.width * k), ph = (size_t)llround(z.height * k);
+  if (!pw || !ph) return;
+  bool full = dmg->full || canvas_outdated();
+  if (pw != cv_w || ph != cv_h || k != cv_scale) {
+    for (int i = 0; i < CANVAS_MAX; i++) canvas_drop(i); // 屏幕上那张由图层继续留着，换上新的才放
+    cv_front = -1;
+    cv_w = pw;
+    cv_h = ph;
+    cv_scale = k;
+  }
+  cv_org = canvas_origin();
+  int to = -1;
+  for (int i = 0; i < CANVAS_MAX && to < 0; i++)
+    if (i != cv_front && cv_surf[i] && !cv_surf[i].inUse) to = i;
+  for (int i = 0; i < CANVAS_MAX && to < 0; i++)
+    if (i != cv_front && !cv_surf[i] && canvas_make(i)) to = i;
+  if (to < 0) to = (cv_front + 1) % CANVAS_MAX;
+  if (!cv_surf[to]) return;
+  IOSurface *s = cv_surf[to];
+  CGContextRef c = cv_ctx[to];
+  [s lockWithOptions:0 seed:nil];
+  if (!full && cv_nstale[to]) {
+    IOSurface *was = cv_surf[cv_front];
+    [was lockWithOptions:kIOSurfaceLockReadOnly seed:nil];
+    for (uint32_t i = 0; i < cv_nstale[to]; i++) canvas_copy(cv_front, to, cv_stale[to][i]);
+    [was unlockWithOptions:kIOSurfaceLockReadOnly seed:nil];
+  }
+  cv_nstale[to] = 0;
+  NSRect whole = NSMakeRect(0, 0, z.width, z.height);
+  for (uint32_t i = 0; i < (full ? 1u : dmg->count); i++) {
+    NSRect r = full ? whole : NSIntersectionRect(whole, NSMakeRect(dmg->rects[i][0] + cv_org.x, dmg->rects[i][1] + cv_org.y, dmg->rects[i][2], dmg->rects[i][3]));
+    if (NSIsEmptyRect(r)) continue;
+    CGContextSaveGState(c);
+    CGContextClipToRect(c, r);
+    mac_clear_bg(c, r);
+    CGContextTranslateCTM(c, cv_org.x, cv_org.y);
+    if (g_cap) paint(c, 1, NSOffsetRect(r, -cv_org.x, -cv_org.y), 1);
+    CGContextRestoreGState(c);
+    for (int j = 0; j < CANVAS_MAX; j++)
+      if (j != to && cv_surf[j]) canvas_mark(j, r);
+  }
+  [s unlockWithOptions:0 seed:nil];
+  cv_front = to;
+  g_canvas.layer.contentsScale = k;
+  g_canvas.layer.contents = s;
+  g_draws++;
+  if (!cv_idle) {
+    cv_idle = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, on_canvas_idle, NULL);
+    CFRunLoopAddTimer(CFRunLoopGetMain(), cv_idle, kCFRunLoopCommonModes);
+  }
+  CFRunLoopTimerSetNextFireDate(cv_idle, CFAbsoluteTimeGetCurrent() + .5);
+}
+@interface KCanvas : NSView
+@end
+@implementation KCanvas
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (BOOL)wantsUpdateLayer { return !g_mac_capturing; }
+- (void)updateLayer {
+  if (cv_front >= 0) self.layer.contents = cv_surf[cv_front];
+}
+- (void)drawRect:(NSRect)r {
+  if (!g_cap) return;
+  CGContextRef c = NSGraphicsContext.currentContext.CGContext;
+  NSPoint o = canvas_origin();
+  CGContextSaveGState(c);
+  CGContextTranslateCTM(c, o.x, o.y);
+  paint(c, 1, NSOffsetRect(r, -o.x, -o.y), 1);
+  CGContextRestoreGState(c);
+  g_draws++;
+}
+@end
+
 @interface KView : NSView <NSTextFieldDelegate, NSWindowDelegate, NSDraggingDestination>
 @end
 @implementation KView {
@@ -417,25 +571,9 @@ static NSString *mac_drag_paths(id<NSDraggingInfo> sender) {
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
-- (void)drawRect:(NSRect)r {
-  if (!g_cap) return;
-  CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-  const NSRect *rects = NULL;
-  NSInteger cnt = 0;
-  [self getRectsBeingDrawn:&rects count:&cnt];
-  if (cnt > 1) {
-    for (NSInteger i = 0; i < cnt; i++) {
-      if (NSIsEmptyRect(rects[i])) continue;
-      CGContextSaveGState(ctx);
-      CGContextClipToRect(ctx, rects[i]);
-      paint(ctx, 1, rects[i], 1);
-      CGContextRestoreGState(ctx);
-    }
-  } else {
-    paint(ctx, 1, r, 1);
-  }
-  g_draws++;
-}
+// 这一层只收事件、挂输入框和 WebView，画面在下面的 g_canvas 上。不实现 drawRect，系统就不会给它再配一张画布
+- (BOOL)wantsUpdateLayer { return YES; }
+- (void)updateLayer {}
 - (void)stale { _ax = nil; }
 // 无障碍树只在有人来问时才建，内容变了就作废；底层由 core_ax_collect 统一产出，双端与无头宿主零分叉
 - (NSArray *)accessibilityChildren {
@@ -1148,7 +1286,7 @@ static void mac_backdrop(uint32_t kind) {
     g_glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     g_glass.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     g_glass.state = NSVisualEffectStateFollowsWindowActiveState;
-    [box addSubview:g_glass positioned:NSWindowBelow relativeTo:g_scroll]; // 垫在后面，不动滚动视图的父子关系：重新挂一次会丢输入焦点
+    [box addSubview:g_glass positioned:NSWindowBelow relativeTo:g_canvas]; // 垫在画布后面，不动滚动视图的父子关系：重新挂一次会丢输入焦点
   }
   if (kind) g_glass.material = M[kind];
   else {
@@ -1845,7 +1983,14 @@ void mac_open(const char *title, int w, int h, bool visible) {
   s.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   g_scroll = s;
   NSView *box = [[NSView alloc] initWithFrame:s.frame]; // 多垫一层，毛玻璃才有地方插到滚动视图后面
+  g_canvas = [[KCanvas alloc] initWithFrame:box.bounds];
+  g_canvas.wantsLayer = YES;
+  g_canvas.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  g_canvas.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft; // 拖窗口时新画面到之前，旧画面贴左上角，不拉伸
+  [box addSubview:g_canvas];
   [box addSubview:s];
+  s.contentView.postsBoundsChangedNotifications = YES; // 整页滚动：画布不跟着内容走，要重画
+  [NSNotificationCenter.defaultCenter addObserverForName:NSViewBoundsDidChangeNotification object:s.contentView queue:nil usingBlock:^(NSNotification *x) { mac_flush_damage(); }];
   g_win.contentView = box;
   [g_win setContentSize:NSMakeSize(w, h)];
   g_win.delegate = doc;
@@ -1961,6 +2106,7 @@ static void mac_flush_damage(void) {
     g_last_doc_h = ds.height;
     core_damage_all();
   }
+  if (cv_front >= 0 && canvas_outdated()) core_damage_all();
   KDamage dmg;
   if (!core_take_damage((float)ds.width, (float)ds.height, &dmg)) return;
   g_dmg_stats.last = dmg;
@@ -1971,13 +2117,8 @@ static void mac_flush_damage(void) {
   g_dmg_stats.area_sum += area;
   g_dmg_stats.vp_sum += (double)ds.width * ds.height;
   if (g_inc_on) mac_inc_apply(&dmg, ds.width, ds.height);
-  if (dmg.full) {
-    g_doc.needsDisplay = YES;
-  } else {
-    for (uint32_t i = 0; i < dmg.count; i++) {
-      NSRect r = NSMakeRect(dmg.rects[i][0], dmg.rects[i][1], dmg.rects[i][2], dmg.rects[i][3]);
-      if (!NSIsEmptyRect(r)) [g_doc setNeedsDisplayInRect:r];
-    }
+  @autoreleasepool {
+    canvas_present(&dmg);
   }
 }
 void mac_damage_stats(MacDamageStats *out, bool reset) {
@@ -2033,9 +2174,22 @@ bool mac_pixdiff_check(MacPixDiff *out) {
       }
     }
   }
+  uint32_t cv_over = UINT32_MAX;
+  if (cv_front >= 0 && cv_w == pw && cv_h == ph) { // 画布是 BGRA，参照是 RGBA
+    IOSurface *s = cv_surf[cv_front];
+    cv_over = 0;
+    [s lockWithOptions:kIOSurfaceLockReadOnly seed:nil];
+    for (size_t y = 0; y < ph; y++) {
+      const uint8_t *a = (const uint8_t *)s.baseAddress + y * (size_t)s.bytesPerRow, *b = ref_px + y * pw * 4;
+      for (size_t x = 0; x < pw; x++, a += 4, b += 4)
+        cv_over += abs((int)a[2] - (int)b[0]) > 1 || abs((int)a[1] - (int)b[1]) > 1 || abs((int)a[0] - (int)b[2]) > 1 || abs((int)a[3] - (int)b[3]) > 1;
+    }
+    [s unlockWithOptions:kIOSurfaceLockReadOnly seed:nil];
+  }
   CGContextRelease(ref_ctx);
   free(ref_px);
   if (out) {
+    out->canvas_over1 = cv_over;
     out->pw = (uint32_t)pw; out->ph = (uint32_t)ph;
     out->diff_exact = exact; out->diff_over1 = over1; out->max_diff = max_d;
     out->first_x = fx; out->first_y = fy; out->scale = (double)scale;
@@ -2112,9 +2266,9 @@ void mac_render(void) {
   }
   field_sync();
   match_theme();
-  mac_flush_damage();
   g_fi.layout_ms = ms(t);
   t = kuaw_now();
+  mac_flush_damage();
   [(KView *)g_doc stale];
   @autoreleasepool {
     [g_win displayIfNeeded];

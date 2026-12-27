@@ -459,7 +459,7 @@ export async function buildNative(o) {
     rmSync(out, { force: true });
     await exec('ar', ['rcs', out, ...files]);
   } else {
-    const guiFw = (lib || headless) ? [] : ['-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'QuartzCore'];
+    const guiFw = (lib || headless) ? [] : ['-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'QuartzCore', '-framework', 'IOSurface'];
     await exec(cc, [...base.filter(a => a !== '-g'), ...guiFw, '-lc++', '-Wl,-dead_strip', ...files, '-o', out]);
     if (!sanitize && !lib) {
       await exec('strip', [out]);

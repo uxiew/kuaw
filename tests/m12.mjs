@@ -93,7 +93,7 @@ async function macWindowSuite() {
 
   const zeroDiff = async stage => {
     const pd = await c('pixdiff');
-    const ok = pd.ok && pd.diffOver1 === 0 && pd.maxDiff <= 1;
+    const ok = pd.ok && pd.diffOver1 === 0 && pd.maxDiff <= 1 && pd.canvasOver1 === 0; // canvasOver1 比的是真正上屏的那张画布：几张画布轮流用，漏补一块旧画面只有它看得出来
     if (!ok) check(`真窗口增量/全量零像素差失败（${stage}）`, false, pd);
     return { ok, pd };
   };

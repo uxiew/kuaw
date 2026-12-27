@@ -404,6 +404,7 @@ static NSDictionary *run(NSString *line) {
       @"diffExact" : @(pd.diff_exact),
       @"diffOver1" : @(pd.diff_over1),
       @"maxDiff" : @(pd.max_diff),
+      @"canvasOver1" : @(pd.canvas_over1),
       @"firstX" : @(pd.first_x),
       @"firstY" : @(pd.first_y)
     };

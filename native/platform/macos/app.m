@@ -287,7 +287,9 @@ static FILE *st_open(const char *name) { return fopen(name, "wb"); }
 static NSBitmapImageRep *snapshot(void) {
   NSView *v = g_win.contentView;
   NSBitmapImageRep *b = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+  g_mac_capturing = true;
   [v cacheDisplayInRect:v.bounds toBitmapImageRep:b];
+  g_mac_capturing = false;
   return b;
 }
 static bool st_shot(const char *name, bool own, StLook *look) {
