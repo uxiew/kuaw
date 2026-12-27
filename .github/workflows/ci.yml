@@ -32,7 +32,7 @@ jobs:
       - name: Setup Zig 0.17 cross-compiler
         uses: mlugg/setup-zig@v2
         with:
-          version: master
+          version: 0.17.0 # libghostty-vt 只认 0.17.x，用别的版本会直接拒绝编译
           use-cache: true
 
       - name: Install workspace dependencies

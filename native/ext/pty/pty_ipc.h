@@ -68,7 +68,10 @@ static bool ensure_win_ws2(void) {
   g_ws2.ok = true;
   return true;
 }
-#elif !KUAW_PTY_MOBILE
+#elif KUAW_PTY_MOBILE
+typedef int PtySock;
+#define PTY_BAD_SOCK (-1)
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>

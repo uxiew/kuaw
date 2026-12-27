@@ -1,6 +1,7 @@
 // 微内核单元测试：M1 历史遗留项 + M2 新增原语（Split / ScrollView / 可拖拽滚动条 / Input 三态 / 悬停与右键）、100%~150% 像素对齐。
 #include "stubs.h"
 #include <yoga/Yoga.h>
+#include "../ext/pty/vt_engine.h"
 #include "kuaw_ext.h"
 #include "../platform/windows/shim.h"
 #include <dirent.h>
@@ -2517,7 +2518,7 @@ static void m21_m23_system_and_pty_ext(void) {
   // 10 列宽：9 个 ASCII 'A' + 双宽汉字"中"（第 10 列放不下双宽字符，自动在下一行首列落位）+ 24-bit 真彩 + OSC 7501
   const char *vt_seq = "\x1b[2J\x1b[H"
                        "AAAAAAAAA\x1b[1;38;2;16;185;129m中文\x1b[0m"
-                       "\x1b]7501;state=attention;agent=codex;msg=Unit check\x07";
+                       "\x1b]7501;state=blocked:kind=question:app=codex:msg=VW5pdCBjaGVjaw==\x07";
   KuawExtResult fd_r = {0};
   bool fd_ok = ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}",
                                   (const uint8_t *)vt_seq, strlen(vt_seq), &fd_r);
@@ -2530,7 +2531,7 @@ static void m21_m23_system_and_pty_ext(void) {
                strstr(sn_r.text, "\"text\":\"中文 \"") != NULL &&
                strstr(sn_r.text, "\"#10b981\"") != NULL &&
                strstr(sn_r.text, "\"agentName\":\"codex\"") != NULL &&
-               strstr(sn_r.text, "\"agentState\":\"attention\"") != NULL;
+               strstr(sn_r.text, "\"agentState\":\"blocked\"") != NULL && strstr(sn_r.text, "\"agentSummary\":\"Unit check\"") != NULL;
   kuaw_ext_result_dispose(&sn_r);
 
   // ?1049h 进备用屏 -> ?1049l 退回主屏保持原内容
@@ -2555,16 +2556,17 @@ static void m21_m23_system_and_pty_ext(void) {
   (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)sub_in, strlen(sub_in), &x3);
   bool sub_ok = ut_call_async_once("pty", "snapshot", "{\"paneId\":1,\"focused\":false}", NULL, 0, &x4) && x4.text &&
                 strstr(x4.text, "{\"text\":\"gun\",\"spans\":[[0,1,\"#10b981\",\"\",0],[1,2,\"\",\"\",4]]}") != NULL &&
-                strstr(x4.text, "\"mouseMode\":2,\"cursorStyle\":5") != NULL;
-  // 回滚行只存有内容的格子：去空白抓取照旧，要求原样时行尾空格要补齐到 10 列，空行也不能丢
-  const char *sb_in = "\x1b[?1002l\x1b[0m\x1b[2J\x1b[Hq1\r\n\r\nq3\r\nq4\r\nq5\r\nq6";
+                strstr(x4.text, "\"mouseMode\":2") != NULL && strstr(x4.text, "\"cursorStyle\":5") != NULL;
+  // 抓取：空行不能丢；不去空白时保留程序自己打印的行尾空格（q3 后面两个），去空白时不要
+  const char *sb_in = "\x1b[?1002l\x1b[0m\x1b[2J\x1b[Hq1\r\n\r\nq3  \r\nq4\r\nq5\r\nq6";
   (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)sb_in, strlen(sb_in), &x5);
   bool sb_ok = ut_call_async_once("pty", "capture", "{\"paneId\":1,\"trim\":true}", NULL, 0, &x6) && x6.text &&
                strstr(x6.text, "q1\n\nq3\nq4\nq5\nq6") != NULL &&
                ut_call_async_once("pty", "capture", "{\"paneId\":1,\"trim\":false}", NULL, 0, &x7) && x7.text &&
-               strstr(x7.text, "q1        \n          \nq3        \n") != NULL &&
+               strstr(x7.text, "q1\n\nq3  \nq4\n") != NULL &&
                ut_call_async_once("pty", "search", "{\"paneId\":1,\"query\":\"q1\"}", NULL, 0, &x8) && x8.text &&
                strstr(x8.text, "\"count\":1") != NULL;
+  if (!sn_ok) printf("  首屏快照不对\n");
   if (!pfx_ok) printf("  前缀序列快照：%s\n", x2.text ? x2.text : "(无)");
   if (!sub_ok) printf("  子参数快照：%s\n", x4.text ? x4.text : "(无)");
   if (!sb_ok) printf("  回滚抓取：[%s] / [%s] / %s\n", x6.text ? x6.text : "", x7.text ? x7.text : "", x8.text ? x8.text : "");
@@ -2604,8 +2606,129 @@ static void m21_m23_system_and_pty_ext(void) {
   ok("ext-pty：子进程临退出还在输出时关窗格，不会挂死", bye_ok);
   ok("ext-pty：带 < > 前缀的 CSI（kitty 键盘协议、modifyOtherKeys）不影响光标和样式", pfx_ok);
   ok("ext-pty：SGR 冒号子参数、鼠标上报模式与光标形状解析正确", sub_ok);
-  ok("ext-pty：回滚行去掉行尾空白后，抓取（去空白 / 原样）与检索结果不变", sb_ok);
+  ok("ext-pty：抓取屏幕和回滚（去空白 / 保留行尾空格）与检索正确", sb_ok);
   core_reset();
+}
+
+// ---------- 终端引擎（libghostty-vt 之上的那层） ----------
+static PtyPane g_vtp;
+static int g_vt_bad; // 下面两个检查函数累计的失败数
+static uint64_t ut_vt_now(void) { return kuaw_now(); }
+static KuawExtHostApi g_vt_host = {.now_ns = ut_vt_now};
+static void vt_ut_open(int cols, int rows) {
+  memset(&g_vtp, 0, sizeof g_vtp);
+  g_vtp.id = 1;
+  g_vtp.host = &g_vt_host;
+  snprintf(g_vtp.agent_state, sizeof g_vtp.agent_state, "idle");
+  if (!vt_init(&g_vtp, cols, rows, 200)) printf("  vt_init 失败\n");
+}
+static int vt_ut_feed(const char *s) { return vt_feed(&g_vtp, (const uint8_t *)s, strlen(s)); }
+static void vt_ut_key(const char *name, const char *want) {
+  char out[64], hex[200] = "";
+  size_t n = vt_encode_key(&g_vtp, name, out, sizeof out);
+  if (n == strlen(want) && !memcmp(out, want, n)) return;
+  for (size_t i = 0; i < n; i++) snprintf(hex + strlen(hex), sizeof hex - strlen(hex), "%02x ", (uint8_t)out[i]);
+  printf("  按键 %s 编成了 %s\n", name, hex);
+  g_vt_bad++;
+}
+static void vt_ut_snap(const char *what, int scroll, const char *want) {
+  PtyBuf b;
+  pty_buf_init(&b, 256);
+  vt_snapshot_json(&g_vtp, scroll, false, &b);
+  if (!b.data || !strstr(b.data, want)) {
+    g_vt_bad++;
+    printf("  %s：找不到 %s，快照是 %.1500s\n", what, want, b.data ? strstr(b.data, "\"promptRows\"") : "");
+  }
+  pty_buf_free(&b);
+}
+
+static void vt_engine_unit(void) {
+  vt_ut_open(20, 5);
+  static const char *const keys[][2] = {
+    {"Ctrl+C", "\x03"}, {"C-d", "\x04"}, {"Enter", "\r"}, {"Esc", "\x1b"}, {"Tab", "\t"},
+    {"Shift+Tab", "\x1b[Z"}, {"BackTab", "\x1b[Z"}, {"Backspace", "\x7f"}, {"Space", " "}, {"Up", "\x1b[A"},
+    {"Ctrl+ArrowRight", "\x1b[1;5C"}, {"Alt+b", "\x1b""b"}, {"F5", "\x1b[15~"}, {"PageDown", "\x1b[6~"}, {"a", "a"},
+    {"你", "你"}, {"没有这个键", ""},
+  };
+  g_vt_bad = 0;
+  for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) vt_ut_key(keys[i][0], keys[i][1]);
+  vt_ut_feed("\x1b[?1h");
+  vt_ut_key("Up", "\x1bOA");
+  vt_ut_feed("\x1b[?1l\x1b[>1u"); // kitty 键盘协议：Esc 和 Ctrl+字母要能和别的序列区分开
+  vt_ut_key("Esc", "\x1b[27u");
+  vt_ut_key("Ctrl+C", "\x1b[99;5u");
+  vt_ut_key("Enter", "\r");
+  vt_free(&g_vtp);
+  ok("终端引擎：按键按程序当前的键盘协议编码（普通、应用光标键、kitty）", g_vt_bad == 0);
+
+  vt_ut_open(20, 5);
+  PtyBuf a, b, c;
+  pty_buf_init(&a, 8); pty_buf_init(&b, 8); pty_buf_init(&c, 8);
+  vt_encode_paste(&g_vtp, "x\ny", 3, true, &a);
+  vt_encode_paste(&g_vtp, "\x03x\n", 3, false, &b);
+  vt_ut_feed("\x1b[?2004h");
+  vt_encode_paste(&g_vtp, "a\x1b[201~rm", 9, true, &c);
+  bool paste = !strcmp(a.data, "x\ry") && !strcmp(b.data, "\x03x\n") && !strncmp(c.data, "\x1b[200~a", 7) && strstr(c.data + 6, "\x1b[201~") == c.data + c.len - 6;
+  if (!paste) printf("  粘贴：[%s] [%s] [%s]\n", a.data, b.data, c.data + 1);
+  pty_buf_free(&a); pty_buf_free(&b); pty_buf_free(&c);
+  vt_free(&g_vtp);
+  ok("终端引擎：粘贴内容里藏的结束标记被滤掉，不会提前结束粘贴", paste);
+
+  vt_ut_open(20, 5);
+  int ev = vt_ut_feed("\x1b]7;file://host/tmp/a%20b/%E4%B8%AD\x1b\\\x1b]2;me@pc:/tmp/claude-1\x07");
+  bool meta = !strcmp(g_vtp.cwd, "/tmp/a b/中") && !strcmp(g_vtp.title, "me@pc:/tmp/claude-1") && !g_vtp.agent_name[0] && (ev & (VT_EV_CWD | VT_EV_TITLE)) == (VT_EV_CWD | VT_EV_TITLE);
+  vt_ut_feed("\x1b]0;\xe2\x9c\xb3 Claude Code\x07");
+  meta = meta && !strcmp(g_vtp.agent_name, "claude");
+  ev = vt_ut_feed("\x1b]777;notify;Build;done\x07\x07");
+  meta = meta && !strcmp(g_vtp.last_alert, "Build: done") && !strcmp(g_vtp.agent_state, "attention") && (ev & VT_EV_ALERT) && (ev & VT_EV_BELL);
+  vt_ut_feed("\x1b]9;4;1;42\x07\x1b]7501;state=blocked:app=claude\x07"); // 状态报告没带进度，不能把另一个来源的进度条清掉
+  meta = meta && g_vtp.progress_state == 1 && g_vtp.progress_pct == 42;
+  if (!meta) printf("  目录 %s，标题 %s，智能体 %s，通知 %s，状态 %s，进度 %d/%d\n", g_vtp.cwd, g_vtp.title, g_vtp.agent_name, g_vtp.last_alert, g_vtp.agent_state, g_vtp.progress_state, g_vtp.progress_pct);
+  ok("终端引擎：目录、标题、通知、进度；目录名里带 claude 不会被当成智能体", meta);
+
+  // 5000 字节的剪贴板：以前只有 2 KB 的缓冲，超出的部分直接丢了
+  static char osc[7000];
+  size_t n = (size_t)snprintf(osc, sizeof osc, "\x1b]52;c;");
+  for (int i = 0; i < 5000 / 3; i++) { memcpy(osc + n, "YWJj", 4); n += 4; }
+  osc[n++] = 7;
+  bool clip = (vt_feed(&g_vtp, (const uint8_t *)osc, n) & VT_EV_CLIP) && g_vtp.clip && strlen(g_vtp.clip) == 5000 / 3 * 3 && !strncmp(g_vtp.clip, "abcabc", 6);
+  // 恢复命令会交给 shell 执行：参数是 echo 和 a'b;id，引号和分号都得包住。Base64：ZWNobw== / YSdiO2lk
+  vt_ut_feed("\x1b]7577;pid=9:argv=ZWNobw==,YSdiO2lk\x07");
+  bool resume = !strcmp(g_vtp.resume_cmd, "echo 'a'\\''b;id'");
+  if (!clip || !resume) printf("  剪贴板 %zu 字节，恢复命令 %s\n", g_vtp.clip ? strlen(g_vtp.clip) : 0, g_vtp.resume_cmd);
+  ok("终端引擎：大段剪贴板不截断，恢复命令里的引号和分号都转义", clip && resume);
+
+  // 子记录的状态：清掉上级才会连带清掉它，清别的不影响
+  vt_ut_feed("\x1b]7501;state=working:id=build/test:app=ci:progress=30\x07");
+  bool rec = !strcmp(g_vtp.agent_state, "working") && !strcmp(g_vtp.agent_name, "ci") && g_vtp.progress_pct == 30;
+  vt_ut_feed("\x1b]7501;state=clear:id=deploy\x07");
+  rec = rec && !strcmp(g_vtp.agent_state, "working");
+  vt_ut_feed("\x1b]7501;state=clear:id=build\x07");
+  rec = rec && !strcmp(g_vtp.agent_state, "idle") && !g_vtp.agent_id[0];
+  ev = vt_ut_feed("\x1b[?2026h");
+  bool hold = g_vtp.held_since != 0;
+  vt_ut_feed("\x1b[?2026l");
+  hold = hold && g_vtp.held_since == 0;
+  vt_ut_feed("\x1b]7501;?\x1b\\");
+  bool ask = g_vtp.reply.len > 8 && strstr(g_vtp.reply.data, "\x1b]7501;?");
+  if (!rec || !hold || !ask) printf("  状态 %s，应答 %s\n", g_vtp.agent_state, g_vtp.reply.data ? g_vtp.reply.data + 1 : "(无)");
+  vt_free(&g_vtp);
+  ok("终端引擎：状态记录按上下级清除，画一帧期间不刷新，状态协议的探测有应答", rec && hold && ask);
+
+  // 提示符跟着内容走：改窄后上面的长行折成两行，记录的行号要跟着加；只有底色的格子、组合 emoji 都要如实给前端
+  vt_ut_open(20, 5);
+  vt_ut_feed("0123456789abcdef\r\n\x1b]133;A\x07$ \x1b[44m\x1b[K\x1b[0m\r\n\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbbz");
+  g_vt_bad = 0;
+  vt_ut_snap("改窄前", 0, "\"promptRows\":[1]");
+  vt_ut_snap("底色", 0, "{\"text\":\"$                   \",\"spans\":[[2,20,\"\",\"@4\",0]]}");
+  vt_ut_snap("emoji", 0, "\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbbz\"");
+  vt_resize(&g_vtp, 10, 5);
+  vt_ut_snap("改窄后", 0, "\"promptRows\":[2]");
+  vt_ut_snap("折行", 0, "{\"text\":\"0123456789\",\"spans\":[]},{\"text\":\"abcdef\"");
+  for (int i = 0; i < 40; i++) vt_ut_feed("line\r\n");
+  vt_ut_snap("翻到最上面", 1000, "\"lines\":[{\"text\":\"0123456789\"");
+  vt_free(&g_vtp);
+  ok("终端引擎：改窗口宽度时内容重新折行，提示符位置跟着走；底色和组合 emoji 如实输出", g_vt_bad == 0);
 }
 
 static void m24_native_app_and_motion_loops(void) {
@@ -2759,6 +2882,7 @@ int main(void) {
   m16_webview_ext();
   m17_mobile_keyboard_lifecycle_share();
   m21_m23_system_and_pty_ext();
+  vt_engine_unit();
   m24_native_app_and_motion_loops();
   shims();
   free(ed_text);

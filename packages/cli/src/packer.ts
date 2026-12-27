@@ -332,14 +332,14 @@ export async function packApp(opts: PackOptions) {
     auditRes = audit(out);
     let extraMb = 0;
     if (opts.stub) {
-      const declaredMb = mergedExts.length ? extBudgetMb(resolveExtensions(mergedExts, app.dir)) : 0;
+      const declaredMb = mergedExts.length ? extBudgetMb(resolveExtensions(mergedExts, app.dir), target) : 0;
       const nativeLen = stubNativeBytes(target, stubBytes);
       const nativeSlice = stubBytes.subarray(0, nativeLen);
       const hasEmbeddedSqlite = nativeSlice.includes(SQLITE_HEADER_MAGIC);
       const nativeMb = nativeLen / (1024 * 1024);
       const bareBaseMb = target === 'windows' ? 1.15 : arch === 'arm64' ? 0.88 : 0.98;
       const stubDeltaMb = nativeMb > BARE_NATIVE_CEIL[target]
-        ? Math.max(0, Math.min(1.5, nativeMb - bareBaseMb))
+        ? Math.max(0, Math.min(1.8, nativeMb - bareBaseMb))
         : 0;
       extraMb = Math.max(declaredMb, hasEmbeddedSqlite ? 0.95 : 0, stubDeltaMb);
     }

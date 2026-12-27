@@ -1,5 +1,5 @@
 // 官方可选原生伪终端与编程智能体协作引擎 ext-pty（kuaw_ext_v1，需 kuaw build --ext pty）：
-// - 完整 C11 VT100/xterm 状态机、主/备双屏幕（?1049h/l）、3000+ 行环形回滚、中日韩/Emoji 双宽对齐、24-bit 真彩 RLE 快照；
+// - 终端解析、屏幕与回滚用 libghostty-vt（见 vt_engine.h），这里负责窗格生命周期、控制服务和给前端的快照；
 // - 原生支持 OSC 0/2/7/9/9;4/133/777/7501 编程智能体（Claude Code / Codex / Gemini CLI）状态与通知感知；
 // - 内置 127.0.0.1 Bearer Token 认证控制服务与自动生成 bin/kex (rex) 多分屏协作 CLI；
 // - 默认未声明 --ext pty 的构建 0 字节开销。
@@ -121,7 +121,13 @@ static uint32_t pty_create_pane_internal(
 #if !defined(_WIN32) && !KUAW_PTY_MOBILE
   slot->master_fd = -1;
 #endif
-  vt_pane_screen_init(slot, cols, rows, scrollback);
+  if (!vt_init(slot, cols, rows, scrollback)) {
+    pty_mutex_destroy(&slot->mu);
+    memset(slot, 0, sizeof *slot);
+    pty_mutex_unlock(&st->reg_mu);
+    snprintf(err_out, 256, "创建终端屏幕失败：内存不足");
+    return 0;
+  }
   snprintf(slot->session_id, sizeof slot->session_id, "%s", (session_id && session_id[0]) ? session_id : "main");
   snprintf(slot->window_id, sizeof slot->window_id, "%s", (window_id && window_id[0]) ? window_id : "win-1");
   if (title && title[0]) snprintf(slot->title, sizeof slot->title, "%s", title);
@@ -141,7 +147,7 @@ static uint32_t pty_create_pane_internal(
   pty_mutex_unlock(&st->spawn_mu);
   if (!spawned) {
     pty_mutex_lock(&st->reg_mu);
-    vt_pane_screen_free(slot);
+    vt_free(slot);
     pty_mutex_destroy(&slot->mu);
     memset(slot, 0, sizeof *slot);
     pty_mutex_unlock(&st->reg_mu);
@@ -166,7 +172,7 @@ static bool pty_close_pane_by_id(PtyState *st, uint32_t pane_id) {
   pty_mutex_lock(&st->reg_mu);
   if (p->used && p->id == pane_id) {
     pty_mutex_lock(&p->mu);
-    vt_pane_screen_free(p);
+    vt_free(p);
     pty_mutex_unlock(&p->mu);
     pty_mutex_destroy(&p->mu);
     memset(p, 0, sizeof *p);
@@ -256,7 +262,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
     } else {
       pty_mutex_lock(&p->mu);
       pty_buf_puts(&out, "{\"ok\":true,");
-      vt_append_pane_meta_fields(p, 0, &out);
+      vt_meta_json(p, 0, &out);
       pty_buf_putc(&out, '}');
       pty_mutex_unlock(&p->mu);
       pty_mutex_unlock(&st->reg_mu);
@@ -272,7 +278,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       if (cnt++) pty_buf_putc(&out, ',');
       pty_mutex_lock(&p->mu);
       pty_buf_putc(&out, '{');
-      vt_append_pane_meta_fields(p, 0, &out);
+      vt_meta_json(p, 0, &out);
       pty_buf_putc(&out, '}');
       pty_mutex_unlock(&p->mu);
     }
@@ -357,18 +363,15 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       pty_http_reply(c, 404, "Not Found", "application/json; charset=utf-8", out.data, out.len);
     } else {
       // 对齐 Rex send --submit 规范：剥离最多 1 个末尾换行，按窗格 ?2004h 括号粘贴状态将文本与 \r 单次原子写入
-      pty_mutex_lock(&p->mu);
-      bool bp = p->bracketed_paste;
-      pty_mutex_unlock(&p->mu);
       if (submit && txt && tlen > 0 && txt[tlen - 1] == '\n') {
         tlen--;
         if (tlen > 0 && txt[tlen - 1] == '\r') tlen--;
       }
       PtyBuf wb;
       pty_buf_init(&wb, tlen + 24);
-      if (bp && tlen > 0) pty_buf_put_mem(&wb, "\x1b[200~", 6);
-      if (txt && tlen > 0) pty_buf_put_mem(&wb, txt, tlen);
-      if (bp && tlen > 0) pty_buf_put_mem(&wb, "\x1b[201~", 6);
+      pty_mutex_lock(&p->mu);
+      if (txt) vt_encode_paste(p, txt, tlen, false, &wb);
+      pty_mutex_unlock(&p->mu);
       if (submit) pty_buf_putc(&wb, '\r');
       bool ok = wb.len == 0 || pty_os_write_raw(p, wb.data, wb.len);
       pty_buf_free(&wb);
@@ -387,11 +390,10 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       pty_buf_puts(&out, "{\"ok\":false,\"error\":\"pane not found\"}");
       pty_http_reply(c, 404, "Not Found", "application/json; charset=utf-8", out.data, out.len);
     } else {
+      char seq_bytes[64];
       pty_mutex_lock(&p->mu);
-      bool app_cur = p->app_cursor;
+      size_t sl = vt_encode_key(p, key, seq_bytes, sizeof seq_bytes);
       pty_mutex_unlock(&p->mu);
-      char seq_bytes[32];
-      size_t sl = vt_encode_named_key(key, app_cur, seq_bytes);
       bool ok = sl > 0 && pty_os_write_raw(p, seq_bytes, sl);
       pty_buf_printf(&out, "{\"ok\":%s}", ok ? "true" : "false");
       pty_http_reply(c, ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json; charset=utf-8", out.data, out.len);
@@ -414,7 +416,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       PtyBuf cap;
       pty_buf_init(&cap, 1024);
       pty_mutex_lock(&p->mu);
-      vt_capture_text(p, lines, sb, trim, &cap);
+      vt_capture(p, lines, sb, trim, &cap);
       uint32_t real_id = p->id;
       bool alive = p->alive;
       int ec = p->exit_code;
@@ -459,7 +461,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       PtyBuf cap;
       pty_buf_init(&cap, 512);
       pty_mutex_lock(&p->mu);
-      vt_capture_text(p, 0, true, true, &cap);
+      vt_capture(p, 0, true, true, &cap);
       bool alive = p->alive;
       exit_code = p->exit_code;
       uint64_t last_out = p->last_output_ns;
@@ -501,8 +503,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       pty_http_reply(c, 404, "Not Found", "application/json; charset=utf-8", out.data, out.len);
     } else {
       pty_mutex_lock(&p->mu);
-      int ev = vt_handle_osc_7501(p, body, true, NULL);
-      p->seq++;
+      int ev = vt_status_from_json(p, body);
       uint32_t real_id = p->id;
       uint64_t seq = p->seq;
       char st_copy[32], al_copy[256];
@@ -512,7 +513,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       pty_mutex_unlock(&st->reg_mu);
 
       pty_emit_pane_event(st->host, "meta", real_id, seq, 0, "agentState", st_copy);
-      if (ev & VT_OSC_ALERT) pty_emit_pane_event(st->host, "alert", real_id, seq, 0, "message", al_copy);
+      if (ev & VT_EV_ALERT) pty_emit_pane_event(st->host, "alert", real_id, seq, 0, "message", al_copy);
       pty_buf_printf(&out, "{\"ok\":true,\"paneId\":%u,\"agentState\":", real_id);
       pty_buf_json_str(&out, st_copy);
       pty_buf_putc(&out, '}');
@@ -540,11 +541,8 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       pty_mutex_unlock(&p->mu);
     } else if (p && !strcmp(action, "resize_grid") && (cols > 0 || rows > 0)) {
       pty_mutex_lock(&p->mu);
-      int nc = cols > 0 ? cols : p->primary.n_cols;
-      int nr = rows > 0 ? rows : p->primary.n_rows;
-      vt_pane_resize_grids(p, nc, nr);
-      nc = p->primary.n_cols;
-      nr = p->primary.n_rows;
+      vt_resize(p, cols > 0 ? cols : p->cols, rows > 0 ? rows : p->rows);
+      int nc = p->cols, nr = p->rows;
       pty_mutex_unlock(&p->mu);
       pty_os_resize(p, nc, nr);
     }
@@ -929,7 +927,7 @@ static void pty_m_spawn(KuawExtCall *call, KuawExtResult *res) {
   if (p) {
     pty_mutex_lock(&p->mu);
     pty_buf_putc(&b, '{');
-    vt_append_pane_meta_fields(p, 0, &b);
+    vt_meta_json(p, 0, &b);
     pty_buf_puts(&b, ",\"nexHome\":");
     pty_buf_json_str(&b, st->nex_home);
     pty_buf_putc(&b, '}');
@@ -953,23 +951,21 @@ static void pty_m_write(KuawExtCall *call, KuawExtResult *res) {
     return;
   }
 
-  pty_mutex_lock(&p->mu);
-  bool bp = paste && p->bracketed_paste;
-  pty_mutex_unlock(&p->mu);
-
-  bool ok = true;
-  if (bp) ok = pty_os_write_raw(p, "\x1b[200~", 6);
-  if (ok) {
-    if (call->input && call->input_len > 0) {
-      ok = pty_os_write_raw(p, call->input, call->input_len);
-    } else {
-      size_t tlen = 0;
-      char *txt = pty_json_alloc_str(call->text, "data", &tlen);
-      if (txt && tlen > 0) ok = pty_os_write_raw(p, txt, tlen);
-      free(txt);
-    }
+  size_t tlen = call->input_len;
+  char *txt = call->input && tlen > 0 ? NULL : pty_json_alloc_str(call->text, "data", &tlen);
+  const void *data = txt ? (const void *)txt : (const void *)call->input;
+  PtyBuf pb = {0};
+  if (paste && data) {
+    pty_buf_init(&pb, tlen + 24);
+    pty_mutex_lock(&p->mu);
+    vt_encode_paste(p, (const char *)data, tlen, true, &pb);
+    pty_mutex_unlock(&p->mu);
+    data = pb.data;
+    tlen = pb.len;
   }
-  if (ok && bp) ok = pty_os_write_raw(p, "\x1b[201~", 6);
+  bool ok = pty_os_write_raw(p, data, data ? tlen : 0);
+  pty_buf_free(&pb);
+  free(txt);
 
   if (!ok) kuaw_ext_err(res, call->host, "写入 PTY 输入流失败");
   else kuaw_ext_ok_cstr(res, call->host, "{\"ok\":true}");
@@ -988,12 +984,10 @@ static void pty_m_send_key(KuawExtCall *call, KuawExtResult *res) {
     kuaw_ext_err(res, call->host, "终端窗格不存在或已关闭");
     return;
   }
+  char seq[64];
   pty_mutex_lock(&p->mu);
-  bool app_cur = p->app_cursor;
+  size_t sl = vt_encode_key(p, key, seq, sizeof seq);
   pty_mutex_unlock(&p->mu);
-
-  char seq[32];
-  size_t sl = vt_encode_named_key(key, app_cur, seq);
   if (!sl || !pty_os_write_raw(p, seq, sl)) {
     kuaw_ext_err(res, call->host, "发送按键序列失败");
     return;
@@ -1015,8 +1009,8 @@ static void pty_m_resize(KuawExtCall *call, KuawExtResult *res) {
     return;
   }
   pty_mutex_lock(&p->mu);
-  vt_pane_resize_grids(p, cols, rows);
-  int rc = p->primary.n_cols, rr = p->primary.n_rows;
+  vt_resize(p, cols, rows);
+  int rc = p->cols, rr = p->rows;
   pty_mutex_unlock(&p->mu);
   pty_mutex_unlock(&st->reg_mu);
 
@@ -1043,7 +1037,7 @@ static void pty_m_snapshot(KuawExtCall *call, KuawExtResult *res) {
   pty_buf_init(&b, 4096);
   pty_mutex_lock(&p->mu);
   p->dirty_notified = false;
-  vt_build_snapshot_json(p, scroll_off, show_cur, &b);
+  vt_snapshot_json(p, scroll_off, show_cur, &b);
   pty_mutex_unlock(&p->mu);
   pty_mutex_unlock(&st->reg_mu);
 
@@ -1068,7 +1062,7 @@ static void pty_m_capture(KuawExtCall *call, KuawExtResult *res) {
   PtyBuf b;
   pty_buf_init(&b, 1024);
   pty_mutex_lock(&p->mu);
-  vt_capture_text(p, lines, sb, trim, &b);
+  vt_capture(p, lines, sb, trim, &b);
   pty_mutex_unlock(&p->mu);
   pty_mutex_unlock(&st->reg_mu);
 
@@ -1094,7 +1088,7 @@ static void pty_m_search(KuawExtCall *call, KuawExtResult *res) {
   PtyBuf b;
   pty_buf_init(&b, 1024);
   pty_mutex_lock(&p->mu);
-  vt_search_screen_json(p, query, cs, max_hits, &b);
+  vt_search_json(p, query, cs, max_hits, &b);
   pty_mutex_unlock(&p->mu);
   pty_mutex_unlock(&st->reg_mu);
 
@@ -1115,7 +1109,7 @@ static void pty_m_list(KuawExtCall *call, KuawExtResult *res) {
     if (cnt++) pty_buf_putc(&b, ',');
     pty_mutex_lock(&p->mu);
     pty_buf_putc(&b, '{');
-    vt_append_pane_meta_fields(p, 0, &b);
+    vt_meta_json(p, 0, &b);
     pty_buf_putc(&b, '}');
     pty_mutex_unlock(&p->mu);
   }

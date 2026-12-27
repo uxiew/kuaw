@@ -10,10 +10,10 @@ import { BUILD_DIR, DIST } from './workspace.ts';
 export type BuildTarget = PackTarget | 'ios' | 'android';
 const LIMIT: Record<BuildTarget, number> = { macos: 1.2, windows: 1.5, linux: 1.2, ios: 4.0, android: 1.5 }; // 默认无扩展微内核体积红线（MB）
 
-export function extBudgetMb(resolved: { id: string }[]): number {
-  let add = 0;
-  for (const e of resolved) add += e.id === 'sqlite' ? 0.95 : 0.15;
-  return add;
+export function extBudgetMb(resolved: { id: string }[], target: BuildTarget): number {
+  // 终端扩展的大头是 libghostty-vt：macOS 上约 0.8 MB；Linux / Windows 约 1.45 MB，因为 x64 代码更大，还要自带一份系统库以外的运行时
+  const pty = target === 'macos' ? 1 : target === 'linux' || target === 'windows' ? 1.65 : 0.15;
+  return resolved.reduce((mb, e) => mb + (e.id === 'sqlite' ? 0.95 : e.id === 'pty' ? pty : 0.15), 0);
 }
 
 /** 从 C 源码编出单文件或原生库，返回产物路径 */
@@ -35,7 +35,7 @@ export async function build(dir: string, target: BuildTarget, archOpt?: TargetAr
     console.log(`${out}\n${r.bytes} 字节（iOS 静态库），总共 ${((performance.now() - t) / 1000).toFixed(1)} 秒`);
     return out;
   }
-  const limitMb = +(LIMIT[target] + extBudgetMb(resolvedExts)).toFixed(2);
+  const limitMb = +(LIMIT[target] + extBudgetMb(resolvedExts, target)).toFixed(2);
   const a = audit(out), max = limitMb * 1024 * 1024;
   const bad = [
     a.bad.length && `依赖了非系统库 ${a.bad.join('、')}`,

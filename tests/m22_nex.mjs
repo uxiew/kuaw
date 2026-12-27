@@ -2,7 +2,7 @@
 // 1. C11 VT100/xterm + UTF-8/中日韩双宽折行 + 16/256/24-bit 真彩 RLE 快照 + ?1049h/l 主备屏切换 + OSC 0/7/9;4/7501 状态机（ASan+UBSan）；
 // 2. 127.0.0.1 Bearer Token 认证控制服务（server.json 0600 权限 + 未授权 401 拒收）与真实 bin/kex (rex) CLI
 //    （whoami / ls / run --split / send --submit / wait / capture --trim / agent / close）驱动 examples/pty-mini 跨进程联调；
-// 3. examples/hello 轻量入门示例交互回归，以及 examples/pty-mini (< 1.35 MB) 与 examples/hello (< 1.20 MB) 单文件原生二进制审计。
+// 3. examples/hello 轻量入门示例交互回归，以及 examples/pty-mini (< 2.20 MB，其中终端引擎 libghostty-vt 约 0.8 MB) 与 examples/hello (< 1.20 MB) 单文件原生二进制审计。
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequestNode } from 'node:http';
@@ -101,7 +101,7 @@ const App = defineComponent({
           '\\x1b]0;Claude Session\\x07' +
           '\\x1b]7;file://localhost' + ROOT_CWD.replace(/ /g, '%20') + '\\x07' +
           '\\x1b]9;4;1;68\\x07' +
-          '\\x1b]7501;state=attention;agent=claude;msg=Approve bash patch\\x07',
+          '\\x1b]7501;state=blocked:kind=permission:app=claude:msg=QXBwcm92ZSBiYXNoIHBhdGNo\\x07',
         );
         const oscSnap = await pty.snapshot(meta.id);
         const oscOk =
@@ -110,7 +110,7 @@ const App = defineComponent({
           oscSnap.progressState === 1 &&
           oscSnap.progressPct === 68 &&
           oscSnap.agentName === 'claude' &&
-          oscSnap.agentState === 'attention' &&
+          oscSnap.agentState === 'blocked' && oscSnap.agentKind === 'permission' &&
           oscSnap.agentSummary === 'Approve bash patch' &&
           oscSnap.unreadAlerts >= 1;
 
@@ -315,9 +315,9 @@ createApp(App).mount();
   if (aPty && aHello) {
     note(`轻量示例单文件审计：examples/hello ${(aHello.bytes / 1048576).toFixed(2)} MB（${aHello.bytes} B），examples/pty-mini ${(aPty.bytes / 1048576).toFixed(2)} MB（${aPty.bytes} B）`);
   }
-  check('examples/hello (< 1.20 MB) 与 examples/pty-mini (< 1.35 MB) 单文件原生可执行程序：0 非系统库依赖、0 本机家目录路径泄漏',
+  check('examples/hello (< 1.20 MB) 与 examples/pty-mini (< 2.20 MB) 单文件原生可执行程序：0 非系统库依赖、0 本机家目录路径泄漏',
     bPty.status === 0 && bHello.status === 0 &&
-    !!aPty && aPty.bytes < 1.35 * 1048576 && aPty.bad.length === 0 && !aPty.leak &&
+    !!aPty && aPty.bytes < 2.20 * 1048576 && aPty.bad.length === 0 && !aPty.leak &&
     !!aHello && aHello.bytes < 1.20 * 1048576 && aHello.bad.length === 0 && !aHello.leak,
     { ptyStatus: bPty.status, helloStatus: bHello.status, aPty, aHello });
 }

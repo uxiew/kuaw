@@ -1,6 +1,6 @@
 // 官方可选原生伪终端与编程智能体协作 SDK（对接 ext-pty，需 kuaw build --ext pty 或 kuaw dev --ext pty）：
 // - 跨平台桌面伪终端：macOS / Linux 对接 POSIX PTY，Windows 对接动态 ConPTY；
-// - C11 VT100/xterm 状态机：主/备双屏幕（?1049h/l）、环形历史回滚、中日韩/Emoji 双宽对齐、24-bit 真彩 RLE 快照；
+// - 终端引擎 libghostty-vt：主/备双屏幕、历史回滚、重新折行、中日韩/Emoji 双宽对齐，取 24-bit 真彩行快照；
 // - 原生感知 OSC 0/2/7/9/9;4/133/777/7501 编程智能体（Claude Code / Codex / Gemini CLI）状态与通知，并驱动本地认证 kex CLI。
 import { callExtension, callExtensionSync, onExtensionEvent } from './ext.ts';
 
@@ -55,8 +55,6 @@ export interface PtyPaneMeta {
   readonly bracketedPaste: boolean;
   /** 程序要不要鼠标事件：0 不要；1 按下松开；2 加拖动；3 加移动 */
   readonly mouseMode: number;
-  /** DECSCUSR 原值：0/1/2 方块，3/4 下划线，5/6 竖线；0 和奇数闪烁 */
-  readonly cursorStyle: number;
   readonly cursorRow: number;
   readonly cursorCol: number;
   readonly cursorVisible: boolean;
@@ -86,6 +84,8 @@ export interface PtyPaneMeta {
 
 export interface PtySnapshot extends PtyPaneMeta {
   readonly lines: readonly PtySnapshotLine[];
+  /** 光标形状（DECSCUSR 编号）：1/2 方块，3/4 下划线，5/6 竖线；奇数闪烁 */
+  readonly cursorStyle: number;
 }
 
 export interface PtySearchMatch {

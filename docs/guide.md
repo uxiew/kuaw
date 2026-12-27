@@ -860,10 +860,12 @@ async function onShare() {
 
 ### 6.8 原生伪终端与编程智能体协作引擎（`--ext pty`、`kex` CLI 与轻量示例）
 
-通过 `kuaw dev --ext pty` 或 `kuaw build --ext pty`（默认不传时单文件与 `kuaw-stub-*` 严格 **`+0 B`**），`kuaw` 可按需静态编入纯 C11 伪终端与多智能体控制引擎 `native/ext/pty/`：
+通过 `kuaw dev --ext pty` 或 `kuaw build --ext pty`（默认不传时单文件与 `kuaw-stub-*` 严格 **`+0 B`**），`kuaw` 可按需静态编入伪终端与多智能体控制引擎 `native/ext/pty/`：
+
+> 编这个扩展需要 `zig 0.17`（在 macOS 上编 macOS 版也要），因为终端引擎 libghostty-vt 是用 zig 写的。每个平台第一次编要等两分钟左右：先下载约 10 MB 源码，编好后缓存在构建目录里，以后直接复用。单文件约增加 0.9 MB（macOS）或 1.5 MB（Linux、Windows）。
 
 - **跨平台零外部库 PTY 后端**：macOS / Linux 直接基于标准 libc `posix_openpt` + `O_NONBLOCK` `poll` + `fork/setsid/TIOCSCTTY`（`0` `-lutil` 依赖）；Windows 运行时从 `kernel32.dll` 动态解析 `CreatePseudoConsole` / `ResizePseudoConsole`（`ConPTY`，`0` 额外 DLL 导入）。
-- **C11 VT100/xterm 终端屏幕与编程智能体状态机**：内置主/备双屏幕（`?1049h` / `?1049l`，兼容 `vim` / `htop` / `lazygit` / `claude` / `codex` 全屏 TUI）、3,000+ 行环形回滚缓冲、中日韩/Emoji 双宽字符右边界自动折行与半格擦写保护、16 主题索引色 + 256 色 + 24-bit 真彩 RLE 行快照、回滚全文检索，以及 OSC `0/2`（标题）、`7`（当前目录 + 纯 C11 `.git/HEAD` 分支名免子进程检测）、`9` / `777`（桌面提醒）、`9;4`（任务进度条）、`52`（焦点窗格门控安全剪贴板）、`133`（64 槽提示符虚拟行索引支持 `Mod+ArrowUp/Down` 跳转，`133;A` 自动清除 `working`/`blocked` 且保留 `done`/`error`）、`7577`（进程恢复 `argv`/`cwd` 元数据）与 **`OSC 7501` rev 0.4**（冒号键值 `state=idle|working|done|blocked|error`、`kind=permission|question|auth`、Base64 `title`/`msg` 与 `ESC ] 7501 ; ? ST` 能力握手回写）。
+- **终端屏幕与编程智能体状态**：解析、屏幕和回滚由 Ghostty 的 libghostty-vt 负责（`vim` / `htop` / `lazygit` / `claude` / `codex` 等全屏程序都能跑），支持改宽度后重新折行、组合 Emoji、kitty 键盘协议、同步刷新（`?2026`，避免看到半帧）；macOS / Linux 上静置 1 秒后自动压缩回滚历史。在它之上提供 16 主题索引色 + 256 色 + 24-bit 真彩行快照、回滚全文检索，以及 OSC `0/2`（标题）、`7`（当前目录 + 纯 C11 `.git/HEAD` 分支名免子进程检测）、`9` / `777`（桌面提醒）、`9;4`（任务进度条）、`52`（焦点窗格门控安全剪贴板）、`133`（64 槽提示符虚拟行索引支持 `Mod+ArrowUp/Down` 跳转，`133;A` 自动清除 `working`/`blocked` 且保留 `done`/`error`）、`7577`（进程恢复 `argv`/`cwd` 元数据）与 **`OSC 7501` rev 0.4**（冒号键值 `state=idle|working|done|blocked|error`、`kind=permission|question|auth`、Base64 `title`/`msg` 与 `ESC ] 7501 ; ? ST` 能力握手回写）。只认标准写法：早期版本额外支持的分号写法（`state=…;agent=…;msg=明文`）已去掉，写错了会被整条忽略，不会报错；脚本里建议直接用 `kex agent`。
 - **本地回环控制服务与 `rex` / `kex` 多智能体 CLI**：启动首个终端窗格时自动在 `127.0.0.1` 随机空闲端口拉起 256-bit CSPRNG Bearer Token 认证控制服务（`<KUAW_NEX_HOME>/server.json` 权限严格锁为 `0600`），并向每个 PTY 子进程注入 `REX_BLOCK`、`REX_SERVER`、`REX_BIN_DIR`、`OSC7577_TOKEN`、`KUAW_NEX_HOME`、`KUAW_NEX_PANE_ID`、`KUAW_NEX_SESSION_ID` 与 `<KUAW_NEX_HOME>/bin`（`PATH` 前置），使终端内运行的脚本或 AI 编程智能体可直接编排三级 `Session -> Window -> Block` 拓扑：
 
 ```bash

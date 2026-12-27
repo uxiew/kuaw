@@ -16,6 +16,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 import { audit, auditElf, auditMacho, auditPe } from '../../packages/cli/src/binary-audit.ts';
+import { ensureGhosttyVt } from './ghostty.mjs';
 
 export { audit, auditElf, auditMacho, auditPe };
 export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/pack.c', 'core/http.c'];
@@ -36,13 +37,13 @@ export const SQLITE_LOCK = {
 const ENV = { ...process.env, ZIG_GLOBAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache'), ZIG_LOCAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache') };
 const sha = s => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
-function exec(cmd, args) {
+function exec(cmd, args, env = {}) {
   return new Promise((ok, no) => {
-    const p = spawn(cmd, args, { env: ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(cmd, args, { env: { ...ENV, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     p.stdout.on('data', d => (out += d));
     p.stderr.on('data', d => (out += d));
-    p.on('error', e => no(Error(e.code === 'ENOENT' ? `找不到 ${cmd}${cmd === 'zig' ? '。交叉编译 Windows / Linux 版需要 zig 0.17' : ''}` : e.message)));
+    p.on('error', e => no(Error(e.code === 'ENOENT' ? `找不到 ${cmd}${cmd === 'zig' ? '。交叉编译 Windows / Linux 版、以及带终端（--ext pty）的应用都需要 zig 0.17' : ''}` : e.message)));
     p.on('exit', c => (c === 0 ? ok(out) : no(Error(`${cmd} 退出码 ${c}\n${out}`))));
   });
 }
@@ -313,7 +314,9 @@ export async function buildNative(o) {
   const needSqlite = kind === 'unit' || resolvedExts.some(e => e.id === 'sqlite');
   if (mac && process.platform !== 'darwin') throw Error('macOS 版只能在 macOS 上编');
   if (!mac && sanitize) throw Error('--sanitize 只支持 macOS 宿主目标');
-  await Promise.all([fetchSources(log), ...(needSqlite ? [fetchSqliteSource(log)] : [])]);
+  const needVt = (mac || win || linux) && (kind === 'unit' || resolvedExts.some(e => e.id === 'pty')); // 手机上起不了子进程，终端扩展只剩空壳，不链引擎
+  const [vt] = await Promise.all([needVt ? ensureGhosttyVt({ target, arch, root: SRC, exec, log }) : null, fetchSources(log), ...(needSqlite ? [fetchSqliteSource(log)] : [])]);
+  const vtFlags = vt ? ['-DGHOSTTY_STATIC', `-I${vt.include}`] : [];
 
   const S = n => join(SRC, n), t0 = performance.now();
   const zigTriple = win ? 'x86_64-windows-gnu' : `${arch === 'arm64' ? 'aarch64' : 'x86_64'}-linux-gnu.2.28`;
@@ -393,7 +396,7 @@ export async function buildNative(o) {
       ['ext_sqlite', 'ext/sqlite/ext_sqlite.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
       ['ext_keychain', 'ext/keychain/ext_keychain.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
       ['ext_webview', 'ext/webview/ext_webview.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
-      ['ext_pty', 'ext/pty/ext_pty.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
+      ['ext_pty', 'ext/pty/ext_pty.c', ['-std=gnu11', ...warn, ...mobDefs, ...vtFlags], 1],
     );
   }
   if (resolvedExts.length > 0) {
@@ -406,7 +409,7 @@ export async function buildNative(o) {
     jobs.push(['ext_init', initFile, ['-std=gnu11', ...warn], 2]);
     for (const e of resolvedExts) {
       const isCxx = /\.(cc|cpp)$/i.test(e.file);
-      const eFlags = isCxx ? [...CXX, ...warn, ...mobDefs] : ['-std=gnu11', ...warn, ...mobDefs];
+      const eFlags = [...(isCxx ? CXX : ['-std=gnu11']), ...warn, ...mobDefs, ...(e.id === 'pty' ? vtFlags : [])];
       jobs.push([`ext_${e.id}`, e.own === 1 ? relative(NATIVE, e.file) : e.file, eFlags, e.own]);
     }
   }
@@ -417,7 +420,7 @@ export async function buildNative(o) {
     }
     jobs.push(['js', 'js/js.c', ['-std=gnu11', ...warn, ...defs], 1]);
   }
-  if (lib) jobs.push([kind, `tests/${kind}.c`, ['-std=gnu11', ...warn, '-Wno-unused-value', '-Wno-comma', ...mobDefs, ...extDefs], 1]);
+  if (lib) jobs.push([kind, `tests/${kind}.c`, ['-std=gnu11', ...warn, '-Wno-unused-value', '-Wno-comma', ...mobDefs, ...extDefs, ...vtFlags], 1]);
   else if (headless) jobs.push(['headless', 'headless/headless.c', ['-std=gnu11', ...warn, ...defs], 1]);
   else if (win) jobs.push(['win', 'platform/windows/win.cpp', [...CXX, ...warn, '-Wno-dangling-else', ...defs], 1]);
   else if (linux) jobs.push(['linux', 'platform/linux/linux.c', ['-std=gnu11', `-I${join(NATIVE, 'platform/linux')}`, ...warn, ...defs], 1]);
@@ -444,7 +447,7 @@ export async function buildNative(o) {
     }
   };
   await Promise.all(Array.from({ length: Math.max(2, Math.min(8, availableParallelism() - 2)) }, worker));
-  const t1 = performance.now(), files = objs.map(j => j.obj), out = resolve(o.out);
+  const t1 = performance.now(), files = [...objs.map(j => j.obj), ...(vt ? [vt.lib] : [])], out = resolve(o.out);
   mkdirSync(dirname(out), { recursive: true });
 
   if (win) {
@@ -467,7 +470,7 @@ export async function buildNative(o) {
       await exec('codesign', ['-s', '-', '-f', out]);
     }
   }
-  return { out, bytes: statSync(out).size, compiled, reused: files.length - compiled, objBytes: files.reduce((s, f) => s + statSync(f).size, 0), compileMs: Math.round(t1 - t0), linkMs: Math.round(performance.now() - t1) };
+  return { out, bytes: statSync(out).size, compiled, reused: objs.length - compiled, objBytes: files.reduce((s, f) => s + statSync(f).size, 0), compileMs: Math.round(t1 - t0), linkMs: Math.round(performance.now() - t1) };
 }
 
 // 二进制依赖与页对齐审计器已解耦收敛至 packages/cli/src/binary-audit.ts（供零编译器 kuaw pack 与原生构建共用）

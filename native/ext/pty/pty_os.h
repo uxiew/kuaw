@@ -2,7 +2,7 @@
 // - POSIX 仅依赖标准 libc，零 -lutil 外部库依赖；
 // - Windows 通过 GetModuleHandleW(L"kernel32.dll") 动态解析 CreatePseudoConsole，零额外 DLL 导入，Win10 1809+ / Win11 原生运行。
 #pragma once
-#include "vt_parser.h"
+#include "vt_engine.h"
 
 #if !defined(_WIN32) && !KUAW_PTY_MOBILE
 #include <poll.h>
@@ -97,18 +97,6 @@ static bool pty_os_write_raw(PtyPane *p, const void *data, size_t len) {
 #endif
 }
 
-static void pty_vt_reply_cb(PtyPane *p, const char *data, size_t len) {
-  // 注意：此回调在 p->mu 持锁期间由 vt_parser_feed 触发，绝不可在此重入加锁或直接阻塞 write()；
-  // 先缓冲到 pending_reply，待解锁后由 pty_on_chunk_received 统一写出。
-  if (!p || !data || !len) return;
-  size_t avail = sizeof p->pending_reply - p->pending_reply_len;
-  size_t copy = len < avail ? len : avail;
-  if (copy > 0) {
-    memcpy(p->pending_reply + p->pending_reply_len, data, copy);
-    p->pending_reply_len += copy;
-  }
-}
-
 static void pty_emit_pane_event(const KuawExtHostApi *host, const char *ev_name, uint32_t pane_id, uint64_t seq, int exit_code, const char *extra_key, const char *extra_val) {
   if (!host || !host->emit_event) return;
   PtyBuf jb;
@@ -126,58 +114,65 @@ static void pty_emit_pane_event(const KuawExtHostApi *host, const char *ev_name,
   pty_buf_free(&jb);
 }
 
+#define PTY_HOLD_MAX_NS 1000000000ull // 程序说"正在画一帧"之后最多等这么久，免得它崩在半路，屏幕就一直冻着
+
 static void pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
   const KuawExtHostApi *host = p->host;
   uint64_t now = host && host->now_ns ? host->now_ns() : 0;
   bool emit_dirty = false;
-  int osc_ev = 0;
-  uint64_t seq = 0;
-  uint32_t pid_id = 0;
-  char alert_copy[256] = {0};
-  char state_copy[32] = {0};
-  char clip_copy[2048] = {0};
-  char reply_copy[256] = {0};
-  size_t reply_len = 0;
+  char alert[256] = {0}, state[32] = {0};
+  char *clip = NULL;
 
   pty_mutex_lock(&p->mu);
-  p->pending_reply_len = 0;
-  osc_ev = vt_parser_feed(p, buf, n, pty_vt_reply_cb);
-  if (p->pending_reply_len > 0) {
-    reply_len = p->pending_reply_len;
-    memcpy(reply_copy, p->pending_reply, reply_len);
-    p->pending_reply_len = 0;
-  }
+  int ev = vt_feed(p, buf, n);
+  PtyBuf reply = p->reply; // 应答要写 PTY，可能阻塞，所以把整块拿走，解锁后再写
+  memset(&p->reply, 0, sizeof p->reply);
   p->last_output_ns = now;
-  seq = p->seq;
-  pid_id = p->id;
+  uint64_t seq = p->seq;
+  uint32_t id = p->id;
+  bool held = p->held_since && now - p->held_since < PTY_HOLD_MAX_NS;
   // 脏帧合并：距上次通知 >= 8ms 或前端已消费完上一轮 snapshot 时立即通知，避免百 MB 输出淹没事件队列
-  if (!p->dirty_notified || (now > p->last_emit_ns && (now - p->last_emit_ns) >= 8000000ull)) {
+  if (!held && (!p->dirty_notified || (now > p->last_emit_ns && (now - p->last_emit_ns) >= 8000000ull))) {
     p->dirty_notified = true;
     p->last_emit_ns = now;
     emit_dirty = true;
   }
-  if (osc_ev & VT_OSC_ALERT) snprintf(alert_copy, sizeof alert_copy, "%s", p->last_alert);
-  if (osc_ev & VT_OSC_AGENT) snprintf(state_copy, sizeof state_copy, "%s", p->agent_state);
-  if (osc_ev & VT_OSC_CLIP) snprintf(clip_copy, sizeof clip_copy, "%s", p->osc52_clip);
+  if (ev & VT_EV_ALERT) snprintf(alert, sizeof alert, "%s", p->last_alert);
+  if (ev & VT_EV_AGENT) snprintf(state, sizeof state, "%s", p->agent_state);
+  if (ev & VT_EV_CLIP) { clip = p->clip; p->clip = NULL; }
   pty_mutex_unlock(&p->mu);
 
-  if (reply_len > 0) {
-    (void)pty_os_write_raw(p, reply_copy, reply_len);
-  }
-  if (emit_dirty) pty_emit_pane_event(host, "dirty", pid_id, seq, 0, NULL, NULL);
-  if (osc_ev & (VT_OSC_TITLE | VT_OSC_CWD | VT_OSC_AGENT)) {
-    pty_emit_pane_event(host, "meta", pid_id, seq, 0, state_copy[0] ? "agentState" : NULL, state_copy[0] ? state_copy : NULL);
-  }
-  if (osc_ev & VT_OSC_ALERT) {
-    pty_emit_pane_event(host, "alert", pid_id, seq, 0, "message", alert_copy);
-  }
-  if ((osc_ev & VT_OSC_CLIP) && clip_copy[0]) {
-    pty_emit_pane_event(host, "clipboard", pid_id, seq, 0, "text", clip_copy);
-  }
-  if (osc_ev & VT_OSC_BELL) {
-    pty_emit_pane_event(host, "bell", pid_id, seq, 0, NULL, NULL);
-  }
+  if (reply.len > 0) (void)pty_os_write_raw(p, reply.data, reply.len);
+  pty_buf_free(&reply);
+  if (emit_dirty) pty_emit_pane_event(host, "dirty", id, seq, 0, NULL, NULL);
+  if (ev & (VT_EV_TITLE | VT_EV_CWD | VT_EV_AGENT)) pty_emit_pane_event(host, "meta", id, seq, 0, state[0] ? "agentState" : NULL, state[0] ? state : NULL);
+  if (ev & VT_EV_ALERT) pty_emit_pane_event(host, "alert", id, seq, 0, "message", alert);
+  if (clip) pty_emit_pane_event(host, "clipboard", id, seq, 0, "text", clip);
+  if (ev & VT_EV_BELL) pty_emit_pane_event(host, "bell", id, seq, 0, NULL, NULL);
+  free(clip);
 }
+
+#if !defined(_WIN32) && !KUAW_PTY_MOBILE
+/** 程序安静的时候（约每 30 毫秒一次）：放开画了一半就不动的画面；静了 1 秒后把回滚历史一点点压缩，3000 行彩色日志能从 3.2 MB 降到 1 MB */
+static void pty_on_idle(PtyPane *p) {
+  uint64_t now = p->host && p->host->now_ns ? p->host->now_ns() : 0, token = 0, seq = 0;
+  bool thaw = false;
+  pty_mutex_lock(&p->mu);
+  if (p->held_since && now - p->held_since >= PTY_HOLD_MAX_NS) {
+    p->held_since = 0;
+    p->dirty_notified = thaw = true;
+    p->last_emit_ns = now;
+    seq = p->seq;
+  }
+  if (now - p->last_output_ns > 1000000000ull && ghostty_terminal_compression_activity(p->term, &token) == GHOSTTY_SUCCESS && token != p->packed) {
+    GhosttyTerminalCompressionResult r = GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED;
+    (void)ghostty_terminal_compress(p->term, GHOSTTY_TERMINAL_COMPRESSION_MODE_INCREMENTAL, &r);
+    if (r != GHOSTTY_TERMINAL_COMPRESSION_RESULT_PENDING) p->packed = token;
+  }
+  pty_mutex_unlock(&p->mu);
+  if (thaw) pty_emit_pane_event(p->host, "dirty", p->id, seq, 0, NULL, NULL);
+}
+#endif
 
 #ifdef _WIN32
 static unsigned __stdcall pty_win_reader_entry(void *arg) {
@@ -244,6 +239,7 @@ static void *pty_posix_reader_entry(void *arg) {
     pfd.revents = 0;
     int pr = poll(&pfd, 1, 30);
     if (p->closing) break;
+    if (pr == 0) pty_on_idle(p);
     if (pr == 0 || (pr < 0 && errno == EINTR)) continue;
     if (pr < 0) break;
 
@@ -300,7 +296,7 @@ static bool pty_os_spawn(
     snprintf(err_out, 256, "创建 ConPTY 匿名管道失败");
     return false;
   }
-  PtyCoord sz = {(SHORT)p->primary.n_cols, (SHORT)p->primary.n_rows};
+  PtyCoord sz = {(SHORT)p->cols, (SHORT)p->rows};
   PtyHPCON hpc = NULL;
   HRESULT hr = g_conpty.create_pc(sz, in_r, out_w, 0, &hpc);
   CloseHandle(in_r);
@@ -451,8 +447,8 @@ static bool pty_os_spawn(
 
   struct winsize ws;
   memset(&ws, 0, sizeof ws);
-  ws.ws_col = (unsigned short)p->primary.n_cols;
-  ws.ws_row = (unsigned short)p->primary.n_rows;
+  ws.ws_col = (unsigned short)p->cols;
+  ws.ws_row = (unsigned short)p->rows;
   (void)ioctl(master_fd, TIOCSWINSZ, &ws);
 
   const char *sh_bin = (shell_override && shell_override[0]) ? shell_override : getenv("SHELL");

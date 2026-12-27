@@ -19,6 +19,10 @@
 #define KUAW_PTY_MOBILE 0
 #endif
 
+#if !KUAW_PTY_MOBILE
+#include <ghostty/vt.h>
+#endif
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -56,165 +60,7 @@ static inline void pty_sleep_ms(uint32_t ms) {
 #define KUAW_PTY_MAX_COLS 512
 #define KUAW_PTY_MAX_ROWS 256
 #define KUAW_PTY_DEFAULT_SCROLLBACK 3000
-
-// 单元格样式属性位
-enum {
-  VT_ATTR_BOLD = 1u << 0,
-  VT_ATTR_DIM = 1u << 1,
-  VT_ATTR_ITALIC = 1u << 2,
-  VT_ATTR_UNDERLINE = 1u << 3,
-  VT_ATTR_INVERSE = 1u << 4,
-  VT_ATTR_WIDE_HEAD = 1u << 5, // 中日韩/Emoji 双宽字符左半格
-  VT_ATTR_WIDE_CONT = 1u << 6, // 中日韩/Emoji 双宽字符右半占位格
-  VT_FG_IDX = 1u << 7,         // fg 为 0..255 调色板索引
-  VT_FG_TRUE = 1u << 8,        // fg 为 0xRRGGBB 24-bit 真彩
-  VT_BG_IDX = 1u << 9,         // bg 为 0..255 调色板索引
-  VT_BG_TRUE = 1u << 10        // bg 为 0xRRGGBB 24-bit 真彩
-};
-
-// 12 字节一格：码点最多 21 位，剩下 11 位正好放完上面的属性。再加属性就放不下了，得先把颜色类型挪进 fg / bg 的高 8 位
-typedef struct {
-  uint32_t ch : 21;
-  uint32_t flags : 11;
-  uint32_t fg;
-  uint32_t bg;
-} VtCell;
-_Static_assert(sizeof(VtCell) == 12, "VtCell 必须是 12 字节：回滚历史按格子数占内存");
-
-typedef struct {
-  VtCell *cells;
-  int cols;
-  bool wrapped;
-} VtLine;
-
-typedef struct {
-  VtLine *rows;
-  int n_rows;
-  int n_cols;
-  int cur_r;
-  int cur_c;
-  int saved_r;
-  int saved_c;
-  uint32_t saved_fg;
-  uint32_t saved_bg;
-  uint16_t saved_flags;
-  int scroll_top;
-  int scroll_bot;
-  bool pending_wrap;
-} VtGrid;
-
-typedef struct {
-  uint32_t cp;
-  int rem;
-} VtUtf8State;
-
-enum {
-  VT_PARSE_GROUND = 0,
-  VT_PARSE_ESC = 1,
-  VT_PARSE_ESC_INTER = 2,
-  VT_PARSE_CSI = 3,
-  VT_PARSE_OSC = 4,
-  VT_PARSE_OSC_ESC = 5,
-  VT_PARSE_DCS = 6,
-  VT_PARSE_DCS_ESC = 7
-};
-
-typedef struct {
-  int state;
-  int params[16];
-  int n_params;
-  uint16_t sub_mask; // 第 i 位：params[i] 前面是冒号，属于上一个参数的子参数（4:3 是波浪下划线，不是"下划线 + 斜体"）
-  bool param_has_digit;
-  char prefix;
-  char inter;
-  char osc_buf[4096];
-  size_t osc_len;
-  VtUtf8State utf8;
-} VtParser;
-
-typedef struct PtyPane {
-  bool used;
-  uint32_t id;
-  PtyMutex mu;
-  const KuawExtHostApi *host;
-
-  VtGrid primary;
-  VtGrid alt;
-  bool alt_active;
-
-  VtLine *sb_lines;
-  int sb_cap;
-  int sb_head;
-  int sb_len;
-
-  // 当前画笔 SGR 属性
-  uint32_t pen_fg;
-  uint32_t pen_bg;
-  uint16_t pen_flags;
-
-  // 终端模式
-  bool app_cursor;
-  bool bracketed_paste;
-  bool cursor_visible;
-  bool auto_wrap;
-  uint8_t mouse_mode;   // 0 不上报；1 只报按下松开（?1000）；2 加拖动（?1002）；3 加移动（?1003）
-  bool mouse_sgr;       // ?1006：坐标用十进制写，不受 223 列限制
-  bool focus_events;    // ?1004：得失焦点时告诉程序
-  bool sync_output;     // ?2026：程序正在画一帧，画完之前不要刷新，否则会看到半帧
-  uint8_t cursor_style; // DECSCUSR 原值：0/1/2 方块，3/4 下划线，5/6 竖线；奇数（和 0）闪烁
-
-  VtParser parser;
-
-  // 会话、窗口与智能体协作元数据（OSC 0/2/7/9/9;4/52/133/777/7501/7577）
-  char session_id[64];
-  char window_id[64];
-  char title[256];
-  char cwd[512];
-  char last_git_cwd[512];
-  char git_branch[128];
-  char shell_path[256];
-  char agent_name[64];
-  char agent_state[32];
-  char agent_kind[32];
-  char agent_id[96];
-  char agent_title[196];
-  char agent_summary[256];
-  char resume_cmd[512];
-  char osc7577_token[65];
-  char osc52_clip[2048];
-  int progress_state;
-  int progress_pct;
-  int unread_alerts;
-  char last_alert[256];
-  int prompt_rows[64];
-  int prompt_count;
-  char pending_reply[256];
-  size_t pending_reply_len;
-
-  // 状态同步与速率节流
-  uint64_t seq;
-  uint64_t last_output_ns;
-  uint64_t last_emit_ns;
-  bool dirty_notified;
-
-  // 进程与操作系统句柄
-  bool alive;
-  bool closing;
-  int exit_code;
-  uint32_t pid;
-#ifdef _WIN32
-  void *hpc;
-  HANDLE h_in;
-  HANDLE h_out;
-  HANDLE h_proc;
-  HANDLE h_reader;
-#elif !KUAW_PTY_MOBILE
-  int master_fd;
-  pid_t child_pid;
-  pthread_t reader_thread;
-  bool reader_started;
-#endif
-} PtyPane;
+#define KUAW_PTY_MAX_PROMPTS 64
 
 // ---------- 零溢出动态字节缓冲区 ----------
 typedef struct {
@@ -309,6 +155,75 @@ static inline void pty_buf_json_str(PtyBuf *b, const char *s) {
   const char *v = s ? s : "";
   pty_buf_json_str_n(b, v, strlen(v));
 }
+
+typedef struct PtyPane {
+  bool used;
+  uint32_t id;
+  PtyMutex mu;
+  const KuawExtHostApi *host;
+
+  int cols;
+  int rows;
+#if !KUAW_PTY_MOBILE
+  GhosttyTerminal term; // 屏幕内容、回滚、光标和各种模式都在它里面，要用时现取，不另存一份
+  GhosttyRenderState view;
+  GhosttyRenderStateRowIterator view_rows;
+  GhosttyRenderStateRowCells view_cells;
+  GhosttyTrackedGridRef prompts[KUAW_PTY_MAX_PROMPTS];
+  uint64_t packed;     // 上次压缩完回滚时的活动编号；没变就不用再压
+#endif
+  int prompt_count;
+  int ev;              // 正在喂的这段输出触发了哪些 VT_EV_*
+  PtyBuf reply;        // 要写回给程序的应答，解锁后再写
+  uint64_t held_since; // 程序从什么时候开始画一帧（?2026），0 表示没在画
+
+  // 会话、窗口与智能体协作元数据（OSC 0/2/7/9/9;4/52/133/777/7501/7577）
+  char session_id[64];
+  char window_id[64];
+  char title[256];
+  char cwd[512];
+  char last_git_cwd[512];
+  char git_branch[128];
+  char shell_path[256];
+  char agent_name[64];
+  char agent_state[32];
+  char agent_kind[32];
+  char agent_id[96];
+  char agent_title[196];
+  char agent_summary[256];
+  char resume_cmd[512];
+  char osc7577_token[65];
+  char *clip; // 程序要写进剪贴板的文字（OSC 52）
+  int progress_state;
+  int progress_pct;
+  bool status_progress; // 当前进度是 OSC 7501 报的，不是 OSC 9;4
+  int unread_alerts;
+  char last_alert[256];
+
+  // 状态同步与速率节流
+  uint64_t seq;
+  uint64_t last_output_ns;
+  uint64_t last_emit_ns;
+  bool dirty_notified;
+
+  // 进程与操作系统句柄
+  bool alive;
+  bool closing;
+  int exit_code;
+  uint32_t pid;
+#ifdef _WIN32
+  void *hpc;
+  HANDLE h_in;
+  HANDLE h_out;
+  HANDLE h_proc;
+  HANDLE h_reader;
+#elif !KUAW_PTY_MOBILE
+  int master_fd;
+  pid_t child_pid;
+  pthread_t reader_thread;
+  bool reader_started;
+#endif
+} PtyPane;
 
 // ---------- 轻量无依赖 JSON 字段提取（仅用于解析控制面参数对象） ----------
 static const char *pty_json_find_key(const char *json, const char *key) {

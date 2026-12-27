@@ -439,7 +439,7 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 4. **M24 应用级原生集成、C11 VSync 循环/旋转动效与 Rex 1.0.2 / Nex 0.4.0 协议级对齐（`CMD_APP = 21`、`EV_APP_MENU = 22`、`WIN_OP_TITLEBAR/FULLSCREEN/START_DRAG`、`KANIM_ROTATE`、`KANIM_DLY_LOOP/PINGPONG`）**：
    - **应用级原生能力按需摇树零默认膨胀**：`packages/runtime/src/app.ts`（Dock/任务栏角标、注意请求、15 套程序化 SDF PNG 图标生成器、7 种 22.05kHz 16-bit PCM WAV 耳标音效合成器与顶部应用菜单栏）未使用时在业务包侧 100% 摇树剥离（`examples/inspector` JS 包 `+0 B`）。
    - **C11 VSync 零 JS 唤醒循环与中心旋转几何契约**：`KANIM_ROTATE` 绕节点中心顺时针旋转，由 `xform_rect_aabb` 计算旋转后轴对齐外包脏矩形并由 `core_anim_unmap` 执行逆旋转指针命中反算，一次 Yoga 重排都不触发；`KANIM_DLY_LOOP` 与 `KANIM_DLY_PINGPONG` 借用 `OP_ANIM` `delay` 字高 2 位驱动主线程 VSync 周期取模，系统开启“减弱动态效果”且未显式加 `KANIM_FORCE` 时自动单帧收敛终态，杜绝后台空转。
-   - **PTY 状态机回包防自死锁与跨线程池 `spawn_mu` 串行契约**：`vt_parser_feed` 在持有非递归互斥锁 `p->mu` 期间触发 `ESC ] 7501 ; ? ST` 握手回包时，`pty_vt_reply_cb` 仅将回包字节写入 `p->pending_reply`，待 `pty_on_chunk_received` 释放 `p->mu` 后再调 `pty_os_write_raw`，严禁在持锁回调内重入加锁；同时 `PtyState.spawn_mu` 将 HTTP IPC 控制线程（`/v1/run`）与 QuickJS 扩展工作线程（`pty.spawn` / `pty.close`）的 `fork()` 与描述符回收严格互斥串行化。
+   - **PTY 状态机回包防自死锁与跨线程池 `spawn_mu` 串行契约**：libghostty-vt 自己不加锁，所以对它的所有调用都在 `p->mu` 之内；它解析时会同步触发回调（设备应答、`ESC ] 7501 ; ? ST` 握手等），回调里只把要回写的字节攒进 `p->reply`，等 `pty_on_chunk_received` 释放 `p->mu` 后再调 `pty_os_write_raw`，严禁在回调里加锁或写 PTY；同时 `PtyState.spawn_mu` 将 HTTP IPC 控制线程（`/v1/run`）与 QuickJS 扩展工作线程（`pty.spawn` / `pty.close`）的 `fork()` 与描述符回收严格互斥串行化。
 
 ## 19. M1–M24（`v0.7.0` Beta）量化验收门禁
 
