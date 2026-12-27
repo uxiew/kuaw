@@ -265,6 +265,7 @@ import { BarChart, lttbDownsample, Sparkline } from '@kuaw/charts';
 | `duration` / `delay` | `160` / `0` | 毫秒。进、退不一样长就写 `:duration="{ enter: 200, leave: 120 }"` |
 | `easing` | `'ease-out'` | 还有 `linear`、`ease-in`、`ease-in-out`、`spring`（冲过头约 1% 再弹回来） |
 | `enterFrom` / `enterTo` / `leaveFrom` / `leaveTo` | 来自 `preset` | 自己定起止值，可写 `opacity`、`x`、`y`、`scale`、`backgroundColor`、`width`、`height`。只写 `enterFrom` 就够了：进场从它回到原样，退场原路退回去 |
+| `rotate` / `loop` / `alternate`（`animateNode` / `useAnimate`） | `0` / `false` | `rotate` 以节点中心顺时针旋转（度，纯合成零重排）；`loop: true` 与 `alternate: true` 在 C11 VSync 主线程无限循环/首尾往返呼吸（零 JS 唤醒）；全局可通过 `setMotionProfile('snappy' \| 'natural' \| 'off')` 切换动效节奏 |
 | `appear` | `false` | 第一次渲染就在的内容也播进场 |
 | `mode` | 同时进出 | `out-in` 旧的退完新的再进，`in-out` 反过来 |
 
@@ -397,11 +398,11 @@ async function onMenu() {
 | 模块分组 | 导出的组件与组合式工具 |
 | --- | --- |
 | **语义 Token 与矢量图标** | `ensureUiSemanticTheme()`、`resolveToneStyle()`、`UI_ICON_PATHS`（46 枚 24×24 矢量图标）、`<UiIcon name="..." :size="16" />` |
-| **按钮与展示组件** | `<UiButton>`（`primary / secondary / ghost / danger / outline`，支持 `size` / `icon` / `loading` / `disabled`）、`<IconButton>`（含 Tooltip）、`<ButtonGroup>`、`<Badge>`（`neutral / accent / success / warning / danger / info`，可选状态圆点）、`<Kbd>`（自动按 macOS `⌘⌥⇧⌃` 与 Win/Linux `Ctrl+Alt+Shift` 格式化快捷键）、`<Card>`、`<Alert>`、`<Progress>`、`<Skeleton>`、`<Empty>`、`<Avatar>`、`<Divider>`、`<StatCard>` |
+| **按钮与展示组件** | `<UiButton>`（`primary / secondary / ghost / danger / outline`，支持 `size` / `icon` / `loading` / `disabled`）、`<IconButton>`（含 Tooltip）、`<ButtonGroup>`、`<Badge>`（`neutral / accent / success / warning / danger / info`，支持 `dot` 与零定时器 VSync 呼吸 `pulse`）、`<Spinner>`（C11 VSync 连续旋转）、`<Kbd>`（自动按 macOS `⌘⌥⇧⌃` 与 Win/Linux `Ctrl+Alt+Shift` 格式化快捷键）、`<Card>`、`<Alert>`、`<Progress>`、`<Skeleton>`（VSync 往返呼吸）、`<Empty>`、`<Avatar>`、`<Separator>` |
 | **表单与输入组件** | `<Switch>`、`<Checkbox>`（支持 `indeterminate`）、`<RadioGroup>`、`<Slider>`（支持轨道点击、手柄拖拽与键盘步进）、`<NumberInput>`、`<SearchInput>`（带一键清除与快捷键角标）、`<Textarea>`、`<FormField>`（标签、必填项、说明文案与错误校验态） |
 | **导航与布局切换** | `<Tabs>`（`line / pill / card` 三种样式与键盘左右切页）、`<SegmentedControl>`、`<Breadcrumb>`、`<Pagination>` |
 | **浮层、命令面板与轻提示** | `<ActionSheet>`（移动端底部动作面板 / 桌面居中卡片自适应）、`<Drawer>`（左/右/底侧滑抽屉）、`<CommandPalette>`（模糊检索 + 分组 + `↑/↓/Enter/Escape` 全键盘驱动）、`<ContextMenu>`、`<ToastHost>` + `useToast()`（非阻塞队列通知） |
-| **层次树与折叠面板** | `<Tree>`（可展开层级节点、图标、角标、右键与键盘上下左右导航）、`<Accordion>`、`<Collapsible>` |
+| **层次树、折叠面板与沉浸式窗口顶栏** | `<Tree>`（可展开层级节点、图标、角标、右键与键盘上下左右导航）、`<Accordion>` / `<Collapsible>`（内置 `collapse` 高度过渡）、`<WindowTitlebar>`（自动留出 macOS 非全屏 `hiddenInset` `74px` 红绿灯安全区并在 Win/Linux 无边框模式下渲染窗口控制组）、`<WindowDragRegion>`（移动 `>= 2px` 接管原生窗口拖拽、双击最大化/还原）、`<KeySequenceHud>`（`which-key` 前缀键序列与模态提示胶囊） |
 
 ```vue
 <script setup lang="ts">
@@ -596,10 +597,13 @@ if (shell.isSafeExternalUrl('https://github.com/uxiew/kuaw')) {
 }
 await shell.revealItem(os.joinPath(dir, 'layout.json')); // macOS Finder 高亮 / Win Explorer /select / Linux 父目录定位
 
-// 5. 系统原生模态警告框、确认框与通知 + 窗口最小尺寸/置顶/居中
+// 5. 系统原生模态警告框、确认框、通知、沉浸式标题栏/全屏与应用级角标/图标/音效/菜单（M21 & M24）
 await setWindowMinSize(720, 480);
 await centerWindow();
 await setWindowAlwaysOnTop(false);
+// 还支持 setWindowTitlebar('hiddenInset' | 'frameless' | 'default')、toggleWindowFullscreen()、getWindowState()、
+// setAppBadge('3')、requestUserAttention(true)、setAppIcon(generateAppIconPngUri('blue-graphite'))、
+// playSoundCue('ready', 0.7) 与 setAppMenu([...]) / onAppMenu(id => ...)
 const confirmed = await confirmDialog('确定关闭当前活跃会话？', { title: '关闭确认', level: 'warning' });
 if (confirmed) {
   await alertDialog('会话已归档保存', { title: '操作完成' });
@@ -859,8 +863,8 @@ async function onShare() {
 通过 `kuaw dev --ext pty` 或 `kuaw build --ext pty`（默认不传时单文件与 `kuaw-stub-*` 严格 **`+0 B`**），`kuaw` 可按需静态编入纯 C11 伪终端与多智能体控制引擎 `native/ext/pty/`：
 
 - **跨平台零外部库 PTY 后端**：macOS / Linux 直接基于标准 libc `posix_openpt` + `O_NONBLOCK` `poll` + `fork/setsid/TIOCSCTTY`（`0` `-lutil` 依赖）；Windows 运行时从 `kernel32.dll` 动态解析 `CreatePseudoConsole` / `ResizePseudoConsole`（`ConPTY`，`0` 额外 DLL 导入）。
-- **C11 VT100/xterm 终端屏幕与编程智能体状态机**：内置主/备双屏幕（`?1049h` / `?1049l`，完美兼容 `vim` / `htop` / `lazygit` / `claude` / `codex` 全屏 TUI）、3,000+ 行环形回滚缓冲、中日韩/Emoji 双宽字符右边界自动折行与半格擦写保护、16 主题索引色 + 256 色 + 24-bit 真彩 RLE 行快照、回滚全文检索，以及 OSC `0/2`（标题）、`7`（当前目录 + 纯 C11 `.git/HEAD` 分支名免子进程检测）、`9` / `777`（桌面提醒）、`9;4`（任务进度条）、`133`（Shell 提示符/命令退出码）与 **`OSC 7501`**（`state=running|idle|attention|done|error;agent=<name>;msg=<summary>` 编程智能体状态感知）。
-- **本地回环控制服务与 `kex`（兼容别名 `rex`）多智能体 CLI**：启动首个终端窗格时自动在 `127.0.0.1` 随机空闲端口拉起 256-bit CSPRNG Bearer Token 认证控制服务（`<KUAW_NEX_HOME>/server.json` 权限严格锁为 `0600`），并向每个 PTY 子进程注入 `KUAW_NEX_HOME`、`KUAW_NEX_PANE_ID`、`KUAW_NEX_SESSION_ID` 与 `<KUAW_NEX_HOME>/bin`（`PATH` 前置），使终端内运行的脚本或 AI 编程智能体可直接编排兄弟分屏：
+- **C11 VT100/xterm 终端屏幕与编程智能体状态机**：内置主/备双屏幕（`?1049h` / `?1049l`，兼容 `vim` / `htop` / `lazygit` / `claude` / `codex` 全屏 TUI）、3,000+ 行环形回滚缓冲、中日韩/Emoji 双宽字符右边界自动折行与半格擦写保护、16 主题索引色 + 256 色 + 24-bit 真彩 RLE 行快照、回滚全文检索，以及 OSC `0/2`（标题）、`7`（当前目录 + 纯 C11 `.git/HEAD` 分支名免子进程检测）、`9` / `777`（桌面提醒）、`9;4`（任务进度条）、`52`（焦点窗格门控安全剪贴板）、`133`（64 槽提示符虚拟行索引支持 `Mod+ArrowUp/Down` 跳转，`133;A` 自动清除 `working`/`blocked` 且保留 `done`/`error`）、`7577`（进程恢复 `argv`/`cwd` 元数据）与 **`OSC 7501` rev 0.4**（冒号键值 `state=idle|working|done|blocked|error`、`kind=permission|question|auth`、Base64 `title`/`msg` 与 `ESC ] 7501 ; ? ST` 能力握手回写）。
+- **本地回环控制服务与 `rex` / `kex` 多智能体 CLI**：启动首个终端窗格时自动在 `127.0.0.1` 随机空闲端口拉起 256-bit CSPRNG Bearer Token 认证控制服务（`<KUAW_NEX_HOME>/server.json` 权限严格锁为 `0600`），并向每个 PTY 子进程注入 `REX_BLOCK`、`REX_SERVER`、`REX_BIN_DIR`、`OSC7577_TOKEN`、`KUAW_NEX_HOME`、`KUAW_NEX_PANE_ID`、`KUAW_NEX_SESSION_ID` 与 `<KUAW_NEX_HOME>/bin`（`PATH` 前置），使终端内运行的脚本或 AI 编程智能体可直接编排三级 `Session -> Window -> Block` 拓扑：
 
 ```bash
 kex whoami                                        # 查看当前所在窗格 ID、会话、CWD 与 Git 分支
@@ -903,7 +907,7 @@ C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility
 | `key <combo>` / `globalkey <combo或槽位>` | 触发窗口内快捷键（`EV_KEY`）或系统级后台全局唤醒热键（`EV_GLOBAL_KEY`，窗口隐藏态仍可触发） |
 | `trayinfo` / `trayclick [id]` / `winclose` | 查询系统托盘标题/Tooltip/菜单与热键槽位数、点击托盘主图标或指定菜单项（自动拒收禁用项）、模拟点击窗口关闭按钮检验 `closeToTray` 拦截 |
 | `wheel <x> <y> <dy>` / `scroll <step> <n>` | 滚轮滚动（支持嵌套冒泡）、高速连续滚动并统计每步耗时与白屏行数（`worstBlank`） |
-| `size <w> <h>` / `movewin <x> <y> [w h]` / `wininfo` | 动态改变窗口宽高或屏幕坐标、查询窗口当前坐标/宽高/可见态/最小化与最大化状态 |
+| `size <w> <h>` / `movewin <x> <y> [w h]` / `wininfo` / `appinfo` / `appmenu <id>` | 动态改变窗口宽高或屏幕坐标；查询窗口几何/全屏/标题栏样式与拖拽计数（`wininfo`）；查询应用 Dock 角标、注意请求、动态图标字节、音效播放计数与顶部菜单规格，并模拟触发应用菜单项（`appmenu <id>`） |
 | `scale <dpi>` / `insets <t> <r> <b> <l>` / `keyboard <dip>` | 动态改变 DPI 缩放、移动端安全区或软键盘遮挡高度（实时触发 `EV_VIEWPORT`、`useViewport().keyboardHeight` 与 `<ScrollView>` 聚焦输入框自动避让） |
 | `lifecycle <active\|inactive\|background\|memory-warning>` | 派发应用前后台切换与系统内存告警事件 `EV_LIFECYCLE`（进后台自动取消未闭合触屏手势） |
 | `touchbegin <x> <y>` / `touchtap <文本或坐标>` / `touchpan ...` / `touchfling <x> <y> <vy> <frames>` | 移动端触屏按下保持、轻点、跟手滑动与 120Hz 帧率无关指数衰减惯性飞滚基准压测 |

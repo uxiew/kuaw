@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue';
 import {
-  basename, clipboard, Dialog, fs, hasExtension, Input, keychain, openFileDialog, ScrollView, Text, View,
+  APP_ICON_VARIANTS, basename, clipboard, Dialog, fs, hasExtension, Input, keychain,
+  openFileDialog, playSoundCue, ScrollView, Text, View,
+  type MotionProfile, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/vue';
 import {
-  Badge, Combobox, Field, InputGroup, Kbd, NumberInput, Separator, Slider, Switch,
+  Badge, Combobox, Field, InputGroup, Kbd, NumberInput, SegmentedControl, Separator, Slider, Switch,
   Tabs, TabsContent, TabsList, TabsTrigger, Textarea, UiButton, useToast,
 } from '@kuaw/ui';
 import { NEX_SHORTCUTS } from './keymap.ts';
@@ -38,6 +40,28 @@ const themeOptions = computed(() =>
   })),
 );
 
+const motionOptions = [
+  { label: 'Snappy 利落', value: 'snappy' },
+  { label: 'Natural 自然', value: 'natural' },
+  { label: 'Off 关闭', value: 'off' },
+];
+
+const titlebarOptions = [
+  { label: '沉浸内嵌 (hiddenInset)', value: 'hiddenInset' },
+  { label: '无边框 (frameless)', value: 'frameless' },
+  { label: '系统默认 (default)', value: 'default' },
+];
+
+const SOUND_CUES: readonly { cue: SystemSoundCue; label: string }[] = [
+  { cue: 'attention', label: '阻塞关注' },
+  { cue: 'warning', label: '警告' },
+  { cue: 'error', label: '错误' },
+  { cue: 'success', label: '完成' },
+  { cue: 'ready', label: '就绪' },
+  { cue: 'loading', label: '进行中' },
+  { cue: 'tap', label: '轻触响铃' },
+];
+
 const ANSI_NAMES = [
   '0 Black', '1 Red', '2 Green', '3 Yellow', '4 Blue', '5 Magenta', '6 Cyan', '7 White',
   '8 BrBlack', '9 BrRed', '10 BrGreen', '11 BrYellow', '12 BrBlue', '13 BrMagenta', '14 BrCyan', '15 BrWhite',
@@ -50,6 +74,11 @@ function pickSwatch(idx: number) {
 
 function applySwatchEdit() {
   props.store.updateAnsiColor(selectedSwatch.value, swatchHex.value);
+}
+
+function previewCue(cue: SystemSoundCue) {
+  const vol = Math.min(1, Math.max(0.05, props.store.state.prefs.soundVolume / 100));
+  void playSoundCue(cue, vol);
 }
 
 async function importFromFile() {
@@ -103,7 +132,7 @@ async function checkKeychainSecret() {
 
 async function copyCliPath() {
   await clipboard.writeText(props.store.state.cliBin);
-  toast.info('已复制 kex 可执行路径');
+  toast.info('已复制 kex / rex 可执行路径');
 }
 </script>
 
@@ -111,19 +140,19 @@ async function copyCliPath() {
   <Dialog
     :open="props.open"
     title="kuaw Nex 偏好设置与主题工坊"
-    description="定制终端主题、16 色 ANSI 调色板、编程智能体控制面与全局快捷键"
-    :width="640"
+    description="定制终端主题、全局动效档位、15 套动态应用图标、7 种合成状态音与 rex 智能体控制面"
+    :width="660"
     @update:open="v => emit('update:open', v)"
   >
     <Tabs v-model="activeTab">
       <TabsList>
-        <TabsTrigger value="appearance" icon="palette" label="外观与主题" />
-        <TabsTrigger value="terminal" icon="terminal" label="终端与 kex 智能体" />
+        <TabsTrigger value="appearance" icon="palette" label="外观与动效" />
+        <TabsTrigger value="terminal" icon="terminal" label="音效、恢复与 rex 控制面" />
         <TabsTrigger value="shortcuts" icon="keyboard" label="快捷键" />
       </TabsList>
 
       <TabsContent value="appearance">
-        <ScrollView class="col gap-12" :style="{ height: 390 }">
+        <ScrollView class="col gap-12" :style="{ height: 410 }">
           <View class="row items-end justify-between gap-12">
             <Field label="当前工作台与终端主题" class="grow">
               <Combobox
@@ -141,6 +170,47 @@ async function copyCliPath() {
                 @update:model-value="v => props.store.toggleAlwaysOnTop(v)"
               />
             </Field>
+          </View>
+
+          <View class="row items-start justify-between gap-12 wrap">
+            <Field label="全局动效档位 (Animation Style)">
+              <SegmentedControl
+                :model-value="props.store.state.prefs.motionProfile"
+                :options="motionOptions"
+                size="xs"
+                @update:model-value="v => props.store.setMotion(v as MotionProfile)"
+              />
+            </Field>
+            <Field label="窗口标题栏形态">
+              <SegmentedControl
+                :model-value="props.store.state.prefs.titlebarStyle"
+                :options="titlebarOptions"
+                size="xs"
+                @update:model-value="v => { void props.store.setTitlebar(v as WindowTitlebarStyle); }"
+              />
+            </Field>
+          </View>
+
+          <Separator label="15 套动态应用图标配色 (5 强调色 × 3 底座，实时热切 Dock / 窗口图标)" />
+
+          <View class="row items-center wrap gap-6">
+            <View
+              v-for="ic in APP_ICON_VARIANTS"
+              :key="ic.id"
+              role="button"
+              :aria-label="`应用图标 ${ic.label}`"
+              :class="`row items-center gap-5 px-7 h-26 rounded-6 border-1 ${props.store.state.prefs.appIconId === ic.id ? 'border-accent bg-select' : 'border-line bg-control'}`"
+              hover-class="border-accent"
+              @click="() => { void props.store.selectAppIcon(ic.id); }"
+            >
+              <View
+                class="row items-center justify-center w-14 h-14 rounded-4 border-1 border-line"
+                :style="{ backgroundColor: ic.base }"
+              >
+                <View class="w-7 h-7 rounded-2" :style="{ backgroundColor: ic.accent }" />
+              </View>
+              <Text class="text-10 text-text">{{ ic.label }}</Text>
+            </View>
           </View>
 
           <Slider
@@ -222,7 +292,7 @@ async function copyCliPath() {
       </TabsContent>
 
       <TabsContent value="terminal">
-        <ScrollView class="col gap-12" :style="{ height: 390 }">
+        <ScrollView class="col gap-10" :style="{ height: 410 }">
           <View class="row items-start gap-12">
             <Field label="默认 Shell 路径" description="留空自动使用系统登录 Shell ($SHELL / PowerShell)" class="grow">
               <InputGroup
@@ -244,13 +314,73 @@ async function copyCliPath() {
             </Field>
           </View>
 
-          <Switch
-            :model-value="props.store.state.prefs.closeToTray"
-            label="关闭主窗口时最小化至系统托盘（保持后台 Claude Code / Codex 会话不断连）"
-            @update:model-value="v => { props.store.state.prefs.closeToTray = v; props.store.savePrefs(); }"
-          />
+          <View class="col gap-6">
+            <Switch
+              :model-value="props.store.state.prefs.restoreSessions"
+              label="重启应用时自动恢复会话、窗口标签、分屏比例与工作目录"
+              @update:model-value="v => { props.store.state.prefs.restoreSessions = v; props.store.savePrefs(); props.store.saveTopologyNow(); }"
+            />
+            <Switch
+              :model-value="props.store.state.prefs.osc52Clipboard"
+              label="允许当前焦点窗格通过 OSC 52 转义序列写入系统剪贴板"
+              @update:model-value="v => { props.store.state.prefs.osc52Clipboard = v; props.store.savePrefs(); }"
+            />
+            <View class="row items-center gap-16 wrap">
+              <Switch
+                :model-value="props.store.state.prefs.dockBadgeEnabled"
+                label="Dock / 任务栏显示未读角标"
+                @update:model-value="v => { props.store.state.prefs.dockBadgeEnabled = v; props.store.savePrefs(); }"
+              />
+              <Switch
+                :model-value="props.store.state.prefs.dockBounceEnabled"
+                label="后台智能体阻塞时弹跳提醒"
+                @update:model-value="v => { props.store.state.prefs.dockBounceEnabled = v; props.store.savePrefs(); }"
+              />
+              <Switch
+                :model-value="props.store.state.prefs.closeToTray"
+                label="关闭窗口最小化至托盘"
+                @update:model-value="v => { props.store.state.prefs.closeToTray = v; props.store.savePrefs(); }"
+              />
+            </View>
+          </View>
 
-          <Separator label="kex / rex 多智能体控制面 (127.0.0.1 Bearer 认证)" />
+          <Separator label="7 种程序化 PCM 耳标音效 (OSC 7501 状态流转与终端 BEL 提醒)" />
+
+          <View class="col gap-8 p-10 rounded-7 bg-control border-1 border-line">
+            <View class="row items-center justify-between gap-12">
+              <Switch
+                :model-value="props.store.state.prefs.soundEnabled"
+                label="启用智能体状态音效"
+                @update:model-value="v => { props.store.state.prefs.soundEnabled = v; props.store.savePrefs(); }"
+              />
+              <Switch
+                :model-value="props.store.state.prefs.bellSound"
+                label="终端 BEL 响铃提示音"
+                @update:model-value="v => { props.store.state.prefs.bellSound = v; props.store.savePrefs(); }"
+              />
+            </View>
+            <Slider
+              :model-value="props.store.state.prefs.soundVolume"
+              :min="0"
+              :max="100"
+              :step="5"
+              label="提示音量 (%)"
+              show-value
+              @update:model-value="v => { props.store.state.prefs.soundVolume = v; props.store.savePrefs(); }"
+            />
+            <View class="row items-center wrap gap-6">
+              <UiButton
+                v-for="item in SOUND_CUES"
+                :key="item.cue"
+                variant="outline"
+                size="xs"
+                :label="`试听 ${item.label}`"
+                @click="() => previewCue(item.cue)"
+              />
+            </View>
+          </View>
+
+          <Separator label="rex / kex 多智能体控制面 (127.0.0.1 Bearer 认证)" />
 
           <View class="col gap-6 p-10 rounded-7 bg-control border-1 border-line">
             <View class="row items-center justify-between">
@@ -265,8 +395,8 @@ async function copyCliPath() {
             <Text selectable class="text-11 mono text-muted">CLI 路径：{{ props.store.state.cliBin || '初始化中…' }}</Text>
             <Text selectable class="text-11 mono text-muted">配置目录：{{ props.store.state.nexHome || '初始化中…' }}</Text>
             <View class="row items-center justify-between pt-2">
-              <Text class="text-11 text-muted">所有新终端已自动注入 $KUAW_NEX_PANE_ID 与 PATH</Text>
-              <UiButton variant="outline" size="xs" icon="copy" label="复制 kex 路径" @click="copyCliPath" />
+              <Text class="text-11 text-muted">所有新终端已自动注入 $REX_BLOCK / $KUAW_NEX_PANE_ID / $OSC7577_TOKEN</Text>
+              <UiButton variant="outline" size="xs" icon="copy" label="复制 CLI 路径" @click="copyCliPath" />
             </View>
           </View>
 
@@ -289,7 +419,7 @@ async function copyCliPath() {
       </TabsContent>
 
       <TabsContent value="shortcuts">
-        <ScrollView class="col gap-4" :style="{ height: 390 }">
+        <ScrollView class="col gap-4" :style="{ height: 410 }">
           <View
             v-for="sc in NEX_SHORTCUTS"
             :key="sc.id"

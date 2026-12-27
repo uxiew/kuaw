@@ -78,7 +78,7 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['openDatabase 的 readOnly 布尔选项类型写错', 'App.vue', "} from '@kuaw/vue'", "openDatabase } from '@kuaw/vue'; void openDatabase(':memory:', { readOnly: 'yes' })"],
     ['keychain.set 的 secret 参数类型写错', 'App.vue', "} from '@kuaw/vue'", "keychain } from '@kuaw/vue'; void keychain.set('svc', 'acct', 12345)"],
     ['Transition 的 preset 预设名写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<Transition preset="zoom"><View /></Transition><View class="col grow rounded-6 border-1 border-line bg-panel">'],
-    ['KuawTransition 的 enterFrom 写了不能动的属性', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<KuawTransition :enter-from="{ rotate: 90 }"><View /></KuawTransition><View class="col grow rounded-6 border-1 border-line bg-panel">'],
+    ['KuawTransition 的 enterFrom 写了不能动的属性', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<KuawTransition :enter-from="{ skewX: 90 }"><View /></KuawTransition><View class="col grow rounded-6 border-1 border-line bg-panel">'],
     ['Transition 的 mode 枚举值写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<Transition mode="out"><View /></Transition><View class="col grow rounded-6 border-1 border-line bg-panel">'],
     ['Dialog 的 transition 预设名写错', 'App.vue', ':width="420"', ':width="420" transition="bounce"'],
     ['useAnimate 的 easing 缓动名写错', 'App.vue', "} from '@kuaw/vue'", "useAnimate } from '@kuaw/vue'; void useAnimate()(null, { to: { x: 1 }, easing: 'bouncy' })"],
@@ -105,6 +105,9 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['@kuaw/ui Badge 的 tone 语义枚举值写错', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { Badge } from '@kuaw/ui'"],
     ['@kuaw/ui UiButton 的 variant 枚举值写错', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { UiButton } from '@kuaw/ui'"],
     ['pty.spawn 的 cols 列数数值类型写错', 'App.vue', "} from '@kuaw/vue'", "pty } from '@kuaw/vue'; void pty.spawn({ cols: '80' })"],
+    ['setWindowTitlebar 的标题栏样式枚举值写错', 'App.vue', "} from '@kuaw/vue'", "setWindowTitlebar } from '@kuaw/vue'; void setWindowTitlebar('acrylic')"],
+    ['setMotionProfile 的全局动效档位枚举值写错', 'App.vue', "} from '@kuaw/vue'", "setMotionProfile } from '@kuaw/vue'; setMotionProfile('turbo')"],
+    ['playSoundCue 的系统音效名枚举值写错', 'App.vue', "} from '@kuaw/vue'", "playSoundCue } from '@kuaw/vue'; void playSoundCue('explosion')"],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([n, f, a, b], i) => {

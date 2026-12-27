@@ -1,41 +1,44 @@
-// Nex 左侧会话导航与编程智能体工作流侧边栏（<Sidebar>）：
-// - 实时汇总每个会话内的分屏窗格数、当前 Git 分支、智能体紧急度（attention / working / done / error）与未读通知角标；
-// - 内置 Claude Code / Codex / Gemini CLI 一键分屏协作卡片与 kex CLI 状态面板。
+// Nex 左侧会话工作区导航与编程智能体协作侧边栏（<Sidebar>）：
+// - 三级架构第一层（Session -> Window -> Block）：汇总每个会话下的窗口标签数、总窗格数、当前 Git 分支与最高智能体优先级；
+// - 支持脉冲告警徽章（blocked / attention）、右键快捷新建窗口标签或同目录会话，以及 Claude Code / Codex / Gemini / rex 一键分屏。
 import { defineComponent } from 'vue';
 import { basename, clipboard, ScrollView, Text, View, type AgentState } from '@kuaw/vue';
 import { Badge, Collapsible, ContextMenu, Separator, UiButton, UiIcon, useToast, type UiMenuItem, type UiTone } from '@kuaw/ui';
-import { collectPaneIds } from './layout.ts';
-import type { NexSession, NexStore } from './store.ts';
+import { agentPriorityRank, collectSessionPaneIds, type NexSession, type NexStore } from './store.ts';
 
-function sessionUrgency(sess: NexSession, store: NexStore): { state: AgentState; alerts: number; branch: string; cwd: string; panes: number } {
-  const ids = collectPaneIds(sess.root);
+function sessionUrgency(
+  sess: NexSession,
+  store: NexStore,
+): { state: AgentState; alerts: number; branch: string; cwd: string; panes: number; windows: number } {
+  const ids = collectSessionPaneIds(sess);
   let alerts = 0;
   let rank = 0;
   let state: AgentState = 'idle';
-  const order: Record<AgentState, number> = { idle: 0, done: 1, working: 2, attention: 3, error: 4 };
   for (const id of ids) {
     const snap = store.state.panes[id];
     if (!snap) continue;
     alerts += snap.unreadAlerts;
-    const r = order[snap.agentState] ?? 0;
+    const r = agentPriorityRank(snap.agentState);
     if (r > rank) {
       rank = r;
       state = snap.agentState;
     }
   }
-  const activeSnap = store.state.panes[sess.activePaneId];
+  const activeWin = sess.windows.find(w => w.id === sess.activeWindowId) ?? sess.windows[0];
+  const activeSnap = activeWin ? store.state.panes[activeWin.activePaneId] : undefined;
   return {
     state,
     alerts,
     branch: activeSnap?.gitBranch ?? '',
     cwd: activeSnap?.cwd ?? '',
     panes: ids.length,
+    windows: sess.windows.length,
   };
 }
 
 function toneForState(st: AgentState): UiTone {
   if (st === 'error') return 'danger';
-  if (st === 'attention') return 'warning';
+  if (st === 'blocked' || st === 'attention') return 'warning';
   if (st === 'working') return 'accent';
   if (st === 'done') return 'success';
   return 'neutral';
@@ -50,19 +53,19 @@ export const Sidebar = defineComponent({
     const toast = useToast();
 
     const launchAgentPreset = (name: string, cmd: string) => {
-      void p.store.splitActivePane('horizontal', { title: name, cmd });
+      void p.store.splitActivePane('right', { title: name, cmd });
     };
 
     const copyKexEnv = async () => {
       const binDir = p.store.state.nexHome ? `${p.store.state.nexHome}/bin` : '';
-      await clipboard.writeText(`export PATH="${binDir}:$PATH" && kex ls`);
-      toast.success('已复制 kex PATH 命令');
+      await clipboard.writeText(`export PATH="${binDir}:$PATH" && rex ls`);
+      toast.success('已复制 rex / kex PATH 命令');
     };
 
     return () => (
       <View class="col justify-between p-8 gap-8 bg-panel border-1 border-line grow">
         <View class="col gap-8 grow">
-          {/* 顶部标题与新建会话 */}
+          {/* 顶部标题与新建独立会话 */}
           <View class="row items-center justify-between px-4">
             <View class="row items-center gap-6">
               <UiIcon name="terminal" size={15} class="text-accent" />
@@ -85,11 +88,21 @@ export const Sidebar = defineComponent({
               const isAct = sess.id === p.store.activeSession.value?.id;
               const info = sessionUrgency(sess, p.store);
               const dirShort = basename(info.cwd) || info.cwd || '~';
+              const activeWin = sess.windows.find(w => w.id === sess.activeWindowId) ?? sess.windows[0];
+              const isUrgent = info.state === 'blocked' || info.state === 'attention';
               const ctxItems: UiMenuItem[] = [
                 {
-                  id: 'dup',
-                  label: '在相同目录新建会话',
+                  id: 'new-win',
+                  label: '在此会话新建窗口标签',
                   icon: 'plus',
+                  shortcut: 'Mod+T',
+                  onSelect: () => { void p.store.createWindow({ sessionId: sess.id }); },
+                },
+                {
+                  id: 'dup',
+                  label: '在相同目录新建独立会话',
+                  icon: 'folder',
+                  shortcut: 'Mod+Shift+N',
                   onSelect: () => { void p.store.createSession({ cwd: info.cwd }); },
                 },
                 {
@@ -98,14 +111,14 @@ export const Sidebar = defineComponent({
                   icon: 'splitHorizontal',
                   onSelect: () => {
                     p.store.focusSession(sess.id);
-                    void p.store.splitActivePane('horizontal');
+                    void p.store.splitActivePane('right');
                   },
                 },
                 {
                   id: 'reveal',
                   label: '在文件管理器中显示目录',
                   icon: 'folderOpen',
-                  onSelect: () => { void p.store.revealPaneCwd(sess.activePaneId); },
+                  onSelect: () => { if (activeWin) void p.store.revealPaneCwd(activeWin.activePaneId); },
                 },
                 { separator: true },
                 {
@@ -135,9 +148,12 @@ export const Sidebar = defineComponent({
                       </View>
                       <View class="row items-center gap-4">
                         {info.alerts > 0 ? (
-                          <Badge tone="warning" dot mono label={String(info.alerts)} />
+                          <Badge tone="warning" dot pulse={isUrgent} mono label={String(info.alerts)} />
                         ) : info.state !== 'idle' ? (
-                          <Badge tone={toneForState(info.state)} dot label={info.state} />
+                          <Badge tone={toneForState(info.state)} dot pulse={isUrgent} label={info.state} />
+                        ) : null}
+                        {info.windows > 1 ? (
+                          <Badge tone="info" mono label={`${info.windows} 页`} />
                         ) : null}
                         <Badge tone="neutral" mono label={`${info.panes} 窗`} />
                       </View>
@@ -162,7 +178,7 @@ export const Sidebar = defineComponent({
           </ScrollView>
         </View>
 
-        {/* 底部智能体快速分屏与 kex 控制面状态 */}
+        {/* 底部智能体快速分屏与 rex/kex 控制面状态 */}
         <View class="col gap-8">
           <Separator />
           <Collapsible title="编程智能体协作分屏" defaultOpen>
@@ -174,7 +190,7 @@ export const Sidebar = defineComponent({
                   icon="bot"
                   label="Claude"
                   block
-                  onClick={() => launchAgentPreset('Claude Code', 'command -v claude >/dev/null 2>&1 && claude || (printf "\\033]7501;state=attention;agent=claude;msg=Ready in split\\007"; exec "${SHELL:-/bin/sh}" -i)')}
+                  onClick={() => launchAgentPreset('Claude Code', 'command -v claude >/dev/null 2>&1 && claude || (printf "\\033]7501;state=blocked:kind=permission:app=claude:msg=QXBwcm92ZSBiYXNo\\007"; exec "${SHELL:-/bin/sh}" -i)')}
                 />
                 <UiButton
                   variant="outline"
@@ -182,7 +198,7 @@ export const Sidebar = defineComponent({
                   icon="spark"
                   label="Codex"
                   block
-                  onClick={() => launchAgentPreset('Codex', 'command -v codex >/dev/null 2>&1 && codex || (printf "\\033]7501;state=working;agent=codex;msg=Agent pane ready\\007"; exec "${SHELL:-/bin/sh}" -i)')}
+                  onClick={() => launchAgentPreset('Codex', 'command -v codex >/dev/null 2>&1 && codex || (printf "\\033]7501;state=working:app=codex:progress=45:msg=QWdlbnQgcGFuZSByZWFkeQ==\\007"; exec "${SHELL:-/bin/sh}" -i)')}
                 />
               </View>
               <View class="row items-center gap-4">
@@ -192,15 +208,15 @@ export const Sidebar = defineComponent({
                   icon="spark"
                   label="Gemini"
                   block
-                  onClick={() => launchAgentPreset('Gemini CLI', 'command -v gemini >/dev/null 2>&1 && gemini || (printf "\\033]7501;state=done;agent=gemini;msg=Gemini ready\\007"; exec "${SHELL:-/bin/sh}" -i)')}
+                  onClick={() => launchAgentPreset('Gemini CLI', 'command -v gemini >/dev/null 2>&1 && gemini || (printf "\\033]7501;state=done:app=gemini:msg=R2VtaW5pIHJlYWR5\\007"; exec "${SHELL:-/bin/sh}" -i)')}
                 />
                 <UiButton
                   variant="outline"
                   size="xs"
                   icon="terminal"
-                  label="kex 状态"
+                  label="rex 状态"
                   block
-                  onClick={() => launchAgentPreset('kex ls', 'kex whoami && kex ls; exec "${SHELL:-/bin/sh}" -i')}
+                  onClick={() => launchAgentPreset('rex ls', 'rex whoami && rex ls; exec "${SHELL:-/bin/sh}" -i')}
                 />
               </View>
             </View>
@@ -210,12 +226,12 @@ export const Sidebar = defineComponent({
             <View class="row items-center gap-5">
               <View class={`w-6 h-6 rounded-3 ${p.store.state.serverPort > 0 ? 'bg-success' : 'bg-muted'}`} />
               <Text class="text-11 mono text-muted">
-                {p.store.state.serverPort > 0 ? `kex :${p.store.state.serverPort}` : 'kex 离线'}
+                {p.store.state.serverPort > 0 ? `rex :${p.store.state.serverPort}` : 'rex 离线'}
               </Text>
             </View>
             <View
               role="button"
-              ariaLabel="复制 kex CLI 环境变量"
+              ariaLabel="复制 rex CLI 环境变量"
               class="row items-center gap-3 px-5 h-18 rounded-4 bg-control"
               hoverClass="border-1 border-accent"
               onClick={() => { void copyKexEnv(); }}

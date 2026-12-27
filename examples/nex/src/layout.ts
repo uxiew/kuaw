@@ -1,5 +1,6 @@
-// 不可变递归二分分屏树模型（对标 Nex 水平/垂直任意嵌套分屏、空间方向寻路与动态拖拽比例）：
+// 不可变递归二分分屏树模型（对标 Rex / Nex 四向任意嵌套分屏、空间几何寻路、窗格交换、键盘调宽与拓扑持久化）：
 export type SplitDirection = 'horizontal' | 'vertical';
+export type SplitSide = 'left' | 'right' | 'above' | 'below';
 export type NavDirection = 'left' | 'right' | 'up' | 'down';
 
 export interface PaneLeaf {
@@ -18,6 +19,22 @@ export interface PaneSplit {
 }
 
 export type LayoutNode = PaneLeaf | PaneSplit;
+
+export interface LayoutLeafSeed {
+  readonly kind: 'leaf';
+  readonly cwd?: string;
+  readonly title?: string;
+}
+
+export interface LayoutSplitSeed {
+  readonly kind: 'split';
+  readonly direction: SplitDirection;
+  readonly ratio: number;
+  readonly first: LayoutBlueprint;
+  readonly second: LayoutBlueprint;
+}
+
+export type LayoutBlueprint = LayoutLeafSeed | LayoutSplitSeed;
 
 let nextSplitSeq = 1;
 
@@ -40,28 +57,126 @@ export function hasPaneId(node: LayoutNode, paneId: number): boolean {
   return hasPaneId(node.first, paneId) || hasPaneId(node.second, paneId);
 }
 
+export function splitLeafSide(
+  node: LayoutNode,
+  targetPaneId: number,
+  newPaneId: number,
+  side: SplitSide,
+): LayoutNode {
+  if (node.kind === 'leaf') {
+    if (node.paneId !== targetPaneId) return node;
+    const direction: SplitDirection = (side === 'left' || side === 'right') ? 'horizontal' : 'vertical';
+    const putFirst = side === 'left' || side === 'above';
+    return {
+      kind: 'split',
+      id: `sp-${nextSplitSeq++}`,
+      direction,
+      ratio: 0.5,
+      first: putFirst ? makeLeaf(newPaneId) : node,
+      second: putFirst ? node : makeLeaf(newPaneId),
+    };
+  }
+  const f = splitLeafSide(node.first, targetPaneId, newPaneId, side);
+  if (f !== node.first) return { ...node, first: f };
+  const s = splitLeafSide(node.second, targetPaneId, newPaneId, side);
+  if (s !== node.second) return { ...node, second: s };
+  return node;
+}
+
 export function splitLeaf(
   node: LayoutNode,
   targetPaneId: number,
   newPaneId: number,
   direction: SplitDirection,
 ): LayoutNode {
+  return splitLeafSide(node, targetPaneId, newPaneId, direction === 'horizontal' ? 'right' : 'below');
+}
+
+export function swapLeaves(node: LayoutNode, paneA: number, paneB: number): LayoutNode {
+  if (paneA === paneB || !hasPaneId(node, paneA) || !hasPaneId(node, paneB)) return node;
+  const mapLeaf = (cur: LayoutNode): LayoutNode => {
+    if (cur.kind === 'leaf') {
+      if (cur.paneId === paneA) return makeLeaf(paneB);
+      if (cur.paneId === paneB) return makeLeaf(paneA);
+      return cur;
+    }
+    return { ...cur, first: mapLeaf(cur.first), second: mapLeaf(cur.second) };
+  };
+  return mapLeaf(node);
+}
+
+export function equalizeSplits(node: LayoutNode): LayoutNode {
+  if (node.kind === 'leaf') return node;
+  return {
+    ...node,
+    ratio: 0.5,
+    first: equalizeSplits(node.first),
+    second: equalizeSplits(node.second),
+  };
+}
+
+export function adjustNearestSplitRatio(
+  node: LayoutNode,
+  targetPaneId: number,
+  dir: NavDirection,
+  step = 0.05,
+): LayoutNode {
+  const wantAxis: SplitDirection = (dir === 'left' || dir === 'right') ? 'horizontal' : 'vertical';
+  const delta = (dir === 'left' || dir === 'up') ? -Math.abs(step) : Math.abs(step);
+
+  const walk = (cur: LayoutNode): { next: LayoutNode; handled: boolean; contains: boolean } => {
+    if (cur.kind === 'leaf') {
+      return { next: cur, handled: false, contains: cur.paneId === targetPaneId };
+    }
+    const rf = walk(cur.first);
+    if (rf.handled) return { next: { ...cur, first: rf.next }, handled: true, contains: true };
+    const rs = walk(cur.second);
+    if (rs.handled) return { next: { ...cur, second: rs.next }, handled: true, contains: true };
+    const contains = rf.contains || rs.contains;
+    if (contains && cur.direction === wantAxis) {
+      const clamped = Math.min(0.85, Math.max(0.15, cur.ratio + delta));
+      return { next: { ...cur, ratio: clamped }, handled: true, contains: true };
+    }
+    return { next: cur, handled: false, contains };
+  };
+  return walk(node).next;
+}
+
+export function serializeLayoutBlueprint(
+  node: LayoutNode,
+  resolveLeaf: (paneId: number) => { cwd?: string; title?: string },
+): LayoutBlueprint {
   if (node.kind === 'leaf') {
-    if (node.paneId !== targetPaneId) return node;
-    return {
-      kind: 'split',
-      id: `sp-${nextSplitSeq++}`,
-      direction,
-      ratio: 0.5,
-      first: node,
-      second: makeLeaf(newPaneId),
-    };
+    const meta = resolveLeaf(node.paneId);
+    return { kind: 'leaf', cwd: meta.cwd, title: meta.title };
   }
-  const f = splitLeaf(node.first, targetPaneId, newPaneId, direction);
-  if (f !== node.first) return { ...node, first: f };
-  const s = splitLeaf(node.second, targetPaneId, newPaneId, direction);
-  if (s !== node.second) return { ...node, second: s };
-  return node;
+  return {
+    kind: 'split',
+    direction: node.direction,
+    ratio: node.ratio,
+    first: serializeLayoutBlueprint(node.first, resolveLeaf),
+    second: serializeLayoutBlueprint(node.second, resolveLeaf),
+  };
+}
+
+export async function hydrateLayoutBlueprint(
+  bp: LayoutBlueprint,
+  spawnLeaf: (seed: LayoutLeafSeed) => Promise<number>,
+): Promise<LayoutNode> {
+  if (bp.kind === 'leaf') {
+    const paneId = await spawnLeaf(bp);
+    return makeLeaf(paneId);
+  }
+  const first = await hydrateLayoutBlueprint(bp.first, spawnLeaf);
+  const second = await hydrateLayoutBlueprint(bp.second, spawnLeaf);
+  return {
+    kind: 'split',
+    id: `sp-${nextSplitSeq++}`,
+    direction: bp.direction === 'vertical' ? 'vertical' : 'horizontal',
+    ratio: Math.min(0.85, Math.max(0.15, Number(bp.ratio) || 0.5)),
+    first,
+    second,
+  };
 }
 
 export function removeLeaf(node: LayoutNode, targetPaneId: number): LayoutNode | null {

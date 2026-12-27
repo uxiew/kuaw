@@ -54,14 +54,14 @@ export const SplitTree = defineComponent({
   },
   setup(p) {
     return () => {
-      const sess = p.store.activeSession.value;
-      if (!sess) return <View class="col grow bg-surface" />;
-      if (sess.zoomedPaneId) {
+      const win = p.store.activeWindow.value;
+      if (!win) return <View class="col grow bg-surface" />;
+      if (win.zoomedPaneId) {
         return (
           <View class="col grow p-6 bg-surface">
             <TerminalPane
-              key={`zoom-${sess.zoomedPaneId}`}
-              paneId={sess.zoomedPaneId}
+              key={`zoom-${win.zoomedPaneId}`}
+              paneId={win.zoomedPaneId}
               store={p.store}
               zoomed
             />
@@ -70,7 +70,7 @@ export const SplitTree = defineComponent({
       }
       return (
         <View class="col grow p-6 bg-surface">
-          <SplitBranch node={sess.root} store={p.store} />
+          <SplitBranch node={win.root} store={p.store} />
         </View>
       );
     };

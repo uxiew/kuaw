@@ -1,4 +1,4 @@
-# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M23 · 当前 `v0.6.0` Beta）
+# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M24 · 当前 `v0.7.0` Beta）
 
 核对日期：2026-12-27
 配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
@@ -147,6 +147,10 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
    - M21 对标主力跨端运行时补齐六端宿主与 Node 开发态同构的 `fs.{stat, listDir, rename, copyFile, writeAtomic}`、`os.*` 环境与纯路径工具、`createStorage`、JS+C 微内核双层协议白名单 `shell.{isSafeExternalUrl, openExternal, openPath, revealItem}`、`alertDialog` / `confirmDialog` / `notify` 及窗口居中/置顶/最小尺寸控制，默认 `examples/inspector` 单文件保持 macOS `1.15 MB`（`1,209,568 B`）、Linux arm64 `1.12 MB`（`1,175,296 B`）& x64 `1.17 MB`（`1,230,496 B`）、Windows `1.34 MB`（`1,402,880 B`）；
    - M22 交付独立 Pure ESM 基础组件库 `@kuaw/ui`（`packages/ui/`，46 枚矢量图标 + 35+ 展示/表单/导航/弹层/树形无障碍组件，仅引用单组件增量 `+1,987 B`），纳入 `kuaw npm-pack` 第 7 个标准发布包；
    - M23 交付纯 C11 `--ext pty` 伪终端与多智能体协作引擎（POSIX `posix_openpt` `O_NONBLOCK`+`poll` / Win32 动态 `ConPTY`、VT100 主备屏、环形回滚、中日韩双宽折行、24-bit 真彩 RLE、OSC 7501 状态感知、`127.0.0.1` `0600` Bearer 控制服务与 `kex`/`rex` CLI）及标杆工作台 `examples/nex`（macOS `1.31 MB` / Linux `1.33 MB` / Windows `1.49 MB` 单文件，0 非系统动态库），全量门禁升级至 **38 步 1,001 项**。
+10. **原生桌面/移动应用级 API、C11 VSync 循环旋转动效、`@kuaw/ui` 沉浸式顶栏与 Rex 1.0.2 / Nex 0.4.0 深度对齐（M24）**（✅ `v0.7.0` Beta 已完成，2026-12-27）：
+   - M24-Native 在六大原生宿主补齐 `WIN_OP_TITLEBAR`（`default | hiddenInset | frameless`）、`WIN_OP_FULLSCREEN`、`WIN_OP_START_DRAG`、`WIN_OP_GET` 8 字段状态及 `CMD_APP = 21` / `EV_APP_MENU = 22`（Dock 角标、注意请求、15 套程序化 SDF PNG 图标生成器、7 种 22.05kHz PCM 耳标音效合成器与原生顶部应用菜单栏），默认 `examples/inspector` 单文件严守红线（macOS `1.17 MB` / Linux arm64 `1.12 MB` & x64 `1.18 MB` / Windows `1.34 MB`）；
+   - M24-Motion & UI 在 `native/core/anim.c` 新增零重排中心点旋转 `KANIM_ROTATE`（含旋转脏区外包框与逆旋转命中测试）、零 JS 唤醒 VSync 循环/往返标记 `KANIM_DLY_LOOP` / `KANIM_DLY_PINGPONG` 及全局 `MotionProfile`（`snappy | natural | off`），并在 `@kuaw/ui` 落地 `<WindowTitlebar>`、`<WindowDragRegion>`、`<KeySequenceHud>` 以及原生 VSync 驱动的 `<Spinner>` / `<Skeleton>` / `<Badge pulse>`（单 `<Badge>` 引用增量仅 `+2,307 B`）；
+   - M24-Nex 根治 `vt_parser_feed` 持锁回包自死锁与跨线程 `fork()` 竞争，完整对齐 OSC 7501 rev 0.4（冒号键值、Base64 `title`/`msg`、`7501;?` 能力握手、`blocked`/`kind`）、OSC 133 `A` 提示符跳转与状态自动收敛、OSC 52 安全剪贴板、OSC 7577 恢复协议、原子括号粘贴 `--submit`、全指令 `bin/rex`（`kex`）CLI，以及三级 `Session -> Window (Tab) -> Block (Pane)` 架构与跨重启拓扑恢复的 `examples/nex`（macOS `1.38 MB` / Linux `1.38 MB` / Windows `1.55 MB` 单文件，0 非系统动态库），全量门禁升级至 **39 步 1,016 项**。
 
 ### 5.3 永久架构禁区（“三不做”红线）
 
