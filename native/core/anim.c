@@ -7,7 +7,7 @@
 #include "internal.h"
 #include <yoga/Yoga.h>
 
-enum { C_OPACITY, C_TX, C_TY, C_SCALE, C_BG, C_W, C_H };
+enum { C_OPACITY, C_TX, C_TY, C_SCALE, C_BG, C_W, C_H, C_ROTATE };
 // 还在动的节点编号，紧挨着存。每帧只走这一张表：界面上有几万个静止节点时，一个动画的代价也不会变大
 static uint32_t *run, run_n, run_cap;
 static bool g_reduce;
@@ -58,7 +58,7 @@ bool core_anim_valid(uint32_t mask, const uint32_t *v) {
       memcpy(&f, v, 4);
       if (c == C_BG) continue;
       if (!isfinite(f)) return false;
-      if (c == C_TX || c == C_TY ? fabsf(f) > 1e5f : c == C_SCALE ? f < 0.f || f > 100.f : c == C_OPACITY ? false : f < 0.f || f > 1e6f) return false;
+      if (c == C_TX || c == C_TY ? fabsf(f) > 1e5f : c == C_ROTATE ? fabsf(f) > 36000.f : c == C_SCALE ? f < 0.f || f > 100.f : c == C_OPACITY ? false : f < 0.f || f > 1e6f) return false;
     }
   }
   return true;
@@ -139,7 +139,7 @@ static void release(uint32_t id) { // 回到样式本来的样子
 }
 static void step_to(uint32_t id, float t) {
   KAnim *a = g_nodes[id].anim;
-  bool moves = (a->mask & (KANIM_TX | KANIM_TY | KANIM_SCALE | KANIM_GEO)) != 0;
+  bool moves = (a->mask & (KANIM_TX | KANIM_TY | KANIM_SCALE | KANIM_ROTATE | KANIM_GEO)) != 0;
   if (moves) core_damage_paint_now(id);
   plat_damage(id); // 挪动之前、之后占的地方都要重画
   for (int c = 0; c < KANIM_CHANNELS; c++) {
@@ -151,7 +151,7 @@ static void step_to(uint32_t id, float t) {
     // 只有正好等于 1 才直接取终点：弹簧中途会超过 1，写成 >= 就把冲过头那一下夹没了
     float v = t == 1.f ? a->to[c].f : a->from[c].f + (a->to[c].f - a->from[c].f) * t;
     if (c == C_OPACITY) v = fminf(1.f, fmaxf(0.f, v));
-    else if (c >= C_SCALE) v = fmaxf(0.f, v); // 弹簧会冲过头，宽高和缩放不能变成负数
+    else if (c >= C_SCALE && c != C_ROTATE) v = fmaxf(0.f, v); // 弹簧会冲过头，宽高和缩放不能变成负数
     a->cur[c].f = v;
   }
   if (a->mask & KANIM_GEO) {
@@ -175,6 +175,8 @@ static void finish(uint32_t id) {
 void core_anim_start(uint32_t id, uint32_t seq, uint32_t cfg, uint32_t delay_ms, const uint32_t *v) {
   Node *n = &g_nodes[id];
   uint32_t mask = cfg >> 20 & KANIM_ALL, was = n->anim ? n->anim->mask : 0;
+  bool loop = (delay_ms & KANIM_DLY_LOOP) != 0, pingpong = (delay_ms & KANIM_DLY_PINGPONG) != 0;
+  delay_ms &= ~(KANIM_DLY_LOOP | KANIM_DLY_PINGPONG);
   if (!mask && !(cfg & 0xffff)) {
     if (n->anim) release(id);
     return;
@@ -208,6 +210,8 @@ void core_anim_start(uint32_t id, uint32_t seq, uint32_t cfg, uint32_t delay_ms,
   a->mask = (uint8_t)mask;
   a->hold = (cfg & KANIM_HOLD_END) != 0;
   a->inert = (cfg & KANIM_INERT) != 0;
+  a->loop = loop;
+  a->pingpong = pingpong;
   if (was & ~mask & KANIM_GEO) own_sizes(id); // 上一段管着宽高、这一段不管了：还给样式
   if (a->inert && g_field) // 正在编辑的输入框跟着退场：和被删掉时一样收起来，不再往外发事件
     for (uint32_t k = g_field; k; k = g_nodes[k].parent)
@@ -217,6 +221,8 @@ void core_anim_start(uint32_t id, uint32_t seq, uint32_t cfg, uint32_t delay_ms,
       }
   step_to(id, 0.f);
   if ((core_reduce_motion() && !(cfg & KANIM_FORCE)) || (!a->dur_ms && !delay_ms)) {
+    a->loop = false;
+    a->pingpong = false;
     finish(id);
     return;
   }
@@ -235,6 +241,14 @@ bool core_anim_tick(uint64_t now_ns, bool *need_layout) {
     double ms = now_ns > a->t0 ? (double)(now_ns - a->t0) / 1e6 - a->delay_ms : -(double)a->delay_ms;
     if (need_layout && (a->mask & KANIM_GEO)) *need_layout = true;
     if (ms >= a->dur_ms) {
+      if (a->loop && a->dur_ms > 0) {
+        uint64_t cyc = (uint64_t)(ms / (double)a->dur_ms);
+        float u = (float)(fmod(ms, (double)a->dur_ms) / (double)a->dur_ms);
+        if (a->pingpong && (cyc & 1u)) u = 1.f - u;
+        step_to(id, core_ease(a->ease, u));
+        i++;
+        continue;
+      }
       finish(id); // 从表里拿掉了，末尾那个换到了 i 这一格
       continue;
     }
@@ -245,22 +259,36 @@ bool core_anim_tick(uint64_t now_ns, bool *need_layout) {
 }
 
 // ---------- 给绘制、命中、输入框用的查询 ----------
+float core_anim_rot(const Node *n) {
+  const KAnim *a = n->anim;
+  if (!a || !(a->mask & KANIM_ROTATE)) return 0.f;
+  return a->cur[C_ROTATE].f * 0.01745329252f;
+}
 bool core_anim_xform(const Node *n, float m[5]) {
   const KAnim *a = n->anim;
-  if (!a || !(a->mask & (KANIM_TX | KANIM_TY | KANIM_SCALE))) return false;
+  if (!a || !(a->mask & (KANIM_TX | KANIM_TY | KANIM_SCALE | KANIM_ROTATE))) return false;
   m[0] = n->x + n->w * .5f;
   m[1] = n->y + n->h * .5f;
   m[2] = a->mask & KANIM_TX ? a->cur[C_TX].f : 0.f;
   m[3] = a->mask & KANIM_TY ? a->cur[C_TY].f : 0.f;
   m[4] = a->mask & KANIM_SCALE ? a->cur[C_SCALE].f : 1.f;
-  return m[2] != 0.f || m[3] != 0.f || m[4] != 1.f;
+  return m[2] != 0.f || m[3] != 0.f || m[4] != 1.f || core_anim_rot(n) != 0.f;
 }
 bool core_anim_unmap(const Node *n, float *x, float *y) {
   float m[5];
   if (!core_anim_xform(n, m)) return true;
   if (m[4] < 1e-3f) return false;
-  *x = m[0] + (*x - m[0] - m[2]) / m[4];
-  *y = m[1] + (*y - m[1] - m[3]) / m[4];
+  float dx = (*x - m[0] - m[2]) / m[4];
+  float dy = (*y - m[1] - m[3]) / m[4];
+  float rot = core_anim_rot(n);
+  if (rot != 0.f) {
+    float c = cosf(rot), s = sinf(rot);
+    float rx = dx * c + dy * s, ry = -dx * s + dy * c;
+    dx = rx;
+    dy = ry;
+  }
+  *x = m[0] + dx;
+  *y = m[1] + dy;
   return true;
 }
 bool core_node_visual_state(uint32_t id, float *alpha, float *tx, float *ty, float *scale) {

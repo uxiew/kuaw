@@ -802,13 +802,18 @@ static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, f
   float m[5];
   if (!core_anim_xform(n, m)) return paint_in(rt, b, id, left, top, right, bot, editing, al);
   if (m[4] < 1e-3f) return;
+  float rot_deg = core_anim_rot(n) * 57.2957795f;
   D2D1_MATRIX_3X2_F was;
   rt->GetTransform(&was);
-  D2D1_MATRIX_3X2_F now = D2D1::Matrix3x2F::Translation(-m[0], -m[1]) * D2D1::Matrix3x2F::Scale(m[4], m[4]) * D2D1::Matrix3x2F::Translation(m[0] + m[2], m[1] + m[3]) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
+  D2D1_MATRIX_3X2_F now = D2D1::Matrix3x2F::Translation(-m[0], -m[1]) * D2D1::Matrix3x2F::Scale(m[4], m[4]) *
+                          D2D1::Matrix3x2F::Rotation(rot_deg, D2D1::Point2F(0.f, 0.f)) *
+                          D2D1::Matrix3x2F::Translation(m[0] + m[2], m[1] + m[3]) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
   rt->SetTransform(&now);
   paint_in(rt, b, id,
-           m[0] + (left - m[0] - m[2]) / m[4], m[1] + (top - m[1] - m[3]) / m[4],
-           m[0] + (right - m[0] - m[2]) / m[4], m[1] + (bot - m[1] - m[3]) / m[4],
+           rot_deg != 0.f ? -1e6f : m[0] + (left - m[0] - m[2]) / m[4],
+           rot_deg != 0.f ? -1e6f : m[1] + (top - m[1] - m[3]) / m[4],
+           rot_deg != 0.f ? 1e6f : m[0] + (right - m[0] - m[2]) / m[4],
+           rot_deg != 0.f ? 1e6f : m[1] + (bot - m[1] - m[3]) / m[4],
            editing, al);
   rt->SetTransform(&was);
 }
@@ -1851,6 +1856,103 @@ static void sync_window_icons(HWND h, UINT dpi) {
 static bool g_tray_added, g_force_quit;
 static uint32_t g_tray_flags;
 static char *g_tray_menu_spec;
+static bool g_win_fullscreen;
+static uint32_t g_win_titlebar;
+static WINDOWPLACEMENT g_saved_wp;
+static HMENU g_app_menubar;
+static char **g_app_menu_ids;
+static int g_app_menu_cnt;
+static uint8_t *g_active_wav;
+
+static void free_win_app_menu_ids(void) {
+  for (int i = 0; i < g_app_menu_cnt; i++) free(g_app_menu_ids[i]);
+  free(g_app_menu_ids);
+  g_app_menu_ids = nullptr;
+  g_app_menu_cnt = 0;
+}
+static void rebuild_win_app_menu(HWND h, const char *spec, uint32_t len) {
+  if (g_app_menubar) {
+    SetMenu(h, nullptr);
+    DestroyMenu(g_app_menubar);
+    g_app_menubar = nullptr;
+  }
+  free_win_app_menu_ids();
+  if (!spec || !len) {
+    DrawMenuBar(h);
+    return;
+  }
+  HMENU bar = CreateMenu();
+  int cap = 32, cnt = 0;
+  char **ids = (char **)malloc(cap * sizeof(char *));
+  int sec_cap = 16, sec_cnt = 0;
+  char **sec_names = (char **)malloc(sec_cap * sizeof(char *));
+  HMENU *sec_menus = (HMENU *)malloc(sec_cap * sizeof(HMENU));
+  const char *p = spec, *end = spec + len;
+  while (p < end) {
+    const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+    const char *le = nl ? nl : end;
+    const char *t0 = (const char *)memchr(p, '\t', (size_t)(le - p));
+    const char *t1 = t0 ? (const char *)memchr(t0 + 1, '\t', (size_t)(le - (t0 + 1))) : nullptr;
+    const char *t2 = t1 ? (const char *)memchr(t1 + 1, '\t', (size_t)(le - (t1 + 1))) : nullptr;
+    if (t0 && t1 && t2) {
+      uint32_t slen = (uint32_t)(t0 - p);
+      HMENU sub = nullptr;
+      for (int s = 0; s < sec_cnt; s++) {
+        if (strlen(sec_names[s]) == slen && !memcmp(sec_names[s], p, slen)) { sub = sec_menus[s]; break; }
+      }
+      if (!sub) {
+        if (sec_cnt == sec_cap) {
+          sec_cap *= 2;
+          sec_names = (char **)realloc(sec_names, sec_cap * sizeof(char *));
+          sec_menus = (HMENU *)realloc(sec_menus, sec_cap * sizeof(HMENU));
+        }
+        sec_names[sec_cnt] = (char *)malloc(slen + 1);
+        memcpy(sec_names[sec_cnt], p, slen);
+        sec_names[sec_cnt][slen] = 0;
+        sub = CreatePopupMenu();
+        sec_menus[sec_cnt] = sub;
+        Wide ws(sec_names[sec_cnt], slen);
+        AppendMenuW(bar, MF_POPUP, (UINT_PTR)sub, ws.s);
+        sec_cnt++;
+      }
+      int fl = atoi(t1 + 1);
+      if (fl & MENU_SEP) AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+      else {
+        const char *t3 = (const char *)memchr(t2 + 1, '\t', (size_t)(le - (t2 + 1)));
+        uint32_t ll = (uint32_t)((t3 ? t3 : le) - (t2 + 1));
+        uint32_t kl = t3 ? (uint32_t)(le - (t3 + 1)) : 0;
+        char *disp = (char *)malloc(ll + kl + 2);
+        memcpy(disp, t2 + 1, ll);
+        if (kl) { disp[ll] = '\t'; memcpy(disp + ll + 1, t3 + 1, kl); disp[ll + 1 + kl] = 0; }
+        else disp[ll] = 0;
+        Wide wl(disp, (uint32_t)strlen(disp));
+        free(disp);
+        if (cnt == cap) ids = (char **)realloc(ids, (cap *= 2) * sizeof(char *));
+        uint32_t il = (uint32_t)(t1 - (t0 + 1));
+        ids[cnt] = (char *)malloc(il + 1);
+        memcpy(ids[cnt], t0 + 1, il);
+        ids[cnt][il] = 0;
+        UINT mf = MF_STRING | ((fl & MENU_DISABLED) ? MF_GRAYED : 0) | ((fl & MENU_CHECKED) ? MF_CHECKED : 0);
+        AppendMenuW(sub, mf, (UINT_PTR)(40001 + cnt), wl.s);
+        cnt++;
+      }
+    }
+    p = nl ? nl + 1 : end;
+  }
+  for (int s = 0; s < sec_cnt; s++) free(sec_names[s]);
+  free(sec_names);
+  free(sec_menus);
+  if (sec_cnt > 0) {
+    g_app_menubar = bar;
+    g_app_menu_ids = ids;
+    g_app_menu_cnt = cnt;
+    SetMenu(h, bar);
+  } else {
+    DestroyMenu(bar);
+    free(ids);
+  }
+  DrawMenuBar(h);
+}
 
 static int str_ieq(const char *a, const char *b) {
   for (; *a && *b; a++, b++) {
@@ -1934,7 +2036,7 @@ static HMENU build_win_menu(const char *p, const char *end, char ***out_ids, int
   *out_cnt = cnt;
   return m;
 }
-static int win_format_bounds(char buf[96]) {
+static int win_format_bounds_ex(char buf[96], bool ext) {
   RECT wr = {0, 0, 0, 0};
   if (g_win) GetWindowRect(g_win, &wr);
   float cw = 960.f, ch = 640.f;
@@ -1942,8 +2044,10 @@ static int win_format_bounds(char buf[96]) {
   float tx = wr.left / g_scale, ty = wr.top / g_scale;
   int vis = (g_win && IsWindowVisible(g_win)) ? 1 : 0;
   int mx = (g_win && IsZoomed(g_win)) ? 1 : 0;
-  return snprintf(buf, 96, "%.0f,%.0f,%.0f,%.0f,%d,%d", tx, ty, cw, ch, vis, mx);
+  return ext ? snprintf(buf, 96, "%.0f,%.0f,%.0f,%.0f,%d,%d,%d,%u", tx, ty, cw, ch, vis, mx, g_win_fullscreen ? 1 : 0, g_win_titlebar)
+             : snprintf(buf, 96, "%.0f,%.0f,%.0f,%.0f,%d,%d", tx, ty, cw, ch, vis, mx);
 }
+static int win_format_bounds(char buf[96]) { return win_format_bounds_ex(buf, false); }
 static void exec_async_cmd(CmdMsg *cm) {
   if (cm->cmd == CMD_MENU) {
     HMENU m = CreatePopupMenu();
@@ -2157,7 +2261,7 @@ static void exec_async_cmd(CmdMsg *cm) {
   } else if (cm->cmd == CMD_WINDOW) {
     char wbuf[96];
     if (cm->a == WIN_OP_GET) {
-      int n = win_format_bounds(wbuf);
+      int n = win_format_bounds_ex(wbuf, cm->b != 0);
       host_emit(EV_REPLY, cm->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
     } else if (cm->a == WIN_OP_SET_BOUNDS) {
       float fx = NAN, fy = NAN, fw = 960.f, fh = 640.f;
@@ -2237,6 +2341,51 @@ static void exec_async_cmd(CmdMsg *cm) {
         }
         host_emit(EV_REPLY, cm->req, 1, "", 0);
       } else host_emit(EV_REPLY, cm->req, 0, "", 0);
+    } else if (cm->a == WIN_OP_TITLEBAR) {
+      g_win_titlebar = cm->b;
+      if (g_win && !g_win_fullscreen) {
+        LONG_PTR st = GetWindowLongPtrW(g_win, GWL_STYLE);
+        if (cm->b == WIN_TITLEBAR_DEFAULT) st = (st | WS_OVERLAPPEDWINDOW);
+        else st = (st & ~WS_CAPTION) | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+        SetWindowLongPtrW(g_win, GWL_STYLE, st);
+        SetWindowPos(g_win, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        relayout();
+      }
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == WIN_OP_FULLSCREEN) {
+      bool want = (cm->b == 2u) ? !g_win_fullscreen : (cm->b == 1u);
+      if (g_win && want != g_win_fullscreen) {
+        LONG_PTR st = GetWindowLongPtrW(g_win, GWL_STYLE);
+        if (want) {
+          memset(&g_saved_wp, 0, sizeof g_saved_wp);
+          g_saved_wp.length = sizeof g_saved_wp;
+          GetWindowPlacement(g_win, &g_saved_wp);
+          HMONITOR mon = MonitorFromWindow(g_win, MONITOR_DEFAULTTONEAREST);
+          MONITORINFO mi; memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi;
+          if (mon && GetMonitorInfoW(mon, &mi)) {
+            SetWindowLongPtrW(g_win, GWL_STYLE, st & ~WS_OVERLAPPEDWINDOW);
+            SetWindowPos(g_win, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                         mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+                         SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+          }
+        } else {
+          LONG_PTR base = g_win_titlebar == WIN_TITLEBAR_DEFAULT
+                            ? WS_OVERLAPPEDWINDOW
+                            : ((WS_OVERLAPPEDWINDOW & ~WS_CAPTION) | WS_THICKFRAME);
+          SetWindowLongPtrW(g_win, GWL_STYLE, (st | base));
+          SetWindowPlacement(g_win, &g_saved_wp);
+          SetWindowPos(g_win, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
+        g_win_fullscreen = want;
+        relayout();
+      } else g_win_fullscreen = want;
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == WIN_OP_START_DRAG) {
+      if (g_win) {
+        ReleaseCapture();
+        SendMessageW(g_win, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+      }
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
     } else if (cm->a == WIN_OP_QUIT) {
       g_force_quit = true;
       if (g_tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray_added = false; }
@@ -2301,6 +2450,80 @@ static void exec_async_cmd(CmdMsg *cm) {
     UINT flags = (cl > 0 ? MB_OKCANCEL : MB_OK) | (cm->b == ALERT_ERROR ? MB_ICONERROR : cm->b == ALERT_WARN ? MB_ICONWARNING : MB_ICONINFORMATION);
     int r = MessageBoxW(g_win, wm.s, wt.s, flags);
     host_emit(EV_REPLY, cm->req, (r == IDOK || r == IDYES) ? 1u : 0u, "", 0);
+  } else if (cm->cmd == CMD_APP) {
+    if (cm->a == APP_OP_BADGE) {
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == APP_OP_ATTENTION) {
+      if (g_win) {
+        FLASHWINFO fi = {sizeof fi, g_win, FLASHW_TRAY | FLASHW_TIMERNOFG, cm->b ? 5u : 1u, 0};
+        FlashWindowEx(&fi);
+      }
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == APP_OP_ICON) {
+      if (!cm->len) {
+        if (g_win) sync_window_icons(g_win, GetDpiForWindow(g_win));
+        host_emit(EV_REPLY, cm->req, 1, "", 0);
+        return;
+      }
+      Img *im = image_load(cm->s, cm->len, IMG_FIT_CONTAIN, 0.f, 0.f, 0);
+      bool ok = im && im->fmt != IMG_FMT_NONE && im->size > 0;
+      if (ok && g_win) {
+        UINT dpi = GetDpiForWindow(g_win);
+        static const int cx[2] = {SM_CXSMICON, SM_CXICON}, cy[2] = {SM_CYSMICON, SM_CYICON};
+        bool any_ic = false;
+        for (int i = ICON_SMALL; i <= ICON_BIG; i++) {
+          int w = GetSystemMetricsForDpi(cx[i], dpi), h = GetSystemMetricsForDpi(cy[i], dpi);
+          HICON ic = CreateIconFromResourceEx((PBYTE)im->data, (DWORD)im->size, TRUE, 0x00030000, w, h, LR_DEFAULTCOLOR);
+          if (!ic) continue;
+          SendMessageW(g_win, WM_SETICON, (WPARAM)i, (LPARAM)ic);
+          if (g_win_icons[i]) DestroyIcon(g_win_icons[i]);
+          g_win_icons[i] = ic;
+          any_ic = true;
+        }
+        ok = any_ic;
+      }
+      image_free(im);
+      host_emit(EV_REPLY, cm->req, ok ? 1u : 0u, "", 0);
+    } else if (cm->a == APP_OP_SOUND) {
+      typedef BOOL(WINAPI *FnPlaySoundW)(LPCWSTR, HMODULE, DWORD);
+      static FnPlaySoundW fn_play;
+      static bool tried_mm;
+      if (!tried_mm) {
+        tried_mm = true;
+        HMODULE mm = LoadLibraryExW(L"winmm.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (mm) fn_play = (FnPlaySoundW)(void *)GetProcAddress(mm, "PlaySoundW");
+      }
+      bool ok = false;
+      static const char pfx[] = "data:audio/wav;base64,";
+      if (cm->len > sizeof(pfx) - 1 && !strncmp(cm->s, pfx, sizeof(pfx) - 1)) {
+        uint8_t *raw = nullptr;
+        uint32_t rlen = 0;
+        if (kuaw_base64_decode(cm->s + sizeof(pfx) - 1, cm->len - (sizeof(pfx) - 1), &raw, &rlen) &&
+            rlen >= 44 && !memcmp(raw, "RIFF", 4) && !memcmp(raw + 8, "WAVE", 4)) {
+          if (cm->b < 100 && raw[20] == 1 && raw[22] <= 2 && raw[34] == 16) {
+            float gain = (float)cm->b / 100.f;
+            int16_t *pcm = (int16_t *)(raw + 44);
+            uint32_t nsamp = (rlen - 44) / 2;
+            for (uint32_t i = 0; i < nsamp; i++) pcm[i] = (int16_t)lroundf((float)pcm[i] * gain);
+          }
+          if (fn_play) fn_play(nullptr, nullptr, 0);
+          free(g_active_wav);
+          g_active_wav = raw;
+          ok = fn_play ? (fn_play((LPCWSTR)g_active_wav, nullptr, 0x0004u | 0x0001u | 0x0002u) != FALSE) : true;
+        } else free(raw);
+      } else if (cm->len > 0) {
+        Wide wf(cm->s, cm->len);
+        if (GetFileAttributesW(wf.s) != INVALID_FILE_ATTRIBUTES) {
+          ok = fn_play ? (fn_play(wf.s, nullptr, 0x00020000u | 0x0001u | 0x0002u) != FALSE) : true;
+        }
+      }
+      host_emit(EV_REPLY, cm->req, ok ? 1u : 0u, "", 0);
+    } else if (cm->a == APP_OP_MENU) {
+      if (g_win) rebuild_win_app_menu(g_win, cm->s, cm->len);
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else {
+      host_emit(EV_REPLY, cm->req, 0, "", 0);
+    }
   }
 }
 static char *g_win_clip;
@@ -2481,6 +2704,14 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       field_changed();
       if (g_field_veiled) flush_damage();
       if (g_field && g_nodes[g_field].hlen) InvalidateRect(g_edit, nullptr, FALSE);
+      return 0;
+    }
+    if (l == 0 && LOWORD(w) >= 40001 && LOWORD(w) < 40001 + g_app_menu_cnt) {
+      const char *id = g_app_menu_ids[LOWORD(w) - 40001];
+      if (!strcmp(id, "@role:quit")) PostMessageW(h, WM_CLOSE, 0, 0);
+      else if (!strcmp(id, "@role:minimize")) ShowWindow(h, SW_MINIMIZE);
+      else if (!strcmp(id, "@role:close")) PostMessageW(h, WM_CLOSE, 0, 0);
+      else host_emit(EV_APP_MENU, 0, 1, id, (uint32_t)strlen(id));
       return 0;
     }
     break;

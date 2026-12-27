@@ -4,6 +4,27 @@ import { batch, f, KANIM, KEASE, OP } from './protocol.ts';
 import { colorOf, type Color } from './style.ts';
 
 export type Easing = 'linear' | 'ease-out' | 'ease-in' | 'ease-in-out' | 'spring';
+export type MotionProfile = 'snappy' | 'natural' | 'off';
+
+let currentMotionProfile: MotionProfile = 'snappy';
+
+/** 设定全局动效风格档位（对标 Rex / Nex AnimationStyle：'snappy' = 1.0x 干脆 | 'natural' = 1.45x 弹性 | 'off' = 0ms 零延迟） */
+export function setMotionProfile(profile: MotionProfile): void {
+  if (profile === 'snappy' || profile === 'natural' || profile === 'off') {
+    currentMotionProfile = profile;
+  }
+}
+export function getMotionProfile(): MotionProfile {
+  return currentMotionProfile;
+}
+export function resolveMotionTiming(baseDuration = 160, preferSpring = false): { duration: number; easing: Easing } {
+  if (currentMotionProfile === 'off') return { duration: 0, easing: 'linear' };
+  if (currentMotionProfile === 'natural') {
+    return { duration: Math.round(baseDuration * 1.45), easing: preferSpring ? 'spring' : 'ease-in-out' };
+  }
+  return { duration: baseDuration, easing: preferSpring ? 'spring' : 'ease-out' };
+}
+
 /** 能动的几样。x、y 是相对原位的位移，不影响别的内容；width、height 会真的改尺寸，旁边的内容跟着让位 */
 export interface AnimValues {
   opacity?: number;
@@ -15,6 +36,8 @@ export interface AnimValues {
   backgroundColor?: Color | number;
   width?: number;
   height?: number;
+  /** 以节点中心为准顺时针旋转角度（度），纯 C11 合成零重排 */
+  rotate?: number;
 }
 export interface AnimSpec {
   /** 没写的从此刻的值开始。width、height、backgroundColor 只要有一样没写起点，这三样就都从此刻开始 */
@@ -33,6 +56,10 @@ export interface AnimSpec {
   inert?: boolean;
   /** 系统开了"减弱动态效果"也照播 */
   force?: boolean;
+  /** 在 C11 VSync 主线程无限循环播放（零 JS 线程唤醒，例如 <Spinner> 旋转与 <Skeleton> 呼吸） */
+  loop?: boolean;
+  /** 循环播放时奇偶周期首尾往返（ping-pong），开启时自动激活 loop */
+  alternate?: boolean;
 }
 
 const EASE: Record<Easing, number> = { linear: KEASE.LINEAR, 'ease-out': KEASE.EASE_OUT, 'ease-in': KEASE.EASE_IN, 'ease-in-out': KEASE.EASE_IN_OUT, spring: KEASE.SPRING };
@@ -45,6 +72,7 @@ const CHANNELS: readonly { key: keyof AnimValues; bit: number; rest?: number; lo
   { key: 'backgroundColor', bit: KANIM.BG },
   { key: 'width', bit: KANIM.W, lo: 0, hi: 1e6 },
   { key: 'height', bit: KANIM.H, lo: 0, hi: 1e6 },
+  { key: 'rotate', bit: KANIM.ROTATE, rest: 0, lo: -36000, hi: 36000 },
 ];
 
 /** 缓动曲线，和 native/core/anim.c 的 core_ease 一样，要一起改。只在换了节点、没法从 C 端接着走时用来估算走到哪了 */
@@ -91,8 +119,12 @@ export function animateNode(id: number, spec: AnimSpec): number {
     mask |= c.bit;
   }
   const seq = nextSeq++, flags = (spec.hold ? KANIM.HOLD_END : 0) + (current ? KANIM.FROM_CUR : 0) + (spec.force ? KANIM.FORCE : 0) + (spec.inert ? KANIM.INERT : 0);
+  const isLoop = !!(spec.loop || spec.alternate);
+  const durVal = ms(spec.duration, 160);
+  const loopBits = isLoop && durVal > 0 ? (KANIM.DLY_LOOP + (spec.alternate ? KANIM.DLY_PINGPONG : 0)) : 0;
+  const dlyWord = (ms(spec.delay, 0) + loopBits) >>> 0;
   running.set(id, seq);
-  batch.words(OP.ANIM, [id, seq, (ms(spec.duration, 160) | EASE[spec.easing ?? 'ease-out'] << 16 | mask << 20) + flags, ms(spec.delay, 0), ...vals]);
+  batch.words(OP.ANIM, [id, seq, (durVal | EASE[spec.easing ?? 'ease-out'] << 16 | mask << 20) + flags, dlyWord, ...vals]);
   return seq;
 }
 /** 立刻停掉，回到样式本来的样子 */

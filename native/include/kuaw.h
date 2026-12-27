@@ -90,6 +90,7 @@ enum {
   EV_ANIM_DONE,   // 动画自然播完：seq 是 OP_ANIM 给的序号。中途被换掉、取消、节点被删都不发，所以收到的一定不是过期的
   EV_DROP,        // 操作系统外部文件拖入窗口：node 为命中节点，seq 为 DROP_* 阶段，payload 为 "x,y\n/abs/path1\n..."
   EV_LIFECYCLE,   // 应用前后台与系统内存告警生命周期：seq 为 LIFE_* 阶段，payload 为 "active"|"inactive"|"background"|"memory-warning"
+  EV_APP_MENU,    // 系统顶部原生菜单栏点击事件：payload 为菜单项 id
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
@@ -132,11 +133,13 @@ enum {
   CMD_SHARE = 18,       // 系统原生分享面板（UIActivityViewController / Intent.ACTION_SEND）：前三行 title/url/files，第 4 行起为正文
   CMD_SHELL = 19,       // 系统安全外链/本地文件/目录打开与高亮定位：arg_a 为 SHELL_OP_*，payload 为 URL 或 UTF-8 路径
   CMD_ALERT = 20,       // 系统原生模态警告/确认框与桌面通知：arg_a 为 ALERT_OP_*，arg_b 为级别，payload 按行分段
+  CMD_APP = 21,         // 系统应用级原生能力（Dock 角标/注意弹跳/动态图标/内存与本地音效/顶部菜单栏）：arg_a 为 APP_OP_*
   CMD_MAX
 };
 enum { SHELL_OPEN_URL = 0, SHELL_OPEN_PATH = 1, SHELL_REVEAL_PATH = 2 };
 enum { ALERT_MODAL = 0, ALERT_NOTIFY = 1 };
 enum { ALERT_INFO = 0, ALERT_WARN = 1, ALERT_ERROR = 2 };
+enum { APP_OP_BADGE = 0, APP_OP_ATTENTION = 1, APP_OP_ICON = 2, APP_OP_SOUND = 3, APP_OP_MENU = 4, APP_OP_MAX };
 #define KSEL_BG 0x3b82f655u
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
 enum { TRAY_ENABLE = 1, TRAY_CLOSE_HIDE = 2 };
@@ -155,9 +158,13 @@ enum {
   WIN_OP_CENTER = 9,         // 将主窗口在当前显示器工作区居中，回传最新几何状态
   WIN_OP_ALWAYS_ON_TOP = 10, // 设置窗口置顶状态：arg_b 为 1 置顶，0 取消置顶
   WIN_OP_MIN_SIZE = 11,      // 设置窗口最小内容区逻辑宽高：payload 为 "min_w,min_h"
+  WIN_OP_TITLEBAR = 12,      // 窗口标题栏形态：arg_b 为 WIN_TITLEBAR_*（默认 / 沉浸式内嵌红绿灯 / 完全无边框）
+  WIN_OP_FULLSCREEN = 13,    // 原生全屏控制：arg_b 为 0=退出全屏, 1=进入全屏, 2=切换全屏
+  WIN_OP_START_DRAG = 14,    // 由自定义顶栏指针按下触发操作系统原生窗口拖拽移动
   WIN_OP_MAX
 };
 enum { WIN_BACKDROP_NONE = 0, WIN_BACKDROP_MICA = 1, WIN_BACKDROP_ACRYLIC = 2, WIN_BACKDROP_TABBED = 3, WIN_BACKDROP_MAX };
+enum { WIN_TITLEBAR_DEFAULT = 0, WIN_TITLEBAR_HIDDEN_INSET = 1, WIN_TITLEBAR_FRAMELESS = 2, WIN_TITLEBAR_MAX };
 enum {
   AX_AUTO = 0,
   AX_NONE = 1,     // aria-hidden / role="none"：从读屏树中隐藏
@@ -182,14 +189,17 @@ enum {
   KANIM_BG = 1 << 4,      // RGBA，盖过样式里的底色
   KANIM_W = 1 << 5,       // 宽，会触发重排
   KANIM_H = 1 << 6,       // 高，会触发重排
-  KANIM_ALL = 0x7f,
+  KANIM_ROTATE = 1 << 7,  // 以节点中心为准顺时针旋转角度（度），纯合成零重排
+  KANIM_ALL = 0xff,
   KANIM_GEO = KANIM_W | KANIM_H,
-  KANIM_CHANNELS = 7
+  KANIM_CHANNELS = 8
 };
 #define KANIM_HOLD_END (1u << 28) // 播完停在终点，直到节点被删或再来一条。离场要用：从播完到业务把节点删掉隔着一次线程往返，不停住会闪回原样
 #define KANIM_FROM_CUR (1u << 29) // 起点取此刻的值，忽略帧里的 from。中途反向时接得上，不跳
 #define KANIM_FORCE (1u << 30)    // 系统开了"减弱动态效果"也照播
 #define KANIM_INERT (1u << 31)    // 节点和子树算已经退场：点击穿过去，读屏、Tab 都跳过
+#define KANIM_DLY_LOOP (1u << 30)     // delay 字高位标记：VSync 无限循环（零 JS 线程唤醒）
+#define KANIM_DLY_PINGPONG (1u << 31) // delay 字高位标记：循环时奇偶周期首尾往返呼吸（需与 KANIM_DLY_LOOP 同时开启）
 
 // ---------- 内联富文本分段（OP_SPANS）----------
 enum {
@@ -256,7 +266,7 @@ typedef struct KAnim {
   uint32_t seq, delay_ms, at;
   uint16_t dur_ms;
   uint8_t ease, mask;
-  bool active, hold, inert; // active = 还在动；播完停在终点的不算
+  bool active, hold, inert, loop, pingpong; // active = 还在动；播完停在终点的不算
   KAnimVal from[KANIM_CHANNELS], to[KANIM_CHANNELS], cur[KANIM_CHANNELS];
 } KAnim;
 
@@ -404,6 +414,7 @@ bool core_reduce_motion(void);
 float core_ease(uint32_t kind, float u);                  // 缓动曲线。packages/runtime/src/anim.ts 里有一份同样的，要一起改
 bool core_node_visual_state(uint32_t id, float *alpha, float *tx, float *ty, float *scale); // 自己和祖先的动画叠在一起；false = 都没有动画
 bool core_anim_xform(const Node *n, float m[5]);          // 画这个节点之前要套的变形 {中心x, 中心y, 位移x, 位移y, 缩放}；false = 不用
+float core_anim_rot(const Node *n);                       // 节点当前绕中心顺时针旋转弧度（0 = 不旋转）
 bool core_anim_unmap(const Node *n, float *x, float *y);  // 把画面上的点换回这个节点排版时的坐标；false = 缩没了，点不到
 bool core_inert(uint32_t id);                             // 自己或祖先正在退场
 bool core_span_clip(const Node *n, const KSpan *sp, uint32_t *start_out, uint32_t *end_out); // 校验并裁剪分段到当前 UTF-8 码点边界；越界或落在续字节返回 false

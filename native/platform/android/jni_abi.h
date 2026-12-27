@@ -68,7 +68,8 @@ enum {
   KDL_EDIT_SYNC = 7, // visible(u32), nodeId(u32), mode(u32: 低 8 位 0=plain,1=pass,2=multi；bit8=bold，bit9=mono), dirtyText(u32), x,y,w,h,fontSize(5×f32), fg(u32), textLen(u32), hintLen(u32), text+hint+pad
   KDL_IMAGE = 8,     // nodeId(u32), rev(u32), clipX,clipY,clipW,clipH,rad,dstX,dstY,dstW,dstH,alpha(10×f32), hasPayload(u32), [if hasPayload: byteLen(u32)+rawBytes+4B pad]
   KDL_XFORM_PUSH = 9, // cx, cy, tx, ty, scale (5×f32)：以 (cx,cy) 为中心缩放，再平移 (tx,ty)。不透明度已经乘进各条指令的颜色里
-  KDL_XFORM_POP = 10  // 无附加字
+  KDL_XFORM_POP = 10, // 无附加字
+  KDL_ROTATE_PUSH = 11 // cx, cy, deg (3×f32)：以 (cx,cy) 为中心顺时针旋转 deg 度，配对 KDL_XFORM_POP
 };
 
 // 分段的字重和字体。"没设"要和"明确设成常规"分得开：外层是粗体时，前者跟着粗，后者要变回来

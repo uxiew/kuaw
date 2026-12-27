@@ -90,6 +90,7 @@ typedef struct Gtk4Api {
   void (*cairo_restore)(void *cr);
   void (*cairo_translate)(void *cr, double tx, double ty);
   void (*cairo_scale)(void *cr, double sx, double sy);
+  void (*cairo_rotate)(void *cr, double angle);
   void (*cairo_rectangle)(void *cr, double x, double y, double w, double h);
   void (*cairo_clip)(void *cr);
   void (*cairo_new_path)(void *cr);
@@ -232,6 +233,10 @@ typedef struct Gtk4Api {
   void (*gtk_window_maximize)(void *win);
   void (*gtk_window_unmaximize)(void *win);
   int (*gtk_window_is_maximized)(void *win);
+  void (*gtk_window_set_decorated)(void *win, int setting);
+  void (*gtk_window_fullscreen)(void *win);
+  void (*gtk_window_unfullscreen)(void *win);
+  void (*gdk_display_beep)(void *display);
   int (*pango_layout_xy_to_index)(void *layout, int x, int y, int *index_, int *trailing);
   size_t (*gdk_file_list_get_type)(void);
   void *(*gdk_file_list_get_files)(const void *file_list);

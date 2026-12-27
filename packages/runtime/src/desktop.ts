@@ -2,7 +2,7 @@
 // 所有调用经 OP.CMD 走宿主，在 QuickJS 单文件发布态、kuaw-headless 与 kuaw dev（Node --inspect 子进程）下 100% 同构。
 import { dispatchAnimDone } from './anim.ts';
 import { base64ToBytes } from './prelude/encoding.ts';
-import { batch, CMD, EV, f, GKEY, KMOD, MENU_FLAG, OP, TRAY_EV, TRAY_FLAG, WIN_OP } from './protocol.ts';
+import { batch, CMD, EV, f, GKEY, KMOD, MENU_FLAG, OP, TRAY_EV, TRAY_FLAG, WIN_OP, WIN_TITLEBAR } from './protocol.ts';
 
 let nextReq = 1;
 const pending = new Map<number, (res: { ok: boolean; code: number; text: string }) => void>();
@@ -32,6 +32,10 @@ let lifecycleHook: ((seq: number, raw: string) => void) | null = null;
 export function bindLifecycleDispatcher(fn: (seq: number, raw: string) => void) { lifecycleHook = fn; }
 export function dispatchLifecycleFromNative(seq: number, raw: string) { lifecycleHook?.(seq, raw); }
 
+let appMenuHook: ((itemId: string) => void) | null = null;
+export function bindAppMenuDispatcher(fn: (itemId: string) => void) { appMenuHook = fn; }
+export function dispatchAppMenuFromNative(itemId: string) { appMenuHook?.(itemId); }
+
 function ensureFallbackEventHook() {
   if (typeof kuaw !== 'undefined' && !kuaw.onevent) {
     kuaw.onevent = (kind, id, seq, text) => {
@@ -42,6 +46,7 @@ function ensureFallbackEventHook() {
       else if (kind === EV.EXT) extEventHook?.(text);
       else if (kind === EV.ANIM_DONE) dispatchAnimDone(id, seq);
       else if (kind === EV.LIFECYCLE) lifecycleHook?.(seq, text);
+      else if (kind === EV.APP_MENU) appMenuHook?.(text);
     };
   }
 }
@@ -346,6 +351,13 @@ export interface WindowBoundsPatch {
   height?: number;
 }
 
+export type WindowTitlebarStyle = 'default' | 'hiddenInset' | 'frameless';
+
+export interface WindowExtendedBounds extends WindowBounds {
+  readonly fullscreen: boolean;
+  readonly titlebar: WindowTitlebarStyle;
+}
+
 function parseWindowBounds(raw: string): WindowBounds | null {
   if (!raw) return null;
   const [x, y, width, height, vis, max] = raw.split(',').map(Number);
@@ -353,10 +365,26 @@ function parseWindowBounds(raw: string): WindowBounds | null {
   return { x: x!, y: y!, width: width!, height: height!, visible: vis !== 0, maximized: max === 1 };
 }
 
+function parseWindowExtendedBounds(raw: string): WindowExtendedBounds | null {
+  const base = parseWindowBounds(raw);
+  if (!base) return null;
+  const parts = raw.split(',').map(Number);
+  const full = parts[6] === 1;
+  const tbNum = parts[7] ?? 0;
+  const titlebar: WindowTitlebarStyle = tbNum === 1 ? 'hiddenInset' : tbNum === 2 ? 'frameless' : 'default';
+  return { ...base, fullscreen: full, titlebar };
+}
+
 /** 查询当前主窗口屏幕坐标、内容区逻辑尺寸（DIP）、可见态与最大化状态 */
 export async function getWindowBounds(): Promise<WindowBounds | null> {
   const r = await sendCmd(CMD.WINDOW, WIN_OP.GET, 0, '');
   return r.ok ? parseWindowBounds(r.text) : null;
+}
+
+/** 查询包含全屏状态与标题栏形态的主窗口完整状态 */
+export async function getWindowState(): Promise<WindowExtendedBounds | null> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.GET, 1, '');
+  return r.ok ? parseWindowExtendedBounds(r.text) : null;
 }
 
 /** 设置主窗口屏幕位置与内容区逻辑尺寸（x/y 缺省保持原位置；各桌面端自动执行离屏显示器边界钳制） */
@@ -434,6 +462,39 @@ export async function setWindowMinSize(minWidth: number, minHeight: number): Pro
   return r.ok;
 }
 
+const TITLEBAR_MAP: Record<WindowTitlebarStyle, number> = {
+  default: WIN_TITLEBAR.DEFAULT,
+  hiddenInset: WIN_TITLEBAR.HIDDEN_INSET,
+  frameless: WIN_TITLEBAR.FRAMELESS,
+};
+
+/** 切换主窗口原生标题栏形态（macOS hiddenInset 内嵌红绿灯沉浸式顶栏 / Windows & Linux 无边框自定义顶栏） */
+export async function setWindowTitlebar(style: WindowTitlebarStyle): Promise<boolean> {
+  const code = TITLEBAR_MAP[style] ?? WIN_TITLEBAR.DEFAULT;
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.TITLEBAR, code, '');
+  return r.ok;
+}
+
+/** 进入、退出或切换主窗口系统原生全屏模式（不传参数时自动切换） */
+export async function setWindowFullscreen(fullscreen?: boolean): Promise<boolean> {
+  const mode = fullscreen === undefined ? 2 : fullscreen ? 1 : 0;
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.FULLSCREEN, mode, '');
+  return r.ok;
+}
+
+/** 切换主窗口系统原生全屏模式并返回切换后的最新全屏布尔状态 */
+export async function toggleWindowFullscreen(): Promise<boolean> {
+  await setWindowFullscreen(undefined);
+  const st = await getWindowState();
+  return Boolean(st?.fullscreen);
+}
+
+/** 在自定义沉浸式顶栏（如 <WindowDragRegion>）按下鼠标时触发操作系统原生窗口拖拽移动 */
+export async function startWindowDrag(): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.START_DRAG, 0, '');
+  return r.ok;
+}
+
 /** 忽略 closeToTray 关闭拦截，立即干净退出宿主进程 */
 export async function quitApp(): Promise<boolean> {
   const r = await sendCmd(CMD.WINDOW, WIN_OP.QUIT, 0, '');
@@ -442,10 +503,15 @@ export async function quitApp(): Promise<boolean> {
 
 export const windowControl = {
   getBounds: getWindowBounds,
+  getState: getWindowState,
   setBounds: setWindowBounds,
   center: centerWindow,
   setAlwaysOnTop: setWindowAlwaysOnTop,
   setMinSize: setWindowMinSize,
+  setTitlebar: setWindowTitlebar,
+  setFullscreen: setWindowFullscreen,
+  toggleFullscreen: toggleWindowFullscreen,
+  startDrag: startWindowDrag,
   show: showWindow,
   hide: hideWindow,
   toggle: toggleWindow,

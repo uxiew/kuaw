@@ -2,7 +2,7 @@
 // v-if / v-show / KeepAlive 怎么配合都由它管，这里只负责把"从哪到哪"翻译成一条 OP_ANIM，播完再告诉它。
 import { BaseTransition, defineComponent, h, type PropType, type SlotsType } from '@vue/runtime-core';
 import {
-  animateNode, batch, bgOf, cancelAnimation, ease, measureNode, onAnimDone, type AnimSpec, type AnimValues, type Easing, type NodeRect,
+  animateNode, batch, bgOf, cancelAnimation, ease, getMotionProfile, measureNode, onAnimDone, type AnimSpec, type AnimValues, type Easing, type NodeRect,
 } from '@kuaw/runtime';
 import type { NodeHandle } from './primitives.ts';
 import type { HostNode } from './renderer.ts';
@@ -18,9 +18,9 @@ const PRESETS: Record<TransitionPreset, AnimValues> = {
   'slide-right': { opacity: 0, x: -24 },
   collapse: { opacity: 0, height: 0 },
 };
-const REST = { opacity: 1, x: 0, y: 0, scale: 1 } as const;
+const REST = { opacity: 1, x: 0, y: 0, scale: 1, rotate: 0 } as const;
 const SIZES = ['width', 'height'] as const;
-const NUMERIC = ['opacity', 'x', 'y', 'scale', ...SIZES] as const;
+const NUMERIC = ['opacity', 'x', 'y', 'scale', 'rotate', ...SIZES] as const;
 
 /** JS 这边记的一份账：这个节点正从哪到哪、什么时候开始的 */
 export interface Motion { from: AnimValues; to: AnimValues; at: number; ms: number; delay: number; easing: Easing }
@@ -129,7 +129,16 @@ export const KuawTransition = defineComponent({
       console.warn(`[kuaw] <Transition> 的 ${odd.join('、')} 在这里不起作用：没有 CSS 类，也不能自己逐帧画。换成 preset="fade" 这样的预设，或者用 enterFrom / leaveTo 写起止值`);
     }
     const away = (): AnimValues => p.enterFrom ?? PRESETS[p.preset] ?? PRESETS.fade;
-    const timing = (way: 'enter' | 'leave') => ({ duration: typeof p.duration === 'object' ? p.duration[way] : p.duration, delay: p.delay, easing: p.easing });
+    const timing = (way: 'enter' | 'leave') => {
+      const prof = getMotionProfile();
+      const base = typeof p.duration === 'object' ? p.duration[way] : p.duration;
+      if (prof === 'off') return { duration: 0, delay: 0, easing: 'linear' as Easing };
+      if (prof === 'natural') {
+        const useSpring = p.easing === 'ease-out' && (p.preset === 'scale' || p.preset === 'slide-up' || p.preset === 'slide-down');
+        return { duration: Math.round(base * 1.45), delay: p.delay, easing: (useSpring ? 'spring' : p.easing) as Easing };
+      }
+      return { duration: base, delay: p.delay, easing: p.easing };
+    };
     // 退到一半又用 v-if 打开：Vue 会把旧节点直接删掉、换一个新的。把旧节点走到哪了递给新的，接着走才不会闪
     let left: AnimValues | null = null, take: AnimValues | null = null;
     const hooks = {

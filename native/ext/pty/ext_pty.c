@@ -12,6 +12,7 @@
 
 typedef struct {
   PtyMutex reg_mu;
+  PtyMutex spawn_mu;
   const KuawExtHostApi *host;
   PtyPane panes[KUAW_MAX_PTY_PANES];
   uint32_t next_id;
@@ -89,6 +90,7 @@ static uint32_t pty_create_pane_internal(
   const char *shell_bin,
   const char *cmd_str,
   const char *session_id,
+  const char *window_id,
   const char *title,
   char err_out[256]
 ) {
@@ -121,17 +123,23 @@ static uint32_t pty_create_pane_internal(
 #endif
   vt_pane_screen_init(slot, cols, rows, scrollback);
   snprintf(slot->session_id, sizeof slot->session_id, "%s", (session_id && session_id[0]) ? session_id : "main");
+  snprintf(slot->window_id, sizeof slot->window_id, "%s", (window_id && window_id[0]) ? window_id : "win-1");
   if (title && title[0]) snprintf(slot->title, sizeof slot->title, "%s", title);
   snprintf(slot->agent_state, sizeof slot->agent_state, "idle");
+  (void)pty_csprng_hex(slot->osc7577_token);
   slot->seq = 1;
   slot->last_output_ns = st->host && st->host->now_ns ? st->host->now_ns() : 0;
 
   char home_copy[1024];
   snprintf(home_copy, sizeof home_copy, "%s", st->nex_home);
+  uint16_t srv_port = st->srv_port;
   uint32_t new_id = slot->id;
   pty_mutex_unlock(&st->reg_mu);
 
-  if (!pty_os_spawn(slot, shell_bin, cmd_str, cwd, home_copy, err_out)) {
+  pty_mutex_lock(&st->spawn_mu);
+  bool spawned = pty_os_spawn(slot, shell_bin, cmd_str, cwd, home_copy, srv_port, err_out);
+  pty_mutex_unlock(&st->spawn_mu);
+  if (!spawned) {
     pty_mutex_lock(&st->reg_mu);
     vt_pane_screen_free(slot);
     pty_mutex_destroy(&slot->mu);
@@ -151,7 +159,9 @@ static bool pty_close_pane_by_id(PtyState *st, uint32_t pane_id) {
   }
   pty_mutex_unlock(&st->reg_mu);
 
+  pty_mutex_lock(&st->spawn_mu);
   pty_os_close(p);
+  pty_mutex_unlock(&st->spawn_mu);
 
   pty_mutex_lock(&st->reg_mu);
   if (p->used && p->id == pane_id) {
@@ -271,21 +281,26 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
     pty_http_reply(c, 200, "OK", "application/json; charset=utf-8", out.data, out.len);
   } else if (!strcmp(method, "POST") && !strcmp(path, "/v1/run")) {
     int parent_id = pty_json_get_int(body, "parentPaneId", 0);
-    char split[32] = "right", sess[64] = "", cwd[512] = "", title[256] = "";
+    bool focus = pty_json_get_bool(body, "focus", true);
+    char split[32] = "right", sess[64] = "", win_id[64] = "", cwd[512] = "", title[256] = "";
     pty_json_get_str(body, "split", split, sizeof split);
     pty_json_get_str(body, "sessionId", sess, sizeof sess);
+    pty_json_get_str(body, "windowId", win_id, sizeof win_id);
     pty_json_get_str(body, "cwd", cwd, sizeof cwd);
     pty_json_get_str(body, "title", title, sizeof title);
     char *cmd_str = pty_json_alloc_str(body, "cmd", NULL);
 
     // 若未传 cwd 或 sessionId，继承调用方所在的父窗格
-    if (!cwd[0] || !sess[0]) {
+    if (!cwd[0] || !sess[0] || !win_id[0]) {
       pty_mutex_lock(&st->reg_mu);
       PtyPane *parent = pty_find_pane_locked(st, (uint32_t)parent_id);
       if (parent) {
         pty_mutex_lock(&parent->mu);
         if (!cwd[0]) snprintf(cwd, sizeof cwd, "%s", parent->cwd);
-        if (!sess[0]) snprintf(sess, sizeof sess, "%s", parent->session_id);
+        if (!sess[0] && strcmp(split, "session") != 0) snprintf(sess, sizeof sess, "%s", parent->session_id);
+        if (!win_id[0] && strcmp(split, "session") != 0 && strcmp(split, "window") != 0 && strcmp(split, "tab") != 0) {
+          snprintf(win_id, sizeof win_id, "%s", parent->window_id);
+        }
         parent_id = (int)parent->id;
         pty_mutex_unlock(&parent->mu);
       }
@@ -296,7 +311,9 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
     uint32_t nid = pty_create_pane_internal(
       st, KUAW_PTY_DEFAULT_COLS, KUAW_PTY_DEFAULT_ROWS, KUAW_PTY_DEFAULT_SCROLLBACK,
       cwd[0] ? cwd : NULL, NULL, (cmd_str && cmd_str[0]) ? cmd_str : NULL,
-      sess[0] ? sess : "main", title[0] ? title : (cmd_str && cmd_str[0] ? cmd_str : NULL), err
+      sess[0] ? sess : "main",
+      win_id[0] ? win_id : "win-1",
+      title[0] ? title : (cmd_str && cmd_str[0] ? cmd_str : NULL), err
     );
     free(cmd_str);
 
@@ -310,10 +327,15 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       if (st->host && st->host->emit_event) {
         PtyBuf ev;
         pty_buf_init(&ev, 256);
-        pty_buf_printf(&ev, "{\"paneId\":%u,\"parentPaneId\":%d,\"split\":", nid, parent_id);
+        pty_buf_printf(&ev, "{\"paneId\":%u,\"parentPaneId\":%d,\"focus\":%s,\"split\":",
+                       nid, parent_id, focus ? "true" : "false");
         pty_buf_json_str(&ev, split[0] ? split : "right");
         pty_buf_puts(&ev, ",\"sessionId\":");
         pty_buf_json_str(&ev, sess[0] ? sess : "main");
+        pty_buf_puts(&ev, ",\"windowId\":");
+        pty_buf_json_str(&ev, win_id);
+        pty_buf_puts(&ev, ",\"title\":");
+        pty_buf_json_str(&ev, title);
         pty_buf_putc(&ev, '}');
         if (ev.data) st->host->emit_event("pty", "cli_spawn", ev.data, ev.len);
         pty_buf_free(&ev);
@@ -334,9 +356,22 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       pty_buf_puts(&out, "{\"ok\":false,\"error\":\"pane not found\"}");
       pty_http_reply(c, 404, "Not Found", "application/json; charset=utf-8", out.data, out.len);
     } else {
-      bool ok = true;
-      if (txt && tlen > 0) ok = pty_os_write_raw(p, txt, tlen);
-      if (ok && submit) ok = pty_os_write_raw(p, "\r", 1);
+      // 对齐 Rex send --submit 规范：剥离最多 1 个末尾换行，按窗格 ?2004h 括号粘贴状态将文本与 \r 单次原子写入
+      pty_mutex_lock(&p->mu);
+      bool bp = p->bracketed_paste;
+      pty_mutex_unlock(&p->mu);
+      if (submit && txt && tlen > 0 && txt[tlen - 1] == '\n') {
+        tlen--;
+        if (tlen > 0 && txt[tlen - 1] == '\r') tlen--;
+      }
+      PtyBuf wb;
+      pty_buf_init(&wb, tlen + 24);
+      if (bp && tlen > 0) pty_buf_put_mem(&wb, "\x1b[200~", 6);
+      if (txt && tlen > 0) pty_buf_put_mem(&wb, txt, tlen);
+      if (bp && tlen > 0) pty_buf_put_mem(&wb, "\x1b[201~", 6);
+      if (submit) pty_buf_putc(&wb, '\r');
+      bool ok = wb.len == 0 || pty_os_write_raw(p, wb.data, wb.len);
+      pty_buf_free(&wb);
       free(txt);
       pty_buf_printf(&out, "{\"ok\":%s}", ok ? "true" : "false");
       pty_http_reply(c, ok ? 200 : 500, ok ? "OK" : "Error", "application/json; charset=utf-8", out.data, out.len);
@@ -466,7 +501,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       pty_http_reply(c, 404, "Not Found", "application/json; charset=utf-8", out.data, out.len);
     } else {
       pty_mutex_lock(&p->mu);
-      int ev = vt_handle_osc_7501(p, body);
+      int ev = vt_handle_osc_7501(p, body, true, NULL);
       p->seq++;
       uint32_t real_id = p->id;
       uint64_t seq = p->seq;
@@ -483,6 +518,57 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       pty_buf_putc(&out, '}');
       pty_http_reply(c, 200, "OK", "application/json; charset=utf-8", out.data, out.len);
     }
+  } else if (!strcmp(method, "POST") && !strcmp(path, "/v1/action")) {
+    char action[48] = {0}, target[512] = {0}, name[256] = {0}, mode[24] = {0}, dir[24] = {0};
+    uint32_t pid_q = (uint32_t)pty_json_get_int(body, "paneId", 0);
+    int cols = pty_json_get_int(body, "cols", 0);
+    int rows = pty_json_get_int(body, "rows", 0);
+    int delta = pty_json_get_int(body, "delta", 5);
+    pty_json_get_str(body, "action", action, sizeof action);
+    pty_json_get_str(body, "target", target, sizeof target);
+    pty_json_get_str(body, "name", name, sizeof name);
+    pty_json_get_str(body, "mode", mode, sizeof mode);
+    pty_json_get_str(body, "dir", dir, sizeof dir);
+
+    pty_mutex_lock(&st->reg_mu);
+    PtyPane *p = pty_find_pane_locked(st, pid_q);
+    uint32_t real_id = p ? p->id : pid_q;
+    if (p && !strcmp(action, "rename_block") && name[0]) {
+      pty_mutex_lock(&p->mu);
+      snprintf(p->title, sizeof p->title, "%s", name);
+      p->seq++;
+      pty_mutex_unlock(&p->mu);
+    } else if (p && !strcmp(action, "resize_grid") && (cols > 0 || rows > 0)) {
+      pty_mutex_lock(&p->mu);
+      int nc = cols > 0 ? cols : p->primary.n_cols;
+      int nr = rows > 0 ? rows : p->primary.n_rows;
+      vt_pane_resize_grids(p, nc, nr);
+      nc = p->primary.n_cols;
+      nr = p->primary.n_rows;
+      pty_mutex_unlock(&p->mu);
+      pty_os_resize(p, nc, nr);
+    }
+    pty_mutex_unlock(&st->reg_mu);
+
+    if (st->host && st->host->emit_event) {
+      PtyBuf ev;
+      pty_buf_init(&ev, 256);
+      pty_buf_printf(&ev, "{\"action\":");
+      pty_buf_json_str(&ev, action);
+      pty_buf_printf(&ev, ",\"paneId\":%u,\"delta\":%d,\"target\":", real_id, delta);
+      pty_buf_json_str(&ev, target);
+      pty_buf_puts(&ev, ",\"name\":");
+      pty_buf_json_str(&ev, name);
+      pty_buf_puts(&ev, ",\"mode\":");
+      pty_buf_json_str(&ev, mode);
+      pty_buf_puts(&ev, ",\"dir\":");
+      pty_buf_json_str(&ev, dir);
+      pty_buf_putc(&ev, '}');
+      if (ev.data) st->host->emit_event("pty", "cli_action", ev.data, ev.len);
+      pty_buf_free(&ev);
+    }
+    pty_buf_printf(&out, "{\"ok\":true,\"paneId\":%u}", real_id);
+    pty_http_reply(c, 200, "OK", "application/json; charset=utf-8", out.data, out.len);
   } else if (!strcmp(method, "POST") && !strcmp(path, "/v1/close")) {
     uint32_t pid_q = (uint32_t)pty_json_get_int(body, "paneId", 0);
     pty_mutex_lock(&st->reg_mu);
@@ -695,6 +781,7 @@ static bool pty_ext_init(const KuawExtHostApi *host, void **out_state) {
   PtyState *st = (PtyState *)calloc(1, sizeof *st);
   if (!st) return false;
   pty_mutex_init(&st->reg_mu);
+  pty_mutex_init(&st->spawn_mu);
   st->host = host;
 #if !KUAW_PTY_MOBILE
   st->srv_sock = PTY_BAD_SOCK;
@@ -747,6 +834,7 @@ static void pty_ext_cleanup(const KuawExtHostApi *host, void *raw_state) {
       (void)pty_close_pane_by_id(st, pid);
     }
   }
+  pty_mutex_destroy(&st->spawn_mu);
   pty_mutex_destroy(&st->reg_mu);
   if (g_pty_singleton == st) g_pty_singleton = NULL;
   free(st);
@@ -809,10 +897,11 @@ static void pty_m_spawn(KuawExtCall *call, KuawExtResult *res) {
   int cols = pty_json_get_int(call->text, "cols", KUAW_PTY_DEFAULT_COLS);
   int rows = pty_json_get_int(call->text, "rows", KUAW_PTY_DEFAULT_ROWS);
   int sb = pty_json_get_int(call->text, "scrollback", KUAW_PTY_DEFAULT_SCROLLBACK);
-  char cwd[512] = {0}, shell_bin[256] = {0}, sess[64] = {0}, title[256] = {0};
+  char cwd[512] = {0}, shell_bin[256] = {0}, sess[64] = {0}, win_id[64] = {0}, title[256] = {0};
   pty_json_get_str(call->text, "cwd", cwd, sizeof cwd);
   pty_json_get_str(call->text, "shell", shell_bin, sizeof shell_bin);
   pty_json_get_str(call->text, "sessionId", sess, sizeof sess);
+  pty_json_get_str(call->text, "windowId", win_id, sizeof win_id);
   pty_json_get_str(call->text, "title", title, sizeof title);
   char *cmd_str = pty_json_alloc_str(call->text, "cmd", NULL);
 
@@ -823,6 +912,7 @@ static void pty_m_spawn(KuawExtCall *call, KuawExtResult *res) {
     shell_bin[0] ? shell_bin : NULL,
     (cmd_str && cmd_str[0]) ? cmd_str : NULL,
     sess[0] ? sess : "main",
+    win_id[0] ? win_id : "win-1",
     title[0] ? title : NULL,
     err
   );
@@ -1043,14 +1133,37 @@ static void pty_m_clear_alerts(KuawExtCall *call, KuawExtResult *res) {
   if (p) {
     pty_mutex_lock(&p->mu);
     p->unread_alerts = 0;
-    if (!strcmp(p->agent_state, "attention") || !strcmp(p->agent_state, "done")) {
+    if (!strcmp(p->agent_state, "blocked") || !strcmp(p->agent_state, "attention") || !strcmp(p->agent_state, "done")) {
       snprintf(p->agent_state, sizeof p->agent_state, "idle");
+      p->agent_kind[0] = 0;
     }
     p->seq++;
     pty_mutex_unlock(&p->mu);
   }
   pty_mutex_unlock(&st->reg_mu);
   kuaw_ext_ok_cstr(res, call->host, "{\"ok\":true}");
+}
+
+static void pty_m_set_meta(KuawExtCall *call, KuawExtResult *res) {
+  PtyState *st = (PtyState *)call->ext_state;
+  uint32_t id = (uint32_t)pty_json_get_int(call->text, "paneId", 0);
+  char sess[64] = {0}, win_id[64] = {0}, title[256] = {0};
+  bool has_sess = pty_json_get_str(call->text, "sessionId", sess, sizeof sess);
+  bool has_win = pty_json_get_str(call->text, "windowId", win_id, sizeof win_id);
+  bool has_title = pty_json_get_str(call->text, "title", title, sizeof title);
+
+  pty_mutex_lock(&st->reg_mu);
+  PtyPane *p = pty_find_pane_locked(st, id);
+  if (p) {
+    pty_mutex_lock(&p->mu);
+    if (has_sess && sess[0]) snprintf(p->session_id, sizeof p->session_id, "%s", sess);
+    if (has_win && win_id[0]) snprintf(p->window_id, sizeof p->window_id, "%s", win_id);
+    if (has_title && title[0]) snprintf(p->title, sizeof p->title, "%s", title);
+    p->seq++;
+    pty_mutex_unlock(&p->mu);
+  }
+  pty_mutex_unlock(&st->reg_mu);
+  kuaw_ext_ok_cstr(res, call->host, p ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
 static void pty_m_feed_synthetic(KuawExtCall *call, KuawExtResult *res) {
@@ -1083,7 +1196,7 @@ static void pty_m_close(KuawExtCall *call, KuawExtResult *res) {
 static const KuawExtMethod PTY_METHODS[] = {
   {"info", pty_m_info, KUAW_EXT_SYNC},
   {"ensureServer", pty_m_ensure_server, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
-  {"spawn", pty_m_spawn, KUAW_EXT_ASYNC},
+  {"spawn", pty_m_spawn, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
   {"write", pty_m_write, KUAW_EXT_ASYNC},
   {"sendKey", pty_m_send_key, KUAW_EXT_ASYNC},
   {"resize", pty_m_resize, KUAW_EXT_ASYNC},
@@ -1092,8 +1205,9 @@ static const KuawExtMethod PTY_METHODS[] = {
   {"search", pty_m_search, KUAW_EXT_ASYNC},
   {"list", pty_m_list, KUAW_EXT_ASYNC},
   {"clearAlerts", pty_m_clear_alerts, KUAW_EXT_ASYNC},
+  {"setMeta", pty_m_set_meta, KUAW_EXT_ASYNC},
   {"feedSynthetic", pty_m_feed_synthetic, KUAW_EXT_ASYNC},
-  {"close", pty_m_close, KUAW_EXT_ASYNC},
+  {"close", pty_m_close, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
 };
 
 static const KuawExtensionV1 PTY_EXT = {

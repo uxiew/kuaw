@@ -104,6 +104,7 @@ int main(int ac, char **av) {
                   : ck == CMD_TRAY ? rnd(4)
                   : ck == CMD_GLOBAL_KEY ? rnd(GKEY_MAX_SLOTS + 1)
                   : ck == CMD_WINDOW ? rnd(WIN_OP_MAX + 1)
+                  : ck == CMD_APP ? rnd(APP_OP_MAX + 1)
                   : (rnd(2) ? 0xffffffffu : F(rnd(400)));
       uint32_t cb = ck == CMD_GLOBAL_KEY ? ((rnd(3) ? GKEY_REG_BIT : 0u) | rnd(32)) : ck == CMD_WINDOW ? rnd(WIN_BACKDROP_MAX + 1) : (rnd(2) ? 0xffffffffu : F(rnd(400)));
       w[p++] = v(1 + rnd(1000)), w[p++] = v(ck), w[p++] = v(ca), w[p++] = v(cb), STR_();
@@ -113,7 +114,8 @@ int main(int ac, char **av) {
     case OP_IMAGE: w[p++] = v(live(K_IMAGE)), w[p++] = v(rnd(3)), w[p++] = v(F(rnd(128))), w[p++] = v(F(rnd(128))), STR_(); break;
     case OP_ANIM: {
       uint32_t m = rnd(8) ? rnd(KANIM_ALL + 1) : 0;
-      w[p++] = v(live(rnd(3) ? K_BOX : -1)), w[p++] = v(rnd(1000)), w[p++] = v((rnd(6) ? rnd(300) : 0) | rnd(KEASE_MAX) << 16 | m << 20 | rnd(16) << 28), w[p++] = v(rnd(4) ? 0 : rnd(100));
+      uint32_t dly = (rnd(4) ? 0u : rnd(100)) | (rnd(5) ? 0u : KANIM_DLY_LOOP) | (rnd(5) ? 0u : KANIM_DLY_PINGPONG);
+      w[p++] = v(live(rnd(3) ? K_BOX : -1)), w[p++] = v(rnd(1000)), w[p++] = v((rnd(6) ? rnd(300) : 0) | rnd(KEASE_MAX) << 16 | m << 20 | rnd(16) << 28), w[p++] = v(dly);
       for (int c = 0; c < KANIM_CHANNELS; c++)
         for (int k = 0; k < 2 && m >> c & 1; k++)
           w[p++] = v(c == 4 ? rnd(1u << 30) : F(c == 0 ? rnd(100) / 100.f : c < 3 ? (float)(int)(rnd(400) - 200) : c == 3 ? rnd(200) / 100.f : (float)rnd(500)));

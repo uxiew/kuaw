@@ -659,9 +659,15 @@ static void dl_walk(DlBuf *d, uint32_t id, float top, float bot, float al) {
     return;
   }
   if (m[4] < 1e-3f) return;
+  float rot_deg = core_anim_rot(n) * 57.2957795f;
   dl_u32(d, KDL_XFORM_PUSH);
   for (int i = 0; i < 5; i++) dl_f32(d, m[i]);
-  dl_walk_in(d, id, m[1] + (top - m[1] - m[3]) / m[4], m[1] + (bot - m[1] - m[3]) / m[4], al); // 可见范围换到变形前的坐标，里面照常比
+  if (rot_deg != 0.f) {
+    dl_u32(d, KDL_ROTATE_PUSH);
+    dl_f32(d, m[0]); dl_f32(d, m[1]); dl_f32(d, rot_deg);
+  }
+  dl_walk_in(d, id, rot_deg != 0.f ? -1e6f : m[1] + (top - m[1] - m[3]) / m[4], rot_deg != 0.f ? 1e6f : m[1] + (bot - m[1] - m[3]) / m[4], al); // 可见范围换到变形前的坐标，里面照常比
+  if (rot_deg != 0.f) dl_u32(d, KDL_XFORM_POP);
   dl_u32(d, KDL_XFORM_POP);
 }
 static void dl_walk_in(DlBuf *d, uint32_t id, float top, float bot, float al) {

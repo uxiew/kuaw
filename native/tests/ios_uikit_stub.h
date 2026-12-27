@@ -71,6 +71,7 @@ enum {
 @end
 
 @interface UIApplication : NSObject
+@property(nonatomic, assign) NSInteger applicationIconBadgeNumber;
 + (UIApplication *)sharedApplication;
 - (void)openURL:(NSURL *)url options:(NSDictionary *)options completionHandler:(void (^)(BOOL success))completion;
 @end

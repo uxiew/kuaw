@@ -9,7 +9,7 @@ export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4, SCROLL: 5,
 export const EV = {
   PRESS: 1, INPUT: 2, RANGE: 3, ROW: 4, ENTER: 5, LEAVE: 6, CONTEXT: 7, SPLIT: 8, SCROLL: 9, ROW_CTX: 10,
   REPLY: 11, VIEWPORT: 12, KEY: 13, DRAG: 14, HTTP_STREAM: 15, TRAY: 16, GLOBAL_KEY: 17, EXT: 18, ANIM_DONE: 19,
-  DROP: 20, LIFECYCLE: 21,
+  DROP: 20, LIFECYCLE: 21, APP_MENU: 22,
   BLOCK: 91, MEM: 92, TEST: 93,
 } as const;
 export const DROP_PHASE = { OVER: 1, LEAVE: 2, DROP: 3 } as const;
@@ -25,24 +25,27 @@ export const CMD = {
   CLIP_GET: 1, CLIP_SET: 2, MENU: 3, OPEN_FILE: 4, SAVE_FILE: 5, HTTP: 6,
   FOCUS: 7, TITLE: 8, RECT: 9, HTTP_STREAM: 10, HTTP_ABORT: 11, MODAL: 12,
   TRAY: 13, GLOBAL_KEY: 14, WINDOW: 15, EXT: 16, SEL_GET: 17, SHARE: 18,
-  SHELL: 19, ALERT: 20,
+  SHELL: 19, ALERT: 20, APP: 21,
 } as const;
 export const SHELL_OP = { OPEN_URL: 0, OPEN_PATH: 1, REVEAL_PATH: 2 } as const;
 export const ALERT_OP = { MODAL: 0, NOTIFY: 1 } as const;
 export const ALERT_KIND = { INFO: 0, WARN: 1, ERROR: 2 } as const;
+export const APP_OP = { BADGE: 0, ATTENTION: 1, ICON: 2, SOUND: 3, MENU: 4 } as const;
 export const MENU_FLAG = { DISABLED: 1, CHECKED: 2, SEP: 4 } as const;
 export const TRAY_FLAG = { ENABLE: 1, CLOSE_HIDE: 2 } as const;
 export const TRAY_EV = { ACTIVATE: 0, MENU: 1, CLOSE_HIDE: 2 } as const;
 export const GKEY = { MAX_SLOTS: 64, REG_BIT: 0x8000 } as const;
 export const WIN_OP = {
   GET: 0, SET_BOUNDS: 1, SHOW: 2, HIDE: 3, MINIMIZE: 4, MAXIMIZE: 5, RESTORE: 6, QUIT: 7, SET_BACKDROP: 8,
-  CENTER: 9, ALWAYS_ON_TOP: 10, MIN_SIZE: 11,
+  CENTER: 9, ALWAYS_ON_TOP: 10, MIN_SIZE: 11, TITLEBAR: 12, FULLSCREEN: 13, START_DRAG: 14,
 } as const;
+export const WIN_TITLEBAR = { DEFAULT: 0, HIDDEN_INSET: 1, FRAMELESS: 2 } as const;
 export const KEASE = { LINEAR: 0, EASE_OUT: 1, EASE_IN: 2, EASE_IN_OUT: 3, SPRING: 4 } as const;
 /** OP.ANIM 的通道（要左移 20 位）和标记（已经在位） */
 export const KANIM = {
-  OPACITY: 1, TX: 2, TY: 4, SCALE: 8, BG: 16, W: 32, H: 64,
+  OPACITY: 1, TX: 2, TY: 4, SCALE: 8, BG: 16, W: 32, H: 64, ROTATE: 128,
   HOLD_END: 0x10000000, FROM_CUR: 0x20000000, FORCE: 0x40000000, INERT: 0x80000000,
+  DLY_LOOP: 0x40000000, DLY_PINGPONG: 0x80000000,
 } as const;
 export const KSPAN = { FG: 1, BG: 2, BOLD: 4, MONO: 8 } as const;
 export const AX_ROLE = { AUTO: 0, NONE: 1, TEXT: 2, BUTTON: 3, INPUT: 4, IMAGE: 5, SPLITTER: 6 } as const;

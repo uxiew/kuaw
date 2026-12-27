@@ -324,11 +324,14 @@ static void paint(CGContextRef c, uint32_t id, NSRect r, float al) {
   bool moved = core_anim_xform(n, m);
   if (moved) {
     if (m[4] < 1e-3f) return;
+    float rot = core_anim_rot(n);
     CGContextSaveGState(c);
     CGContextTranslateCTM(c, m[0] + m[2], m[1] + m[3]);
     CGContextScaleCTM(c, m[4], m[4]);
+    if (rot != 0.f) CGContextRotateCTM(c, rot);
     CGContextTranslateCTM(c, -m[0], -m[1]);
-    r = NSMakeRect(m[0] + (r.origin.x - m[0] - m[2]) / m[4], m[1] + (r.origin.y - m[1] - m[3]) / m[4], r.size.width / m[4], r.size.height / m[4]); // 可见区域换到变形前的坐标，下面照常比
+    r = rot != 0.f ? NSMakeRect(-1e6, -1e6, 2e6, 2e6)
+                   : NSMakeRect(m[0] + (r.origin.x - m[0] - m[2]) / m[4], m[1] + (r.origin.y - m[1] - m[3]) / m[4], r.size.width / m[4], r.size.height / m[4]); // 可见区域换到变形前的坐标，下面照常比
   }
   paint_in(c, id, r, al);
   if (moved) CGContextRestoreGState(c);
@@ -811,10 +814,12 @@ void plat_damage(uint32_t id) { (void)id; }
 extern bool st_spy;
 static NSString *g_mock_menu, *g_mock_dialog, *g_last_menu, *g_mem_clip, *g_last_tray;
 static NSStatusItem *g_status_item;
-static uint32_t g_tray_flags;
-static bool g_force_quit, g_logical_vis = true, g_logical_max, g_has_logical_pos, g_logical_topmost;
+static NSSound *g_active_sound;
+static uint32_t g_tray_flags, g_mac_titlebar;
+static bool g_force_quit, g_logical_vis = true, g_logical_max, g_logical_full, g_has_logical_pos, g_logical_topmost;
 static float g_logical_x = 120.f, g_logical_y = 80.f, g_mac_min_w = 320.f, g_mac_min_h = 200.f;
 static bool headless_mode(void) { return st_spy || getenv("KUAW_REPL") != NULL || getenv("KUAW_HIDDEN") != NULL; }
+static NSMenu *menu(void);
 
 @interface KMenuTarget : NSObject
 @property(copy) NSString *picked;
@@ -841,6 +846,93 @@ static bool headless_mode(void) { return st_spy || getenv("KUAW_REPL") != NULL |
 @end
 static KTrayTarget *g_tray_target;
 
+@interface KAppMenuTarget : NSObject
+- (void)pickAppMenu:(NSMenuItem *)sender;
+@end
+@implementation KAppMenuTarget
+- (void)pickAppMenu:(NSMenuItem *)sender {
+  NSString *itemId = sender.representedObject ?: @"";
+  const char *u = itemId.UTF8String ?: "";
+  host_emit(EV_APP_MENU, 0, 1, u, (uint32_t)strlen(u));
+}
+@end
+static KAppMenuTarget *g_app_menu_target;
+
+static void mac_apply_shortcut(NSMenuItem *it, NSString *sc) {
+  if (!sc.length) return;
+  NSEventModifierFlags mask = 0;
+  NSString *key = @"";
+  for (NSString *raw in [sc componentsSeparatedByString:@"+"]) {
+    NSString *p = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    NSString *low = p.lowercaseString;
+    if ([low isEqualToString:@"mod"] || [low isEqualToString:@"cmd"] || [low isEqualToString:@"meta"] || [low isEqualToString:@"command"]) mask |= NSEventModifierFlagCommand;
+    else if ([low isEqualToString:@"shift"]) mask |= NSEventModifierFlagShift;
+    else if ([low isEqualToString:@"alt"] || [low isEqualToString:@"opt"] || [low isEqualToString:@"option"]) mask |= NSEventModifierFlagOption;
+    else if ([low isEqualToString:@"ctrl"] || [low isEqualToString:@"control"]) mask |= NSEventModifierFlagControl;
+    else if ([low isEqualToString:@"enter"] || [low isEqualToString:@"return"]) key = @"\r";
+    else if ([low isEqualToString:@"backspace"]) key = [NSString stringWithFormat:@"%C", (unichar)NSBackspaceCharacter];
+    else if (p.length == 1) key = p.lowercaseString;
+  }
+  if (key.length) {
+    it.keyEquivalent = key;
+    it.keyEquivalentModifierMask = mask;
+  }
+}
+static NSMenu *mac_build_menu_from_spec(NSString *spec) {
+  if (!spec.length) return menu();
+  if (!g_app_menu_target) g_app_menu_target = [KAppMenuTarget new];
+  NSMenu *bar = [NSMenu new];
+  NSMutableArray<NSString *> *order = [NSMutableArray array];
+  NSMutableDictionary<NSString *, NSMenu *> *subs = [NSMutableDictionary dictionary];
+  for (NSString *line in [spec componentsSeparatedByString:@"\n"]) {
+    if (!line.length) continue;
+    NSArray<NSString *> *parts = [line componentsSeparatedByString:@"\t"];
+    if (parts.count < 4) continue;
+    NSString *sec = parts[0].length ? parts[0] : @"App";
+    NSMenu *sub = subs[sec];
+    if (!sub) {
+      sub = [[NSMenu alloc] initWithTitle:sec];
+      sub.autoenablesItems = NO;
+      subs[sec] = sub;
+      [order addObject:sec];
+    }
+    int fl = parts[2].intValue;
+    if (fl & MENU_SEP) {
+      [sub addItem:[NSMenuItem separatorItem]];
+      continue;
+    }
+    NSString *itemId = parts[1];
+    NSString *lbl = parts[3];
+    NSString *sc = parts.count >= 5 ? parts[4] : @"";
+    SEL roleSel = nil;
+    if ([itemId isEqualToString:@"@role:hide"]) roleSel = @selector(hide:);
+    else if ([itemId isEqualToString:@"@role:quit"]) roleSel = @selector(terminate:);
+    else if ([itemId isEqualToString:@"@role:undo"]) roleSel = NSSelectorFromString(@"undo:");
+    else if ([itemId isEqualToString:@"@role:redo"]) roleSel = NSSelectorFromString(@"redo:");
+    else if ([itemId isEqualToString:@"@role:cut"]) roleSel = @selector(cut:);
+    else if ([itemId isEqualToString:@"@role:copy"]) roleSel = @selector(copy:);
+    else if ([itemId isEqualToString:@"@role:paste"]) roleSel = @selector(paste:);
+    else if ([itemId isEqualToString:@"@role:selectAll"]) roleSel = @selector(selectAll:);
+    else if ([itemId isEqualToString:@"@role:minimize"]) roleSel = @selector(performMiniaturize:);
+    else if ([itemId isEqualToString:@"@role:close"]) roleSel = @selector(performClose:);
+    NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:lbl action:(roleSel ?: @selector(pickAppMenu:)) keyEquivalent:@""];
+    if (!roleSel) {
+      it.representedObject = itemId;
+      it.target = g_app_menu_target;
+    }
+    it.enabled = !(fl & MENU_DISABLED);
+    if (fl & MENU_CHECKED) it.state = NSControlStateValueOn;
+    mac_apply_shortcut(it, sc);
+    [sub addItem:it];
+  }
+  if (!order.count) return menu();
+  for (NSString *sec in order) {
+    NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:sec action:nil keyEquivalent:@""];
+    top.submenu = subs[sec];
+    [bar addItem:top];
+  }
+  return bar;
+}
 typedef struct { uint32_t eventClass, eventKind; } MacEventTypeSpec;
 typedef struct { uint32_t signature, id; } MacEventHotKeyID;
 typedef void *(*FnGetDisp)(void);
@@ -942,21 +1034,27 @@ static bool mac_should_close(NSWindow *sender) {
   }
   return true;
 }
-static int mac_format_bounds(char buf[96]) {
+static int mac_format_bounds_ex(char buf[96], bool ext) {
   NSSize cs = g_win ? g_scroll.contentSize : NSMakeSize(960, 640);
   float tx = g_logical_x, ty = g_logical_y;
   bool is_max = g_logical_max;
+  bool is_full = g_logical_full;
   if (g_win && (!headless_mode() || !g_has_logical_pos)) {
     NSRect wf = g_win.frame;
     NSScreen *sc = g_win.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
     CGFloat sh = sc ? NSMaxY(sc.frame) : 900.0;
     tx = (float)wf.origin.x;
     ty = (float)(sh - NSMaxY(wf));
-    if (!headless_mode()) is_max = g_win.isZoomed;
+    if (!headless_mode()) {
+      is_max = g_win.isZoomed;
+      is_full = (g_win.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    }
   }
   bool vis = headless_mode() ? g_logical_vis : (g_win ? g_win.isVisible : false);
-  return snprintf(buf, 96, "%.0f,%.0f,%.0f,%.0f,%d,%d", tx, ty, (float)cs.width, (float)cs.height, vis ? 1 : 0, is_max ? 1 : 0);
+  return ext ? snprintf(buf, 96, "%.0f,%.0f,%.0f,%.0f,%d,%d,%d,%u", tx, ty, (float)cs.width, (float)cs.height, vis ? 1 : 0, is_max ? 1 : 0, is_full ? 1 : 0, g_mac_titlebar)
+             : snprintf(buf, 96, "%.0f,%.0f,%.0f,%.0f,%d,%d", tx, ty, (float)cs.width, (float)cs.height, vis ? 1 : 0, is_max ? 1 : 0);
 }
+static int mac_format_bounds(char buf[96]) { return mac_format_bounds_ex(buf, false); }
 
 void mac_mock_menu(const char *pick) { g_mock_menu = pick ? @(pick) : nil; }
 void mac_mock_dialog(const char *path) { g_mock_dialog = path ? @(path) : nil; }
@@ -1375,7 +1473,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     void (^applyWin)(void) = ^{
       char wbuf[96];
       if (a == WIN_OP_GET) {
-        int n = mac_format_bounds(wbuf);
+        int n = mac_format_bounds_ex(wbuf, b != 0);
         host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
         return;
       }
@@ -1487,6 +1585,45 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
         } else host_emit(EV_REPLY, req_id, 0, "", 0);
         return;
       }
+      if (a == WIN_OP_TITLEBAR) {
+        g_mac_titlebar = b;
+        if (g_win && !headless_mode()) {
+          NSSize keep = g_scroll.contentSize;
+          NSWindowStyleMask sm = g_win.styleMask;
+          if (b == WIN_TITLEBAR_HIDDEN_INSET || b == WIN_TITLEBAR_FRAMELESS) {
+            g_win.styleMask = sm | NSWindowStyleMaskFullSizeContentView;
+            g_win.titlebarAppearsTransparent = YES;
+            g_win.titleVisibility = NSWindowTitleHidden;
+          } else {
+            g_win.styleMask = sm & ~NSWindowStyleMaskFullSizeContentView;
+            g_win.titlebarAppearsTransparent = NO;
+            g_win.titleVisibility = NSWindowTitleVisible;
+          }
+          BOOL hideBtns = (b == WIN_TITLEBAR_FRAMELESS);
+          [g_win standardWindowButton:NSWindowCloseButton].hidden = hideBtns;
+          [g_win standardWindowButton:NSWindowMiniaturizeButton].hidden = hideBtns;
+          [g_win standardWindowButton:NSWindowZoomButton].hidden = hideBtns;
+          [g_win setContentSize:keep];
+          mac_render();
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == WIN_OP_FULLSCREEN) {
+        bool cur = headless_mode() ? g_logical_full : (g_win && (g_win.styleMask & NSWindowStyleMaskFullScreen) != 0);
+        bool want = (b == 2u) ? !cur : (b == 1u);
+        g_logical_full = want;
+        if (g_win && !headless_mode() && want != cur) [g_win toggleFullScreen:nil];
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == WIN_OP_START_DRAG) {
+        if (g_win && !headless_mode() && NSApp.currentEvent) {
+          [g_win performWindowDragWithEvent:NSApp.currentEvent];
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
       if (a == WIN_OP_QUIT) {
         g_force_quit = true;
         if (g_status_item) {
@@ -1579,6 +1716,76 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       if (cancelLbl.length) [al addButtonWithTitle:cancelLbl];
       NSModalResponse r = [al runModal];
       host_emit(EV_REPLY, req_id, r == NSAlertFirstButtonReturn ? 1u : 0u, "", 0);
+    });
+    return;
+  }
+  if (cmd == CMD_APP) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (a == APP_OP_BADGE) {
+        if (!headless_mode()) {
+          NSApp.dockTile.badgeLabel = payload.length ? payload : nil;
+          [NSApp.dockTile display];
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == APP_OP_ATTENTION) {
+        if (!headless_mode()) {
+          [NSApp requestUserAttention:b ? NSCriticalRequest : NSInformationalRequest];
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == APP_OP_ICON) {
+        if (!len) {
+          if (!headless_mode()) NSApp.applicationIconImage = nil;
+          host_emit(EV_REPLY, req_id, 1, "", 0);
+          return;
+        }
+        Img *im = image_load(s, len, IMG_FIT_CONTAIN, 0.f, 0.f, 0);
+        BOOL ok = im && im->fmt != IMG_FMT_NONE && im->size > 0;
+        if (ok && !headless_mode()) {
+          NSData *d = [NSData dataWithBytes:im->data length:im->size];
+          NSImage *nsi = [[NSImage alloc] initWithData:d];
+          if (nsi) NSApp.applicationIconImage = nsi;
+          else ok = NO;
+        }
+        image_free(im);
+        host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+        return;
+      }
+      if (a == APP_OP_SOUND) {
+        NSData *wav = nil;
+        static const char pfx[] = "data:audio/wav;base64,";
+        if (len > sizeof(pfx) - 1 && !strncmp(s, pfx, sizeof(pfx) - 1)) {
+          uint8_t *raw = NULL;
+          uint32_t rlen = 0;
+          if (kuaw_base64_decode(s + sizeof(pfx) - 1, len - (sizeof(pfx) - 1), &raw, &rlen) && rlen >= 44) {
+            wav = [NSData dataWithBytesNoCopy:raw length:rlen freeWhenDone:YES];
+          } else free(raw);
+        } else if (payload.length) {
+          wav = [NSData dataWithContentsOfFile:payload];
+        }
+        BOOL ok = wav.length >= 44 && !memcmp(wav.bytes, "RIFF", 4) && !memcmp((const char *)wav.bytes + 8, "WAVE", 4);
+        if (ok && !headless_mode()) {
+          NSSound *snd = [[NSSound alloc] initWithData:wav];
+          if (snd) {
+            snd.volume = fminf(1.f, fmaxf(0.f, (float)b / 100.f));
+            g_active_sound = snd;
+            [snd play];
+          } else ok = NO;
+        }
+        host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+        return;
+      }
+      if (a == APP_OP_MENU) {
+        if (!headless_mode()) {
+          NSApp.mainMenu = mac_build_menu_from_spec(payload);
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      host_emit(EV_REPLY, req_id, 0, "", 0);
     });
     return;
   }

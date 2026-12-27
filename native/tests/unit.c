@@ -2468,6 +2468,132 @@ static void m21_m23_system_and_pty_ext(void) {
   core_reset();
 }
 
+static void m24_native_app_and_motion_loops(void) {
+  core_reset();
+  // 1. M24 CMD_APP (Badge / Attention / Icon / Sound / Menu) 与 WIN_OP_TITLEBAR / FULLSCREEN / START_DRAG 协议校验
+  Fb bad = {0};
+  sc_cmd(&bad, 940, CMD_APP, APP_OP_MAX, 0, "x");
+  bool rej_app_op = fb_apply(&bad) != NULL;
+  sc_cmd(&bad, 941, CMD_WINDOW, WIN_OP_TITLEBAR, WIN_TITLEBAR_MAX, "");
+  bool rej_tb = fb_apply(&bad) != NULL;
+  sc_cmd(&bad, 942, CMD_WINDOW, WIN_OP_FULLSCREEN, 9u, "");
+  bool rej_fs = fb_apply(&bad) != NULL;
+  sc_cmd(&bad, 9421, CMD_APP, APP_OP_SOUND, 650u, "data:audio/wav;base64,UklGRg==");
+  bool rej_vol = fb_apply(&bad) != NULL;
+
+  Fb okf = {0};
+  sc_cmd(&okf, 943, CMD_APP, APP_OP_BADGE, 0, "7");
+  bool ok_badge = !fb_apply(&okf) && cmd_last[1] == CMD_APP && cmd_last[2] == APP_OP_BADGE && !strcmp(cmd_text, "7");
+  sc_cmd(&okf, 944, CMD_APP, APP_OP_ATTENTION, 1, "");
+  bool ok_attn = !fb_apply(&okf) && cmd_last[2] == APP_OP_ATTENTION && cmd_last[3] == 1;
+  sc_cmd(&okf, 945, CMD_APP, APP_OP_ICON, 0, SC_TINY_PNG_URI);
+  bool ok_icon = !fb_apply(&okf) && cmd_last[2] == APP_OP_ICON;
+  sc_cmd(&okf, 946, CMD_APP, APP_OP_SOUND, 65, "data:audio/wav;base64,UklGRg==");
+  bool ok_snd = !fb_apply(&okf) && cmd_last[2] == APP_OP_SOUND && cmd_last[3] == 65;
+  sc_cmd(&okf, 947, CMD_APP, APP_OP_MENU, 0, "section\tNex\nitem\tm.new\t新建\tMod+T\t");
+  bool ok_menu = !fb_apply(&okf) && cmd_last[2] == APP_OP_MENU;
+  sc_cmd(&okf, 948, CMD_WINDOW, WIN_OP_TITLEBAR, WIN_TITLEBAR_HIDDEN_INSET, "");
+  bool ok_tb = !fb_apply(&okf) && cmd_last[1] == CMD_WINDOW && cmd_last[2] == WIN_OP_TITLEBAR && cmd_last[3] == WIN_TITLEBAR_HIDDEN_INSET;
+  sc_cmd(&okf, 949, CMD_WINDOW, WIN_OP_FULLSCREEN, 2, "");
+  bool ok_fs = !fb_apply(&okf) && cmd_last[2] == WIN_OP_FULLSCREEN && cmd_last[3] == 2;
+  sc_cmd(&okf, 950, CMD_WINDOW, WIN_OP_START_DRAG, 0, "");
+  bool ok_drag = !fb_apply(&okf) && cmd_last[2] == WIN_OP_START_DRAG;
+  ok("M24 CMD_APP 五大原生动作与 WIN_OP_TITLEBAR / FULLSCREEN / START_DRAG 边界拒收及合法透传全准确",
+     rej_app_op && rej_tb && rej_fs && rej_vol && ok_badge && ok_attn && ok_icon && ok_snd && ok_menu && ok_tb && ok_fs && ok_drag);
+
+  // 2. M24 KANIM_ROTATE 合成通道（绕中心旋转 AABB + 逆变换命中测试）与 LOOP / PINGPONG C11 无限循环
+  m10_scene();
+  // m10_scene 中面板 10 为 200x99，中心 (100, 49.5)；内部按钮 13 在 [10, 50, 100, 20]，按钮中心 (60, 60)
+  float orig_w = g_nodes[10].w, orig_h = g_nodes[10].h;
+  float cx = orig_w * 0.5f, cy = orig_h * 0.5f;
+  float btn_cx = g_nodes[13].x + g_nodes[13].w * 0.5f, btn_cy = g_nodes[13].y + g_nodes[13].h * 0.5f;
+  // 顺时针旋转 90 度后，按钮 13 的屏幕中心变换至 (cx - (btn_cy - cy), cy + (btn_cx - cx))
+  float rot_btn_x = cx - (btn_cy - cy), rot_btn_y = cy + (btn_cx - cx);
+  Fb af = {0};
+  SC_ANIM(&af, 10, 41, 100, KEASE_LINEAR, KANIM_ROTATE | KANIM_HOLD_END, KANIM_DLY_LOOP, sc_f(0.f), sc_f(360.f));
+  bool rot_sent = !fb_apply(&af), nl = false;
+  uint32_t ev0 = ev_n;
+  m10_step(0, &nl);
+  bool rot_on = m10_step(25, &nl); // 25/100 -> 90 度（宽高在新 AABB 中完全互换）
+  float box90[4] = {0}, clip90[4] = {0};
+  core_box(10, box90, clip90);
+  uint32_t hl = 0;
+  uint32_t hit_in_rot = core_hit(rot_btn_x, rot_btn_y, &hl);
+  uint32_t hit_out_rot = core_hit(btn_cx, btn_cy, &hl);
+  // 继续推进到 150ms（跨过第 1 周期进入第 2 周期 50% = 180 度 = pi 弧度）：LOOP 不触发 EV_ANIM_DONE 且持续活跃
+  bool loop_alive = m10_step(150, &nl) && core_animating() && ev_n == ev0 && near_(core_anim_rot(&g_nodes[10]), 3.14159f);
+
+  // PINGPONG 往返呼吸：0..100ms 从 0 -> 1，100..200ms 从 1 -> 0；在 175ms 处应精确回落到 0.25
+  SC_ANIM(&af, 20, 42, 100, KEASE_LINEAR, KANIM_OPACITY, KANIM_DLY_LOOP | KANIM_DLY_PINGPONG, sc_f(0.f), sc_f(1.f));
+  fb_apply(&af);
+  m10_step(200, &nl); // start_ns = 200ms
+  bool pp_on = m10_step(375, &nl); // elapsed = 175ms -> 第 1 反向周期 75% -> u = 0.25
+  bool pp_ok = pp_on && near_(alpha_of(&g_nodes[20]), 0.25f);
+
+  // 开启系统减弱动态效果（Reduce Motion）时，未标记 KANIM_FORCE 的无限循环立即收敛到终点，不挂死 VSync
+  core_set_reduce_motion(true);
+  SC_ANIM(&af, 20, 43, 100, KEASE_LINEAR, KANIM_OPACITY, KANIM_DLY_LOOP | KANIM_DLY_PINGPONG, sc_f(0.2f), sc_f(0.9f));
+  fb_apply(&af);
+  m10_step(400, &nl);
+  bool rm_stops_nonforce = !g_nodes[20].anim && near_(alpha_of(&g_nodes[20]), 1.f);
+  core_set_reduce_motion(false);
+
+  ok("M24 C11 动效引擎：KANIM_ROTATE 旋转 AABB/逆变换命中测试、LOOP/PINGPONG 零 JS 唤醒循环与减弱动态效果收敛全准确",
+     rot_sent && rot_on && near_(box90[2], orig_h) && near_(box90[3], orig_w) &&
+     hit_in_rot == 13 && hit_out_rot != 13 && loop_alive && pp_ok && rm_stops_nonforce);
+
+  // 3. M24 OSC 7501 rev 0.4（冒号键值 + Base64 title/msg + blocked/kind）+ OSC 133;A 自动清理/存活规则 + OSC 52
+  kuaw_ext_shutdown();
+  g_ut_done_cnt = 0;
+  char nex_dir[256];
+  snprintf(nex_dir, sizeof nex_dir, "/tmp/kuaw-ut-m24-%d", (int)getpid());
+  setenv("KUAW_NEX_HOME", nex_dir, 1);
+  kuaw_ext_register(kuaw_ext_pty());
+
+  KuawExtResult sp = {0}, f1 = {0}, s1 = {0}, f2 = {0}, s2 = {0}, f3 = {0}, s3 = {0}, cl = {0};
+  (void)ut_call_async_once("pty", "spawn", "{\"cols\":40,\"rows\":6,\"shell\":\"/bin/sh\",\"cmd\":\"cat\"}", NULL, 0, &sp);
+  // Base64("Bash Tool") = "QmFzaCBUb29s", Base64("Approve rm") = "QXBwcm92ZSBybQ==", Base64("CLIP_OK") = "Q0xJUF9PSw=="
+  const char *osc_rev4 =
+    "\x1b]133;A\x07"
+    "\r\ncmd1\r\n\x1b]133;A\x07"
+    "\x1b]52;c;Q0xJUF9PSw==\x07"
+    "\x1b]7501;state=blocked:kind=permission:id=claude/t1:app=claude:progress=55:title=QmFzaCBUb29s:msg=QXBwcm92ZSBybQ==\x07";
+  (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)osc_rev4, strlen(osc_rev4), &f1);
+  bool rev4_ok = ut_call_async_once("pty", "snapshot", "{\"paneId\":1}", NULL, 0, &s1) && s1.text &&
+                 strstr(s1.text, "\"agentState\":\"blocked\"") != NULL &&
+                 strstr(s1.text, "\"agentKind\":\"permission\"") != NULL &&
+                 strstr(s1.text, "\"agentTitle\":\"Bash Tool\"") != NULL &&
+                 strstr(s1.text, "\"agentSummary\":\"Approve rm\"") != NULL &&
+                 strstr(s1.text, "\"progressPct\":55") != NULL &&
+                 strstr(s1.text, "\"promptRows\":[0,2]") != NULL;
+  // OSC 133;A 必须自动清理 blocked -> idle，而 done 状态跨过 OSC 133;A 必须存活！
+  const char *osc_prompt = "\r\n\x1b]133;A\x07";
+  (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)osc_prompt, strlen(osc_prompt), &f2);
+  bool clear_blocked_ok = ut_call_async_once("pty", "snapshot", "{\"paneId\":1}", NULL, 0, &s2) && s2.text &&
+                          strstr(s2.text, "\"agentState\":\"idle\"") != NULL &&
+                          strstr(s2.text, "\"agentKind\":\"\"") != NULL;
+  const char *osc_done_survive = "\x1b]7501;state=done:app=claude:msg=RG9uZQ==\x07\r\n\x1b]133;A\x07";
+  (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)osc_done_survive, strlen(osc_done_survive), &f3);
+  bool done_survives_ok = ut_call_async_once("pty", "snapshot", "{\"paneId\":1}", NULL, 0, &s3) && s3.text &&
+                          strstr(s3.text, "\"agentState\":\"done\"") != NULL &&
+                          strstr(s3.text, "\"agentSummary\":\"Done\"") != NULL;
+  (void)ut_call_async_once("pty", "close", "{\"paneId\":1}", NULL, 0, &cl);
+  kuaw_ext_result_dispose(&sp); kuaw_ext_result_dispose(&f1); kuaw_ext_result_dispose(&s1);
+  kuaw_ext_result_dispose(&f2); kuaw_ext_result_dispose(&s2); kuaw_ext_result_dispose(&f3);
+  kuaw_ext_result_dispose(&s3); kuaw_ext_result_dispose(&cl);
+  kuaw_ext_shutdown();
+  char p1[300];
+  snprintf(p1, sizeof p1, "%s/bin/kex", nex_dir); unlink(p1);
+  snprintf(p1, sizeof p1, "%s/bin/rex", nex_dir); unlink(p1);
+  snprintf(p1, sizeof p1, "%s/bin", nex_dir); rmdir(p1);
+  snprintf(p1, sizeof p1, "%s/server.json", nex_dir); unlink(p1);
+  rmdir(nex_dir);
+  unsetenv("KUAW_NEX_HOME");
+  ok("M24 OSC 7501 rev 0.4 冒号键值 + Base64 解码、OSC 133;A 提示符记录与 blocked 自动复位/done 跨提示符存活全通过",
+     rev4_ok && clear_blocked_ok && done_survives_ok);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -2492,6 +2618,7 @@ int main(void) {
   m16_webview_ext();
   m17_mobile_keyboard_lifecycle_share();
   m21_m23_system_and_pty_ext();
+  m24_native_app_and_motion_loops();
   shims();
   free(ed_text);
   free(clip_text);

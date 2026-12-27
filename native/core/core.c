@@ -999,9 +999,10 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       if (p[1] == CMD_MENU && ((p[2] != 0xffffffffu && !size_ok(p[2])) || (p[3] != 0xffffffffu && !size_ok(p[3])))) return "菜单坐标不合法";
       if (p[1] == CMD_TRAY && (p[2] & ~(uint32_t)(TRAY_ENABLE | TRAY_CLOSE_HIDE))) return "托盘标记不合法";
       if (p[1] == CMD_GLOBAL_KEY && p[2] > GKEY_MAX_SLOTS) return "全局热键槽位越界";
-      if (p[1] == CMD_WINDOW && (p[2] >= WIN_OP_MAX || (p[2] == WIN_OP_SET_BACKDROP && p[3] >= WIN_BACKDROP_MAX))) return "窗口控制动作不合法";
+      if (p[1] == CMD_WINDOW && (p[2] >= WIN_OP_MAX || (p[2] == WIN_OP_SET_BACKDROP && p[3] >= WIN_BACKDROP_MAX) || (p[2] == WIN_OP_TITLEBAR && p[3] >= WIN_TITLEBAR_MAX) || (p[2] == WIN_OP_FULLSCREEN && p[3] > 2))) return "窗口控制动作不合法";
       if (p[1] == CMD_SHELL && p[2] > SHELL_REVEAL_PATH) return "系统打开动作不合法";
       if (p[1] == CMD_ALERT && (p[2] > ALERT_NOTIFY || p[3] > ALERT_ERROR)) return "对话框动作不合法";
+      if (p[1] == CMD_APP && (p[2] >= APP_OP_MAX || (p[2] == APP_OP_ATTENTION && p[3] > 1) || (p[2] == APP_OP_SOUND && p[3] > 100))) return "应用集成动作不合法";
       STR(p[4], p[5]);
       if (p[1] == CMD_SHELL && p[2] == SHELL_OPEN_URL && !kuaw_safe_ext_url(pool + p[4], p[5])) return "外链协议不在安全白名单";
       if (p[1] == CMD_FOCUS) {
@@ -1098,7 +1099,8 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     case OP_ANIM: {
       NEED(4);
       uint32_t id = p[0], cfg = p[2], mask = cfg >> 20 & KANIM_ALL, nv = 0;
-      if (!core_alive(id) || (cfg & 0xffff) > 60000 || p[3] > 60000 || (cfg >> 16 & 15) >= KEASE_MAX || cfg & 1u << 27) return "动画参数不对";
+      uint32_t dly_flags = p[3] & (KANIM_DLY_LOOP | KANIM_DLY_PINGPONG), dly_ms = p[3] & ~(KANIM_DLY_LOOP | KANIM_DLY_PINGPONG);
+      if (!core_alive(id) || (cfg & 0xffff) > 60000 || dly_ms > 60000 || (dly_flags && !(cfg & 0xffff)) || ((dly_flags & KANIM_DLY_PINGPONG) && !(dly_flags & KANIM_DLY_LOOP)) || (cfg >> 16 & 15) >= KEASE_MAX) return "动画参数不对";
       for (uint32_t m = mask; m; m &= m - 1) nv += 2;
       NEED(4 + nv);
       if (!core_anim_valid(mask, p + 4)) return "动画的起止值不合法";
@@ -1349,6 +1351,24 @@ bool core_layout(float w, float h) {
   return laid;
 }
 
+static void xform_rect_aabb(float r[4], const float m[5], float rot) {
+  if (rot == 0.f) {
+    for (int i = 0; i < 4; i++) r[i] = m[i & 1] + (r[i] - m[i & 1]) * m[4] + m[2 + (i & 1)];
+    return;
+  }
+  float cs = cosf(rot) * m[4], sn = sinf(rot) * m[4];
+  float xs[2] = {r[0] - m[0], r[2] - m[0]}, ys[2] = {r[1] - m[1], r[3] - m[1]};
+  float nx0 = 1e9f, ny0 = 1e9f, nx1 = -1e9f, ny1 = -1e9f;
+  for (int ix = 0; ix < 2; ix++) {
+    for (int iy = 0; iy < 2; iy++) {
+      float px = m[0] + m[2] + xs[ix] * cs - ys[iy] * sn;
+      float py = m[1] + m[3] + xs[ix] * sn + ys[iy] * cs;
+      nx0 = fminf(nx0, px); ny0 = fminf(ny0, py);
+      nx1 = fmaxf(nx1, px); ny1 = fmaxf(ny1, py);
+    }
+  }
+  r[0] = nx0; r[1] = ny0; r[2] = nx1; r[3] = ny1;
+}
 // 从节点往上走到根，把矩形 r、裁剪区 c（都是左、上、右、下）换算到窗口坐标
 static bool climb(uint32_t id, float r[4], float c[4], bool anim) {
   c[0] = c[1] = -1e9f;
@@ -1356,11 +1376,12 @@ static bool climb(uint32_t id, float r[4], float c[4], bool anim) {
   for (uint32_t k = id;; k = g_nodes[k].parent) {
     if (g_nodes[k].flags & NF_HIDE) return false;
     float m[5];
-    if (anim && core_anim_xform(&g_nodes[k], m))
-      for (int i = 0; i < 4; i++) {
-        r[i] = m[i & 1] + (r[i] - m[i & 1]) * m[4] + m[2 + (i & 1)];
+    if (anim && core_anim_xform(&g_nodes[k], m)) {
+      float rot = core_anim_rot(&g_nodes[k]);
+      xform_rect_aabb(r, m, rot);
+      for (int i = 0; i < 4; i++)
         if (fabsf(c[i]) < 1e9f) c[i] = m[i & 1] + (c[i] - m[i & 1]) * m[4] + m[2 + (i & 1)];
-      }
+    }
     if (!g_nodes[k].parent) return k == 1;
     Node *p = &g_nodes[g_nodes[k].parent];
     float s = 0;
@@ -1408,8 +1429,7 @@ static void spread(uint32_t id, float r[4]) {
     float sub[4] = {1e9f, 1e9f, -1e9f, -1e9f}, m[5];
     spread(k, sub);
     if (sub[2] <= sub[0] || sub[3] <= sub[1]) continue;
-    if (core_anim_xform(&g_nodes[k], m))
-      for (int i = 0; i < 4; i++) sub[i] = m[i & 1] + (sub[i] - m[i & 1]) * m[4] + m[2 + (i & 1)];
+    if (core_anim_xform(&g_nodes[k], m)) xform_rect_aabb(sub, m, core_anim_rot(&g_nodes[k]));
     r[0] = fminf(r[0], sub[0]);
     r[1] = fminf(r[1], sub[1]);
     r[2] = fmaxf(r[2], sub[2]);

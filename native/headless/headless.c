@@ -85,8 +85,11 @@ static void hl_sleep_ms(int ms) {
 #endif
 
 static float g_win_x = 120.f, g_win_y = 80.f, g_win_w = KUAW_W, g_win_h = KUAW_H, g_min_w = 100.f, g_min_h = 100.f, g_scale = 2.0f;
-static bool g_win_visible = true, g_win_minimized, g_win_maximized, g_win_topmost;
-static uint32_t g_backdrop, g_anim_done; // 当前毛玻璃材质；播完了几段动画
+static bool g_win_visible = true, g_win_minimized, g_win_maximized, g_win_topmost, g_win_fullscreen;
+static uint32_t g_backdrop, g_win_titlebar, g_win_drags, g_anim_done; // 当前毛玻璃材质 / 标题栏形态 / 拖拽计数 / 播完了几段动画
+static char g_app_badge[64];
+static uint32_t g_app_attentions, g_app_icon_bytes, g_app_sounds, g_last_sound_vol;
+static char *g_app_menu_spec;
 static uint64_t g_vclock = 1; // 动画用的虚拟时钟（纳秒）。只有 tick、wait 这类命令会推进它，机器忙不忙都不影响动画走到哪
 static char g_title[128] = KUAW_TITLE;
 static FrameInfo g_fi;
@@ -414,6 +417,46 @@ static bool hl_tray_item_ok(const char *spec, const char *want_id) {
   }
   return false;
 }
+static bool hl_app_menu_item_ok(const char *spec, const char *want_id) {
+  if (!spec || !want_id || !want_id[0]) return false;
+  const char *p = spec;
+  size_t wl = strlen(want_id);
+  while (*p) {
+    const char *nl = strchr(p, '\n');
+    const char *le = nl ? nl : p + strlen(p);
+    const char *t0 = memchr(p, '\t', (size_t)(le - p));
+    const char *t1 = t0 ? memchr(t0 + 1, '\t', (size_t)(le - (t0 + 1))) : NULL;
+    const char *t2 = t1 ? memchr(t1 + 1, '\t', (size_t)(le - (t1 + 1))) : NULL;
+    if (t0 && t1 && t2 && (size_t)(t1 - (t0 + 1)) == wl && !memcmp(t0 + 1, want_id, wl)) {
+      int fl = atoi(t1 + 1);
+      return !(fl & (MENU_DISABLED | MENU_SEP));
+    }
+    p = nl ? nl + 1 : le;
+  }
+  return false;
+}
+static bool hl_check_wav(const char *s, uint32_t len) {
+  if (!s || !len) return false;
+  static const char pfx[] = "data:audio/wav;base64,";
+  if (len > sizeof(pfx) - 1 && !strncmp(s, pfx, sizeof(pfx) - 1)) {
+    uint8_t *raw = NULL;
+    uint32_t rlen = 0;
+    bool ok = kuaw_base64_decode(s + sizeof(pfx) - 1, len - (sizeof(pfx) - 1), &raw, &rlen) &&
+              rlen >= 44 && !memcmp(raw, "RIFF", 4) && !memcmp(raw + 8, "WAVE", 4);
+    free(raw);
+    return ok;
+  }
+  char *p = malloc(len + 1);
+  memcpy(p, s, len);
+  p[len] = 0;
+  FILE *f = fopen(p, "rb");
+  free(p);
+  if (!f) return false;
+  uint8_t hdr[12] = {0};
+  size_t rd = fread(hdr, 1, 12, f);
+  fclose(f);
+  return rd == 12 && !memcmp(hdr, "RIFF", 4) && !memcmp(hdr + 8, "WAVE", 4);
+}
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
   if (cmd == CMD_TITLE) {
     snprintf(g_title, sizeof g_title, "%.*s", (int)len, s ? s : "");
@@ -625,7 +668,8 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   if (cmd == CMD_WINDOW) {
     char wbuf[96];
     if (a == WIN_OP_GET) {
-      int n = snprintf(wbuf, sizeof wbuf, "%.0f,%.0f,%.0f,%.0f,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, g_win_maximized ? 1 : 0);
+      int n = b ? snprintf(wbuf, sizeof wbuf, "%.0f,%.0f,%.0f,%.0f,%d,%d,%d,%u", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, g_win_maximized ? 1 : 0, g_win_fullscreen ? 1 : 0, g_win_titlebar)
+                : snprintf(wbuf, sizeof wbuf, "%.0f,%.0f,%.0f,%.0f,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, g_win_maximized ? 1 : 0);
       host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
       return;
     }
@@ -658,6 +702,9 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       return;
     }
     if (a == WIN_OP_ALWAYS_ON_TOP) { g_win_topmost = b != 0; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_TITLEBAR) { g_win_titlebar = b; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_FULLSCREEN) { g_win_fullscreen = (b == 2u) ? !g_win_fullscreen : (b == 1u); host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_START_DRAG) { g_win_drags++; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
     if (a == WIN_OP_MIN_SIZE) {
       char tmp[64] = {0};
       snprintf(tmp, sizeof tmp, "%.*s", (int)len, s ? s : "");
@@ -672,6 +719,47 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
         }
         host_emit(EV_REPLY, req_id, 1, "", 0);
       } else host_emit(EV_REPLY, req_id, 0, "", 0);
+      return;
+    }
+    host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  if (cmd == CMD_APP) {
+    if (a == APP_OP_BADGE) {
+      snprintf(g_app_badge, sizeof g_app_badge, "%.*s", (int)len, s ? s : "");
+      host_emit(EV_REPLY, req_id, 1, "", 0);
+      return;
+    }
+    if (a == APP_OP_ATTENTION) {
+      g_app_attentions += b ? 2u : 1u;
+      host_emit(EV_REPLY, req_id, 1, "", 0);
+      return;
+    }
+    if (a == APP_OP_ICON) {
+      if (!len) {
+        g_app_icon_bytes = 0;
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      Img *im = image_load(s, len, IMG_FIT_CONTAIN, 0.f, 0.f, 0);
+      bool ok = im && im->fmt != IMG_FMT_NONE && im->size > 0;
+      if (ok) g_app_icon_bytes = im->size;
+      image_free(im);
+      host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+      return;
+    }
+    if (a == APP_OP_SOUND) {
+      bool ok = hl_check_wav(s, len);
+      if (ok) {
+        g_app_sounds++;
+        g_last_sound_vol = b;
+      }
+      host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+      return;
+    }
+    if (a == APP_OP_MENU) {
+      set_str_slot(&g_app_menu_spec, s ? s : "", len);
+      host_emit(EV_REPLY, req_id, 1, "", 0);
       return;
     }
     host_emit(EV_REPLY, req_id, 0, "", 0);
@@ -1257,8 +1345,9 @@ static void run_cmd(const char *line) {
       core_rest_box(i, r, k);
       core_node_visual_state(i, &al, NULL, NULL, &sc);
       core_anim_xform(&g_nodes[i], m);
-      fprintf(stdout, "%s{\"id\":%u,\"active\":%s,\"hold\":%s,\"inert\":%s,\"mask\":%u,\"ease\":%u,\"dur\":%u,\"opacity\":%.4f,\"alpha\":%.4f,\"tx\":%.3f,\"ty\":%.3f,\"scale\":%.4f,\"bg\":\"%08x\",\"box\":[%.2f,%.2f,%.2f,%.2f],\"rest\":[%.2f,%.2f,%.2f,%.2f]}",
-              cnt++ ? "," : "", i, a->active ? "true" : "false", a->hold ? "true" : "false", a->inert ? "true" : "false", a->mask, a->ease, a->dur_ms, alpha_of(&g_nodes[i]), al, m[2], m[3], m[4], bg_of(&g_nodes[i]), b[0], b[1], b[2], b[3], r[0], r[1], r[2], r[3]);
+      float rot_deg = core_anim_rot(&g_nodes[i]) * 57.2957795f;
+      fprintf(stdout, "%s{\"id\":%u,\"active\":%s,\"hold\":%s,\"inert\":%s,\"loop\":%s,\"pingpong\":%s,\"mask\":%u,\"ease\":%u,\"dur\":%u,\"opacity\":%.4f,\"alpha\":%.4f,\"tx\":%.3f,\"ty\":%.3f,\"scale\":%.4f,\"rot\":%.2f,\"bg\":\"%08x\",\"box\":[%.2f,%.2f,%.2f,%.2f],\"rest\":[%.2f,%.2f,%.2f,%.2f]}",
+              cnt++ ? "," : "", i, a->active ? "true" : "false", a->hold ? "true" : "false", a->inert ? "true" : "false", a->loop ? "true" : "false", a->pingpong ? "true" : "false", a->mask, a->ease, a->dur_ms, alpha_of(&g_nodes[i]), al, m[2], m[3], m[4], rot_deg, bg_of(&g_nodes[i]), b[0], b[1], b[2], b[3], r[0], r[1], r[2], r[3]);
     }
     fputs("]}\n", stdout);
     goto done;
@@ -1701,14 +1790,37 @@ static void run_cmd(const char *line) {
     goto done;
   }
   if (!strcmp(cmd, "wininfo")) {
-    fprintf(stdout, "{\"ok\":true,\"x\":%.0f,\"y\":%.0f,\"w\":%.0f,\"h\":%.0f,\"minW\":%.0f,\"minH\":%.0f,\"visible\":%s,\"minimized\":%s,\"maximized\":%s,\"topmost\":%s,\"backdrop\":%u,\"title\":",
+    fprintf(stdout, "{\"ok\":true,\"x\":%.0f,\"y\":%.0f,\"w\":%.0f,\"h\":%.0f,\"minW\":%.0f,\"minH\":%.0f,\"visible\":%s,\"minimized\":%s,\"maximized\":%s,\"fullscreen\":%s,\"topmost\":%s,\"backdrop\":%u,\"titlebar\":%u,\"drags\":%u,\"title\":",
             g_win_x, g_win_y, g_win_w, g_win_h, g_min_w, g_min_h,
             g_win_visible ? "true" : "false",
             g_win_minimized ? "true" : "false",
             g_win_maximized ? "true" : "false",
-            g_win_topmost ? "true" : "false", g_backdrop);
+            g_win_fullscreen ? "true" : "false",
+            g_win_topmost ? "true" : "false", g_backdrop,
+            g_win_titlebar, g_win_drags);
     jstr(g_title);
     fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "appinfo")) {
+    fprintf(stdout, "{\"ok\":true,\"attentions\":%u,\"iconBytes\":%u,\"sounds\":%u,\"soundVol\":%u,\"badge\":",
+            g_app_attentions, g_app_icon_bytes, g_app_sounds, g_last_sound_vol);
+    jstr(g_app_badge);
+    fputs(",\"menu\":", stdout);
+    jstr(g_app_menu_spec ? g_app_menu_spec : "");
+    fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "appmenu")) {
+    const char *id = arg;
+    while (*id == ' ') id++;
+    if (!hl_app_menu_item_ok(g_app_menu_spec, id)) {
+      fputs("{\"ok\":false}\n", stdout);
+      goto done;
+    }
+    host_emit(EV_APP_MENU, 0, 1, id, (uint32_t)strlen(id));
+    hl_pump(35);
+    fputs("{\"ok\":true}\n", stdout);
     goto done;
   }
   if (!strcmp(cmd, "trayinfo")) {

@@ -9,7 +9,9 @@ enum {
   VT_OSC_TITLE = 1 << 0,
   VT_OSC_CWD = 1 << 1,
   VT_OSC_ALERT = 1 << 2,
-  VT_OSC_AGENT = 1 << 3
+  VT_OSC_AGENT = 1 << 3,
+  VT_OSC_CLIP = 1 << 4,
+  VT_OSC_BELL = 1 << 5
 };
 
 static int vt_hex_digit(char c) {
@@ -37,6 +39,108 @@ static void vt_percent_decode(const char *src, char *dst, size_t cap) {
   dst[o] = 0;
 }
 
+static int vt_b64_val(char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+' || c == '-') return 62;
+  if (c == '/' || c == '_') return 63;
+  return -1;
+}
+
+static bool vt_base64_decode(const char *src, size_t slen, char *dst, size_t cap, size_t *out_len, bool strict_pad) {
+  if (!dst || !cap) return false;
+  dst[0] = 0;
+  if (strict_pad && (slen < 4 || (slen & 3u) != 0)) return false;
+  size_t o = 0;
+  uint32_t acc = 0;
+  int bits = 0;
+  bool saw_pad = false;
+  for (size_t i = 0; i < slen; i++) {
+    char c = src[i];
+    if (!strict_pad && (c == ' ' || c == '\r' || c == '\n' || c == '\t')) continue;
+    if (c == '=') {
+      saw_pad = true;
+      continue;
+    }
+    if (saw_pad) return false;
+    int v = vt_b64_val(c);
+    if (v < 0) return false;
+    acc = (acc << 6) | (uint32_t)v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      if (o + 1 >= cap) break;
+      dst[o++] = (char)((acc >> bits) & 0xFFu);
+    }
+  }
+  dst[o] = 0;
+  if (out_len) *out_len = o;
+  return o > 0 || slen == 0;
+}
+
+static bool vt_is_printable_utf8(const char *s, size_t n) {
+  size_t i = 0;
+  while (i < n) {
+    uint8_t b = (uint8_t)s[i];
+    if (b < 0x80) {
+      if (b < 0x20 && b != '\n' && b != '\r' && b != '\t') return false;
+      if (b == 0x7F) return false;
+      i++;
+    } else if ((b & 0xE0) == 0xC0) {
+      if (b < 0xC2 || i + 1 >= n || ((uint8_t)s[i + 1] & 0xC0) != 0x80) return false;
+      i += 2;
+    } else if ((b & 0xF0) == 0xE0) {
+      if (i + 2 >= n) return false;
+      uint8_t b1 = (uint8_t)s[i + 1], b2 = (uint8_t)s[i + 2];
+      if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return false;
+      if (b == 0xE0 && b1 < 0xA0) return false;
+      if (b == 0xED && b1 >= 0xA0) return false;
+      i += 3;
+    } else if ((b & 0xF8) == 0xF0) {
+      if (b > 0xF4 || i + 3 >= n) return false;
+      uint8_t b1 = (uint8_t)s[i + 1], b2 = (uint8_t)s[i + 2], b3 = (uint8_t)s[i + 3];
+      if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) return false;
+      if (b == 0xF0 && b1 < 0x90) return false;
+      if (b == 0xF4 && b1 >= 0x90) return false;
+      i += 4;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void vt_copy_maybe_b64(const char *val, size_t vlen, bool allow_auto_b64, char *out, size_t cap) {
+  if (!cap) return;
+  if (vlen > 4 && !strncmp(val, "b64:", 4)) {
+    size_t dl = 0;
+    if (vt_base64_decode(val + 4, vlen - 4, out, cap, &dl, false) && vt_is_printable_utf8(out, dl)) return;
+  }
+  if (allow_auto_b64 && vlen >= 4 && (vlen & 3u) == 0) {
+    char tmp[2048];
+    size_t dl = 0;
+    size_t tcap = cap < sizeof tmp ? cap : sizeof tmp;
+    if (vt_base64_decode(val, vlen, tmp, tcap, &dl, true) && dl > 0 && vt_is_printable_utf8(tmp, dl)) {
+      memcpy(out, tmp, dl + 1);
+      return;
+    }
+  }
+  size_t cl = vlen < cap - 1 ? vlen : cap - 1;
+  memcpy(out, val, cl);
+  out[cl] = 0;
+}
+
+static bool vt_is_osc7501_key(const char *s) {
+  static const char *const keys[] = {
+    "state=", "id=", "kind=", "progress=", "app=", "agent=", "title=", "msg=", "summary="
+  };
+  for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+    if (!strncmp(s, keys[i], strlen(keys[i]))) return true;
+  }
+  return false;
+}
+
 static void vt_infer_agent_from_title(PtyPane *p, const char *title) {
   if (!title || !title[0]) return;
   char low[256];
@@ -50,41 +154,89 @@ static void vt_infer_agent_from_title(PtyPane *p, const char *title) {
   else if (strstr(low, "aider")) snprintf(p->agent_name, sizeof p->agent_name, "aider");
 }
 
-// 解析 OSC 7501 编程智能体协作协议：
-// 支持格式 1（键值对）：7501;state=working;agent=claude;msg=Running cargo test
-// 支持格式 2（位置简写）：7501;attention;Approve command
-// 支持格式 3（JSON 载荷）：7501;{"agent":"codex","state":"done","summary":"All gates green"}
-static int vt_handle_osc_7501(PtyPane *p, const char *payload) {
+// 解析 OSC 7501 (rev 0.4) 编程智能体状态协议：
+// 1. 特性握手：ESC ] 7501 ; ? ST -> 原样终结符回写 ?:states=idle,working,done,blocked,error:kinds=permission,question,auth
+// 2. Rex rev 0.4 冒号键值：7501;state=blocked:kind=permission:id=claude/1:app=claude:progress=42:title=<b64>:msg=<b64>
+// 3. 分号键值与 JSON 载荷兼容：7501;state=attention;agent=claude;msg=Approve patch 或 JSON
+static int vt_handle_osc_7501(PtyPane *p, const char *payload, bool st_is_bel, VtReplyWriteFn reply_fn) {
   if (!payload) return VT_OSC_NONE;
   while (*payload == ' ') payload++;
-  char state[32] = {0}, agent[64] = {0}, summary[256] = {0};
+  if (!strcmp(payload, "?")) {
+    if (reply_fn) {
+      const char *body = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth";
+      char resp[128];
+      int n = snprintf(resp, sizeof resp, "%s%s", body, st_is_bel ? "\x07" : "\x1b\\");
+      if (n > 0) reply_fn(p, resp, (size_t)n);
+    }
+    return VT_OSC_NONE;
+  }
+
+  char state[32] = {0}, agent[64] = {0}, kind[32] = {0}, aid[96] = {0}, title[196] = {0}, summary[256] = {0};
+  int progress = -1;
+  bool has_kind_key = false, has_title_key = false, has_msg_key = false;
 
   if (*payload == '{') {
     pty_json_get_str(payload, "state", state, sizeof state);
-    pty_json_get_str(payload, "agent", agent, sizeof agent);
-    if (!pty_json_get_str(payload, "summary", summary, sizeof summary)) {
-      pty_json_get_str(payload, "msg", summary, sizeof summary);
+    if (!pty_json_get_str(payload, "agent", agent, sizeof agent)) {
+      pty_json_get_str(payload, "app", agent, sizeof agent);
     }
-  } else if (strstr(payload, "state=") || strstr(payload, "agent=") || strstr(payload, "msg=")) {
+    has_kind_key = pty_json_get_str(payload, "kind", kind, sizeof kind);
+    pty_json_get_str(payload, "id", aid, sizeof aid);
+    has_title_key = pty_json_get_str(payload, "title", title, sizeof title);
+    if (pty_json_get_str(payload, "summary", summary, sizeof summary)) {
+      has_msg_key = true;
+    } else if (pty_json_get_str(payload, "msg", summary, sizeof summary)) {
+      has_msg_key = true;
+    }
+    progress = pty_json_get_int(payload, "progress", -1);
+  } else if (vt_is_osc7501_key(payload) || strstr(payload, ";state=") || strstr(payload, ":state=")) {
+    bool use_semi = strchr(payload, ';') != NULL;
     const char *cur = payload;
     while (*cur) {
-      const char *semi = strchr(cur, ';');
-      size_t len = semi ? (size_t)(semi - cur) : strlen(cur);
+      const char *next_sep = NULL;
+      if (use_semi) {
+        next_sep = strchr(cur, ';');
+      } else {
+        const char *scan = cur;
+        while ((scan = strchr(scan, ':')) != NULL) {
+          if (vt_is_osc7501_key(scan + 1)) {
+            next_sep = scan;
+            break;
+          }
+          scan++;
+        }
+      }
+      size_t len = next_sep ? (size_t)(next_sep - cur) : strlen(cur);
       if (len > 6 && !strncmp(cur, "state=", 6)) {
         size_t vl = len - 6 < sizeof state - 1 ? len - 6 : sizeof state - 1;
         memcpy(state, cur + 6, vl); state[vl] = 0;
       } else if (len > 6 && !strncmp(cur, "agent=", 6)) {
         size_t vl = len - 6 < sizeof agent - 1 ? len - 6 : sizeof agent - 1;
         memcpy(agent, cur + 6, vl); agent[vl] = 0;
+      } else if (len > 4 && !strncmp(cur, "app=", 4)) {
+        size_t vl = len - 4 < sizeof agent - 1 ? len - 4 : sizeof agent - 1;
+        memcpy(agent, cur + 4, vl); agent[vl] = 0;
+      } else if (len >= 5 && !strncmp(cur, "kind=", 5)) {
+        has_kind_key = true;
+        size_t vl = len - 5 < sizeof kind - 1 ? len - 5 : sizeof kind - 1;
+        memcpy(kind, cur + 5, vl); kind[vl] = 0;
+      } else if (len > 3 && !strncmp(cur, "id=", 3)) {
+        size_t vl = len - 3 < sizeof aid - 1 ? len - 3 : sizeof aid - 1;
+        memcpy(aid, cur + 3, vl); aid[vl] = 0;
+      } else if (len > 9 && !strncmp(cur, "progress=", 9)) {
+        progress = (int)strtol(cur + 9, NULL, 10);
+      } else if (len >= 6 && !strncmp(cur, "title=", 6)) {
+        has_title_key = true;
+        vt_copy_maybe_b64(cur + 6, len - 6, !use_semi, title, sizeof title);
       } else if (len > 4 && !strncmp(cur, "msg=", 4)) {
-        size_t vl = len - 4 < sizeof summary - 1 ? len - 4 : sizeof summary - 1;
-        memcpy(summary, cur + 4, vl); summary[vl] = 0;
+        has_msg_key = true;
+        vt_copy_maybe_b64(cur + 4, len - 4, !use_semi, summary, sizeof summary);
       } else if (len > 8 && !strncmp(cur, "summary=", 8)) {
-        size_t vl = len - 8 < sizeof summary - 1 ? len - 8 : sizeof summary - 1;
-        memcpy(summary, cur + 8, vl); summary[vl] = 0;
+        has_msg_key = true;
+        vt_copy_maybe_b64(cur + 8, len - 8, !use_semi, summary, sizeof summary);
       }
-      if (!semi) break;
-      cur = semi + 1;
+      if (!next_sep) break;
+      cur = next_sep + 1;
     }
   } else {
     const char *semi = strchr(payload, ';');
@@ -93,26 +245,101 @@ static int vt_handle_osc_7501(PtyPane *p, const char *payload) {
       if (sl >= sizeof state) sl = sizeof state - 1;
       memcpy(state, payload, sl); state[sl] = 0;
       snprintf(summary, sizeof summary, "%s", semi + 1);
+      has_msg_key = true;
     } else {
       snprintf(state, sizeof state, "%s", payload);
     }
   }
 
+  if (!strcmp(state, "clear")) {
+    snprintf(p->agent_state, sizeof p->agent_state, "idle");
+    p->agent_kind[0] = 0;
+    p->agent_title[0] = 0;
+    p->agent_summary[0] = 0;
+    p->progress_state = 0;
+    p->progress_pct = 0;
+    return VT_OSC_AGENT;
+  }
+
   if (agent[0]) snprintf(p->agent_name, sizeof p->agent_name, "%s", agent);
+  if (aid[0]) snprintf(p->agent_id, sizeof p->agent_id, "%s", aid);
   if (state[0]) snprintf(p->agent_state, sizeof p->agent_state, "%s", state);
-  if (summary[0] || !strcmp(state, "idle")) snprintf(p->agent_summary, sizeof p->agent_summary, "%s", summary);
+  if (has_kind_key) snprintf(p->agent_kind, sizeof p->agent_kind, "%s", kind);
+  else if (state[0] && strcmp(state, "blocked") != 0 && strcmp(state, "attention") != 0) p->agent_kind[0] = 0;
+  if (has_title_key) snprintf(p->agent_title, sizeof p->agent_title, "%s", title);
+  if (has_msg_key || !strcmp(state, "idle")) {
+    snprintf(p->agent_summary, sizeof p->agent_summary, "%s", summary);
+  } else if (title[0] && !p->agent_summary[0]) {
+    snprintf(p->agent_summary, sizeof p->agent_summary, "%s", title);
+  }
+  if (progress >= 0) {
+    if (progress > 100) progress = 100;
+    p->progress_state = progress > 0 ? 1 : 0;
+    p->progress_pct = progress;
+  }
 
   int ev = VT_OSC_AGENT;
-  if (!strcmp(p->agent_state, "attention") || !strcmp(p->agent_state, "error") || !strcmp(p->agent_state, "done")) {
+  if (!strcmp(p->agent_state, "blocked") || !strcmp(p->agent_state, "attention") ||
+      !strcmp(p->agent_state, "error") || !strcmp(p->agent_state, "done")) {
     p->unread_alerts++;
-    if (summary[0]) snprintf(p->last_alert, sizeof p->last_alert, "%s", summary);
+    const char *alert_txt = summary[0] ? summary : title;
+    if (alert_txt[0]) snprintf(p->last_alert, sizeof p->last_alert, "%s", alert_txt);
     else snprintf(p->last_alert, sizeof p->last_alert, "%s: %s", p->agent_name[0] ? p->agent_name : "agent", p->agent_state);
     ev |= VT_OSC_ALERT;
   }
   return ev;
 }
 
-static int vt_dispatch_osc(PtyPane *p) {
+static int vt_handle_osc_7577(PtyPane *p, const char *payload) {
+  if (!payload || !payload[0]) return VT_OSC_NONE;
+  int ev = VT_OSC_NONE;
+  const char *cur = payload;
+  while (*cur) {
+    const char *colon = strchr(cur, ':');
+    size_t len = colon ? (size_t)(colon - cur) : strlen(cur);
+    if (len > 4 && !strncmp(cur, "cwd=", 4)) {
+      char dec[512];
+      size_t dl = 0;
+      if (vt_base64_decode(cur + 4, len - 4, dec, sizeof dec, &dl, false) && dl > 0 && vt_is_printable_utf8(dec, dl)) {
+        snprintf(p->cwd, sizeof p->cwd, "%s", dec);
+        snprintf(p->last_git_cwd, sizeof p->last_git_cwd, "%s", dec);
+        vt_detect_git_branch(dec, p->git_branch);
+        ev |= VT_OSC_CWD;
+      }
+    } else if (len > 5 && !strncmp(cur, "argv=", 5)) {
+      const char *ap = cur + 5;
+      const char *ae = cur + len;
+      PtyBuf cmdb;
+      pty_buf_init(&cmdb, 128);
+      int argc = 0;
+      while (ap < ae) {
+        const char *comma = (const char *)memchr(ap, ',', (size_t)(ae - ap));
+        size_t al = comma ? (size_t)(comma - ap) : (size_t)(ae - ap);
+        char arg_dec[256];
+        size_t dl = 0;
+        if (al > 0 && vt_base64_decode(ap, al, arg_dec, sizeof arg_dec, &dl, false) && dl > 0 && vt_is_printable_utf8(arg_dec, dl)) {
+          if (argc++) pty_buf_putc(&cmdb, ' ');
+          bool has_sp = strchr(arg_dec, ' ') != NULL;
+          if (has_sp) pty_buf_putc(&cmdb, '\'');
+          pty_buf_put_mem(&cmdb, arg_dec, dl);
+          if (has_sp) pty_buf_putc(&cmdb, '\'');
+        }
+        if (!comma) break;
+        ap = comma + 1;
+      }
+      if (cmdb.data && cmdb.len > 0) {
+        snprintf(p->resume_cmd, sizeof p->resume_cmd, "%s", cmdb.data);
+        ev |= VT_OSC_AGENT;
+      }
+      pty_buf_free(&cmdb);
+    }
+    if (!colon) break;
+    cur = colon + 1;
+  }
+  return ev;
+}
+
+static int vt_dispatch_osc(PtyPane *p, bool st_is_bel, VtReplyWriteFn reply_fn) {
   p->parser.osc_buf[p->parser.osc_len] = 0;
   const char *buf = p->parser.osc_buf;
   const char *semi = strchr(buf, ';');
@@ -173,15 +400,39 @@ static int vt_dispatch_osc(PtyPane *p) {
     }
     return VT_OSC_NONE;
   }
+  if (code == 52) {
+    // OSC 52 ; <selection> ; <base64-data>
+    const char *s2 = strchr(arg, ';');
+    const char *b64 = s2 ? (s2 + 1) : arg;
+    if (b64[0] && strcmp(b64, "?") != 0) {
+      size_t dl = 0;
+      if (vt_base64_decode(b64, strlen(b64), p->osc52_clip, sizeof p->osc52_clip, &dl, false) &&
+          vt_is_printable_utf8(p->osc52_clip, dl)) {
+        return VT_OSC_CLIP;
+      }
+    }
+    return VT_OSC_NONE;
+  }
   if (code == 133) {
-    // FinalTerm / Shell Integration 命令生命周期：133;C 开始执行，133;D[;exit] 结束
+    // FinalTerm / Shell Integration 命令生命周期：133;A 提示符就绪（记录跳转行并依 OSC 7501 规范自动清理 working/blocked）
+    if (arg[0] == 'A') {
+      vt_record_prompt_row(p);
+      if (!strcmp(p->agent_state, "working") || !strcmp(p->agent_state, "blocked") || !strcmp(p->agent_state, "attention")) {
+        snprintf(p->agent_state, sizeof p->agent_state, "idle");
+        p->agent_kind[0] = 0;
+        p->progress_state = 0;
+        p->progress_pct = 0;
+        return VT_OSC_AGENT;
+      }
+      return VT_OSC_NONE;
+    }
     if (arg[0] == 'C') {
       if (!p->agent_name[0]) {
         snprintf(p->agent_state, sizeof p->agent_state, "working");
       }
       return VT_OSC_AGENT;
     }
-    if (arg[0] == 'D' || arg[0] == 'A') {
+    if (arg[0] == 'D') {
       if (!p->agent_name[0] && !strcmp(p->agent_state, "working")) {
         snprintf(p->agent_state, sizeof p->agent_state, "idle");
       }
@@ -202,7 +453,10 @@ static int vt_dispatch_osc(PtyPane *p) {
     return VT_OSC_NONE;
   }
   if (code == 7501) {
-    return vt_handle_osc_7501(p, arg);
+    return vt_handle_osc_7501(p, arg, st_is_bel, reply_fn);
+  }
+  if (code == 7577) {
+    return vt_handle_osc_7577(p, arg);
   }
   return VT_OSC_NONE;
 }
@@ -552,11 +806,11 @@ static void vt_dispatch_csi(PtyPane *p, char final_ch, VtReplyWriteFn reply_fn) 
   }
 }
 
-static void vt_exec_c0(PtyPane *p, uint8_t b) {
+static int vt_exec_c0(PtyPane *p, uint8_t b) {
   VtGrid *g = vt_active_grid(p);
   switch (b) {
     case 0x07: // BEL
-      break;
+      return VT_OSC_BELL;
     case 0x08: // BS
       if (g->pending_wrap) g->pending_wrap = false;
       else if (g->cur_c > 0) g->cur_c--;
@@ -580,6 +834,7 @@ static void vt_exec_c0(PtyPane *p, uint8_t b) {
     default:
       break;
   }
+  return 0;
 }
 
 /**
@@ -595,7 +850,7 @@ static int vt_parser_feed(PtyPane *p, const uint8_t *data, size_t len, VtReplyWr
     // OSC 与 DCS 字符串收集态优先处理
     if (vp->state == VT_PARSE_OSC) {
       if (b == 0x07) { // BEL 结束 OSC
-        osc_mask |= vt_dispatch_osc(p);
+        osc_mask |= vt_dispatch_osc(p, true, reply_fn);
         vp->state = VT_PARSE_GROUND;
       } else if (b == 0x1B) {
         vp->state = VT_PARSE_OSC_ESC;
@@ -608,7 +863,7 @@ static int vt_parser_feed(PtyPane *p, const uint8_t *data, size_t len, VtReplyWr
     }
     if (vp->state == VT_PARSE_OSC_ESC) {
       if (b == '\\') { // ST (ESC \) 结束 OSC
-        osc_mask |= vt_dispatch_osc(p);
+        osc_mask |= vt_dispatch_osc(p, false, reply_fn);
         vp->state = VT_PARSE_GROUND;
         continue;
       }
@@ -652,7 +907,7 @@ static int vt_parser_feed(PtyPane *p, const uint8_t *data, size_t len, VtReplyWr
         vt_put_char(p, 0xFFFDu);
       }
       if (b < 0x20) {
-        vt_exec_c0(p, b);
+        osc_mask |= vt_exec_c0(p, b);
       } else if (b == 0x7F) {
         // DEL 忽略
       } else if (b < 0x80) {
@@ -668,7 +923,7 @@ static int vt_parser_feed(PtyPane *p, const uint8_t *data, size_t len, VtReplyWr
 
     // ESC / CSI 期间夹杂 C0 控制码时直接按标准立即执行
     if (b < 0x20) {
-      vt_exec_c0(p, b);
+      osc_mask |= vt_exec_c0(p, b);
       continue;
     }
 

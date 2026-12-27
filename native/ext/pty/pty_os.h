@@ -98,7 +98,15 @@ static bool pty_os_write_raw(PtyPane *p, const void *data, size_t len) {
 }
 
 static void pty_vt_reply_cb(PtyPane *p, const char *data, size_t len) {
-  (void)pty_os_write_raw(p, data, len);
+  // 注意：此回调在 p->mu 持锁期间由 vt_parser_feed 触发，绝不可在此重入加锁或直接阻塞 write()；
+  // 先缓冲到 pending_reply，待解锁后由 pty_on_chunk_received 统一写出。
+  if (!p || !data || !len) return;
+  size_t avail = sizeof p->pending_reply - p->pending_reply_len;
+  size_t copy = len < avail ? len : avail;
+  if (copy > 0) {
+    memcpy(p->pending_reply + p->pending_reply_len, data, copy);
+    p->pending_reply_len += copy;
+  }
 }
 
 static void pty_emit_pane_event(const KuawExtHostApi *host, const char *ev_name, uint32_t pane_id, uint64_t seq, int exit_code, const char *extra_key, const char *extra_val) {
@@ -127,9 +135,18 @@ static void pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
   uint32_t pid_id = 0;
   char alert_copy[256] = {0};
   char state_copy[32] = {0};
+  char clip_copy[2048] = {0};
+  char reply_copy[256] = {0};
+  size_t reply_len = 0;
 
   pty_mutex_lock(&p->mu);
+  p->pending_reply_len = 0;
   osc_ev = vt_parser_feed(p, buf, n, pty_vt_reply_cb);
+  if (p->pending_reply_len > 0) {
+    reply_len = p->pending_reply_len;
+    memcpy(reply_copy, p->pending_reply, reply_len);
+    p->pending_reply_len = 0;
+  }
   p->last_output_ns = now;
   seq = p->seq;
   pid_id = p->id;
@@ -141,14 +158,24 @@ static void pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
   }
   if (osc_ev & VT_OSC_ALERT) snprintf(alert_copy, sizeof alert_copy, "%s", p->last_alert);
   if (osc_ev & VT_OSC_AGENT) snprintf(state_copy, sizeof state_copy, "%s", p->agent_state);
+  if (osc_ev & VT_OSC_CLIP) snprintf(clip_copy, sizeof clip_copy, "%s", p->osc52_clip);
   pty_mutex_unlock(&p->mu);
 
+  if (reply_len > 0) {
+    (void)pty_os_write_raw(p, reply_copy, reply_len);
+  }
   if (emit_dirty) pty_emit_pane_event(host, "dirty", pid_id, seq, 0, NULL, NULL);
   if (osc_ev & (VT_OSC_TITLE | VT_OSC_CWD | VT_OSC_AGENT)) {
     pty_emit_pane_event(host, "meta", pid_id, seq, 0, state_copy[0] ? "agentState" : NULL, state_copy[0] ? state_copy : NULL);
   }
   if (osc_ev & VT_OSC_ALERT) {
     pty_emit_pane_event(host, "alert", pid_id, seq, 0, "message", alert_copy);
+  }
+  if ((osc_ev & VT_OSC_CLIP) && clip_copy[0]) {
+    pty_emit_pane_event(host, "clipboard", pid_id, seq, 0, "text", clip_copy);
+  }
+  if (osc_ev & VT_OSC_BELL) {
+    pty_emit_pane_event(host, "bell", pid_id, seq, 0, NULL, NULL);
   }
 }
 
@@ -252,11 +279,12 @@ static bool pty_os_spawn(
   const char *cmd_str,
   const char *cwd_override,
   const char *nex_home,
+  uint16_t srv_port,
   char err_out[256]
 ) {
   err_out[0] = 0;
 #if KUAW_PTY_MOBILE
-  (void)p; (void)shell_override; (void)cmd_str; (void)cwd_override; (void)nex_home;
+  (void)p; (void)shell_override; (void)cmd_str; (void)cwd_override; (void)nex_home; (void)srv_port;
   snprintf(err_out, 256, "当前移动操作系统不支持本地 PTY 子进程");
   return false;
 #elif defined(_WIN32)
@@ -332,11 +360,23 @@ static bool pty_os_spawn(
     }
     wchar_t wh[768];
     if (MultiByteToWideChar(CP_UTF8, 0, nex_home, -1, wh, 768)) SetEnvironmentVariableW(L"KUAW_NEX_HOME", wh);
+    wchar_t wbin[768];
+    if (MultiByteToWideChar(CP_UTF8, 0, bin_dir, -1, wbin, 768)) SetEnvironmentVariableW(L"REX_BIN_DIR", wbin);
   }
   wchar_t wpane[32], wsess[64];
   _snwprintf(wpane, 32, L"%u", p->id);
   SetEnvironmentVariableW(L"KUAW_NEX_PANE_ID", wpane);
+  SetEnvironmentVariableW(L"REX_BLOCK", wpane);
   if (MultiByteToWideChar(CP_UTF8, 0, p->session_id, -1, wsess, 64)) SetEnvironmentVariableW(L"KUAW_NEX_SESSION_ID", wsess);
+  if (srv_port > 0) {
+    wchar_t wsrv[64];
+    _snwprintf(wsrv, 64, L"%s://127.0.0.1:%u", L"http", (unsigned)srv_port);
+    SetEnvironmentVariableW(L"REX_SERVER", wsrv);
+  }
+  if (p->osc7577_token[0]) {
+    wchar_t wtok[80];
+    if (MultiByteToWideChar(CP_UTF8, 0, p->osc7577_token, -1, wtok, 80)) SetEnvironmentVariableW(L"OSC7577_TOKEN", wtok);
+  }
   SetEnvironmentVariableW(L"TERM", L"xterm-256color");
   SetEnvironmentVariableW(L"COLORTERM", L"truecolor");
   SetEnvironmentVariableW(L"TERM_PROGRAM", L"kuaw-nex");
@@ -438,9 +478,15 @@ static bool pty_os_spawn(
   char pane_id_str[32];
   snprintf(pane_id_str, sizeof pane_id_str, "%u", p->id);
   char new_path[4096] = {0};
+  char bin_dir_str[1024] = {0};
+  char srv_url_str[64] = {0};
   const char *old_path = getenv("PATH");
   if (nex_home && nex_home[0]) {
+    snprintf(bin_dir_str, sizeof bin_dir_str, "%s/bin", nex_home);
     snprintf(new_path, sizeof new_path, "%s/bin:%s", nex_home, (old_path && old_path[0]) ? old_path : "/usr/local/bin:/usr/bin:/bin");
+  }
+  if (srv_port > 0) {
+    snprintf(srv_url_str, sizeof srv_url_str, "%s://127.0.0.1:%u", "http", (unsigned)srv_port);
   }
 
   pid_t pid = fork();
@@ -483,10 +529,20 @@ static bool pty_os_spawn(
     setenv("TERM", "xterm-256color", 1);
     setenv("COLORTERM", "truecolor", 1);
     setenv("TERM_PROGRAM", "kuaw-nex", 1);
+    // 防止 macOS/Linux 从 Dock/桌面直接启动 GUI 时无 LANG 导致子进程回退 ASCII 中文乱码
+    const char *cur_lang = getenv("LANG");
+    const char *cur_lcall = getenv("LC_ALL");
+    if ((!cur_lang || !cur_lang[0]) && (!cur_lcall || !cur_lcall[0])) {
+      setenv("LANG", "en_US.UTF-8", 1);
+    }
     setenv("KUAW_NEX_PANE_ID", pane_id_str, 1);
+    setenv("REX_BLOCK", pane_id_str, 1);
     if (p->session_id[0]) setenv("KUAW_NEX_SESSION_ID", p->session_id, 1);
+    if (srv_url_str[0]) setenv("REX_SERVER", srv_url_str, 1);
+    if (p->osc7577_token[0]) setenv("OSC7577_TOKEN", p->osc7577_token, 1);
     if (nex_home && nex_home[0]) {
       setenv("KUAW_NEX_HOME", nex_home, 1);
+      if (bin_dir_str[0]) setenv("REX_BIN_DIR", bin_dir_str, 1);
       if (new_path[0]) setenv("PATH", new_path, 1);
     }
 

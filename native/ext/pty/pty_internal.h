@@ -124,7 +124,7 @@ typedef struct {
   bool param_has_digit;
   char prefix;
   char inter;
-  char osc_buf[2048];
+  char osc_buf[4096];
   size_t osc_len;
   VtUtf8State utf8;
 } VtParser;
@@ -157,8 +157,9 @@ typedef struct PtyPane {
 
   VtParser parser;
 
-  // 会话与智能体协作元数据（OSC 0/2/7/9/9;4/133/777/7501）
+  // 会话、窗口与智能体协作元数据（OSC 0/2/7/9/9;4/52/133/777/7501/7577）
   char session_id[64];
+  char window_id[64];
   char title[256];
   char cwd[512];
   char last_git_cwd[512];
@@ -166,11 +167,21 @@ typedef struct PtyPane {
   char shell_path[256];
   char agent_name[64];
   char agent_state[32];
+  char agent_kind[32];
+  char agent_id[96];
+  char agent_title[196];
   char agent_summary[256];
+  char resume_cmd[512];
+  char osc7577_token[65];
+  char osc52_clip[2048];
   int progress_state;
   int progress_pct;
   int unread_alerts;
   char last_alert[256];
+  int prompt_rows[64];
+  int prompt_count;
+  char pending_reply[256];
+  size_t pending_reply_len;
 
   // 状态同步与速率节流
   uint64_t seq;

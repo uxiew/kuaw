@@ -112,6 +112,13 @@ static void vt_sb_push(PtyPane *p, const VtLine *src) {
     slot = p->sb_head;
     p->sb_head = (p->sb_head + 1) % p->sb_cap;
     vt_line_free(&p->sb_lines[slot]);
+    // 环形回滚淘汰最旧一行时同步平移已记录的 OSC 133 提示符虚拟行号
+    int dst = 0;
+    for (int i = 0; i < p->prompt_count; i++) {
+      int shifted = p->prompt_rows[i] - 1;
+      if (shifted >= 0) p->prompt_rows[dst++] = shifted;
+    }
+    p->prompt_count = dst;
   }
   p->sb_lines[slot].cols = src->cols;
   p->sb_lines[slot].wrapped = src->wrapped;
@@ -129,6 +136,18 @@ static void vt_sb_clear(PtyPane *p) {
   }
   p->sb_head = 0;
   p->sb_len = 0;
+  p->prompt_count = 0;
+}
+
+static void vt_record_prompt_row(PtyPane *p) {
+  if (p->alt_active) return;
+  int virt_row = p->sb_len + p->primary.cur_r;
+  if (p->prompt_count > 0 && p->prompt_rows[p->prompt_count - 1] == virt_row) return;
+  if (p->prompt_count >= 64) {
+    memmove(&p->prompt_rows[0], &p->prompt_rows[1], 63 * sizeof(int));
+    p->prompt_count = 63;
+  }
+  p->prompt_rows[p->prompt_count++] = virt_row;
 }
 
 static void vt_pane_screen_init(PtyPane *p, int cols, int rows, int scrollback) {
@@ -153,6 +172,7 @@ static void vt_pane_screen_init(PtyPane *p, int cols, int rows, int scrollback) 
   p->bracketed_paste = false;
   p->cursor_visible = true;
   p->auto_wrap = true;
+  p->prompt_count = 0;
   memset(&p->parser, 0, sizeof p->parser);
 }
 
@@ -551,16 +571,27 @@ static void vt_append_pane_meta_fields(PtyPane *p, int eff_scroll, PtyBuf *out) 
   pty_buf_printf(out, "\"alive\":%s,\"exitCode\":%d,\"pid\":%u,",
                  p->alive ? "true" : "false", p->exit_code, p->pid);
   pty_buf_puts(out, "\"sessionId\":"); pty_buf_json_str(out, p->session_id);
+  pty_buf_puts(out, ",\"windowId\":"); pty_buf_json_str(out, p->window_id);
   pty_buf_puts(out, ",\"title\":"); pty_buf_json_str(out, p->title);
   pty_buf_puts(out, ",\"cwd\":"); pty_buf_json_str(out, p->cwd);
   pty_buf_puts(out, ",\"gitBranch\":"); pty_buf_json_str(out, p->git_branch);
   pty_buf_puts(out, ",\"shell\":"); pty_buf_json_str(out, p->shell_path);
   pty_buf_puts(out, ",\"agentName\":"); pty_buf_json_str(out, p->agent_name);
   pty_buf_puts(out, ",\"agentState\":"); pty_buf_json_str(out, p->agent_state[0] ? p->agent_state : "idle");
+  pty_buf_puts(out, ",\"agentKind\":"); pty_buf_json_str(out, p->agent_kind);
+  pty_buf_puts(out, ",\"agentId\":"); pty_buf_json_str(out, p->agent_id);
+  pty_buf_puts(out, ",\"agentTitle\":"); pty_buf_json_str(out, p->agent_title);
   pty_buf_puts(out, ",\"agentSummary\":"); pty_buf_json_str(out, p->agent_summary);
+  pty_buf_puts(out, ",\"resumeCmd\":"); pty_buf_json_str(out, p->resume_cmd);
   pty_buf_printf(out, ",\"progressState\":%d,\"progressPct\":%d,\"unreadAlerts\":%d,\"lastAlert\":",
                  p->progress_state, p->progress_pct, p->unread_alerts);
   pty_buf_json_str(out, p->last_alert);
+  pty_buf_puts(out, ",\"promptRows\":[");
+  for (int i = 0; i < p->prompt_count; i++) {
+    if (i) pty_buf_putc(out, ',');
+    pty_buf_printf(out, "%d", p->prompt_rows[i]);
+  }
+  pty_buf_putc(out, ']');
 }
 
 static void vt_build_snapshot_json(PtyPane *p, int scroll_offset, bool show_cursor, PtyBuf *out) {

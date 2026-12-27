@@ -5,7 +5,8 @@
 import { callExtension, callExtensionSync, onExtensionEvent } from './ext.ts';
 
 export type PtyBackend = 'posix-pty' | 'windows-conpty' | 'unsupported-mobile';
-export type AgentState = 'idle' | 'working' | 'attention' | 'done' | 'error';
+export type AgentState = 'idle' | 'working' | 'blocked' | 'attention' | 'done' | 'error';
+export type AgentBlockKind = '' | 'permission' | 'question' | 'auth';
 
 export interface PtyRuntimeInfo {
   readonly backend: PtyBackend;
@@ -30,6 +31,7 @@ export interface PtySpawnOptions {
   readonly shell?: string;
   readonly cmd?: string;
   readonly sessionId?: string;
+  readonly windowId?: string;
   readonly title?: string;
 }
 
@@ -58,17 +60,23 @@ export interface PtyPaneMeta {
   readonly exitCode: number;
   readonly pid: number;
   readonly sessionId: string;
+  readonly windowId: string;
   readonly title: string;
   readonly cwd: string;
   readonly gitBranch: string;
   readonly shell: string;
   readonly agentName: string;
   readonly agentState: AgentState;
+  readonly agentKind: AgentBlockKind;
+  readonly agentId: string;
+  readonly agentTitle: string;
   readonly agentSummary: string;
+  readonly resumeCmd: string;
   readonly progressState: number;
   readonly progressPct: number;
   readonly unreadAlerts: number;
   readonly lastAlert: string;
+  readonly promptRows: readonly number[];
   readonly nexHome?: string;
 }
 
@@ -92,12 +100,26 @@ export interface PtyEventMap {
   dirty: { readonly paneId: number; readonly seq: number };
   meta: { readonly paneId: number; readonly seq: number; readonly agentState?: AgentState };
   alert: { readonly paneId: number; readonly seq: number; readonly message: string };
+  clipboard: { readonly paneId: number; readonly seq: number; readonly text: string };
+  bell: { readonly paneId: number; readonly seq: number };
   exit: { readonly paneId: number; readonly seq: number; readonly exitCode: number };
   cli_spawn: {
     readonly paneId: number;
     readonly parentPaneId: number;
-    readonly split: 'right' | 'down' | 'tab' | string;
+    readonly focus?: boolean;
+    readonly split: 'right' | 'left' | 'above' | 'below' | 'down' | 'window' | 'tab' | 'session' | string;
     readonly sessionId: string;
+    readonly windowId?: string;
+    readonly title?: string;
+  };
+  cli_action: {
+    readonly action: string;
+    readonly paneId: number;
+    readonly target: string;
+    readonly name?: string;
+    readonly mode?: string;
+    readonly dir?: string;
+    readonly delta?: number;
   };
   cli_close: { readonly paneId: number };
 }
@@ -183,6 +205,11 @@ export const pty = {
   /** 清除指定窗格的未读智能体提醒计数 */
   async clearAlerts(paneId: number): Promise<void> {
     await callExtension('pty', 'clearAlerts', JSON.stringify({ paneId }));
+  },
+
+  /** 同步窗格所属的会话、窗口标签或标题元数据供 kex / rex CLI 查询 */
+  async setMeta(paneId: number, meta: { sessionId?: string; windowId?: string; title?: string }): Promise<void> {
+    await callExtension('pty', 'setMeta', JSON.stringify({ paneId, ...meta }));
   },
 
   /** 向指定窗格直接注入合成 VT/OSC 字节流（用于离线测试与终端状态回放） */

@@ -220,6 +220,7 @@ class KuawView(
     const val CMD_SHARE = 18
     const val CMD_SHELL = 19
     const val CMD_ALERT = 20
+    const val CMD_APP = 21
 
     const val WV_OP_PROBE = 0
     const val WV_OP_CREATE = 1
@@ -252,6 +253,7 @@ class KuawView(
     private const val KDL_IMAGE = 8
     private const val KDL_XFORM_PUSH = 9
     private const val KDL_XFORM_POP = 10
+    private const val KDL_ROTATE_PUSH = 11
     private const val KAX_MAGIC = 0x5841574B
     private const val KDS_BOLD = 1
     private const val KDS_MONO = 2
@@ -918,6 +920,11 @@ class KuawView(
           canvas.translate(-cx, -cy)
         }
         KDL_XFORM_POP -> canvas.restore()
+        KDL_ROTATE_PUSH -> {
+          val cx = b.float; val cy = b.float; val deg = b.float
+          canvas.save()
+          canvas.rotate(deg, cx, cy)
+        }
         KDL_EDIT_SYNC -> {
           val vis = b.int != 0
           b.int
@@ -1415,6 +1422,10 @@ class KuawView(
             nativeReplyCmd(reqId, 0, "")
             postInvalidateOnAnimation()
           }
+        }
+        CMD_APP -> {
+          nativeReplyCmd(reqId, 0, "")
+          postInvalidateOnAnimation()
         }
         else -> nativeReplyCmd(reqId, 0, "")
       }

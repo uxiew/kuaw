@@ -298,11 +298,14 @@ static void ios_paint(CGContextRef c, uint32_t id, CGRect r, float al) {
     return;
   }
   if (m[4] < 1e-3f) return;
+  float rot = core_anim_rot(n);
   CGContextSaveGState(c);
   CGContextTranslateCTM(c, m[0] + m[2], m[1] + m[3]);
   CGContextScaleCTM(c, m[4], m[4]);
+  if (rot != 0.f) CGContextRotateCTM(c, rot);
   CGContextTranslateCTM(c, -m[0], -m[1]);
-  ios_paint_in(c, id, CGRectMake(m[0] + (r.origin.x - m[0] - m[2]) / m[4], m[1] + (r.origin.y - m[1] - m[3]) / m[4], r.size.width / m[4], r.size.height / m[4]), al); // 可见区域换到变形前的坐标，里面照常比
+  ios_paint_in(c, id, rot != 0.f ? CGRectMake(-1e6, -1e6, 2e6, 2e6)
+                                 : CGRectMake(m[0] + (r.origin.x - m[0] - m[2]) / m[4], m[1] + (r.origin.y - m[1] - m[3]) / m[4], r.size.width / m[4], r.size.height / m[4]), al); // 可见区域换到变形前的坐标，里面照常比
   CGContextRestoreGState(c);
 }
 static void ios_paint_in(CGContextRef c, uint32_t id, CGRect r, float al) {
@@ -952,6 +955,18 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       }]];
       [vc presentViewController:al animated:YES completion:nil];
     });
+    return;
+  }
+  if (cmd == CMD_APP) {
+    if (a == APP_OP_BADGE) {
+      NSInteger badge = payload.length ? payload.integerValue : 0;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        UIApplication.sharedApplication.applicationIconBadgeNumber = badge;
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+      });
+      return;
+    }
+    host_emit(EV_REPLY, req_id, 0, "", 0);
     return;
   }
   if (cmd == CMD_HTTP_ABORT) {

@@ -49,7 +49,8 @@ static void *g_win, *g_fixed, *g_area, *g_ed_single, *g_ed_pass, *g_ed_multi, *g
 static void *g_meas_surf, *g_meas_cr, *g_back_surf, *g_back_cr;
 static int g_win_x = 120, g_win_y = 80, g_win_w = KUAW_W, g_win_h = KUAW_H, g_min_w = 320, g_min_h = 200, g_back_w, g_back_h;
 static float g_back_sc;
-static bool g_win_visible = true, g_win_maximized, g_win_topmost;
+static bool g_win_visible = true, g_win_maximized, g_win_topmost, g_win_fullscreen;
+static uint32_t g_win_titlebar;
 static float g_scale = 1.0f;
 static uint32_t g_frames, g_rejects, g_draws, g_tray_flags;
 static FrameInfo g_fi;
@@ -105,6 +106,8 @@ void kuaw_linux_shutdown(void) {
   g_force_quit = false;
   g_win_visible = true;
   g_win_maximized = false;
+  g_win_fullscreen = false;
+  g_win_titlebar = 0;
   memset(g_lx_gkeys, 0, sizeof g_lx_gkeys);
   core_reset();
 }
@@ -205,7 +208,7 @@ static bool load_gtk4(void) {
   BIND(gtk_event_controller_get_current_event_state);
   BIND(gtk_file_chooser_native_new); BIND(gtk_native_dialog_show);
   BIND(gtk_file_chooser_get_file); BIND(gtk_file_chooser_set_current_name);
-  BIND(cairo_scale); BIND(cairo_paint); BIND(cairo_paint_with_alpha); BIND(g_timeout_add);
+  BIND(cairo_scale); BIND(cairo_rotate); BIND(cairo_paint); BIND(cairo_paint_with_alpha); BIND(g_timeout_add);
   BIND(cairo_surface_set_device_scale); BIND(cairo_set_source_surface);
   BIND(gtk_settings_get_default); BIND(g_object_get);
   BIND(gdk_pixbuf_loader_new); BIND(gdk_pixbuf_loader_write); BIND(gdk_pixbuf_loader_close);
@@ -213,6 +216,7 @@ static bool load_gtk4(void) {
   BIND(gdk_cairo_set_source_pixbuf);
   BIND(gtk_window_minimize); BIND(gtk_window_unminimize);
   BIND(gtk_window_maximize); BIND(gtk_window_unmaximize); BIND(gtk_window_is_maximized);
+  BIND(gtk_window_set_decorated); BIND(gtk_window_fullscreen); BIND(gtk_window_unfullscreen); BIND(gdk_display_beep);
   BIND(pango_layout_xy_to_index); BIND(gdk_file_list_get_type); BIND(gdk_file_list_get_files);
   BIND(g_slist_free); BIND(gtk_drop_target_new); BIND(g_value_get_boxed);
 #undef REQ
@@ -502,13 +506,17 @@ static void paint_node(void *cr, uint32_t id, float left, float top, float right
     return;
   }
   if (m[4] < 1e-3f) return;
+  float rot = core_anim_rot(n);
   G.cairo_save(cr);
   G.cairo_translate(cr, m[0] + m[2], m[1] + m[3]);
   G.cairo_scale(cr, m[4], m[4]);
+  if (rot != 0.f && G.cairo_rotate) G.cairo_rotate(cr, rot);
   G.cairo_translate(cr, -m[0], -m[1]);
   paint_in(cr, id,
-           m[0] + (left - m[0] - m[2]) / m[4], m[1] + (top - m[1] - m[3]) / m[4],
-           m[0] + (right - m[0] - m[2]) / m[4], m[1] + (bot - m[1] - m[3]) / m[4], al);
+           rot != 0.f ? -1e6f : m[0] + (left - m[0] - m[2]) / m[4],
+           rot != 0.f ? -1e6f : m[1] + (top - m[1] - m[3]) / m[4],
+           rot != 0.f ? 1e6f : m[0] + (right - m[0] - m[2]) / m[4],
+           rot != 0.f ? 1e6f : m[1] + (bot - m[1] - m[3]) / m[4], al);
   G.cairo_restore(cr);
 }
 static void paint_in(void *cr, uint32_t id, float left, float top, float right, float bot, float al) {
@@ -1104,7 +1112,8 @@ static int exec_cmd_idle(void *ud) {
     char wbuf[96];
     bool is_max = (g_win && G.gtk_window_is_maximized) ? (G.gtk_window_is_maximized(g_win) != 0) : g_win_maximized;
     if (mc->a == WIN_OP_GET) {
-      int n = snprintf(wbuf, sizeof wbuf, "%d,%d,%d,%d,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, is_max ? 1 : 0);
+      int n = mc->b ? snprintf(wbuf, sizeof wbuf, "%d,%d,%d,%d,%d,%d,%d,%u", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, is_max ? 1 : 0, g_win_fullscreen ? 1 : 0, g_win_titlebar)
+                    : snprintf(wbuf, sizeof wbuf, "%d,%d,%d,%d,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, is_max ? 1 : 0);
       host_emit(EV_REPLY, mc->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
     } else if (mc->a == WIN_OP_SET_BOUNDS) {
       float fx = NAN, fy = NAN, fw = (float)g_win_w, fh = (float)g_win_h;
@@ -1152,6 +1161,20 @@ static int exec_cmd_idle(void *ud) {
       host_emit(EV_REPLY, mc->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
     } else if (mc->a == WIN_OP_ALWAYS_ON_TOP) {
       g_win_topmost = mc->b != 0;
+      host_emit(EV_REPLY, mc->req, 1, "", 0);
+    } else if (mc->a == WIN_OP_TITLEBAR) {
+      g_win_titlebar = mc->b;
+      if (g_win && G.gtk_window_set_decorated) G.gtk_window_set_decorated(g_win, mc->b == WIN_TITLEBAR_DEFAULT ? 1 : 0);
+      host_emit(EV_REPLY, mc->req, 1, "", 0);
+    } else if (mc->a == WIN_OP_FULLSCREEN) {
+      bool want = (mc->b == 2u) ? !g_win_fullscreen : (mc->b == 1u);
+      g_win_fullscreen = want;
+      if (g_win) {
+        if (want && G.gtk_window_fullscreen) G.gtk_window_fullscreen(g_win);
+        else if (!want && G.gtk_window_unfullscreen) G.gtk_window_unfullscreen(g_win);
+      }
+      host_emit(EV_REPLY, mc->req, 1, "", 0);
+    } else if (mc->a == WIN_OP_START_DRAG) {
       host_emit(EV_REPLY, mc->req, 1, "", 0);
     } else if (mc->a == WIN_OP_MIN_SIZE) {
       float mw = (float)g_min_w, mh = (float)g_min_h;
@@ -1217,6 +1240,20 @@ static int exec_cmd_idle(void *ud) {
     } else {
       host_emit(EV_REPLY, mc->req, 1, "", 0);
     }
+  } else if (mc->cmd == CMD_APP) {
+    bool ok = true;
+    if (mc->a == APP_OP_ICON && mc->len > 0) {
+      Img *im = image_load(mc->s, mc->len, IMG_FIT_CONTAIN, 0.f, 0.f, 0);
+      ok = im && im->fmt != IMG_FMT_NONE && im->size > 0;
+      image_free(im);
+    } else if (mc->a == APP_OP_SOUND) {
+      ok = mc->len > 0;
+      if (ok && !getenv("KUAW_HIDDEN") && G.gdk_display_get_default && G.gdk_display_beep) {
+        void *disp = G.gdk_display_get_default();
+        if (disp) G.gdk_display_beep(disp);
+      }
+    }
+    host_emit(EV_REPLY, mc->req, ok ? 1u : 0u, "", 0);
   } else {
     host_emit(EV_REPLY, mc->req, 0, "", 0);
   }
