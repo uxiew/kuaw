@@ -10,6 +10,19 @@
 #define MAX_ROWS (1u << 22)
 #define MAX_DEPTH 128
 
+enum { DMG_SELF = 1, DMG_SUBTREE = 2 };
+
+typedef struct {
+  uint32_t kind, parent, sf, slots, off, len;
+} BpNode;
+typedef struct {
+  uint32_t n; // 0 = 没定义过
+  BpNode *v;
+  char *pool;
+} Blueprint;
+
+extern Blueprint *g_core_bps;
+
 static inline bool core_alive(uint32_t id) { return id && id < g_cap && g_nodes[id].used; }
 static inline uint32_t core_edge(uint32_t v, int i) { return (v >> (i * 8)) & 255u; }
 static inline bool core_has_scroll(const Node *n, float *s) {
@@ -30,14 +43,36 @@ static inline bool core_in_rect(float x, float y, const float r[4]) {
 // pack.c：PE 文件里载荷区的终点（签过名的要刨掉末尾的证书）
 uint64_t pack_pe_end(const uint8_t *head, size_t n, uint64_t file_size);
 
-// core.c 提供的内部布局与视觉同步原语
+// core.c 提供的内部场景树、布局与视觉同步原语
+float core_cur_scale(void);
+bool core_node_draws_or_clips(const Node *n);
+bool core_create_node(uint32_t id, uint32_t kind, uint32_t sf);
+bool core_insert_node(uint32_t p, uint32_t c, uint32_t before);
+void core_set_style(uint32_t id, uint32_t sf);
+void core_set_text(uint32_t id, const char *s, uint32_t len, uint32_t ack);
 void core_apply_visual_style(uint32_t id, uint16_t prev_asid);
 float core_split_clamp(const Node *n, float want);
-void core_emit_scroll(uint32_t id);
 void core_restyle(uint32_t id);
+#if KUAW_MOBILE_CAP
+float core_scroll_max_of(const Node *n);
+#endif
+
+// damage.c 提供的细粒度 4 槽位不相交脏矩形代数与脏队列原语
+bool core_dmg_is_full(void);
+void core_dmg_reset(void);
+void core_dmg_before(uint32_t id, uint8_t mode);
+void core_dmg_queue(uint32_t id, uint8_t mode);
+void core_dmg_node(uint32_t id, uint8_t mode);
+void core_dmg_add_clipped(const float box[4], const float clip[4]);
 void core_notify_damage(uint32_t id);
 void core_notify_subtree_damage(uint32_t id);
 void core_damage_paint_now(uint32_t id);
+
+// vlist.c 提供的零白屏虚拟列表槽位池与滚动几何原语
+bool core_vlist_resize_table(VList *v, uint32_t total);
+bool core_vlist_bind_rows(uint32_t list);
+void core_vlist_visible(uint32_t id);
+void core_emit_scroll(uint32_t id);
 
 // anim.c
 bool core_anim_valid(uint32_t mask, const uint32_t *v);
@@ -52,4 +87,3 @@ void core_reset_interaction(void);
 bool core_bar_is_active(uint32_t id);
 void core_validate_selection(void);
 void core_clear_selection_on(uint32_t id);
-

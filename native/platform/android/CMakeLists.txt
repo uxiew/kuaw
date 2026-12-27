@@ -21,6 +21,8 @@ set(QJS_SRCS
 
 add_library(kuaw SHARED
   "${KUAW_NATIVE_ROOT}/core/core.c"
+  "${KUAW_NATIVE_ROOT}/core/damage.c"
+  "${KUAW_NATIVE_ROOT}/core/vlist.c"
   "${KUAW_NATIVE_ROOT}/core/input.c"
   "${KUAW_NATIVE_ROOT}/core/a11y.c"
   "${KUAW_NATIVE_ROOT}/core/field.c"

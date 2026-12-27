@@ -18,7 +18,7 @@ import { inflateRawSync } from 'node:zlib';
 import { audit, auditElf, auditMacho, auditPe } from '../../packages/cli/src/binary-audit.ts';
 
 export { audit, auditElf, auditMacho, auditPe };
-export const CORE_SOURCES = ['core/core.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/pack.c', 'core/http.c'];
+export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/pack.c', 'core/http.c'];
 
 const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
@@ -347,6 +347,8 @@ export async function buildNative(o) {
   // [名字, 源文件, 参数, own(1=NATIVE相对路径, 2=外部源码按内容哈希, 0=第三方锁定版本)]
   const jobs = [
     ['core', 'core/core.c', ['-std=c11', ...warn, ...mobDefs, ...extDefs], 1],
+    ['damage', 'core/damage.c', ['-std=c11', ...warn, ...mobDefs], 1],
+    ['vlist', 'core/vlist.c', ['-std=c11', ...warn, ...mobDefs], 1],
     ['input', 'core/input.c', ['-std=c11', ...warn], 1],
     ['a11y', 'core/a11y.c', ['-std=c11', ...warn], 1],
     ['field', 'core/field.c', ['-std=c11', ...warn, ...mobDefs, ...extDefs], 1],
