@@ -3,7 +3,16 @@
 // 时间一律写死，同样的输入在同一台机器上打出来逐字节相同。
 import { crc32, deflateRawSync, gzipSync } from 'node:zlib';
 
-export interface Entry { name: string; data: Buffer; /** 默认 0644 */ mode?: number }
+export interface Entry {
+  name: string;
+  data: Buffer;
+  /** 默认 0644 */
+  mode?: number;
+  /** 强制使用 STORE 不压缩存储（Android 16KB 页对齐 APK 的 resources.arsc 与 lib/*.so 必须不压缩） */
+  store?: boolean;
+  /** 未压缩条目的文件数据在归档内的字节对齐边界（如 resources.arsc 传 4，Android 15+ lib/*.so 传 16384） */
+  align?: number;
+}
 /** 1985-10-26，npm 自己打包也用这个时间。不能用 0：有的解包工具把 0 当成"没有时间" */
 const MTIME = 499162500;
 
@@ -64,8 +73,23 @@ export function ar(entries: Entry[]): Buffer {
 export function zip(entries: Entry[]): Buffer {
   const out: Buffer[] = [], dir: Buffer[] = [];
   let at = 0;
-  for (const { name, data, mode = 0o644 } of entries) {
-    const n = Buffer.from(name), deflated = deflateRawSync(data, { level: 9 }), stored = deflated.length >= data.length, body = stored ? data : deflated;
+  for (const { name, data, mode = 0o644, store = false, align = 0 } of entries) {
+    const n = Buffer.from(name);
+    const deflated = store || align > 1 ? null : deflateRawSync(data, { level: 9 });
+    const stored = store || align > 1 || !deflated || deflated.length >= data.length;
+    const body = stored ? data : deflated;
+    let extra: Buffer = Buffer.alloc(0);
+    if (stored && align > 1) {
+      const dataOff = at + 30 + n.length;
+      const padLen = (align - (dataOff % align)) % align;
+      if (padLen > 0) {
+        extra = Buffer.alloc(padLen, 0);
+        if (padLen >= 4) {
+          extra.writeUInt16LE(0xd935, 0); // Android AOSP zipalign ALIGNMENT_ZIP_EXTRA_DATA_FIELD_HEADER_ID
+          extra.writeUInt16LE(padLen - 4, 2);
+        }
+      }
+    }
     const h = Buffer.alloc(26);
     h.writeUInt16LE(20, 0); // 解压要求的版本 2.0
     h.writeUInt16LE(0x0800, 2); // 文件名是 UTF-8
@@ -75,15 +99,17 @@ export function zip(entries: Entry[]): Buffer {
     h.writeUInt32LE(body.length, 14);
     h.writeUInt32LE(data.length, 18);
     h.writeUInt16LE(n.length, 22);
+    h.writeUInt16LE(extra.length, 24);
     const c = Buffer.alloc(46);
     c.write('PK\x01\x02', 0, 'latin1');
     c.writeUInt16LE((3 << 8) | 20, 4); // 3 = Unix，这样解包工具才认下面的权限位
     h.copy(c, 6);
+    c.writeUInt16LE(0, 30); // 对齐填充只写入 Local File Header，Central Directory 保持 extra=0（与官方 zipalign 一致）
     c.writeUInt32LE(((0o100000 | mode) << 16) >>> 0, 38);
     c.writeUInt32LE(at, 42);
     dir.push(c, n);
-    out.push(Buffer.from('PK\x03\x04', 'latin1'), h, n, body);
-    at += 30 + n.length + body.length;
+    out.push(Buffer.from('PK\x03\x04', 'latin1'), h, n, extra, body);
+    at += 30 + n.length + extra.length + body.length;
   }
   const size = dir.reduce((s, b) => s + b.length, 0), end = Buffer.alloc(22);
   end.write('PK\x05\x06', 0, 'latin1');

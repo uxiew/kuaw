@@ -5,11 +5,13 @@
 // 4. 校验 Android 16KB 页对齐配置与 Kotlin JNI 签名一致性，并在移动端视口（390×844 @ 3x + 灵动岛安全区）实测：
 //    同一套零修改 examples/inspector .vue/.tsx 代码在无 JIT QuickJS-NG 下冷启动 < 200 ms、2 万行 120Hz 触屏惯性飞滚 < 8.33 ms/帧且 0 白屏。
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { audit, auditElf, buildNative, CORE_SOURCES, sanitizerClang, sdkOf } from '../native/scripts/build-native.mjs';
+import { tar } from '../packages/cli/src/archive.ts';
 import { bundleApp, readApp } from '../packages/cli/src/compiler.ts';
 import { ensureStub } from '../packages/cli/src/packer.ts';
+import { release } from '../packages/cli/src/release.ts';
 import { APP, BUILD_DIR, check, finish, launch, note, ROOT, TMP } from './lib.mjs';
 
 const median = a => [...a].sort((x, y) => x - y)[a.length >> 1] ?? 0;
@@ -216,10 +218,24 @@ check('无 JIT QuickJS-NG 模式下 2 万行工作台冷启动 < 200 ms', coldSa
 
 {
   const h = launch(mobileHl, ['--size', '390x844', '--scale', '3']), c = h.cmd;
+  const waitUntil = async (pred, ms = 2500) => {
+    let last;
+    for (let t = 0; t <= ms; t += 40) {
+      last = await pred();
+      if (last) return last;
+      await c('wait 40');
+    }
+    return last;
+  };
   const st = await c('start');
-  await c('wait 60');
   // 注入 iPhone 灵动岛 + 底部手势条安全区（59 / 0 / 34 / 0）
   await c('insets 59 0 34 0');
+  await waitUntil(async () => {
+    const pill = await c('node 导出');
+    const tree = await c('axtree');
+    const sp = tree.items?.find(x => x.role === 'splitter');
+    return pill.ok && pill.bx + pill.w <= 390 && sp?.value === '340';
+  });
   const topBtn = await c('node 暂停');
   const exportPill = await c('node 导出');
   const mobileTree = await c('axtree');
@@ -229,13 +245,17 @@ check('无 JIT QuickJS-NG 模式下 2 万行工作台冷启动 < 200 ms', coldSa
   // 触屏轻点顶栏「暂停」与「仅异常」胶囊，验证手机窄屏下所有操作项均可见可点无横向溢出
   const tapPause = await c('touchtap 暂停');
   const tapErr = await c('touchtap 仅异常');
-  await c('wait 40');
-  const txtAfterTap = await h.text();
+  const txtAfterTap = await waitUntil(async () => {
+    const txt = await h.text();
+    return txt.includes('继续') && !txt.includes('已匹配 20000 /') ? txt : null;
+  }) ?? await h.text();
   // 动态旋转/扩宽回 960×640 桌面视口，验证 useViewport() 自动将 Split 切回左右分栏（600 DIP）
   await c('size 960 640');
-  await c('wait 40');
-  const deskTree = await c('axtree');
-  const deskSplit = deskTree.items?.find(x => x.role === 'splitter');
+  const deskSplit = await waitUntil(async () => {
+    const tree = await c('axtree');
+    const sp = tree.items?.find(x => x.role === 'splitter');
+    return sp?.value === '600' ? sp : null;
+  });
   const ax = await c('ax');
   const d = await c('dump');
   await h.quit();
@@ -259,4 +279,199 @@ check('无 JIT QuickJS-NG 模式下 2 万行工作台冷启动 < 200 ms', coldSa
 
 rmSync(mobileBundle, { force: true });
 rmSync(mobileHl, { force: true });
+
+// ---------- 5. 本机离线 Docker / OrbStack 真实 Linux aarch64 内核（glibc）自解压执行与 dpkg-deb 校验 ----------
+{
+  const dockerBin = ['/usr/local/bin/docker', '/opt/homebrew/bin/docker', 'docker'].find(
+    p => spawnSync(p, ['images', '--format', '{{.Repository}}:{{.Tag}}'], { encoding: 'utf8', timeout: 5000 }).status === 0,
+  );
+  let linuxArm64Image = '';
+  let linuxKernelInfo = '';
+  if (dockerBin && process.arch === 'arm64') {
+    const imgsOut = spawnSync(dockerBin, ['images', '--format', '{{.Repository}}:{{.Tag}}'], { encoding: 'utf8', timeout: 5000 }).stdout || '';
+    const candidates = imgsOut
+      .split('\n')
+      .map(s => s.trim())
+      .filter(s => s && !s.includes('<none>'));
+    for (const img of candidates.slice(0, 16)) {
+      const probe = spawnSync(
+        dockerBin,
+        [
+          'run', '--rm', '--network=none', '--pull=never', '--entrypoint', 'sh',
+          img, '-c', 'uname -s -m && (getconf GNU_LIBC_VERSION 2>/dev/null || ldd --version 2>&1 | head -n 1) && (command -v dpkg-deb >/dev/null 2>&1 && echo HAS_DPKG=1 || echo HAS_DPKG=0)',
+        ],
+        { encoding: 'utf8', timeout: 8000 },
+      );
+      const out = `${probe.stdout ?? ''}`.trim();
+      if (probe.status === 0 && /Linux\s+(aarch64|arm64)/.test(out) && /glibc|GNU libc/i.test(out)) {
+        const info = out.replace(/\s*HAS_DPKG=[01]\s*/, '').replace(/\s+/g, ' ').trim();
+        if (!linuxArm64Image) {
+          linuxArm64Image = img;
+          linuxKernelInfo = info;
+        }
+        if (out.includes('HAS_DPKG=1')) {
+          linuxArm64Image = img;
+          linuxKernelInfo = info;
+          break;
+        }
+      }
+    }
+  }
+
+  if (dockerBin && linuxArm64Image) {
+    const wLinux = join(TMP, `m5-real-linux-${process.pid}`);
+    mkdirSync(join(wLinux, 'ext-app/src'), { recursive: true });
+    try {
+      const linuxHlExtStub = join(wLinux, 'hl-linux-arm64-ext-stub');
+      await buildNative({
+        target: 'linux',
+        arch: 'arm64',
+        kind: 'headless',
+        exts: ['sqlite', 'keychain', 'webview'],
+        out: linuxHlExtStub,
+      });
+
+      // (a) 用 kuaw pack --target linux --arch arm64 --stub 将 2 万行 examples/inspector 封入真实 Linux ELF64 扩展基底
+      const packedInspector = join(wLinux, 'inspector-linux-arm64-hl');
+      const packInspRun = spawnSync(
+        process.execPath,
+        [cli, 'pack', APP, '--target', 'linux', '--arch', 'arm64', '--stub', linuxHlExtStub, '--out', packedInspector],
+        { cwd: ROOT, encoding: 'utf8' },
+      );
+
+      // (b) 构造 SQLite FTS5 + Keychain + WebView 综合自检应用并同样用 kuaw pack 注入 Linux ELF64 基底
+      writeFileSync(
+        join(wLinux, 'ext-app/package.json'),
+        JSON.stringify({
+          name: 'linux-kernel-ext-check',
+          version: '0.5.1',
+          type: 'module',
+          kuaw: {
+            title: 'Linux Kernel SelfCheck',
+            width: 800,
+            height: 520,
+            extensions: ['sqlite', 'keychain', 'webview'],
+          },
+          dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' },
+        }, null, 2),
+      );
+      writeFileSync(
+        join(wLinux, 'ext-app/src/main.ts'),
+        `import { h, onMounted, ref } from 'vue';
+import { createApp, hasExtension, openDatabase, sqliteVersion, Text, View, webview } from '@kuaw/vue';
+const App = {
+  setup() {
+    const msg = ref('LINUX_EXT_BOOT');
+    onMounted(async () => {
+      const db = await openDatabase(':memory:');
+      await db.exec("CREATE VIRTUAL TABLE notes USING fts5(title, body); INSERT INTO notes VALUES ('kernel', 'real linux proc self exe');");
+      const rows = await db.query<{ title: string }>('SELECT title FROM notes WHERE notes MATCH \\'proc\\'');
+      await db.close();
+      const wv = webview.info();
+      msg.value = \`LINUX_EXT_OK:\${sqliteVersion()}:\${rows[0]?.title ?? 'none'}:\${hasExtension('keychain')}:\${wv.backend}\`;
+    });
+    return () => h(View, { class: 'p-12' }, () => [h(Text, null, () => msg.value)]);
+  },
+};
+createApp(App).mount();
+`,
+      );
+      const packedExtApp = join(wLinux, 'ext-linux-arm64-hl');
+      const packExtRun = spawnSync(
+        process.execPath,
+        [cli, 'pack', join(wLinux, 'ext-app'), '--target', 'linux', '--arch', 'arm64', '--stub', linuxHlExtStub, '--out', packedExtApp],
+        { cwd: ROOT, encoding: 'utf8' },
+      );
+
+      // (c) 生产级 Linux GTK4 GUI 单文件（用于验证无 libgtk-4.so.1 的精简容器内优雅诊断退出而非崩溃）与 Debian .deb 安装包
+      const packedGui = join(wLinux, 'inspector-linux-arm64-gui');
+      const packGuiRun = spawnSync(
+        process.execPath,
+        [cli, 'pack', APP, '--target', 'linux', '--arch', 'arm64', '--stub', stubArm64, '--out', packedGui],
+        { cwd: ROOT, encoding: 'utf8' },
+      );
+      const relOut = join(wLinux, 'release');
+      const relRes = await release({ dir: APP, target: 'linux', arch: 'arm64', out: relOut });
+      const debFile = relRes.files.find(f => f.endsWith('.deb'));
+
+      // 通过 stdin 管道将内存 tar 流送入完全离线（--network=none --pull=never）的真实 Linux 容器内核执行
+      const payloadTar = tar([
+        { name: 'inspector-hl', data: readFileSync(packedInspector), mode: 0o755 },
+        { name: 'ext-hl', data: readFileSync(packedExtApp), mode: 0o755 },
+        { name: 'inspector-gui', data: readFileSync(packedGui), mode: 0o755 },
+        { name: 'inspector.deb', data: readFileSync(debFile), mode: 0o644 },
+      ]);
+      const script = [
+        'set -e',
+        'mkdir -p /tmp/kuaw-m5 && cd /tmp/kuaw-m5',
+        'tar -xf -',
+        'echo "=== KERNEL ==="',
+        'uname -s -r -m',
+        'echo "=== INSPECTOR_HL ==="',
+        'printf "start\\nwait 70\\ndump\\naxpress 清空\\nwait 40\\ndump\\n" | KUAW_REPL=1 KUAW_DATA_DIR=/tmp/kuaw-m5/d1 ./inspector-hl',
+        'echo "=== EXT_HL ==="',
+        'printf "start\\nwait 90\\ndump\\n" | KUAW_REPL=1 KUAW_DATA_DIR=/tmp/kuaw-m5/d2 ./ext-hl',
+        'echo "=== GUI_NO_GTK ==="',
+        'set +e',
+        './inspector-gui > /tmp/kuaw-m5/gui.out 2>&1',
+        'GUI_EC=$?',
+        'set -e',
+        'echo "GUI_EXIT=$GUI_EC"',
+        'cat /tmp/kuaw-m5/gui.out || true',
+        'if command -v dpkg-deb >/dev/null 2>&1; then',
+        '  echo "=== DPKG_DEB ==="',
+        '  dpkg-deb --info ./inspector.deb',
+        '  dpkg-deb --contents ./inspector.deb',
+        'fi',
+      ].join('\n');
+
+      const runLinux = spawnSync(
+        dockerBin,
+        ['run', '--rm', '--network=none', '--pull=never', '--entrypoint', 'sh', '-i', linuxArm64Image, '-c', script],
+        { input: payloadTar, encoding: 'utf8', timeout: 30000 },
+      );
+      const out = `${runLinux.stdout ?? ''}\n${runLinux.stderr ?? ''}`;
+      const jsonLines = out
+        .split('\n')
+        .map(l => l.trim())
+        .filter(l => l.startsWith('{') && l.endsWith('}'))
+        .map(l => { try { return JSON.parse(l); } catch { return null; } })
+        .filter(Boolean);
+      const starts = jsonLines.filter(j => typeof j.ms === 'number' && typeof j.title === 'string');
+      const inspStart = starts.find(j => j.title === 'kuaw Inspector');
+      const dumps = jsonLines.filter(j => Array.isArray(j.text));
+      const inspLoaded = dumps.some(d => d.text.includes('已匹配 20000 / 共 20000 条') && d.rejects === 0);
+      const inspCleared = dumps.some(d => d.text.includes('已匹配 0 / 共 0 条') && d.rejects === 0);
+      const extOk = dumps.some(d => d.text.some(t => /^LINUX_EXT_OK:3\.\d+\.\d+:kernel:true:headless$/.test(t)));
+      const guiGraceful = out.includes('GUI_EXIT=1') && /GTK4|libgtk-4\.so\.1/i.test(out);
+      const hasDpkg = out.includes('=== DPKG_DEB ===');
+      const dpkgOk = !hasDpkg || (
+        out.includes('Package: inspector') &&
+        out.includes('Architecture: arm64') &&
+        out.includes('usr/bin/inspector') &&
+        out.includes('usr/share/applications/dev.kuaw.inspector.desktop')
+      );
+      note(`真实 Linux 内核（${linuxKernelInfo}）实跑 /proc/self/exe 封包 ELF64：2 万行冷启动 ${inspStart ? inspStart.ms.toFixed(2) : '?'} ms，SQLite FTS5 + WebView=${extOk}，dpkg-deb=${hasDpkg ? dpkgOk : 'skip'}`);
+      check(
+        '真实 Linux aarch64 内核（glibc）离线实跑：/proc/self/exe 自解压 2 万行工作台冷启动 < 200 ms、SQLite FTS5 + WebView 原生扩展、无 GTK4 优雅诊断退出与 dpkg-deb 包校验全通过',
+        packInspRun.status === 0 &&
+        packExtRun.status === 0 &&
+        packGuiRun.status === 0 &&
+        runLinux.status === 0 &&
+        Boolean(inspStart && inspStart.ms < 200 && inspStart.w === 960 && inspStart.h === 640) &&
+        inspLoaded &&
+        inspCleared &&
+        extOk &&
+        guiGraceful &&
+        dpkgOk,
+        { status: runLinux.status, inspStart, inspLoaded, inspCleared, extOk, guiGraceful, dpkgOk, tail: out.slice(-1600) },
+      );
+    } finally {
+      rmSync(wLinux, { recursive: true, force: true });
+    }
+  } else {
+    note('当前环境未检测到离线可用的本地 Linux aarch64 glibc 容器镜像，跳过真实 Linux 内核容器附加实跑');
+  }
+}
+
 finish();

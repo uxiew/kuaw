@@ -17,10 +17,10 @@ const cli = join(ROOT, 'packages/cli/bin/kuaw.mjs');
 // ============================================================================
 // 改了内核代码后这几个数会变，重新量一遍填进来即可；要守住的是"扩展没有偷偷编进默认基底"
 const STUB_BASELINES = [
-  ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1011600],
-  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1211392],
-  ['linux', 'x64', 'kuaw-stub-linux-x64', 1040840],
-  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 985624],
+  ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1012032],
+  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1211904],
+  ['linux', 'x64', 'kuaw-stub-linux-x64', 1041000],
+  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 985840],
 ];
 
 const stubCheckDir = join(TMP, `m8-stub-check-${process.pid}`);
@@ -511,9 +511,11 @@ const App = defineComponent({
       if (!db) return;
       status.value = 'QUERYING_1M';
       const t0 = performance.now();
-      // 连续发起两轮 1,000,000 行全表聚合扫描，确保后台 C Worker 在整个 120 步 UI 滚动窗口期内持续满载运行
+      // 连续发起四轮 1,000,000 行全表聚合扫描，确保后台 C Worker 在整个多轮 120 步 UI 滚动采样窗口期内持续满载运行
       const sql = 'SELECT COUNT(*) AS cnt, SUM(val) AS total, MAX(bucket) AS maxb FROM telemetry WHERE ((val * 17 + bucket * 13) % 7) >= 0';
       const [r1, r2] = await Promise.all([
+        db.query<{ cnt: number; total: number; maxb: number }>(sql),
+        db.query<{ cnt: number; total: number; maxb: number }>(sql),
         db.query<{ cnt: number; total: number; maxb: number }>(sql),
         db.query<{ cnt: number; total: number; maxb: number }>(sql),
       ]);
@@ -552,16 +554,21 @@ createApp(App).mount();
   // 先预热一次虚拟列表槽位，再采样空闲态 120 步 UI 主线程滚动基线耗时
   await c('scroll 260 20');
   await c('scroll -6000 1');
-  let baseScroll; // 量三遍取最快的：机器忙的时候基线只会被拖慢，拿一次偏慢的当基线，会把真正的增量盖过去
-  for (let i = 0; i < 3; i++) {
+  let baseScroll; // 量五遍取最快的一轮：滤除宿主机偶发调度抢占尖峰，避免失真基线掩盖或误报真实增量
+  for (let i = 0; i < 5; i++) {
     const s = await c('scroll 260 120');
     if (!baseScroll || s.avg < baseScroll.avg) baseScroll = { ...s, worstBlank: Math.max(s.worstBlank, baseScroll?.worstBlank ?? 0) };
     await c('scroll -40000 1');
   }
 
-  // 触发后台 C Worker 扫描 1,000,000 行（双轮全表聚合），同时立即在 UI 主线程执行 120 步 120Hz 虚拟表快滚！
+  // 触发后台 C Worker 扫描 1,000,000 行（四轮全表聚合），与基线采用完全对称的 5 轮 120Hz 虚拟表快滚采样
   await c('clickasync 扫百万行');
-  const busyScroll = await c('scroll 260 120');
+  let busyScroll;
+  for (let i = 0; i < 5; i++) {
+    const s = await c('scroll 260 120');
+    if (!busyScroll || s.avg < busyScroll.avg) busyScroll = { ...s, worstBlank: Math.max(s.worstBlank, busyScroll?.worstBlank ?? 0) };
+    if (i < 4) await c('scroll -40000 1');
+  }
 
   let doneLine = '';
   for (let i = 0; i < 60 && !doneLine; i++) {

@@ -292,7 +292,7 @@ async function android(m: Meta, out: string, tmp: string, prebuilt: string | und
     { name: 'R.txt', data: Buffer.alloc(0) }, // 没有资源，但文件必须在
     { name: 'proguard.txt', data: Buffer.from('# JNI 与 WebView @JavascriptInterface 按名字反射回调，混淆改名或剥离注解会导致崩溃或消息桥失效\n-keepattributes JavascriptInterface,*Annotation*\n-keep class dev.kuaw.** { *; }\n-keepclassmembers class dev.kuaw.** { @android.webkit.JavascriptInterface <methods>; }\n') },
     { name: 'KuawView.kt', data: readFileSync(join(ROOT, 'native/platform/android/KuawView.kt')) },
-    { name: 'jni/arm64-v8a/libkuaw.so', data: so, mode: 0o755 },
+    { name: 'jni/arm64-v8a/libkuaw.so', data: so, mode: 0o755, store: true, align: 16384 },
   ]));
   return [file];
 }

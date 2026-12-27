@@ -1,6 +1,6 @@
 # `kuaw` 开发者手册与全量 API 参考
 
-核对日期：2026-12-26
+核对日期：2026-12-27
 配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M17 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
@@ -31,10 +31,11 @@ node packages/cli/bin/kuaw.mjs init ./my-app --title "跨端工作台"
 # 3. 开发态：拉起原生窗口 + 单模块 <60ms 状态保持 HMR + 暴露 127.0.0.1:9229 源码断点
 node packages/cli/bin/kuaw.mjs dev ./my-app --port 9229 [--ext sqlite,keychain,webview]
 
-# 4. 零 C 编译器秒级单文件封包（无原生 C 扩展项目专用，< 0.45 秒产出独立单文件可执行程序）
+# 4. 零 C 编译器秒级单文件封包（默认使用零扩展基底，< 0.45 秒产出单文件；亦可传 --stub 注入预编含 --ext 的定制基底并幂等重封包）
 node packages/cli/bin/kuaw.mjs pack ./my-app
 node packages/cli/bin/kuaw.mjs pack ./my-app --target windows --out ./my-app.exe
 node packages/cli/bin/kuaw.mjs pack ./my-app --target linux --arch arm64
+node packages/cli/bin/kuaw.mjs pack ./my-app --stub ./custom-ext-stub
 
 # 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库（支持 --ext 按需静态编入官方或自定义 C/C++ 插件）
 node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain,webview|./native/my_ext.c]
@@ -50,7 +51,7 @@ node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/k
 # 8. 把 @kuaw/*（含 @kuaw/updater）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
 node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
-# 9. 运行全套或单项自动化验收门禁（全量 36 步 983 项）
+# 9. 运行全套或单项自动化验收门禁（全量 36 步 988 项）
 node packages/cli/bin/kuaw.mjs test
 node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 hygiene
 ```

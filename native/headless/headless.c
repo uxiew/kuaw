@@ -43,6 +43,9 @@ static void hl_sleep_ms(int ms) { if (ms > 0) Sleep((DWORD)ms); }
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -1922,6 +1925,9 @@ done:
 
 int main(int ac, char **av) {
   g_t0_boot = kuaw_now();
+#ifdef __APPLE__
+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 #ifndef _WIN32
   signal(SIGPIPE, SIG_IGN);
 #endif

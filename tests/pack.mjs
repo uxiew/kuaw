@@ -4,7 +4,7 @@
 // 3. 用系统 /usr/bin/codesign -vvv --strict 校验纯 JS 生成的 Mach-O SHA-256 代码签名；
 // 4. 验证重复封包幂等性（二进制体积不膨胀），并直接运行封包产物（无任何命令行参数）验证 pack_load() 自解压执行与窗口元数据。
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -16,7 +16,11 @@ import { APP, BUILD_DIR, check, finish, launch, note, ROOT, TMP } from './lib.mj
 const macStub = await ensureStub('macos', undefined, () => {});
 const winStub = await ensureStub('windows', undefined, () => {});
 const hlStub = join(BUILD_DIR, 'bin', `pack-hl-stub-${process.pid}`);
-await buildNative({ target: 'macos', kind: 'headless', out: hlStub });
+const hlExtStub = join(BUILD_DIR, 'bin', `pack-hl-ext-stub-${process.pid}`);
+await Promise.all([
+  buildNative({ target: 'macos', kind: 'headless', out: hlStub }),
+  buildNative({ target: 'macos', kind: 'headless', exts: ['sqlite', 'keychain', 'webview'], out: hlExtStub }),
+]);
 
 // 构造零 C 编译器、零系统 codesign 的隔离 PATH：目录里只有 node 一个可执行文件
 const bareBin = join(TMP, `bare-path-${process.pid}`);
@@ -160,11 +164,88 @@ check('无编译器沙箱在不传 --stub 时通过 KUAW_STUB_URL + SHA-256 自�
   rGoodSha.status === 0 && existsSync(join(freshStubDir, basename(macStub))) && existsSync(mirrorPacked),
   `${rGoodSha.stdout}${rGoodSha.stderr}`.trim());
 
+// 7. 自定义预编译扩展基底（--stub <sqlite+keychain+webview>）秒级封包回归门禁 + 默认裸基底 1.2 MB 硬红线防退化验证
+const extAppDir = join(TMP, `pack-ext-app-${process.pid}`);
+mkdirSync(join(extAppDir, 'src'), { recursive: true });
+writeFileSync(join(extAppDir, 'package.json'), JSON.stringify({
+  name: 'pack-ext-app',
+  type: 'module',
+  kuaw: {
+    title: '定制扩展基底封包',
+    width: 640,
+    height: 420,
+    extensions: ['sqlite', 'keychain', 'webview'],
+  },
+  dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' },
+}, null, 2));
+writeFileSync(join(extAppDir, 'src/main.ts'), [
+  "import { h, onMounted, ref } from 'vue';",
+  "import { createApp, hasExtension, openDatabase, sqliteVersion, Text, View, webview } from '@kuaw/vue';",
+  'const App = {',
+  '  setup() {',
+  "    const status = ref('BOOT');",
+  '    onMounted(async () => {',
+  '      const db = await openDatabase(":memory:");',
+  '      await db.exec("CREATE VIRTUAL TABLE docs USING fts5(body); INSERT INTO docs VALUES (\'kuaw pack custom ext stub\');");',
+  '      const rows = await db.query<{ body: string }>("SELECT body FROM docs WHERE docs MATCH \'custom\'");',
+  '      await db.close();',
+  '      const wv = webview.info();',
+  '      status.value = `EXT_PACK_OK:${sqliteVersion()}:${rows.length}:${hasExtension("keychain")}:${wv.backend}`;',
+  '    });',
+  "    return () => h(View, { class: 'p-12' }, () => [h(Text, null, () => status.value)]);",
+  '  },',
+  '};',
+  'createApp(App).mount();',
+].join('\n'));
+const extPacked = join(TMP, `packed-hl-ext-${process.pid}`);
+const extRepacked = join(TMP, `repacked-hl-ext-${process.pid}`);
+const rExtNoStub = runPackCli([extAppDir, '--target', 'macos', '--out', extPacked]);
+const rExtPack = runPackCli([extAppDir, '--target', 'macos', '--stub', hlExtStub, '--out', extPacked]);
+const rExtRepack = runPackCli([extAppDir, '--target', 'macos', '--stub', extPacked, '--out', extRepacked]);
+const csExt = existsSync(extPacked) ? spawnSync('/usr/bin/codesign', ['-vvv', '--strict', extPacked], { encoding: 'utf8' }) : { status: 1 };
+let extRunTxt = [];
+if (rExtPack.ok) {
+  const h = launch(extPacked, []);
+  await h.cmd('start');
+  for (let i = 0; i < 40 && !(await h.text()).some(t => t.startsWith('EXT_PACK_OK:')); i++) {
+    await h.cmd('wait 25');
+  }
+  extRunTxt = await h.text();
+  await h.quit();
+}
+check('kuaw pack 对带扩展项目未传 --stub 时严密阻断，传入预编译扩展 --stub 时秒级封包通过 codesign --strict、幂等零膨胀并正常驱动 SQLite FTS5 + WebView',
+  !rExtNoStub.ok &&
+  rExtPack.ok && rExtPack.ms < 3000 &&
+  rExtRepack.ok && audit(extRepacked).bytes === audit(extPacked).bytes &&
+  csExt.status === 0 &&
+  extRunTxt.some(t => /^EXT_PACK_OK:3\.\d+\.\d+:1:true:headless$/.test(t)),
+  { noStub: rExtNoStub.out, packOut: rExtPack.out, extRunTxt });
+
+const bloatDir = join(TMP, `pack-bloat-app-${process.pid}`);
+const bloatBin = join(TMP, `packed-bloat-${process.pid}`);
+mkdirSync(join(bloatDir, 'src'), { recursive: true });
+writeFileSync(join(bloatDir, 'package.json'), JSON.stringify({
+  name: 'pack-bloat',
+  type: 'module',
+  kuaw: { title: '体积红线拦截验证', width: 480, height: 320 },
+  dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' },
+}));
+writeFileSync(
+  join(bloatDir, 'src/main.ts'),
+  `const PAYLOAD = ${JSON.stringify(randomBytes(260 * 1024).toString('base64'))};\nconsole.log(PAYLOAD.length);\n`,
+);
+const rBloat = runPackCli([bloatDir, '--target', 'macos', '--stub', macStub, '--out', bloatBin]);
+check('默认裸基底（即使显式传入 --stub 裸基底）仍严格死守 1.2 MB 体积红线，超标 JS 载荷被准确拦截',
+  !rBloat.ok && rBloat.out.includes('体积超过 1.2 MB'),
+  rBloat.out);
+
+rmSync(extAppDir, { recursive: true, force: true });
+rmSync(bloatDir, { recursive: true, force: true });
 rmSync(mirrorDir, { recursive: true, force: true });
 rmSync(freshStubDir, { recursive: true, force: true });
 rmSync(mirrorPacked, { force: true });
 rmSync(bareBin, { recursive: true, force: true });
 rmSync(miniDir, { recursive: true, force: true });
 rmSync(proofFile, { force: true });
-for (const f of [macPacked, winPacked, macRepack, winRepack, hlPacked, guiProofBin, hlStub]) rmSync(f, { force: true });
+for (const f of [macPacked, winPacked, macRepack, winRepack, hlPacked, guiProofBin, hlStub, hlExtStub, extPacked, extRepacked, bloatBin]) rmSync(f, { force: true });
 finish();

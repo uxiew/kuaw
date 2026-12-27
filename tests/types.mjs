@@ -14,24 +14,34 @@ function run(name, include, from = ROOT) {
   const r = spawnSync(process.execPath, [join(N, 'vue-tsc/bin/vue-tsc.js'), '-p', dir, '--noEmit', '--pretty', 'false'], { encoding: 'utf8', cwd: ROOT }); rmSync(dir, { recursive: true, force: true });
   return { ok: r.status === 0, out: `${r.stdout}${r.stderr}`.trim(), errors: `${r.stdout}`.split('\n').filter(l => /error TS\d+/.test(l)) };
 }
-const good = run('all', [`${ROOT}/packages/*/src`, `${ROOT}/examples/*/src`]);
-check('vue-tsc 严格检查 packages/* 和 examples/*：0 错误', good.ok, `${good.errors.length} 个错误\n${good.out.slice(0, 6000)}`);
-const m10 = run('m10', [`${ROOT}/tests/fixtures/m10`, `${ROOT}/packages/vue/src/env.d.ts`]);
-check('<Transition> / <KuawTransition>、useAnimate、setWindowBackdrop 的正常写法：0 错误', m10.ok, m10.out.slice(0, 3000));
-const m11 = run('m11', [`${ROOT}/tests/fixtures/m11`, `${ROOT}/packages/vue/src/env.d.ts`]);
-check('<RichText> / <Span>、highlightMatches、highlightCode 的正常写法：0 错误', m11.ok, m11.out.slice(0, 3000));
-const m12 = run('m12', [`${ROOT}/tests/fixtures/m12`, `${ROOT}/packages/vue/src/env.d.ts`]);
-check('M12 黄金像素工作台 Golden.vue 严格模板类型检查：0 错误', m12.ok, m12.out.slice(0, 3000));
-const m13 = run('m13', [`${ROOT}/tests/fixtures/m13`, `${ROOT}/packages/vue/src/env.d.ts`]);
-check('M13 桌面主力生产力交互三件套 Workbench.vue 严格模板类型检查：0 错误', m13.ok, m13.out.slice(0, 3000));
-const m14 = run('m14', [`${ROOT}/tests/fixtures/m14`, `${ROOT}/packages/vue/src/env.d.ts`]);
-check('M14 代理抓包与规则实战工作台（.vue + .tsx + SQLite）严格模板类型检查：0 错误', m14.ok, m14.out.slice(0, 3000));
-const m15 = run('m15', [`${ROOT}/tests/fixtures/m15`, `${ROOT}/packages/vue/src/env.d.ts`]);
-check('M15 单文件安全自更新工作台（@kuaw/updater useUpdater）严格模板类型检查：0 错误', m15.ok, m15.out.slice(0, 3000));
-const m16 = run('m16', [`${ROOT}/tests/fixtures/m16`, `${ROOT}/packages/vue/src/env.d.ts`]);
-check('M16 系统 WebView 逃生舱（<WebView> .vue + .tsx + WebViewHandle）严格模板类型检查：0 错误', m16.ok, m16.out.slice(0, 3000));
-const m17 = run('m17', [`${ROOT}/tests/fixtures/m17`, `${ROOT}/packages/vue/src/env.d.ts`]);
-check('M17 移动端软键盘避让、前后台生命周期与系统分享（.vue + .tsx）严格模板类型检查：0 错误', m17.ok, m17.out.slice(0, 3000));
+const good = run('all', [
+  `${ROOT}/packages/*/src`,
+  `${ROOT}/examples/*/src`,
+  `${ROOT}/tests/fixtures/m10`,
+  `${ROOT}/tests/fixtures/m11`,
+  `${ROOT}/tests/fixtures/m12`,
+  `${ROOT}/tests/fixtures/m13`,
+  `${ROOT}/tests/fixtures/m14`,
+  `${ROOT}/tests/fixtures/m15`,
+  `${ROOT}/tests/fixtures/m16`,
+  `${ROOT}/tests/fixtures/m17`,
+]);
+const errsIn = tag => good.errors.filter(l => l.includes(tag));
+const coreErrs = good.errors.filter(l => !l.includes('tests/fixtures/'));
+check('vue-tsc 严格检查 packages/* 和 examples/*：0 错误', good.ok && coreErrs.length === 0, `${coreErrs.length} 个错误\n${good.out.slice(0, 6000)}`);
+for (const [tag, title] of [
+  ['fixtures/m10/', '<Transition> / <KuawTransition>、useAnimate、setWindowBackdrop 的正常写法：0 错误'],
+  ['fixtures/m11/', '<RichText> / <Span>、highlightMatches、highlightCode 的正常写法：0 错误'],
+  ['fixtures/m12/', 'M12 黄金像素工作台 Golden.vue 严格模板类型检查：0 错误'],
+  ['fixtures/m13/', 'M13 桌面主力生产力交互三件套 Workbench.vue 严格模板类型检查：0 错误'],
+  ['fixtures/m14/', 'M14 代理抓包与规则实战工作台（.vue + .tsx + SQLite）严格模板类型检查：0 错误'],
+  ['fixtures/m15/', 'M15 单文件安全自更新工作台（@kuaw/updater useUpdater）严格模板类型检查：0 错误'],
+  ['fixtures/m16/', 'M16 系统 WebView 逃生舱（<WebView> .vue + .tsx + WebViewHandle）严格模板类型检查：0 错误'],
+  ['fixtures/m17/', 'M17 移动端软键盘避让、前后台生命周期与系统分享（.vue + .tsx）严格模板类型检查：0 错误'],
+]) {
+  const sub = errsIn(tag);
+  check(title, good.ok && sub.length === 0, sub.join('\n') || good.out.slice(0, 3000));
+}
 if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那一行
   const cases = [
     ['.vue 模板里属性类型写错', 'App.vue', ':matched="shown.length"', ':matched="keyword"'],

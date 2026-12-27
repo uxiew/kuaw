@@ -1,4 +1,4 @@
-# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M18 · 当前 `v0.5.0` Beta）
+# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M20 · 当前 `v0.5.1` Beta）
 
 核对日期：2026-12-27
 配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
@@ -86,7 +86,7 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
 
 1. **正式签名与公证**：代码路径都在，但需要 Apple Developer ID 证书和 Windows 代码签名证书才能实测。
 2. **Windows 11 真机已复核发布包**：已在 Windows 11 25H2（Build 26200，150% DPI）真机核验 `100% / 125% / 150% / 200%` 四档 32 位图标精确选档与 `--self-test` `36/36` 全绿；带真实商业证书的 `signtool` 签名待接入证书后补测。
-3. **公网标签与 `v0.5.0` Beta 版本回归治理**：远端早期曾推送 `v2.1.0`、`v2.1.1` 与 `v2.2.0` 内部里程碑标签（尚未向 `npmjs.com` 发布过包）。经总架构师审校，在 Linux Wayland 物理桌面、iOS 完整 Xcode 真机归档与 Android NDK/Gradle 物理真机 APK 终验完成前，全仓回归 **`0.x`（当前 `0.5.0` Pre-1.0 Beta，已完成五端包括 Android `android.webkit.WebView` 在内的全部代码能力齐平）** 诚实版本定级；若未配置 `NPM_TOKEN`，CI 会自动将 6 个 `.tgz` 上传至 GitHub Release。
+3. **公网标签与 `v0.5.1` Beta 版本回归治理**：远端早期曾推送 `v2.1.0`、`v2.1.1` 与 `v2.2.0` 内部里程碑标签（尚未向 `npmjs.com` 发布过包）。经总架构师审校，在 Linux Wayland 物理桌面、iOS 物理真机与 Android 物理真机终验完成前，全仓回归 **`0.x`（当前 `v0.5.1` Pre-1.0 Beta，已完成五端全部代码能力齐平及本机真实 Linux `aarch64` 内核、Xcode 双端 SDK Mach-O 链接与 Android `aapt2`+`d8`+`16 KB` `apksigner` `.apk` 闭环）** 诚实版本定级；若未配置 `NPM_TOKEN`，CI 会自动将 6 个 `.tgz` 上传至 GitHub Release。
 
 ## 5. 与跨端四大流派的边界对比及演进储备
 
@@ -94,9 +94,9 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
 
 `kuaw` 不隶属于任一传统单一流派，而是**「C 微内核 + OS 原生硬件 2D 矢量/文字/位图光栅化 + 单一获焦共享系统原生输入控件 + 双线程二进制帧驱动官方 Vue 3 / TSX」**的混合架构：
 
-| 对比维度 | 流派一：WebView 套壳派（Electron / Tauri） | 流派二：GPU / Skia 全自绘派（Flutter / Freya / Fyne） | 流派三：OS 真原生控件树派（NSH / NSGo / React Native） | 流派四：纯 CPU 即时自绘派（CPUI / Dear ImGui） | `kuaw`（v0.5.0 Beta / M18 实测） |
+| 对比维度 | 流派一：WebView 套壳派（Electron / Tauri） | 流派二：GPU / Skia 全自绘派（Flutter / Freya / Fyne） | 流派三：OS 真原生控件树派（NSH / NSGo / React Native） | 流派四：纯 CPU 即时自绘派（CPUI / Dear ImGui） | `kuaw`（v0.5.1 Beta / M19 实测） |
 | --- | --- | --- | --- | --- | --- |
-| **桌面单文件体积** | Electron `> 100 MB`；Tauri `3～8 MB`（依赖系统 WebView） | `20～35 MB`（静态捆绑 Skia / Impeller / HarfBuzz / ICU） | Go / Rust 真原生视图树 `8～18 MB` | `2.5～4 MB`（自带字体光栅化） | **macOS `1.14 MB` / Linux `1.11～1.17 MB` / Win11 `1.33 MB`**（0 外部运行时库） |
+| **桌面单文件体积** | Electron `> 100 MB`；Tauri `3～8 MB`（依赖系统 WebView） | `20～35 MB`（静态捆绑 Skia / Impeller / HarfBuzz / ICU） | Go / Rust 真原生视图树 `8～18 MB` | `2.5～4 MB`（自带字体光栅化） | **macOS `1.15 MB` / Linux `1.11～1.17 MB` / Win11 `1.33 MB`**（0 外部运行时库） |
 | **2 万行实时表内存** | `180～500+ MB` | `120～160 MB` | `70～200 MB`（原生视图实例重） | **`25～40 MB`**（无保留树） | **Win11 `37 MB` / macOS `38.7 MB`**（C 主线程槽位直绑，0 白屏） |
 | **中日韩输入法（IME）** | 浏览器引擎原生支持 | 需自研跨平台 IME 桥接，易现候选框错位 | 100% 系统原生控件 | 软肋（多需自绘光标与候选桥） | **获焦挂载共享系统原生输入控件 + `seq/ack` 防吞字，0 px 跳动** |
 | **万行滚动与断点抗卡** | JS 主线程卡顿易出白屏 | 独立光栅线程流畅，但引擎极重 | 原生 `NSTableView` 重且跨端难统一 | 每帧全量 CPU 扫描，静止时有空转 | **JS 停在 VS Code 断点上，C 主线程滚表/拖分栏依然 120Hz 满帧** |
@@ -136,10 +136,13 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
    - 用法见 [`guide.md` 6.6](./guide.md#66-可选系统原生-webview-逃生舱--ext-webview-与-webview)，后端解耦与主线程时序约定见 [`architecture.md` 第 16 节](./architecture.md#16-m16--m18v050-beta五端系统原生-webview-逃生舱与-wvbackendops-多后端解耦架构)。
    - `0` 新增 C 微内核指令，采用 `WvBackendOps` 多后端虚表将 `native/ext/webview/` 拆分为 7 个职责正交单元，完整覆盖 `WKWebView`（macOS / iOS `dlopen` `WebKit.framework` + KVO 实时标题监听 + 受限只读沙盒 `nonPersistentDataStore` 降级）、`WebView2`（Windows 动态 COM vtable + `SetWindowRgn` 裁剪）、`WebKitGTK 6.0`（Linux `dlopen` + `GtkFixed` + `notify::title`）与 `android.webkit.WebView`（Android UI Looper 主从队列 + `FrameLayout` 裁剪 + `@JavascriptInterface` 双向桥）；支持本地/第三方 OAuth 2.0 授权跳转、富 HTML 渲染、`window.kuaw.{postMessage, onMessage}`、`initScript` 文档起点注入、`evaluateJavaScript`（含 UTF-16 Emoji 代理对还原与 JS 异常透传）、`<Split>` / `<ScrollView>` 实时几何裁剪与 `<Dialog>` 模态遮挡自动隐藏（放行弹窗内 WebView）。
    - 门禁与体积代价：新增 `m16`（10 项）；不传 `--ext webview` 时默认应用与四端 `kuaw-stub-*` 零扩展膨胀（`examples/inspector` macOS `1,192,192 B` 较 M15 `-64 B`、Windows `1,393,664 B`、Linux x64 `1,223,112 B` / arm64 `1,167,896 B`）；启用 `--ext webview` 的桌面四目标单文件（macOS arm64 `1.17 MB`、Windows x64 `1.35 MB`、Linux x64 `1.19 MB` / arm64 `1.13 MB`）均保持 **0 非系统动态库依赖**。
-7. **移动端独立上架壳工程导出（`kuaw eject ios|android`）、软键盘避让 / 生命周期 / 系统分享与 `v0.4.0`–`v0.5.0` Beta 架构加固**（✅ M17–M18 已完成，2026-12-27）：
+7. **移动端独立上架壳工程导出（`kuaw eject ios|android`）、软键盘避让 / 生命周期 / 系统分享与 `v0.4.0`–`v0.5.1` Beta 真实工具链加固**（✅ M17–M19 已完成，2026-12-27）：
    - 用法见 [`guide.md` 6.7](./guide.md#67-移动端独立上架壳工程kuaw-eject与软键盘避让--生命周期--系统分享)，内核门控与商店合规约定见 [`architecture.md` 第 17 节](./architecture.md#17-m17--m18v050-beta移动端独立上架壳工程与软键盘避让--生命周期--系统分享契约)。
    - 通过 `KUAW_MOBILE_CAP` 编译期门控与零副作用 TS 模块保持四端桌面 `kuaw-stub-*` 逐字节 **`+0 B`**；`kuaw eject` 导出 Xcode（`ios/`：`plutil -lint` 校验、24 位不透明 RGB 主图标防 `ITMS-90717`、`PrivacyInfo.xcprivacy` 防 `ITMS-91053`、`KuawCore.xcframework`）与 Android Studio/Gradle（`android/`：SDK 35、`16 KB` 页对齐、`adjustResize`、零依赖只读分享 `KuawFileProvider` 与经真实 CMake + Zig 交叉编译验证的内置 `CMakeLists.txt`）工程并支持 `--sync` 增量同步；补齐 iOS 原生 `NSURLSessionDataDelegate` 流式/取消、Android 流式 `HttpURLConnection`、双向 JNI Modified UTF-8 Emoji 转换与双端 `KUAW_DATA_DIR` 沙盒路径自动初始化。
-   - 门禁与体积代价：新增 `m17`（21 项，含真实 CMake+Zig arm64 `16 KB` `.so` 编译、真实 `android-34/android.jar` JVM 字节码常量池审计与 `javac -Werror` 编译校验），全量 **36 步 983 项**（CI 24 步 703 项），桌面四端 `kuaw-stub-*` 严格 **`+0 B`**。
+   - 门禁与体积代价：`m17` 升级至 23 项（含真实 Xcode `iphoneos`/`iphonesimulator` 双切片 XCFramework + 宿主二进制链接、真实 Android `aapt2` + `d8` + `16 KB` 对齐 + `apksigner` V2/V3 完整 `.apk` 打包验签、真实 CMake+Zig arm64 `16 KB` `.so` 编译与 `javac -Werror` 校验），连同 `m5`（18 项，含离线 Linux `aarch64` 真内核运行与 `dpkg-deb` 审计）及 `pack`（16 项，含 `--ext` 动态体积预算），全量 **36 步 988 项**（CI 24 步 706+ 项），桌面四端 `kuaw-stub-*` 保持紧凑零膨胀。
+8. **核心微内核、Vue 组件族与 CLI 移动端导出器正交解耦与设计模式重构**（✅ M20 / `v0.5.1` Beta 已完成，2026-12-27）：
+   - C11 微内核按单一职责拆分为 `core.c`（场景树、样式表、协议解码与 Yoga 布局）、`damage.c`（零 Yoga 依赖的 4 槽不相交 `KDamage` 脏矩形代数）与 `vlist.c`（C 托管零白屏 `VList` 槽位池与滚动条几何），`ext.c` 引入系统线程 QoS 后台降级确保百万行 SQLite 扫描不抢占 UI 主线程 120Hz 帧预算；
+   - `@kuaw/vue` 拆分为 `overlay/{position,modal,Overlay,Popover,Tooltip,Dialog,Select}.ts` 与 `virtual/{delimited,pool,VirtualList,VirtualTable}.ts`（纯算法/状态池与组件视图正交分离），`@kuaw/cli` 拆分为 `eject/{sdk,ios,android}.ts`（`MobileEjectStrategy` 策略模式），对外公共 API 与 `kuaw npm-pack` 1 对 1 `.mjs` + `.d.ts` 产物 100% 兼容，默认单文件保持 macOS `1.15 MB`（`1,209,040 B`）、Windows `1.33 MB`（`1,394,688 B`）、Linux x64 `1.17 MB`（`1,223,704 B`）/ arm64 `1.11 MB`（`1,168,544 B`）。
 
 ### 5.3 永久架构禁区（“三不做”红线）
 

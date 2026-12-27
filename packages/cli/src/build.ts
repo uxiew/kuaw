@@ -10,7 +10,7 @@ import { BUILD_DIR, DIST } from './workspace.ts';
 export type BuildTarget = PackTarget | 'ios' | 'android';
 const LIMIT: Record<BuildTarget, number> = { macos: 1.2, windows: 1.5, linux: 1.2, ios: 4.0, android: 1.5 }; // 默认无扩展微内核体积红线（MB）
 
-function extBudgetMb(resolved: { id: string }[]): number {
+export function extBudgetMb(resolved: { id: string }[]): number {
   let add = 0;
   for (const e of resolved) add += e.id === 'sqlite' ? 0.95 : 0.15;
   return add;

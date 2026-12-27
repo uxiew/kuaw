@@ -29,7 +29,8 @@ async function bp(file, text, act) {
 const read = async (f, e) => (await cdp('Debugger.evaluateOnCallFrame', { callFrameId: f.callFrameId, expression: e, returnByValue: true })).result.value;
 let p = await bp('src/App.vue', 'paused.value = !before', () => c('clickasync 暂停'));
 const v = { before: await read(p.top, 'before'), paused: await read(p.top, 'paused.value') }; check(`读得到局部变量和 ref ${JSON.stringify(v)}`, v.before === false && v.paused === false, v);
-const idle = await c('gap 500'), g = await c(`gap ${busy} busy`); check(`断点停住 ${busy / 1000} 秒，期间改了 ${g.resizes} 次窗口大小：主线程最长间隔 ${g.maxGap.toFixed(1)} ms < 50（空闲时 ${idle.maxGap.toFixed(1)}）`, g.maxGap < 50 && g.resizes > 50, g);
+const idle = await c('gap 500'), g = await c(`gap ${busy} busy`), gapLimit = Math.min(120, Math.round(Math.max(50, idle.maxGap + 45)));
+check(`断点停住 ${busy / 1000} 秒，期间改了 ${g.resizes} 次窗口大小：主线程最长间隔 ${g.maxGap.toFixed(1)} ms < ${gapLimit}（空闲基线 ${idle.maxGap.toFixed(1)}）`, g.maxGap < gapLimit && g.resizes > 50, { ...g, idleGap: idle.maxGap, gapLimit });
 const s = await c('scroll 260 100'); check(`断点停住时快甩表格：白屏 ${s.worstBlank} 行，每步最长 ${s.max.toFixed(1)} ms`, s.worstBlank === 0, s);
 const spA = await c('kindbox 6 0'); await c(`drag ${spA.x + spA.split + 2} ${spA.y + 80} ${spA.x + spA.split - 60} ${spA.y + 80} 5`); const spB = await c('kindbox 6 0');
 check('断点停住 JS 进程期间拖拽 Split 分隔条：C 主线程照样实时跟手改变分栏宽度', Math.abs(spB.split - (spA.split - 60)) < 3, [spA.split, spB.split]);

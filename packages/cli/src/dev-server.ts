@@ -19,7 +19,17 @@ import { BUILD_DIR, IN_REPO, ROOT } from './workspace.ts';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 10);
 const isComponent = (f: string) => /\.(vue|tsx|jsx)$/.test(f);
-interface Mod { id: string; text: string; version: number; epoch: number; locals: string[]; script?: string; scriptCache?: VueScriptCache; exports?: string[] }
+interface Mod {
+  id: string;
+  text: string;
+  version: number;
+  epoch: number;
+  locals: string[];
+  script?: string;
+  scriptCache?: VueScriptCache;
+  exports?: string[];
+  importMap?: Record<string, string>;
+}
 
 class Graph {
   readonly mods = new Map<string, Mod>();
@@ -51,6 +61,30 @@ class Graph {
       ...baseOptions(true), platform: 'node', splitting: true, outdir: join(this.out, 'lib'), outExtension: { '.js': '.mjs' }, chunkNames: 'chunk-[hash]', absWorkingDir: ROOT, plugins: [aliasPlugin()],
       entryPoints,
     });
+    // 启动期与原生宿主检查并行预热 @vue/compiler-sfc（含 Babel TS 表达式解析）与 esbuild.transform，
+    // 避免开发者前几次保存 .vue / .tsx 时撞上 V8 首次 JIT 编译与 Major GC 尖峰（~60–120 ms → ~15–30 ms）。
+    const warmFile = join(this.app.dir, '__warmup__.vue');
+    const warmBase = (n: number) =>
+      `<script setup lang="ts">\nconst label = 'warm';\nconst count = ${10};\n</script>\n<template><View class="row gap-4"><Text>{{ label }} {{ count + ${n} }}</Text><Button @click="() => {}">OK ${n}</Button></View></template>\n`;
+    let warmCache: VueScriptCache | undefined;
+    for (let i = 0; i < 6; i++) {
+      const w = await compileVue(warmFile, warmBase(i), true, undefined, warmCache);
+      warmCache = w.scriptCache;
+      const wt = w.template?.();
+      if (wt) {
+        await this.es.transform(withMap(wt.code, wt.map), {
+          loader: 'ts', format: 'esm', target: 'es2023', sourcemap: 'inline', sourcesContent: true, sourcefile: warmFile,
+        });
+      }
+    }
+    await this.es.transform(
+      `import { Text, View } from '@kuaw/vue';\nexport function WarmTsx(p: { n: number }) { return <View><Text>{p.n}</Text></View>; }\n`,
+      {
+        loader: 'tsx', jsx: 'automatic', jsxImportSource: '__kuaw_jsx__',
+        format: 'esm', target: 'es2023', sourcemap: 'inline', sourcesContent: true,
+        sourcefile: join(this.app.dir, '__warmup__.tsx'),
+      },
+    );
   }
   private vendorName(id: string): string | undefined {
     const A = ALIAS();
@@ -88,15 +122,55 @@ class Graph {
             .replace(/\bexport\s+function\s+render\s*\(/, 'function render(') +
           '\nexport default { render };\n';
         const tf = await this.es.transform(withMap(fastCode, tpl.map), {
-          loader: 'ts', format: 'esm', target: 'es2023', sourcemap: 'external', sourcesContent: true, sourcefile: file,
+          loader: 'ts', format: 'esm', target: 'es2023', sourcemap: 'external', sourcesContent: false, sourcefile: file,
         });
         mkdirSync(dirname(impl), { recursive: true });
         writeFileSync(`${impl}.map`, tf.map);
         writeFileSync(impl, `${tf.code}\n//# sourceMappingURL=${basename(impl)}.map\n`);
-        this.mods.set(file, { id, text, version, epoch: this.epoch, locals: old.locals, script: vue!.code, scriptCache: vue!.scriptCache, exports: old.exports });
+        this.mods.set(file, {
+          id, text, version, epoch: this.epoch, locals: old.locals,
+          script: vue!.code, scriptCache: vue!.scriptCache, exports: old.exports, importMap: old.importMap,
+        });
         return { locals: old.locals, templateOnly: true };
       }
     }
+    if ((file.endsWith('.tsx') || file.endsWith('.jsx')) && old?.epoch === this.epoch && old.importMap && old.exports) {
+      const tf = await this.es.transform(text, {
+        loader: file.endsWith('.tsx') ? 'tsx' : 'jsx',
+        jsx: 'automatic',
+        jsxImportSource: '__kuaw_jsx__',
+        format: 'esm',
+        target: 'es2023',
+        sourcemap: 'external',
+        sourcesContent: false,
+        sourcefile: file,
+      });
+      const jsxHref = pathToFileURL(this.lib('jsx')).href;
+      let allKnown = true;
+      const rewritten = tf.code.replace(/(\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)(["'])([^"']+)\2/g, (full, kw, _q, spec: string) => {
+        if (spec === '__kuaw_jsx__/jsx-runtime' || spec === '__kuaw_jsx__/jsx-dev-runtime') {
+          return `${kw}${JSON.stringify(jsxHref)}`;
+        }
+        if (spec.startsWith('node:')) return full;
+        const mapped = old.importMap![spec] ?? (this.vendorName(spec) ? pathToFileURL(this.lib(this.vendorName(spec)!)).href : undefined);
+        if (!mapped) {
+          allKnown = false;
+          return full;
+        }
+        return `${kw}${JSON.stringify(mapped)}`;
+      });
+      if (allKnown && !/\bexport\s+type\b/.test(rewritten)) {
+        mkdirSync(dirname(impl), { recursive: true });
+        writeFileSync(`${impl}.map`, tf.map);
+        writeFileSync(impl, `${rewritten}\n//# sourceMappingURL=${basename(impl)}.map\n`);
+        this.mods.set(file, {
+          id, text, version, epoch: this.epoch, locals: old.locals,
+          exports: old.exports, importMap: old.importMap,
+        });
+        return { locals: old.locals, templateOnly: false };
+      }
+    }
+    const importMap: Record<string, string> = { ...(old?.epoch === this.epoch ? old.importMap : undefined) };
     const entries = templateOnly && tpl
       ? [{ in: T, out: `${basename(impl, '.mjs')}.tpl` }]
       : [{ in: file, out: basename(impl, '.mjs') }, ...(tpl ? [{ in: T, out: `${basename(impl, '.mjs')}.tpl` }] : [])];
@@ -107,7 +181,11 @@ class Graph {
         b.onResolve({ filter: /./ }, async a => {
           if (a.path === T) return a.kind === 'entry-point' ? { path: T, namespace: 'tpl' } : { path: `./${basename(impl, '.mjs')}.tpl.mjs`, external: true };
           if (a.kind === 'entry-point' || a.path.startsWith('node:')) return;
-          if (!/^[./]/.test(a.path)) return { path: pathToFileURL(await this.dep(a.path, a.resolveDir)).href, external: true };
+          if (!/^[./]/.test(a.path)) {
+            const depHref = pathToFileURL(await this.dep(a.path, a.resolveDir)).href;
+            importMap[a.path] = depHref;
+            return { path: depHref, external: true };
+          }
           if (a.pluginData === 'probe') return;
           // 记住解析过的路径：少和 esbuild 进程来回一趟，机器忙的时候一趟能要十几毫秒
           const key = `${a.resolveDir}|${a.path}`;
@@ -118,7 +196,9 @@ class Graph {
             this.found.set(key, (hit = f.path));
           }
           locals.add(hit);
-          return { path: pathToFileURL(this.entryOf(hit)).href, external: true };
+          const localHref = pathToFileURL(this.entryOf(hit)).href;
+          importMap[a.path] = localHref;
+          return { path: localHref, external: true };
         });
         b.onLoad({ filter: /./, namespace: 'tpl' }, () => ({ contents: withMap(tpl!.code, tpl!.map), loader: 'ts', resolveDir: dirname(file) }));
         b.onLoad({ filter: /\.vue$/ }, () => ({ contents: withMap(vue!.code, vue!.map), loader: 'ts', resolveDir: dirname(file) }));
@@ -136,7 +216,10 @@ class Graph {
       writeFileSync(this.entryOf(file), `import * as m from './${basename(impl)}';\nimport { track } from ${JSON.stringify(pathToFileURL(this.lib('hmr')).href)};\nconst x = track(${JSON.stringify(id)}, m);\n${names.map((n, i) => `const _${i} = x[${JSON.stringify(n)}]; export { _${i} as ${n} };`).join('\n')}\n`);
     }
     const localList = [...locals];
-    this.mods.set(file, { id, text, version, epoch: this.epoch, locals: localList, script: vue?.code, scriptCache: vue?.scriptCache, exports: exportsList });
+    this.mods.set(file, {
+      id, text, version, epoch: this.epoch, locals: localList,
+      script: vue?.code, scriptCache: vue?.scriptCache, exports: exportsList, importMap,
+    });
     return { locals: localList, templateOnly };
   }
   private readonly found = new Map<string, string>();
@@ -246,7 +329,11 @@ export async function dev(dir: string, { port = 9229, host: given, exts = [] }: 
       if (mod) {
         try {
           const cur = readFileSync(file, 'utf8');
-          if (cur.length > 0 && cur === mod.text) return;
+          if (cur.length === 0 || cur === mod.text) return;
+          clearTimeout(queue.get(file));
+          queue.delete(file);
+          chain = chain.then(() => changed(file));
+          return;
         } catch {}
       }
     }

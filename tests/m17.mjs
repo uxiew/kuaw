@@ -10,12 +10,13 @@
 //    max-page-size=16384）、adjustResize 软键盘模式、包名关键字清洗、KuawView.kt 零漂移同步与 16KB ELF64 预编译库校验；
 // 6. 独立 npm 包（kuaw npm-pack）外部沙箱执行 kuaw eject all 端到端验证。
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
-import { auditElf, buildNative, fetchSources, fetchSqliteSource } from '../native/scripts/build-native.mjs';
+import { audit, auditElf, buildNative, fetchSources, fetchSqliteSource } from '../native/scripts/build-native.mjs';
+import { zip } from '../packages/cli/src/archive.ts';
 import { aliasPlugin, baseOptions, bundleApp, esbuild, vuePlugin } from '../packages/cli/src/compiler.ts';
-import { androidPackageOf, eject } from '../packages/cli/src/eject.ts';
+import { androidPackageOf, detectAndroidSdkDir, eject, findAndroidBuildToolsDir } from '../packages/cli/src/eject.ts';
 import { npmPack } from '../packages/cli/src/npm-pack.ts';
 import { modulesDir } from '../packages/cli/src/workspace.ts';
 import { APP, BUILD_DIR, check, finish, launch, note, ROOT, TMP } from './lib.mjs';
@@ -49,6 +50,43 @@ function makeMockArm64ElfSo(pageAlign) {
   buf.writeBigUInt64LE(256n, 104);
   buf.writeBigUInt64LE(BigInt(pageAlign), 112); // p_align
   return buf;
+}
+
+/** 纯 Node 读取 ZIP 归档全部条目（用于拆解 aapt2 产出的资源包并重装 16KB 页对齐 APK） */
+function readZipEntries(buf) {
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw Error('非法 ZIP 归档：未找到 EOCD');
+  const total = buf.readUInt16LE(eocd + 10);
+  let p = buf.readUInt32LE(eocd + 16);
+  const out = [];
+  for (let i = 0; i < total && p + 46 <= buf.length; i++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(p + 10);
+    const csize = buf.readUInt32LE(p + 20);
+    const nlen = buf.readUInt16LE(p + 28);
+    const elen = buf.readUInt16LE(p + 30);
+    const clen = buf.readUInt16LE(p + 32);
+    const lhoff = buf.readUInt32LE(p + 42);
+    const name = buf.toString('utf8', p + 46, p + 46 + nlen);
+    const fnLen = buf.readUInt16LE(lhoff + 26);
+    const exLen = buf.readUInt16LE(lhoff + 28);
+    const start = lhoff + 30 + fnLen + exLen;
+    const raw = buf.subarray(start, start + csize);
+    if (!name.endsWith('/')) {
+      out.push({ name, data: method === 0 ? Buffer.from(raw) : inflateRawSync(raw), method, dataOffset: start });
+    }
+    p += 46 + nlen + elen + clen;
+  }
+  return out;
+}
+
+function walkFiles(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(e =>
+    e.isDirectory() ? walkFiles(join(dir, e.name)) : [join(dir, e.name)],
+  );
 }
 
 try {
@@ -211,7 +249,7 @@ try {
   check('初始化用于 eject 验证的示例应用成功', initRes.status === 0, initRes.stderr);
   const demoPkgPath = join(ejApp, 'package.json');
   const demoPkg = JSON.parse(readFileSync(demoPkgPath, 'utf8'));
-  demoPkg.version = '0.5.0';
+  demoPkg.version = '0.5.1';
   demoPkg.kuaw = { ...demoPkg.kuaw, appId: 'com.acme.field-ops', title: '巡检助手 Pro' };
   writeFileSync(demoPkgPath, JSON.stringify(demoPkg, null, 2) + '\n');
 
@@ -288,12 +326,20 @@ try {
   const ejectedKt = readFileSync(join(andDir, 'app/src/main/java/dev/kuaw/KuawView.kt'), 'utf8');
   const mainActPath = join(andDir, 'app/src/main/java/com/acme/field_ops/MainActivity.kt');
   const mainActTxt = existsSync(mainActPath) ? readFileSync(mainActPath, 'utf8') : '';
+  const gitignoreTxt = readFileSync(join(andDir, '.gitignore'), 'utf8');
+  const detectedSdkDir = detectAndroidSdkDir();
+  const localPropsOk = !detectedSdkDir || (
+    existsSync(join(andDir, 'local.properties')) &&
+    readFileSync(join(andDir, 'local.properties'), 'utf8').includes('sdk.dir=') &&
+    gitignoreTxt.split('\n').includes('local.properties')
+  );
   check(
-    'kuaw eject android 满足 Google Play 规范：SDK 35、versionCode=500、16KB 页对齐、KuawFileProvider 注册、R8 @JavascriptInterface 保护与 webview_android.h 舞台化',
+    'kuaw eject android 满足 Google Play 规范：SDK 35、versionCode=501、16KB 页对齐、local.properties 自动探测与 gitignore 保护、KuawFileProvider 注册及 R8 @JavascriptInterface 保护',
     gradleAppTxt.includes('compileSdk = 35') &&
     gradleAppTxt.includes('targetSdk = 35') &&
-    gradleAppTxt.includes('versionCode = 500') &&
+    gradleAppTxt.includes('versionCode = 501') &&
     gradleAppTxt.includes('useLegacyPackaging = false') &&
+    localPropsOk &&
     proguardTxt.includes('JavascriptInterface') &&
     proguardTxt.includes('@android.webkit.JavascriptInterface <methods>;') &&
     manifestTxt.includes('android:extractNativeLibs="false"') &&
@@ -315,9 +361,100 @@ try {
 
   // ==========================================================================
   // 3.5 真实工具链验证：CMake + Zig 交叉编译导出的 CMakeLists.txt 产出 16KB 页对齐 arm64 libkuaw.so，
-  //     以及 javac 对照真实 Android SDK android-34/android.jar 校验全部系统 API 签名存在性
+  //     Xcode iOS SDK 真机+模拟器完整编译链接，以及 Android aapt2 + d8 + zipalign -P 16 + apksigner 签名 APK 闭环
   // ==========================================================================
   {
+    if (process.platform === 'darwin') {
+      const iosSdkProbe = spawnSync('xcrun', ['--sdk', 'iphoneos', '--show-sdk-path'], { encoding: 'utf8' });
+      const simSdkProbe = spawnSync('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path'], { encoding: 'utf8' });
+      if (iosSdkProbe.status === 0) {
+        const realIosOut = join(W, 'real-ios-xcode');
+        const realIosRes = await eject({
+          dir: ejApp,
+          target: 'ios',
+          out: realIosOut,
+          exts: ['sqlite,keychain,webview'],
+          quiet: true,
+        });
+        const realIosDir = join(realIosOut, 'ios');
+        const realProjName = realIosRes.platforms[0]?.projectName ?? 'MobileDemo';
+        const realXcf = join(realIosDir, 'Frameworks/KuawCore.xcframework');
+        const devLib = join(realXcf, 'ios-arm64/libkuaw.a');
+        const simLib = join(realXcf, 'ios-arm64-simulator/libkuaw.a');
+
+        let xcodeListOk = true;
+        if (spawnSync('/usr/bin/xcodebuild', ['-version'], { encoding: 'utf8' }).status === 0) {
+          const xb = spawnSync('/usr/bin/xcodebuild', ['-list', '-project', join(realIosDir, `${realProjName}.xcodeproj`)], {
+            encoding: 'utf8',
+          });
+          xcodeListOk = xb.status === 0 && xb.stdout.includes(realProjName);
+        }
+
+        const objcSrcs = [
+          join(realIosDir, 'App/main.m'),
+          join(realIosDir, 'App/AppDelegate.m'),
+          join(realIosDir, 'App/SceneDelegate.m'),
+        ];
+        const fwFlags = ['UIKit', 'Foundation', 'CoreGraphics', 'CoreText', 'QuartzCore', 'ImageIO', 'Security', 'WebKit']
+          .flatMap(n => ['-framework', n]);
+        const devBin = join(W, 'ios-device-app-bin');
+        const devLink = spawnSync(
+          'xcrun',
+          [
+            '--sdk', 'iphoneos', 'clang',
+            '-target', 'arm64-apple-ios15.0',
+            '-fobjc-arc', '-Os', '-Wall', '-Wextra', '-Werror',
+            `-I${join(realXcf, 'ios-arm64/Headers')}`,
+            `-I${join(realIosDir, 'App')}`,
+            ...objcSrcs,
+            devLib,
+            ...fwFlags,
+            '-ObjC', '-lc++', '-Wl,-dead_strip',
+            '-o', devBin,
+          ],
+          { encoding: 'utf8' },
+        );
+        const devAudit = existsSync(devBin) ? audit(devBin) : null;
+
+        let simOk = true;
+        let simAudit = null;
+        let simErr = '';
+        if (simSdkProbe.status === 0 && existsSync(simLib)) {
+          const simBin = join(W, 'ios-sim-app-bin');
+          const simLink = spawnSync(
+            'xcrun',
+            [
+              '--sdk', 'iphonesimulator', 'clang',
+              '-target', 'arm64-apple-ios15.0-simulator',
+              '-fobjc-arc', '-Os', '-Wall', '-Wextra', '-Werror',
+              `-I${join(realXcf, 'ios-arm64-simulator/Headers')}`,
+              `-I${join(realIosDir, 'App')}`,
+              ...objcSrcs,
+              simLib,
+              ...fwFlags,
+              '-ObjC', '-lc++', '-Wl,-dead_strip',
+              '-o', simBin,
+            ],
+            { encoding: 'utf8' },
+          );
+          simAudit = existsSync(simBin) ? audit(simBin) : null;
+          simOk = simLink.status === 0 && Boolean(simAudit && simAudit.kind === 'Mach-O' && simAudit.bad.length === 0 && !simAudit.leak);
+          simErr = `${simLink.stdout}${simLink.stderr}`.trim();
+        }
+        note(`真实 Xcode iOS SDK 编译链接（含 sqlite + keychain + webview）：iphoneos=${devAudit ? (devAudit.bytes / 1024).toFixed(0) : '?'} KB，iphonesimulator=${simAudit ? (simAudit.bytes / 1024).toFixed(0) : 'skip'} KB`);
+        check(
+          '真实 Xcode iOS SDK（iphoneos + iphonesimulator）编译双切片 KuawCore.xcframework、通过 xcodebuild -list 并零警告（-Werror）链接出完整 iOS Mach-O 应用可执行文件',
+          realIosRes.platforms[0]?.nativeReady === true &&
+          xcodeListOk &&
+          devLink.status === 0 &&
+          Boolean(devAudit && devAudit.kind === 'Mach-O' && devAudit.bad.length === 0 && !devAudit.leak) &&
+          simOk,
+          { xcodeListOk, devErr: `${devLink.stdout}${devLink.stderr}`.trim(), simErr, devAudit, simAudit },
+        );
+      }
+    }
+
+    let builtArm64So = '';
     const cmakeBin = ['/opt/homebrew/bin/cmake', '/usr/local/bin/cmake', 'cmake'].find(
       p => spawnSync(p, ['--version'], { encoding: 'utf8' }).status === 0,
     );
@@ -361,6 +498,7 @@ try {
       const builtSo = join(cmakeBuildDir, 'libkuaw.so');
       const soAudit = existsSync(builtSo) ? auditElf(builtSo) : null;
       if (soAudit) {
+        builtArm64So = builtSo;
         note(`真实 CMake + Zig aarch64 交叉编译导出工程 libkuaw.so（含 sqlite + webview）：${(soAudit.bytes / 1024).toFixed(0)} KB，pageAlign=${soAudit.pageAlign}`);
       }
       check(
@@ -658,6 +796,207 @@ public final class KuawAndroidSdkProbe {
         jcRun.status === 0 && existsSync(join(probeDir, 'KuawAndroidSdkProbe.class')),
         `${jcRun.stdout}${jcRun.stderr}`.trim(),
       );
+
+      // 真实 Android build-tools 端到端构建与 16KB 页对齐签名 APK 门禁（aapt2 -> javac -> d8 -> zipalign -P 16 -> apksigner）
+      const btDir = findAndroidBuildToolsDir(detectedSdkDir);
+      const keytoolBin = ['/usr/bin/keytool', 'keytool'].find(p => spawnSync(p, ['-help'], { encoding: 'utf8' }).status === 0);
+      if (btDir && keytoolBin && builtArm64So) {
+        const exe = process.platform === 'win32' ? '.exe' : '';
+        const aapt2 = join(btDir, `aapt2${exe}`);
+        const d8 = join(btDir, process.platform === 'win32' ? 'd8.bat' : 'd8');
+        const zipalign = join(btDir, `zipalign${exe}`);
+        const apksigner = join(btDir, process.platform === 'win32' ? 'apksigner.bat' : 'apksigner');
+        if ([aapt2, d8, zipalign, apksigner].every(p => existsSync(p))) {
+          const apkWork = join(W, 'real-android-apk');
+          const genJava = join(apkWork, 'gen-java');
+          const srcJava = join(apkWork, 'src-java');
+          const clsDir = join(apkWork, 'classes');
+          const dexDir = join(apkWork, 'dex');
+          mkdirSync(genJava, { recursive: true });
+          mkdirSync(join(srcJava, 'com/acme/field_ops'), { recursive: true });
+          mkdirSync(join(srcJava, 'dev/kuaw'), { recursive: true });
+          mkdirSync(clsDir, { recursive: true });
+          mkdirSync(dexDir, { recursive: true });
+
+          const resZip = join(apkWork, 'compiled-res.zip');
+          const rCompile = spawnSync(aapt2, ['compile', '--dir', join(andDir, 'app/src/main/res'), '-o', resZip], {
+            encoding: 'utf8',
+          });
+
+          const mergedManifest = join(apkWork, 'AndroidManifest.merged.xml');
+          const mergedXml = manifestTxt
+            .replace('<manifest ', '<manifest package="com.acme.field_ops" ')
+            .replaceAll('${applicationId}', 'com.acme.field_ops');
+          writeFileSync(mergedManifest, mergedXml);
+
+          const resApk = join(apkWork, 'res-unsigned.apk');
+          const aaptRules = join(apkWork, 'aapt-rules.pro');
+          const rLink = rCompile.status === 0
+            ? spawnSync(
+                aapt2,
+                [
+                  'link',
+                  '-I', androidJar,
+                  '--manifest', mergedManifest,
+                  '--java', genJava,
+                  '--proguard', aaptRules,
+                  '--min-sdk-version', '24',
+                  '--target-sdk-version', '35',
+                  '--version-code', '501',
+                  '--version-name', '0.5.1',
+                  '-o', resApk,
+                  resZip,
+                ],
+                { encoding: 'utf8' },
+              )
+            : { status: 1, stdout: '', stderr: 'aapt2 compile failed' };
+
+          // 编译 aapt2 生成的 R.java 与宿主壳入口类，再用官方 R8/d8 编译为 Android Dalvik DEX 字节码（classes.dex）
+          writeFileSync(
+            join(srcJava, 'dev/kuaw/KuawFileProvider.java'),
+            `package dev.kuaw;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.net.Uri;
+public final class KuawFileProvider extends ContentProvider {
+  @Override public boolean onCreate() { return true; }
+  @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
+  @Override public String getType(Uri u) { return "application/octet-stream"; }
+  @Override public Uri insert(Uri u, ContentValues v) { return null; }
+  @Override public int delete(Uri u, String s, String[] a) { return 0; }
+  @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+}
+`,
+          );
+          writeFileSync(
+            join(srcJava, 'com/acme/field_ops/MainActivity.java'),
+            `package com.acme.field_ops;
+import android.app.Activity;
+import android.os.Bundle;
+import android.webkit.WebView;
+public final class MainActivity extends Activity {
+  static { System.loadLibrary("kuaw"); }
+  @Override protected void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    setTheme(R.style.Theme_KuawApp);
+    setTitle(R.string.app_name);
+    if (R.mipmap.ic_launcher == 0) throw new IllegalStateException();
+    setContentView(new WebView(this));
+  }
+}
+`,
+          );
+          const javaFiles = [...walkFiles(genJava), ...walkFiles(srcJava)].filter(f => f.endsWith('.java'));
+          const rJavacApk = rLink.status === 0
+            ? spawnSync(
+                javacBin,
+                ['-encoding', 'UTF-8', '-Werror', '-classpath', androidJar, '-d', clsDir, ...javaFiles],
+                { encoding: 'utf8' },
+              )
+            : { status: 1, stdout: '', stderr: 'aapt2 link failed' };
+
+          const classFiles = rJavacApk.status === 0 ? walkFiles(clsDir).filter(f => f.endsWith('.class')) : [];
+          const rD8 = classFiles.length > 0
+            ? spawnSync(d8, ['--min-api', '24', '--lib', androidJar, '--output', dexDir, ...classFiles], { encoding: 'utf8' })
+            : { status: 1, stdout: '', stderr: 'javac failed' };
+          const dexFile = join(dexDir, 'classes.dex');
+          const dexOk = rD8.status === 0 && existsSync(dexFile) && readFileSync(dexFile).subarray(0, 4).toString('latin1') === 'dex\n';
+
+          const alignedApk = join(apkWork, 'app-aligned-16k.apk');
+          const signedApk = join(apkWork, 'app-release-signed.apk');
+          const zipalignHelp = `${spawnSync(zipalign, [], { encoding: 'utf8' }).stdout ?? ''}${spawnSync(zipalign, [], { encoding: 'utf8' }).stderr ?? ''}`;
+          const hasFlagP16 = zipalignHelp.includes('-P ');
+          const alignCheckArgs = hasFlagP16 ? ['-c', '-P', '16', '-v', '4'] : ['-c', '-p', '-v', '4'];
+          let alignCheckPre = { status: 1, stdout: '', stderr: '' };
+          let signRun = { status: 1, stdout: '', stderr: '' };
+          let verifyRun = { status: 1, stdout: '', stderr: '' };
+          let alignCheckPost = { status: 1, stdout: '', stderr: '' };
+          let soStored16k = false;
+          let arscStored4b = false;
+
+          if (dexOk) {
+            const baseEntries = readZipEntries(readFileSync(resApk)).map(e => ({
+              name: e.name,
+              data: e.data,
+              store: e.name === 'resources.arsc' || e.method === 0,
+              align: e.name === 'resources.arsc' || e.method === 0 ? 4 : 0,
+            }));
+            baseEntries.push(
+              { name: 'classes.dex', data: readFileSync(dexFile), store: false },
+              { name: 'lib/arm64-v8a/libkuaw.so', data: readFileSync(builtArm64So), mode: 0o755, store: true, align: 16384 },
+            );
+            if (hasFlagP16) {
+              const rawApk = join(apkWork, 'app-unaligned.apk');
+              writeFileSync(rawApk, zip(baseEntries));
+              spawnSync(zipalign, ['-P', '16', '-f', '4', rawApk, alignedApk], { encoding: 'utf8' });
+            } else {
+              // build-tools 34.x 的 zipalign 仅支持 -p (4KB)，由 archive.ts 原生写入 0xD935 16KB 对齐并交由 zipalign -c 校验
+              writeFileSync(alignedApk, zip(baseEntries));
+            }
+            alignCheckPre = spawnSync(zipalign, [...alignCheckArgs, alignedApk], { encoding: 'utf8' });
+            if (alignCheckPre.status === 0) {
+              const ksPath = join(apkWork, 'debug.p12');
+              const rKey = spawnSync(
+                keytoolBin,
+                [
+                  '-genkeypair', '-keystore', ksPath, '-storetype', 'PKCS12',
+                  '-storepass', 'android', '-keypass', 'android', '-alias', 'kuawkey',
+                  '-keyalg', 'RSA', '-keysize', '2048', '-validity', '365',
+                  '-dname', 'CN=Kuaw Test,O=Kuaw,C=US',
+                ],
+                { encoding: 'utf8' },
+              );
+              if (rKey.status === 0) {
+                signRun = spawnSync(
+                  apksigner,
+                  ['sign', '--ks', ksPath, '--ks-pass', 'pass:android', '--min-sdk-version', '24', '--out', signedApk, alignedApk],
+                  { encoding: 'utf8' },
+                );
+                if (signRun.status === 0) {
+                  verifyRun = spawnSync(apksigner, ['verify', '--verbose', '--print-certs', signedApk], { encoding: 'utf8' });
+                  alignCheckPost = spawnSync(zipalign, [...alignCheckArgs, signedApk], { encoding: 'utf8' });
+                  const signedEntries = readZipEntries(readFileSync(signedApk));
+                  const soEntry = signedEntries.find(e => e.name === 'lib/arm64-v8a/libkuaw.so');
+                  const arscEntry = signedEntries.find(e => e.name === 'resources.arsc');
+                  soStored16k = Boolean(soEntry && soEntry.method === 0 && soEntry.dataOffset % 16384 === 0);
+                  arscStored4b = Boolean(arscEntry && arscEntry.method === 0 && arscEntry.dataOffset % 4 === 0);
+                }
+              }
+            }
+          }
+
+          const apkBytes = existsSync(signedApk) ? readFileSync(signedApk).length : 0;
+          note(`真实 Android build-tools 端到端 16KB 签名 APK（aapt2 + d8 + zipalign + apksigner）：${(apkBytes / 1024).toFixed(0)} KB，v2/v3 签名=${verifyRun.status === 0}，libkuaw.so 16KB 页对齐=${soStored16k}`);
+          check(
+            '真实 Android build-tools（aapt2 + javac + d8 + zipalign + apksigner）从导出资源与 16KB libkuaw.so 产出通过 Google Play 16KB 页对齐与 V2/V3 签名校验的完整 .apk',
+            rCompile.status === 0 &&
+            rLink.status === 0 &&
+            rJavacApk.status === 0 &&
+            dexOk &&
+            alignCheckPre.status === 0 &&
+            signRun.status === 0 &&
+            verifyRun.status === 0 &&
+            verifyRun.stdout.includes('Verified using v2 scheme (APK Signature Scheme v2): true') &&
+            verifyRun.stdout.includes('Verified using v3 scheme (APK Signature Scheme v3): true') &&
+            alignCheckPost.status === 0 &&
+            soStored16k &&
+            arscStored4b,
+            {
+              compileErr: rCompile.stderr,
+              linkErr: rLink.stderr,
+              javacErr: rJavacApk.stderr,
+              d8Err: rD8.stderr,
+              alignPre: `${alignCheckPre.stdout}${alignCheckPre.stderr}`.slice(-600),
+              signErr: signRun.stderr,
+              verifyOut: `${verifyRun.stdout}${verifyRun.stderr}`.slice(-800),
+              alignPost: `${alignCheckPost.stdout}${alignCheckPost.stderr}`.slice(-600),
+              soStored16k,
+              arscStored4b,
+            },
+          );
+        }
+      }
     }
   }
 

@@ -1101,10 +1101,20 @@ createApp(App).mount();
 
   const h1 = launch(macBuild.out, ['--size', '960x600', inspBundle], { KUAW_DATA_DIR: persistDir }), c1 = h1.cmd;
   const has1 = async s => (await h1.text()).some(x => x.includes(s));
+  const waitUntil = async (c, pred, ms = 2500 * slow) => {
+    let last;
+    for (let t = 0; t <= ms; t += 40) {
+      last = await pred();
+      if (last) return last;
+      await c('wait 40');
+    }
+    return last;
+  };
   await c1('start');
-  await c1(`wait ${80 * slow}`);
-
-  const tr0 = await c1('trayinfo');
+  const tr0 = await waitUntil(c1, async () => {
+    const tr = await c1('trayinfo');
+    return tr.ok && tr.enabled && tr.menu?.includes('toggle-pause\t0\t暂停抓包') ? tr : null;
+  }) ?? await c1('trayinfo');
   const initTrayOk =
     tr0.ok && tr0.enabled === true && tr0.closeToTray === true && tr0.hotkeys === 1 &&
     tr0.title === 'kuaw' && tr0.tooltip === '报文工作台（后台常驻）' &&
@@ -1112,8 +1122,10 @@ createApp(App).mount();
 
   // 点击托盘菜单项「toggle-pause」：业务状态与托盘勾选态/Tooltip 实时双向联动
   const tcPause = await c1('trayclick toggle-pause');
-  await c1(`wait ${50 * slow}`);
-  const trPaused = await c1('trayinfo');
+  const trPaused = await waitUntil(c1, async () => {
+    const tr = await c1('trayinfo');
+    return tr.tooltip === '报文工作台（已暂停抓包）' && tr.menu?.includes('toggle-pause\t2\t继续抓包') ? tr : null;
+  }) ?? await c1('trayinfo');
   const trayMenuSyncOk =
     tcPause.ok &&
     await has1('已暂停抓包') &&
@@ -1124,18 +1136,15 @@ createApp(App).mount();
   const wc = await c1('winclose');
   const wiHidden = await c1('wininfo');
   const gkWake = await c1('globalkey Mod+Shift+K');
-  await c1(`wait ${40 * slow}`);
-  const wiWoken = await c1('wininfo');
+  const wiWoken = await waitUntil(c1, async () => { const w = await c1('wininfo'); return w.visible === true ? w : null; }) ?? await c1('wininfo');
   const gkHideAgain = await c1('globalkey Mod+Shift+K');
-  await c1(`wait ${40 * slow}`);
-  const wiToggledOff = await c1('wininfo');
+  const wiToggledOff = await waitUntil(c1, async () => { const w = await c1('wininfo'); return w.visible === false ? w : null; }) ?? await c1('wininfo');
   const tcShow = await c1('trayclick show');
-  await c1(`wait ${40 * slow}`);
-  const wiShownByTray = await c1('wininfo');
+  const wiShownByTray = await waitUntil(c1, async () => { const w = await c1('wininfo'); return w.visible === true ? w : null; }) ?? await c1('wininfo');
 
   const trayAndHotkeyOk =
     wc.ok && wc.intercepted === true && wc.visible === false && wiHidden.visible === false &&
-    await has1('窗口已最小化至系统托盘（Mod+Shift+K 一键唤醒）') &&
+    Boolean(await waitUntil(c1, () => has1('窗口已最小化至系统托盘（Mod+Shift+K 一键唤醒）'))) &&
     gkWake.ok && gkWake.id === 1 && wiWoken.visible === true &&
     gkHideAgain.ok && wiToggledOff.visible === false &&
     tcShow.ok && wiShownByTray.visible === true;
@@ -1147,23 +1156,35 @@ createApp(App).mount();
   await c1(`drag ${spBefore.x + spBefore.split + 2} ${spBefore.y + 60} ${spBefore.x + 460} ${spBefore.y + 60} 6`);
   await c1(`wait ${80 * slow}`);
   const spDragged = await c1('kindbox 6 0');
+  const stateFile = join(persistDir, 'kuaw-inspector', 'ui-state.json');
+  await waitUntil(c1, () => {
+    if (!existsSync(stateFile)) return false;
+    try {
+      const j = JSON.parse(readFileSync(stateFile, 'utf8'));
+      return j['window:main']?.width === 1120 && Math.abs((j['split:inspector-main']?.horizontal ?? 0) - spDragged.split) <= 1;
+    } catch { return false; }
+  });
   const d1 = await c1('dump');
   await h1.quit();
 
-  const stateFile = join(persistDir, 'kuaw-inspector', 'ui-state.json');
   const diskJson = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : null;
 
   // 启动全新进程 #2（故意传入不同的默认 --size 800x500），验证首帧零闪烁恢复 <Split> 比例 460 与主窗口几何 (180, 120, 1120×720)
   const h2 = launch(macBuild.out, ['--size', '800x500', inspBundle], { KUAW_DATA_DIR: persistDir }), c2 = h2.cmd;
   await c2('start');
-  await c2(`wait ${80 * slow}`);
+  await waitUntil(c2, async () => {
+    const w = await c2('wininfo');
+    return w.w === 1120 && w.h === 720;
+  });
   const wiRestored = await c2('wininfo');
   const spRestored = await c2('kindbox 6 0');
   const axRestored = await c2('axtree');
   const axSplitter = axRestored.items.find(x => x.role === 'splitter');
   const tcQuit = await c2('trayclick quit');
-  await c2(`wait ${40 * slow}`);
-  const trAfterQuit = await c2('trayinfo');
+  const trAfterQuit = await waitUntil(c2, async () => {
+    const tr = await c2('trayinfo');
+    return tr.enabled === false ? tr : null;
+  }) ?? await c2('trayinfo');
   const wiAfterQuit = await c2('wininfo');
   const d2 = await c2('dump');
   await h2.quit();

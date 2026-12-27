@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { build } from './build.ts';
 import { explain } from './compiler.ts';
+import { detectAndroidSdkDir, findAndroidBuildToolsDir } from './eject.ts';
 import { stubDir as stubCacheDir, type PackTarget } from './packer.ts';
 import { BUILD_DIR, CLI_VERSION, ensureDeps, IN_REPO, ROOT } from './workspace.ts';
 
@@ -12,7 +13,8 @@ const hostTarget = (): PackTarget => (process.platform === 'win32' ? 'windows' :
 const HELP = `用法：
   kuaw init <应用目录> [--title 标题] [--standalone]                                   一键生成纯 ESM + Vue 3 + .tsx 跨端起始项目（--standalone：脱离本仓库，用 npm 装依赖）
   kuaw dev <应用目录> [--port 9229] [--ext sqlite,keychain,webview]                    开窗口、热更新、可断点（支持按需挂载原生 C 扩展）
-  kuaw pack <应用目录> [--target macos|windows|linux] [--arch x64|arm64] [--out 文件]   零 C 编译器秒级单文件封包（无扩展项目专用）
+  kuaw pack <应用目录> [--target macos|windows|linux] [--arch x64|arm64] [--stub 基底] [--out 文件]
+                                                                                      零 C 编译器秒级单文件封包（默认零膨胀基底；带 C 扩展项目可传定制 --stub）
   kuaw build <应用目录> [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain,webview|./plugin.c]
                                                                                       从 C 源码全量编译单文件或原生库（支持按需静态编入 C 扩展）
   kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--ext …] [--out <目录>]
@@ -41,16 +43,22 @@ function doctor() {
   rows.push(['zig（交叉编译 Windows / Linux x64 & arm64）', !!z?.startsWith('0.17'), z ?? '未安装，仅影响 kuaw build 跨系统交叉编译']);
   if (process.platform === 'darwin') {
     const iosSdk = run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-path']);
-    rows.push(['Xcode iOS SDK（iphoneos，编译 iOS 真机静态库）', !!iosSdk, iosSdk ?? '未检测到完整 Xcode.app（kuaw eject ios 仍可导出壳工程）']);
+    const simSdk = run('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path']);
+    rows.push([
+      'Xcode iOS SDK（iphoneos / iphonesimulator）',
+      !!iosSdk,
+      iosSdk ? `${iosSdk}${simSdk ? '（含模拟器 SDK）' : ''}` : '未检测到完整 Xcode.app（kuaw eject ios 仍可导出壳工程）',
+    ]);
   }
   const ndk = process.env.ANDROID_NDK_HOME?.trim() || process.env.ANDROID_NDK_ROOT?.trim();
-  const sdk = process.env.ANDROID_HOME?.trim() || process.env.ANDROID_SDK_ROOT?.trim() || (existsSync('/opt/homebrew/share/android-commandlinetools/platforms') ? '/opt/homebrew/share/android-commandlinetools' : '');
+  const sdk = detectAndroidSdkDir();
+  const bt = findAndroidBuildToolsDir(sdk);
   rows.push([
-    'Android SDK / NDK（编译 Android libkuaw.so / APK）',
-    Boolean(ndk && existsSync(ndk)),
+    'Android SDK / build-tools / NDK',
+    Boolean(sdk || (ndk && existsSync(ndk))),
     ndk && existsSync(ndk)
-      ? `NDK=${ndk}${sdk ? `，SDK=${sdk}` : ''}`
-      : `${sdk ? `SDK=${sdk}，` : ''}未设置 ANDROID_NDK_HOME（kuaw eject android 自动回退内置 CMakeLists.txt）`,
+      ? `NDK=${ndk}${sdk ? `，SDK=${sdk}` : ''}${bt ? `，build-tools=${bt.split(/[/\\]/).at(-1)}` : ''}`
+      : `${sdk ? `SDK=${sdk}${bt ? `（build-tools ${bt.split(/[/\\]/).at(-1)}）` : ''}，` : ''}未设置 ANDROID_NDK_HOME（kuaw eject android 自动写入 local.properties 并回退内置 CMakeLists.txt）`,
   ]);
   const stubDir = stubCacheDir();
   const cachedStubs = existsSync(stubDir) ? readdirSync(stubDir).filter(f => f.startsWith('kuaw-stub-')).sort() : [];
@@ -174,10 +182,10 @@ export async function main(argv: string[]) {
   try {
     if (cmd === 'pack') {
       if (v.ext?.length && !v.stub) {
-        throw Error(`kuaw pack 使用零膨胀预编译空壳基底，不包含可选原生 C 扩展（${v.ext.join(', ')}）。请改用：kuaw build ${dir} --target ${target} --ext ${v.ext.join(',')}`);
+        throw Error(`kuaw pack 默认预编译空壳基底不包含可选原生 C 扩展（${v.ext.join(', ')}）。请改用：kuaw build ${dir} --target ${target} --ext ${v.ext.join(',')}，或通过 --stub 指定带扩展的预编译基底`);
       }
       if (target !== 'macos' && target !== 'windows' && target !== 'linux') throw Error('kuaw pack 的 --target 要写 macos、windows 或 linux');
-      await (await import('./packer.ts')).packApp({ dir, target, arch: v.arch, stub: v.stub, out: v.out });
+      await (await import('./packer.ts')).packApp({ dir, target, arch: v.arch, stub: v.stub, exts: v.ext, out: v.out });
     } else {
       if (target !== 'macos' && target !== 'windows' && target !== 'linux' && target !== 'ios' && target !== 'android') {
         throw Error('kuaw build 的 --target 要写 macos、windows、linux、ios 或 android');

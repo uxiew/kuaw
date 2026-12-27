@@ -8,6 +8,7 @@
 #include <crt_externs.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -35,27 +36,29 @@ static dispatch_queue_t evq;
 static _Atomic int ev_waiting, ev_dropped;
 
 static void drain(void *x) {
-  if (!g_doc) return; // 窗口还没开好，开好后会主动来取
-  bool any = false;
-  for (;;) {
-    pthread_mutex_lock(&mu);
-    Q *q = qh;
-    if (q && !(qh = q->next)) qt = &qh;
-    pthread_mutex_unlock(&mu);
-    if (!q) break;
-    mac_apply(q->b, q->n);
-    free(q);
-    any = true;
-  }
-  if (any) { // 攒着的几帧一起收完再画一次。被拒收的帧可能已经执行了一半，也要画，否则界面和内核对不上
-    mac_render();
-    mac_anim_clock();
-    t_done = kuaw_now();
-  }
-  if (child_gone) { // 业务进程没了，窗口留着也是死的
-    int st = 0;
-    waitpid(child, &st, 0);
-    exit(WIFEXITED(st) ? WEXITSTATUS(st) : 1);
+  @autoreleasepool {
+    if (!g_doc) return; // 窗口还没开好，开好后会主动来取
+    bool any = false;
+    for (;;) {
+      pthread_mutex_lock(&mu);
+      Q *q = qh;
+      if (q && !(qh = q->next)) qt = &qh;
+      pthread_mutex_unlock(&mu);
+      if (!q) break;
+      mac_apply(q->b, q->n);
+      free(q);
+      any = true;
+    }
+    if (any) { // 攒着的几帧一起收完再画一次。被拒收的帧可能已经执行了一半，也要画，否则界面和内核对不上
+      mac_render();
+      mac_anim_clock();
+      t_done = kuaw_now();
+    }
+    if (child_gone) { // 业务进程没了，窗口留着也是死的
+      int st = 0;
+      waitpid(child, &st, 0);
+      exit(WIFEXITED(st) ? WEXITSTATUS(st) : 1);
+    }
   }
 }
 #ifdef KUAW_WITH_EXT
@@ -345,6 +348,13 @@ int main(int ac, char **av) {
 #endif
     }
     signal(SIGPIPE, SIG_IGN);
+#ifdef KUAW_TEST
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    id<NSObject> repl_act = getenv("KUAW_REPL")
+      ? [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityUserInteractive | NSActivityLatencyCritical reason:@"kuaw-repl"]
+      : nil;
+    (void)repl_act;
+#endif
     CFRunLoopSourceContext c = {.perform = drain};
     src = CFRunLoopSourceCreate(NULL, 0, &c);
     CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);

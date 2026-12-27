@@ -53,6 +53,9 @@ static size_t host_datadir(const char *app, char *out, size_t cap) {
 }
 #else
 #include <pthread.h>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 static pthread_mutex_t g_ext_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_ext_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t g_workers[KUAW_EXT_WORKERS];
@@ -280,12 +283,16 @@ static void run_worker_loop(void) {
 #ifdef _WIN32
 static unsigned __stdcall worker_entry(void *arg) {
   (void)arg;
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
   run_worker_loop();
   return 0;
 }
 #else
 static void *worker_entry(void *arg) {
   (void)arg;
+#ifdef __APPLE__
+  pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif
   run_worker_loop();
   return NULL;
 }

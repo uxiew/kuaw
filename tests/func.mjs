@@ -66,7 +66,9 @@ if (want('mix')) {
   check('v-show 隐藏后点不到', !(await c('click 盖子')).ok && at.ok); await page('text');
   await page('styles'); d = await c('dump'); const a = await c('node 第 999 个'), b = await c('node 第 998 个'); check('JS 侧注册 1000 个不同样式，宽度都对', d.styles > 1000 && a.w === 1199 && b.w === 1198, [d.styles, a.w, b.w]);
   f = await hook(5, 1); const a2 = await c('node 第 999 个'), b2 = await c('node 第 998 个'); check('换主题：跟主题的变色，写死颜色的不变，编号都不变', a2.fg !== a.fg && b2.fg === b.fg && a2.sid === a.sid && a2.w === 1199, [a, a2, b, b2]); note(`500 多个主题样式热切：${f.ops} 条指令 ${f.bytes} 字节，业务 ${f.js.toFixed(1)} 解码 ${f.decode.toFixed(2)} 布局 ${f.layout.toFixed(2)} 绘制 ${f.draw.toFixed(1)} ms`); await hook(5, 0);
-  await page('drag'); const s0 = (await c('dump')).styles; for (let i = 1; i <= 1500; i++) c(`post 93 7 ${i}`); await c('wait 1500'); d = await c('dump'); check('逐帧换 1500 个新样式：编号回收，不会用光', d.text.includes('拖 1500') && d.styles - s0 < 1100 && (await c('node 拖 1500')).w === 1600, [d.text, d.styles, s0]);
+  await page('drag'); const s0 = (await c('dump')).styles; for (let i = 1; i <= 1500; i++) c(`post 93 7 ${i}`);
+  for (let t = 0; t < 5000 * slow; t += 100) { await c('wait 100'); d = await c('dump'); if (d.text.includes('拖 1500')) break; }
+  check('逐帧换 1500 个新样式：编号回收，不会用光', d.text.includes('拖 1500') && d.styles - s0 < 1100 && (await c('node 拖 1500')).w === 1600, [d.text, d.styles, s0]);
   await page('vlist'); d = await c('dump'); const few = d.live; check('VirtualList：5000 项只建看得见的那些', d.text.includes('第 0 项') && !d.text.includes('第 100 项') && few < 400, few);
   let s = await c('scroll 24 60'); check(`VirtualList 慢滚不露白，插槽内容跟得上（第 ${s.first} 项起）`, s.worstBlank === 0 && await has(`第 ${s.first} 项`), s); await c(`click 第 ${s.first + 2} 项`); await c('wait 30'); check('VirtualList 里的按钮点得中、行号对', await has(`共 5000 说 点 ${s.first + 2}`), (await h.text())[0]);
   await hook(6, 10, 'cut'); await c('wait 60'); d = await c('dump'); check('VirtualList 缩到 10 项：多余的槽位收走', d.text.includes('第 9 项') && d.text.filter(x => x.startsWith('第 ')).length === 10, d.text.length);
@@ -121,8 +123,8 @@ if (want('mix')) {
 if (want('input')) {
   async function typing(env) {
     const h = await open(mix, env), c = h.cmd; await c('post 93 4 0 upper'); await c('wait 60'); await c('type a'); await c('wait 60');
-    for (const k of 'bcdefgh') { await c('post 91 0 40'); await c(`type ${k}`); await c('wait 10'); } // 业务每处理一个键前都卡 40 ms，用户 10 ms 打一个键：业务手里的永远是旧值
-    await c('mark ni hao'); await c(`wait ${500 * slow}`); const pre = await c('field'); await c('type 你好'); await c(`wait ${120 * slow}`); return { h, pre, end: await c('field') };
+    for (const k of 'bcdefgh') { await c('post 91 0 75'); await c(`type ${k}`); await c('wait 4'); } // 业务每处理一个键前都卡 75 ms，用户 4 ms 打一个键：业务手里的永远是旧值
+    await c('mark ni hao'); await c(`wait ${850 * slow}`); const pre = await c('field'); await c('type 你好'); await c(`wait ${120 * slow}`); return { h, pre, end: await c('field') };
   }
   const [on, off] = await Promise.all([typing({}), typing({ KUAW_NOACK: '1' })]);
   note(`带版本号：预编辑中 "${on.pre.value}"，上屏后 "${on.end.value}"；关掉检查：预编辑中 "${off.pre.value}"，上屏后 "${off.end.value}"`);

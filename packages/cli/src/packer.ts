@@ -9,14 +9,19 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildNative } from '../../../native/scripts/build-native.mjs';
+import { buildNative, resolveExtensions } from '../../../native/scripts/build-native.mjs';
 import { audit } from './binary-audit.ts';
+import { extBudgetMb } from './build.ts';
 import { bundleApp, loweredNote, readApp } from './compiler.ts';
 import { BUILD_DIR, CLI_VERSION, DIST, IN_REPO, ROOT } from './workspace.ts';
 
 const MAGIC0 = 0x5741554b; // 'KUAW'
 const MAGIC1 = 0x4b434150; // 'PACK'
 const LIMIT = { macos: 1.2, windows: 1.5, linux: 1.2 };
+// 无扩展裸空壳原生代码段基线（MB）：当用户显式通过 --stub 传入预编入 sqlite/webview 等扩展的定制基底时，
+// 仅对超出裸基底的原生 C 扩展增量放行预算（上限 1.5 MB），默认裸基底仍严格锁死 1.2 MB / 1.5 MB 红线。
+const BARE_NATIVE_CEIL: Record<PackTarget, number> = { macos: 1.05, windows: 1.22, linux: 1.05 };
+const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'latin1');
 
 export type PackTarget = 'macos' | 'windows' | 'linux';
 export type TargetArch = 'x64' | 'arm64';
@@ -68,6 +73,34 @@ export function packElfBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer
   return packOverlayBuffer(stub, js, win);
 }
 
+export function machoBaseEnd(stub: Buffer): number {
+  if (stub.length < 32 || stub.readUInt32LE(0) !== 0xfeedfacf) throw Error('基底文件不是 64 位 Mach-O 可执行文件');
+  const ncmds = stub.readUInt32LE(16), sizeofcmds = stub.readUInt32LE(20);
+  if (32 + sizeofcmds > stub.length) throw Error('Mach-O 加载命令头越界');
+  let leOff = -1, origSigOff = -1, off = 32;
+  for (let i = 0; i < ncmds && off + 8 <= 32 + sizeofcmds; i++) {
+    const cmd = stub.readUInt32LE(off), cmdsz = stub.readUInt32LE(off + 4);
+    if (cmdsz < 8 || off + cmdsz > 32 + sizeofcmds) throw Error('Mach-O 加载命令损坏');
+    if (cmd === 0x19 && cmdsz >= 72) {
+      const seg = stub.toString('latin1', off + 8, off + 24).replace(/\0.*$/, '');
+      if (seg === '__LINKEDIT') leOff = Number(stub.readBigUInt64LE(off + 40));
+    } else if (cmd === 0x1d && cmdsz >= 16) {
+      origSigOff = stub.readUInt32LE(off + 8);
+    }
+    off += cmdsz;
+  }
+  if (leOff < 0 || origSigOff < leOff) return stub.length;
+  if (origSigOff >= leOff + 128 && stub.readUInt32LE(origSigOff - 128) === MAGIC0 && stub.readUInt32LE(origSigOff - 124) === MAGIC1) {
+    const prevOff = stub.readUInt32LE(origSigOff - 120);
+    if (prevOff >= leOff && prevOff <= origSigOff - 128) return prevOff;
+  }
+  return origSigOff;
+}
+
+function stubNativeBytes(target: PackTarget, stub: Buffer): number {
+  return target === 'macos' ? machoBaseEnd(stub) : overlayStart(stub);
+}
+
 export function packMachoBuffer(stub: Buffer, js: Buffer, win: PackWindow, ident = 'kuaw-app'): Buffer {
   if (stub.length < 32 || stub.readUInt32LE(0) !== 0xfeedfacf) throw Error('基底文件不是 64 位 Mach-O 可执行文件');
   const ncmds = stub.readUInt32LE(16), sizeofcmds = stub.readUInt32LE(20);
@@ -93,11 +126,7 @@ export function packMachoBuffer(stub: Buffer, js: Buffer, win: PackWindow, ident
     throw Error('Mach-O 基底缺少 __TEXT / __LINKEDIT / LC_CODE_SIGNATURE 段，无法执行纯 JS 重签封包');
   }
 
-  let baseEnd = origSigOff;
-  if (origSigOff >= leOff + 128 && stub.readUInt32LE(origSigOff - 128) === MAGIC0 && stub.readUInt32LE(origSigOff - 124) === MAGIC1) {
-    const prevOff = stub.readUInt32LE(origSigOff - 120);
-    if (prevOff >= leOff && prevOff <= origSigOff - 128) baseEnd = prevOff;
-  }
+  const baseEnd = machoBaseEnd(stub);
 
   const jsOff = (baseEnd + 15) & ~15;
   const afterJs = jsOff + js.length + 1;
@@ -256,6 +285,7 @@ export interface PackOptions {
   target: PackTarget;
   arch?: TargetArch;
   stub?: string;
+  exts?: readonly string[];
   out?: string;
   skipAudit?: boolean;
   quiet?: boolean;
@@ -266,8 +296,9 @@ export async function packApp(opts: PackOptions) {
   const arch = resolveArch(target, opts.arch);
   const log = quiet ? () => {} : console.log;
   const app = readApp(dir);
-  if (app.extensions.length && !opts.stub) {
-    throw Error(`应用在 package.json 中声明了原生 C 扩展（${app.extensions.join(', ')}），默认预编译空壳基底不包含可选扩展以保持 < 1.2 MB 零膨胀。请使用 kuaw build ${dir} --target ${target} 编译，或通过 --stub 指定带扩展的预编译基底`);
+  const mergedExts = [...app.extensions, ...(opts.exts ?? [])];
+  if (mergedExts.length && !opts.stub) {
+    throw Error(`应用声明了原生 C 扩展（${mergedExts.join(', ')}），默认预编译空壳基底不包含可选扩展以保持 < 1.2 MB 零膨胀。请使用 kuaw build ${dir} --target ${target} 编译，或通过 --stub 指定带扩展的预编译基底`);
   }
   const stubPath = await ensureStub(target, opts.stub, log, arch);
 
@@ -299,13 +330,27 @@ export async function packApp(opts: PackOptions) {
   let auditRes: ReturnType<typeof audit> | undefined;
   if (!opts.skipAudit) {
     auditRes = audit(out);
-    const max = LIMIT[target] * 1024 * 1024;
+    let extraMb = 0;
+    if (opts.stub) {
+      const declaredMb = mergedExts.length ? extBudgetMb(resolveExtensions(mergedExts, app.dir)) : 0;
+      const nativeLen = stubNativeBytes(target, stubBytes);
+      const nativeSlice = stubBytes.subarray(0, nativeLen);
+      const hasEmbeddedSqlite = nativeSlice.includes(SQLITE_HEADER_MAGIC);
+      const nativeMb = nativeLen / (1024 * 1024);
+      const bareBaseMb = target === 'windows' ? 1.15 : arch === 'arm64' ? 0.88 : 0.98;
+      const stubDeltaMb = nativeMb > BARE_NATIVE_CEIL[target]
+        ? Math.max(0, Math.min(1.5, nativeMb - bareBaseMb))
+        : 0;
+      extraMb = Math.max(declaredMb, hasEmbeddedSqlite ? 0.95 : 0, stubDeltaMb);
+    }
+    const limitMb = +(LIMIT[target] + extraMb).toFixed(2);
+    const max = limitMb * 1024 * 1024;
     const bad = [
       auditRes.bad.length && `依赖了非系统库 ${auditRes.bad.join('、')}`,
       auditRes.leak && '混进了本机家目录路径',
-      auditRes.bytes >= max && `体积超过 ${LIMIT[target]} MB`,
+      auditRes.bytes >= max && `体积超过 ${limitMb} MB`,
     ].filter(Boolean);
-    log(`${out}\n${auditRes.bytes} 字节（${(auditRes.bytes / 1024 / 1024).toFixed(2)} MB，上限 ${LIMIT[target]} MB），封包耗时 ${(packMs / 1000).toFixed(2)} 秒`);
+    log(`${out}\n${auditRes.bytes} 字节（${(auditRes.bytes / 1024 / 1024).toFixed(2)} MB，上限 ${limitMb} MB），封包耗时 ${(packMs / 1000).toFixed(2)} 秒`);
     if (bad.length) throw Error(bad.join('；'));
   }
   return { out, bytes: packed.length, jsBytes: jsBytes.length, packMs, injectMs, stubPath, audit: auditRes };

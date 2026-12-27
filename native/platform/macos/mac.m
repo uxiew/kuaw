@@ -50,7 +50,8 @@ static CGColorRef color(uint32_t c) {
 }
 static NSString *str(const char *s, uint32_t n) { return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @"\uFFFD"; }
 static CFAttributedStringRef attr(const char *s, uint32_t n, CTFontRef fo, uint32_t c, int align) {
-  CFStringRef t = (__bridge_retained CFStringRef)str(s, n);
+  CFStringRef t = CFStringCreateWithBytes(NULL, (const UInt8 *)(s ?: ""), (CFIndex)n, kCFStringEncodingUTF8, false);
+  if (!t) t = CFRetain(CFSTR("\uFFFD"));
   CTParagraphStyleRef ps = NULL;
   const void *k[3] = {kCTFontAttributeName, kCTForegroundColorAttributeName, kCTParagraphStyleAttributeName};
   const void *v[3] = {fo, color(c), NULL};
@@ -1793,7 +1794,9 @@ void mac_render(void) {
   g_fi.layout_ms = ms(t);
   t = kuaw_now();
   [(KView *)g_doc stale];
-  [g_win displayIfNeeded];
+  @autoreleasepool {
+    [g_win displayIfNeeded];
+  }
   g_fi.draw_ms = ms(t);
 }
 // ---------- 动画时钟：有动画才走，播完就停，平时一次都不唤醒 ----------
@@ -1817,7 +1820,9 @@ static void anim_step(void) {
   else { // 只有合成通道在动：不用重排，挪一下输入框、重画动过的地方就行
     field_sync();
     mac_flush_damage();
-    [g_win displayIfNeeded];
+    @autoreleasepool {
+      [g_win displayIfNeeded];
+    }
   }
   g_anim_ms += ms(t);
   g_anim_max = MAX(g_anim_max, ms(t));

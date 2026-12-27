@@ -15,7 +15,7 @@ ensureDeps();
 export const SAN = process.env.KUAW_SAN === '1'; // 用 ASan + UBSan 版宿主跑同一套测试
 export const host = async kind => (await buildNative({ kind, test: true, sanitize: SAN, bundle: kind === 'app' ? join(ROOT, 'tests/fixtures/empty.mjs') : undefined, out: join(BUILD_DIR, 'bin', `test-${kind}${SAN ? '-asan' : ''}-${process.pid}`) })).out;
 
-const SYS_XPC_NOISE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ [^\n]*(?:Connection [Ii]nvalid|NSXPCSharedListener|com\.apple\.(?:hiservices-xpcservice|view-bridge))\b[^\n]*\n?/gm;
+const SYS_XPC_NOISE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ [^\n]*(?:Connection [Ii]nvalid|NSXPCSharedListener|_NSActivityAssertion|com\.apple\.(?:hiservices-xpcservice|view-bridge))\b[^\n]*\n?/gm;
 export function drive(p) {
   const wait = [];
   let err = '';

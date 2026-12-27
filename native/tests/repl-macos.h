@@ -530,18 +530,22 @@ static NSDictionary *run(NSString *line) {
     CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);
     NSSize was = g_win.contentView.frame.size;
     double e = CFAbsoluteTimeGetCurrent() + w[0].doubleValue / 1e3;
+    double next_rz = CFAbsoluteTimeGetCurrent();
     int k = 0;
     while (CFAbsoluteTimeGetCurrent() < e) @autoreleasepool {
-      if (w.count > 1) {
+      double now_t = CFAbsoluteTimeGetCurrent();
+      if (w.count > 1 && now_t >= next_rz) {
+        int sx = k % 60, sy = k % 40;
+        if (sx > 30) sx = 60 - sx;
+        if (sy > 20) sy = 40 - sy;
         on_tick(t, NULL);
-        [g_win setContentSize:NSMakeSize(was.width + k % 60 * 4, was.height + k % 40 * 3)];
+        [g_win setContentSize:NSMakeSize(was.width + sx * 4, was.height + sy * 3)];
         on_tick(t, NULL);
         k++;
+        next_rz = now_t + (1.0 / 60.0);
       }
-      for (int p = 0; p < 4 && CFAbsoluteTimeGetCurrent() < e; p++) {
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.004, true);
-        on_tick(t, NULL);
-      }
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, true);
+      on_tick(t, NULL);
     }
     CFRunLoopTimerInvalidate(t);
     CFRelease(t);

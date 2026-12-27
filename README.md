@@ -14,30 +14,30 @@ npm run dev        # 开窗口，改代码立刻生效
 
 `npm run pack` 打成一个约 1 MB 的单文件程序，`npm run release` 出带图标和版本信息的正式安装包（`.dmg` / `.exe` / `.deb`……）。
 
-## 版本定位与五端真实成熟度矩阵（v0.5.0 Beta）
+## 版本定位与五端真实成熟度矩阵（v0.5.1 Beta）
 
-`kuaw` 当前处于 **`v0.5.0`（Pre-1.0 Beta）** 阶段（注：早期内部迭代曾使用 `v2.0`～`v2.2.0` 里程碑标签，为真实反映跨端物理设备实测进度、杜绝版本号虚高，在正式发布至 npm 前统一回归 **`0.x` 语义化版本治理**；远端历史 Git 标签仅作里程碑归档保留）。目前五端核心原语与 `--ext sqlite / keychain / webview` 代码能力已 100% 齐平，在全部五端完成物理真机终验与商业签名公证前，版本号严格保持 `0.x`：
+`kuaw` 当前处于 **`v0.5.1`（Pre-1.0 Beta）** 阶段（注：早期内部迭代曾使用 `v2.0`～`v2.2.0` 里程碑标签，为真实反映跨端物理设备实测进度、杜绝版本号虚高，在正式发布至 npm 前统一回归 **`0.x` 语义化版本治理**；远端历史 Git 标签仅作里程碑归档保留）。目前五端核心原语与 `--ext sqlite / keychain / webview` 代码能力已 100% 齐平，且本机已走通真实 Linux `aarch64` 内核运行、`dpkg-deb` 解包、真实 Xcode iOS/Simulator SDK 全链路 Mach-O 链接与真实 Android `build-tools` `16 KB` 对齐 + V2/V3 签名 `.apk` 闭环；在完成物理真机终验与商业证书公证前，版本号严格保持 `0.x`：
 
 | 平台目标 | 当前成熟度等级 | 已完成的真实工具链与宿主实证 | 晋升 `v1.0.0` 前待补齐的物理真机项 |
 | --- | --- | --- | --- |
 | **macOS (`arm64` / Universal)** | **真机真窗口已实测** | 本机 AppleClang 编译、AppKit 真窗口、`WKWebView` OAuth、`pixdiff` 零像素误差、`.app`/`.dmg` 启动与原地热自更新全绿 | Developer ID 商业证书签名与 Apple 公证（`notarytool`）异机双击实测 |
 | **Windows 11 (`x64`)** | **真机真窗口已实测** | `zig c++` 交叉编译 PE64，**Windows 11 25H2（Build 26200，150% DPI）真机**通过 Direct2D/DirectWrite、Mica/Acrylic 云母材质、RichEdit 中文输入法与 `--self-test` 全绿 | 商业 Authenticode 证书 `signtool` 签名与 Windows 真机 `WebView2` 实测 |
-| **Linux (`x64` / `arm64`)** | **交叉编译 + ASan 桩已验（待真机桌面）** | `zig cc` 零 sysroot 产出 `glibc 2.28` 单文件 ELF64 与 `.deb`/`.tar.gz`，GTK4/PangoCairo/Wayland IME 宿主通过 `ASan + UBSan` 自检 | Ubuntu 24.04+ Wayland 物理桌面安装 `.deb`、Fcitx5/IBus 中文输入与 `WebKitGTK 6.0` 真窗口实测 |
-| **iOS (`arm64`)** | **壳工程 + CoreGraphics/NSURLSession ASan 已验（待真机）** | `kuaw eject ios` 通过 Apple `plutil -lint`（24 位 RGB 图标 + `PrivacyInfo`），`ios.m` 真 CoreGraphics/CoreText 光栅化、流式 `NSURLSession` 与 `KUAW_DATA_DIR` 沙盒回退通过 `ASan + UBSan` | 完整 Xcode `iphoneos` SDK 归档编译、iPhone/iPad 物理真机触控/软键盘/分享与 TestFlight 实测 |
-| **Android (`arm64-v8a`)** | **真 CMake 16KB `.so` + `javac`/`android.jar` 已验（待真机）** | `kuaw eject android` 导出的 `CMakeLists.txt`（含 `sqlite + webview`）经真实 CMake + Zig 编出 `16 KB` 页对齐 `libkuaw.so`；全部 72 个导入类与 24 组系统 API（含 `android.webkit.WebView`）经真实 `android-34/android.jar` 常量池与 `javac -Werror` 双重校验通过；内置零依赖 `KuawFileProvider`、双向 Modified UTF-8 与 `WV_ANDROID_OPS` 原生 WebView | Android Studio + NDK 真机 APK 安装（Android 14～17 / 16KB 页设备）触控、输入法、分享与 WebView OAuth 实测 |
+| **Linux (`x64` / `arm64`)** | **真 Linux `aarch64` 内核运行 + `dpkg-deb` 已验（待 Wayland 真桌面）** | `zig cc` 零 sysroot 产出 `glibc 2.28` 单文件 ELF64，在真实 Linux `aarch64` 内核（`glibc 2.36`）实跑 `/proc/self/exe` 2 万行首帧 `~40 ms`、SQLite 3.49.1 FTS5 + WebView 原生扩展与无 GTK4 优雅降级，`.deb` 通过真实 `dpkg-deb --info/--contents` 校验 | Ubuntu 24.04+ Wayland 物理桌面安装 `.deb`、Fcitx5/IBus 中文输入与 `WebKitGTK 6.0` 真窗口实测 |
+| **iOS (`arm64`)** | **真 Xcode `iphoneos` + `iphonesimulator` 全链路 Mach-O 已编（待真机）** | `kuaw eject ios` 通过 `plutil -lint` 与 `xcodebuild -list`，双切片 `KuawCore.xcframework`（`sqlite+keychain+webview`）经真实 Xcode `iphoneos` 与 `iphonesimulator` SDK `clang -Wall -Wextra -Werror` 完整链接出 iOS 真机与模拟器 Mach-O 可执行程序 | Apple 开发者证书签名、物理 iPhone/iPad 真机触控/软键盘/分享与 TestFlight 实测 |
+| **Android (`arm64-v8a`)** | **真 `aapt2` + `d8` + `16 KB` `STORE` + `apksigner` V2/V3 `.apk` 已编（待真机）** | `kuaw eject android` 自动探测本机 SDK 生成 `local.properties`，`CMakeLists.txt` 编出 `16 KB` 页对齐 `libkuaw.so`，经真实 `aapt2` + `javac -Werror` + `d8`（`classes.dex`）+ AOSP `0xD935` `16 KB` 未压缩对齐（`.aar`/`.apk`）+ `zipalign -c` + `apksigner verify` 产出 V2/V3 签名 `.apk` | Android 14～17（含 16KB 页设备）物理真机安装 APK 实测触控、输入法、分享与 WebView OAuth |
 
-## 多端基准实测指标（v0.5.0 / M18）
+## 多端基准实测指标（v0.5.1 / M19–M20）
 
 所有数据均基于同一套 **20,000+ 行 50 条/秒实时抓包流 + 详情面板静态文字零控件划词复制（`<ScrollView selectable>`）+ 外部抓包文件直接拖入窗口导入（`useFileDrop`）+ 系统状态栏托盘菜单常驻与关闭隐藏拦截（`useTray`）+ 全局热键后台唤醒（`useGlobalHotkey`）+ 跨重启窗口几何与 `<Split>` 分栏比例零闪烁自动恢复（`useWindowPersist` / `persist-key`）+ `<Dialog>` 微内核模态焦点陷阱 + `<Tooltip>` 悬停提示 + OS 原生 `<Image>` 固有纵横比位图 + 顶层浮动 `<Select>` 筛选 + `<VirtualTable>` 首尾冻结列/三态排序/零泄漏拖拽列宽/多行框选 CSV&TSV 导出 + `@kuaw/charts` 实时耗时 `<Sparkline>` + 原生菜单/文件批量导入导出 + 跨平台统一无障碍树 + `.vue` / `.tsx` 混写界面** 示例应用 `examples/inspector` 实测（其中移动端性能数据基于 `390×844 @ 3x` 无 JIT QuickJS-NG 无头宿主与 CoreGraphics/JNI `ASan` 宿主实测）：
 
 | 指标 | macOS arm64 | Windows 11 x64 | Linux x64 / arm64 | iOS / Android 移动端（无 JIT） |
 | --- | --- | --- | --- | --- |
-| **单文件发布体积** | **`1.14 MB`** (`1,192,192 B`) | **`1.33 MB`** (`1,393,664 B`) | x64 **`1.17 MB`** (`1,223,112 B`) / arm64 **`1.11 MB`** (`1,167,896 B`) | 静态库 / `16 KB` 页对齐 `libkuaw.so` |
+| **单文件发布体积** | **`1.15 MB`** (`1,209,040 B`) | **`1.33 MB`** (`1,394,688 B`) | x64 **`1.17 MB`** (`1,223,704 B`) / arm64 **`1.11 MB`** (`1,168,544 B`) | 双切片 `.xcframework` / `16 KB` 对齐 `.aar` & `.apk` |
 | **系统库依赖** | 仅系统 AppKit / CoreText / ImageIO（Carbon 按需 `dlopen`） | 仅 Win10+ 系统自带 DLL（`Shell_NotifyIconW` / WIC COM） | 仅 `glibc 2.28`（GTK4 / GdkPixbuf 运行时 `dlopen`） | 仅系统 UIKit / ImageIO / Android NDK `liblog` |
 | **零 C 编译器秒级封包（`kuaw pack`）** | **`0.27～0.35 秒`**（纯 JS SHA-256 重签） | **`0.27～0.42 秒`**（PE Overlay） | **`0.27～0.61 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
 | **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`12.9 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`33.5 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |
 | **2 万+ 行滚动 / 120Hz 触屏惯性** | 平均 **`0.60 ms`/步**，**0 白屏** | C 主线程槽位直绑，**0 白屏** | C 主线程槽位直绑，**0 白屏** | 120Hz 惯性平均 **`0.005 ms`/帧**，**0 白屏** |
-| **状态保持热更新（HMR）与断点** | `.vue` **`51 ms`** / `.tsx` **`44 ms`** | `--child` 双管道同构 | `--child` 双管道同构 | JS 断点期间 C 主线程滚动/分栏照常 120Hz 跟手 |
+| **状态保持热更新（HMR）与断点** | `.vue` 中位 **`~21 ms`** / `.tsx` **`~13 ms`** | `--child` 双管道同构 | `--child` 双管道同构 | JS 断点期间 C 主线程滚动/分栏照常 120Hz 跟手 |
 | **读屏无障碍、响应式视口与原生网络** | `NSAccessibility` / `NSURLSession` | `WM_GETOBJECT`→UIA / `WinHTTP` | Wayland `preedit` / Portal / `libcurl`+POSIX | VoiceOver / TalkBack / 灵动岛避让与竖屏分栏自适应 |
 
 ## 核心架构与内置能力
@@ -105,7 +105,7 @@ node packages/cli/bin/kuaw.mjs update-keygen --out ./keys
 node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/kuaw-update.key --base-url <静态发布目录URL> /tmp/kuaw-build/dist/
 node packages/cli/bin/kuaw.mjs npm-pack
 
-# 5. 运行全套自动化验收门禁（36 步 983 项，约 3 分钟；CI 跑其中 24 步 703 项）
+# 5. 运行全套自动化验收门禁（36 步 988 项，约 3 分钟；CI 跑其中 24 步 706+ 项）
 pnpm test
 ```
 
@@ -154,17 +154,17 @@ kuaw/
 ├── .github/workflows/       # CI 门禁；打 v* 标签时发布预编译空壳、npm 包与桌面安装包
 ├── native/                  # C11 / C++20 原生微内核与六大宿主（100% 仓外构建隔离）
 │   ├── include/             # kuaw.h（微内核协议与平台钩子）+ kuaw_ext.h（宿主无关 C/C++ 扩展插件 ABI v1）
-│   ├── core/                # 正交解耦微内核：core.c、anim.c、input.c、a11y.c、field.c、svg.c、image.c、http.c、pack.c 与按需编译的 ext.c(后台 C 工作池)
+│   ├── core/                # 正交解耦微内核：core.c、damage.c、vlist.c、anim.c、input.c、a11y.c、field.c、svg.c、image.c、http.c、pack.c 与按需编译的 ext.c(QoS 分级后台工作池)
 │   ├── ext/                 # 官方可选引擎与逃生舱插件（默认不进 stub）：sqlite/(SQLite 3.49.1)、keychain/(系统凭据/加密库) 与 webview/(WvBackendOps 多后端系统 WebView)
 │   ├── js/js.c              # 嵌入式无 JIT QuickJS-NG 工作线程、零拷贝 ArrayBuffer 扩展直通桥与 UTF-8/Win32 宽路径文件系统桥
 │   ├── headless/headless.c  # 零 GUI 依赖纯 C11 跨平台无头测试宿主（JSON-line REPL）
 │   └── platform/            # 五端原生渲染与输入宿主（macos / windows / linux / ios / android）
 ├── packages/
 │   ├── runtime/             # @kuaw/runtime：帧编码器、16 位可变/驻留样式表、系统服务/流式 HTTP（desktop.ts）、移动端生命周期与系统分享（mobile.ts）、二进制文件流与平台探针、C 扩展同构桥与 SQLite/Keychain/WebView SDK、同构 SSE/NDJSON、分层 Web 标准前奏（prelude/*）
-│   ├── vue/                 # @kuaw/vue：Vue 3 createRenderer、分层组件（primitives/icons/split/transition/overlay/virtual/webview）、托盘/热键（tray）、布局持久化（persist）、useViewport（含软键盘高度）/useAppLifecycle/useHotkey、HMR 与严格 jsx-runtime
+│   ├── vue/                 # @kuaw/vue：Vue 3 createRenderer、分层组件与纯引擎（primitives/icons/split/transition/overlay/*/virtual/*/webview）、托盘/热键（tray）、布局持久化（persist）、useViewport（含软键盘高度）/useAppLifecycle/useHotkey、HMR 与严格 jsx-runtime
 │   ├── charts/              # @kuaw/charts：零 C 体积膨胀的 LTTB 保峰降采样硬件矢量微图表包（Sparkline / BarChart）
 │   ├── updater/             # @kuaw/updater：单文件安全自更新包（RFC 8032 / ZIP-215 Ed25519 验签、SemVer 2.0.0 防降级、流式 FIPS 180-4 SHA-256、原子自替换与 useUpdater）
-│   ├── cli/                 # @kuaw/cli：脚手架（init）、开发服务（dev）、SFC/TSX 编译与静态下沉、封包（pack）、源码编译（build --ext）、安装包（release）、iOS/Android 上架壳工程导出（eject）、自更新密钥/清单签名（update-keygen / update-sign）、npm 打包（npm-pack）与二进制审计
+│   ├── cli/                 # @kuaw/cli：脚手架（init）、开发服务（dev）、SFC/TSX 编译与静态下沉、封包（pack）、源码编译（build --ext）、安装包（release）、iOS/Android 上架壳工程策略导出（eject/{sdk,ios,android}）、自更新密钥/清单签名（update-keygen / update-sign）、npm 打包（npm-pack）与二进制审计
 │   └── create-kuaw/         # create-kuaw：npm create kuaw 用的零依赖脚手架
 ├── examples/
 │   └── inspector/           # 跨桌面与移动端自适应报文检视工作台（50/s 实时流、系统托盘与全局热键唤醒、跨重启窗口/分栏恢复、Dialog 模态新建、Tooltip、Image、顶层 Select、冻结列/多选导出/排序/调列宽 VirtualTable、Sparkline 趋势）

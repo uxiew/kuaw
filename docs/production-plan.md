@@ -3,14 +3,14 @@
 核对日期：2026-12-27
 配套文档：[`../README.md`](../README.md)（项目总览）、[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核架构规范）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M17 演进）、[`m9-report.md`](./m9-report.md)（M9 v2.0 验收报告）
 
-## 1. 当前项目真实状态与版本治理校准（`v0.5.0` Beta / M0–M18 五端代码全齐平）
+## 1. 当前项目真实状态与版本治理校准（`v0.5.1` Beta / M0–M19 真实工具链与跨端内核闭环）
 
 已完成对全仓源码、五端真实工具链可编译性与自动化门禁的总架构师审计与版本回归校准：
 
 ### 1.0 版本号去泡沫化（`2.x` → `0.4.0` → `0.5.0` Beta）与 `v1.0.0` 晋升铁律
 
 - **为什么从内部 `2.x` 回归 `0.x` Beta**：此前 M9～M17 迭代中曾按功能批次将 `package.json` 递增至 `2.4.0`（远端留有 `v2.1.0`、`v2.1.1`、`v2.2.0` 三个早期里程碑 Git 标签，尚未向 `npmjs.com` 发布过任何包）。经总架构师全局审校：尽管 macOS 与 Windows 11 已完成物理真机真窗口实测，但 **Linux Wayland 物理桌面、iOS 完整 Xcode 真机归档与 Android Gradle/NDK 物理真机 APK 尚未走完物理真机终验**。在未达成五端真机全闭环前挂 `v2.*` 属于版本号虚高，因此自 `v0.4.0` 起统一回归 `0.x` Beta 治理，并在 M18（`v0.5.0` Beta）补齐 Android 原生 `android.webkit.WebView` 后端实现五端代码能力 100% 齐平。
-- **当前版本定级**：全仓 7 个 `package.json`（`@kuaw/{runtime,vue,charts,updater,cli}`、`create-kuaw` 与 `examples/inspector`）统一为 **`0.5.0`**（Pre-1.0 Beta）；远端已有 `v2.1.0`～`v2.2.0` Git 标签作为历史内部里程碑保留，后续标签按 `v0.5.x` → `v1.0.0` 严守 SemVer 推进。
+- **当前版本定级**：全仓 7 个 `package.json`（`@kuaw/{runtime,vue,charts,updater,cli}`、`create-kuaw` 与 `examples/inspector`）统一为 **`0.5.1`**（Pre-1.0 Beta）；远端已有 `v2.1.0`～`v2.2.0` Git 标签作为历史内部里程碑保留，后续标签按 `v0.5.x` → `v1.0.0` 严守 SemVer 推进。
 - **晋升 `v1.0.0` 的五项硬门槛（缺一不可升 `1.0`）**：
   1. **Linux 物理桌面终验**：在 Ubuntu 24.04+（Wayland + GTK4 + Fcitx5/IBus）真机安装 `.deb`，实测中文输入预编辑、脏矩形刷新、文件拖放与 `WebKitGTK 6.0` `<WebView>` OAuth 登录。
   2. **iOS 完整 Xcode 与真机终验**：在安装完整 Xcode（`iphoneos` SDK）的 macOS 上对 `kuaw eject ios` 产物执行 `xcodebuild archive`，并在物理 iPhone / iPad 真机实测 120Hz 滚动、软键盘避让、`NSURLSession` 流式 HTTPS、`UIActivityViewController` 分享与 `WKWebView`。
@@ -18,10 +18,10 @@
   4. **商业签名与公证闭环**：走通 macOS Developer ID + `notarytool` 公证与 Windows Authenticode 商业证书签名异机零拦截启动。
   5. **公网 npm 净室闭环**：正式发布 `@kuaw/*` 至 `npmjs.com`，在无编译器净室机器跑通 `npm create kuaw@latest`。
 
-### 1.1 主线里程碑与总架构师审计交付基线（M0 → M18）
+### 1.1 主线里程碑与总架构师审计交付基线（M0 → M20）
 
-- **里程碑完成度**：M0 至 M18 五端代码能力已 100% 齐平，全量自动化门禁覆盖真实交叉编译器、Android SDK 字节码常量池与 `javac -Werror` 编译校验（**36 步、983 项断言**，CI 子集 24 步 703 项）。
-- **最近十一项关键交付**：
+- **里程碑完成度**：M0 至 M20 五端代码能力、核心微内核/组件族/工具链正交模块化架构与真实跨端工具链（Linux `aarch64` 真内核 + `dpkg-deb`、Xcode `iphoneos`/`iphonesimulator` SDK 全链路链接、Android `aapt2`+`d8`+`16 KB` `zipalign`+`apksigner` V2/V3 `.apk`）已全面闭环（**36 步、988 项断言**，CI 子集 24 步 706+ 项）。
+- **最近十三项关键交付**：
   1. **M9（`7b989eb`，历史标签 `v2.0`）**：`.vue` 编译期静态子树自动蓝图化（100 张卡片首帧指令 `-93.4%`、内联 `v-for` 挂载提速 `3.7x`）、Pure ESM 1 对 1 转译 `kuaw npm-pack` + `create-kuaw`、五端零重型外部依赖发布打包器 `kuaw release`。
   2. **M10（`8068e5a`）**：C 主线程 `OP_ANIM` 属性插值动画引擎（`native/core/anim.c`，合成通道零 Yoga 重排、中途打断无缝折返、静止态 0 唤醒停表）、Vue `<Transition>` / `useAnimate` 与系统原生窗口毛玻璃材质（macOS `NSVisualEffectView` + Windows 11 DWM `mica / acrylic / tabbed`）。
   3. **M11 + Windows 11 真机闭环（`f443ad9`、`a63cb47`）**：零额外原生节点的段内富文本 `<RichText>` / `<Span>`（`OP_SPANS = 23`）、等宽字体 `S_MONO`（`font-mono`）、`highlightMatches` / `highlightCode` 五端渲染；并在 **Windows 11 25H2（Build 26200，150% DPI）真机**完成 `ID2D1DCRenderTarget` + 32 位预乘 DIB 双缓冲、`opaque_edit` Alpha=255 防云母透底、单行截断省略号前止高亮裁剪及 `--self-test` 全绿验证。
@@ -36,12 +36,18 @@
       - **门禁从“字符串匹配”升级为“真编译器 + 真 SDK 字节码检验”**：`tests/m17.mjs` 直接驱动本机 CMake + Zig `aarch64` 交叉编译器将 `kuaw eject` 导出的 `CMakeLists.txt`（含 `sqlite + webview`）完整编译链接为 `16 KB` 页对齐 `libkuaw.so`，并直接解析本机真实 Android SDK `android-34/android.jar` 的 JVM `.class` 常量池校验全部 64 个导入类与系统方法签名，`tests/m5.mjs` 新增 `KuawView.kt` 与 `kuaw.h` 的 `CMD_* / LIFE_*` 双端常量 1:1 防漂移门禁。
   11. **M18 五端 `--ext webview` 全齐平（Android `android.webkit.WebView` 原生后端）与跨语言边界加固（`v0.5.0` Beta，✅ 本轮完成）**：
       - **零默认膨胀实现 `WV_ANDROID_OPS`（`native/ext/webview/webview_android.h` + `android_jni.c` + `KuawView.kt`）**：四端桌面 `kuaw-stub-*` 与默认单文件应用严格保持逐字节 **`+0 B`**；通过 2 函数纯 C11 `KuawAndroidWvHostApi`（经 `KuawExtUiBridge.get_aux_api()` 暴露，0 `<jni.h>` 耦合）与 Android UI Looper `MainTask` 队列（执行回调前强制先排空待处理帧队列并重排布局），完整打通 Android `android.webkit.WebView` 创建/销毁、URL/富 HTML 加载（含防 `</script>` 注入截断的 `initScript` 文档起点注入）、自定义 `userAgent`、`@JavascriptInterface` 双向 `window.kuaw.{postMessage, onMessage}`、`evaluateJavaScript`（含 `wv_unwrap_json_str` UTF-16 Emoji 代理对还原与异常透传，同步修复 Windows `WebView2` 同类代理对解码）、前进/后退/刷新、`<Split>`/`<ScrollView>` `FrameLayout` 实时裁剪、`<Dialog>` 模态遮挡自动隐藏及 R8 `@JavascriptInterface` 防混淆保护。
-      - **对称补齐 JNI → C `kuaw_android_mutf8_to_utf8`、Apple WebKit 沙盒韧性与 macOS 渲染/HMR 提速**：消除 Android `GetStringUTFChars` 返回的 6 字节 CESU-8 Emoji 与 `C0 80` 空字符传入 QuickJS-NG 时的乱码/`URIError` 隐患；`webview_apple.h` 在 `KUAW_WEBVIEW_EPHEMERAL=1` 或受限只读沙盒下自动降级内存级 `nonPersistentDataStore`；移除 `mac.m` `mac_render` 内阻塞 `WindowServer` 交换链的同步 `[CATransaction flush]`（消除缩放/切主题 `50~170 ms` 主线程卡顿并缩减 `64 B`）；`kuaw dev` 新增 `VueScriptCache` 与 `esbuild.transform` 模板单文件直出，将 `.vue` 模板热更新最慢耗时稳定压入 `~50~63 ms`。
-- **校准后（`v0.5.0` Beta）默认单文件体积与红线余量（不含 `--ext`，基于完整 `examples/inspector`，四端预编译 `kuaw-stub-*` 零扩展膨胀）**：
-  - **macOS arm64**：`1,192,192 B`（`1.14 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`64.6 KB`**，较 M15 **`-64 B`**）
-  - **Linux arm64**：`1,167,896 B`（`1.11 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`88.3 KB`**，较 M15 **`+0 B`**）
-  - **Linux x64**：`1,223,112 B`（`1.17 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`34.4 KB`**，较 M15 **`+0 B`**）
-  - **Windows x64**：`1,393,664 B`（`1.33 MB`，距 `< 1.50 MB` / `1,572,864 B` 红线余 **`175.0 KB`**，较 M15 **`+0 B`**）
+      - **对称补齐 JNI → C `kuaw_android_mutf8_to_utf8`、Apple WebKit 沙盒韧性与 macOS 渲染/HMR 提速**：消除 Android `GetStringUTFChars` 返回的 6 字节 CESU-8 Emoji 与 `C0 80` 空字符传入 QuickJS-NG 时的乱码/`URIError` 隐患；`webview_apple.h` 在 `KUAW_WEBVIEW_EPHEMERAL=1` 或受限只读沙盒下自动降级内存级 `nonPersistentDataStore`；移除 `mac.m` `mac_render` 内阻塞 `WindowServer` 交换链的同步 `[CATransaction flush]`；`kuaw dev` 新增 `VueScriptCache` 与 `esbuild.transform` 外部 `.map` 快速热替换。
+  12. **M19 真实跨端工具链/内核闭环（Xcode 双端 SDK + Android 16KB 签名 `.apk` + Linux `aarch64` 真内核）与封包/内存加固（`v0.5.1` Beta，✅ 本轮完成）**：
+      - **修复 `kuaw pack --stub` 定制扩展基底体积预算误杀并补齐 AOSP `0xD935` `16 KB` ZIP/AAR/APK 对齐**：`packer.ts` 对显式 `--stub` 的带扩展原生基底按实际原生段体积 + `extBudgetMb` 动态放行（同时严守默认裸基底 `< 1.2 MB / < 1.5 MB` 红线，`tests/pack.mjs` `16/16`）；`archive.ts` `zip()` 原生支持未压缩 `STORE` 与 AOSP `0xD935` `16384` 字节 Local File Header 填充对齐，使 `kuaw release --target android` `.aar` 内 `libkuaw.so` 直接满足 Android 15–17 `16 KB` 页直接 `mmap` 规范；`kuaw eject android` 与 `kuaw doctor` 自动探测本机 Android SDK 并生成 gitignore 的 `local.properties`。
+      - **三大平台真实编译链与内核级门禁升级 + macOS 帧循环自动释放池收紧**：`tests/m17.mjs`（`20～23` 项，随本机 Xcode/SDK 自动启用）实跑 Xcode `iphoneos` + `iphonesimulator` SDK 双切片 `KuawCore.xcframework` 与完整 ObjC App Mach-O 链接，以及 `aapt2` + `javac -Werror` + `d8` + `16 KB` `STORE` + `zipalign -c` + `apksigner verify`（V2/V3）完整 `.apk` 构建；`tests/m5.mjs`（`17～18` 项）在离线真实 Linux `aarch64`（`glibc 2.36`）内核实跑 `/proc/self/exe` 2 万行首帧 `~40 ms`、SQLite FTS5 + WebView 扩展与 `dpkg-deb` 解包；`mac.m` `attr()` 改用零自动释放 `CFStringCreateWithBytes` 并为 `windowDidResize:` / `displayIfNeeded` / `drain` 包裹 `@autoreleasepool`，消除隐藏窗口缩放 `CA::Transaction` 挂起并将 2 万行极限滚动峰值内存压回 `~88.9 MB < 90 MB`。
+  13. **M20 核心微内核、Vue 组件族与 CLI 移动端导出器正交解耦与设计模式重构（`v0.5.1` Beta，✅ 本轮完成）**：
+      - **C11 微内核单一职责（SRP）物理拆分（`native/core/{core,damage,vlist}.c`）与后台工作池线程 QoS 分级（`native/core/ext.c`）**：将原 1,879 行单文件 `core.c` 拆分为 `core.c`（场景树、16 位样式表、`KUAW` v1 帧解码与 Yoga 布局）、`damage.c`（零 Yoga 依赖的 4 槽不相交 `KDamage` 脏矩形代数）与 `vlist.c`（C 托管零白屏 `VList` 槽位池与滚动条几何），内部通过私有 `internal.h` 协作，保持 `native/include/kuaw.h` 公共 ABI 100% 冻结；`ext.c` 为后台 C Worker 线程设置系统后台优先级（Apple `QOS_CLASS_UTILITY`、Windows `THREAD_PRIORITY_BELOW_NORMAL`），百万行 SQLite 并发扫描下 120Hz 滚动帧耗时增量压至 `< 0.05 ms`。
+      - **`@kuaw/vue` 纯算法引擎与视图层分离（`overlay/*`、`virtual/*`）及 `@kuaw/cli` 策略模式解耦（`eject/*`）**：将 `overlay.ts`（846 行）拆分为 `overlay/{position,modal,Overlay,Popover,Tooltip,Dialog,Select}.ts` 7 个职责正交模块，将 `virtual.ts`（815 行）拆分为 `virtual/{delimited,pool,VirtualList,VirtualTable}.ts` 4 个模块，将 `eject.ts`（1,324 行）按 `MobileEjectStrategy` 策略契约拆分为 `eject/{sdk,ios,android}.ts` 3 个模块，顶层入口保持 100% 向后兼容重导出与 `kuaw npm-pack` 1 对 1 纯 ESM `.mjs` + `.d.ts` 零错误产物。
+- **校准后（`v0.5.1` Beta）默认单文件体积与红线余量（不含 `--ext`，基于完整 `examples/inspector`，四端预编译 `kuaw-stub-*` 零扩展膨胀：`1,012,032` / `1,211,904` / `1,041,000` / `985,840 B`）**：
+  - **macOS arm64**：`1,209,040 B`（`1.15 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`48.1 KB`**）
+  - **Linux arm64**：`1,168,544 B`（`1.11 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`87.6 KB`**）
+  - **Linux x64**：`1,223,704 B`（`1.17 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`33.8 KB`**）
+  - **Windows x64**：`1,394,688 B`（`1.33 MB`，距 `< 1.50 MB` / `1,572,864 B` 红线余 **`174.0 KB`**）
 - **发布标签现状**：远端保留早期内部里程碑标签 `v2.1.0`（`1d2252d`）、`v2.1.1`（`9bcd23f`）与 `v2.2.0`（`1bbac6b`）；本地 `main` 已完成 M16、M17、`v0.4.0` 架构纠偏及 M18（`v0.5.0` Beta）五端 WebView 全齐平收口，待用户确认后推送。
 
 ## 2. 走向主力生产的按序实施总表（P0 → P6）
