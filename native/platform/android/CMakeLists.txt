@@ -26,6 +26,7 @@ add_library(kuaw SHARED
   "${KUAW_NATIVE_ROOT}/core/input.c"
   "${KUAW_NATIVE_ROOT}/core/a11y.c"
   "${KUAW_NATIVE_ROOT}/core/field.c"
+  "${KUAW_NATIVE_ROOT}/core/surface.c"
   "${KUAW_NATIVE_ROOT}/core/anim.c"
   "${KUAW_NATIVE_ROOT}/core/svg.c"
   "${KUAW_NATIVE_ROOT}/core/image.c"

@@ -176,6 +176,102 @@ static void input(void) {
   core_reset();
   ok("节点被删：输入框收起，不再往外发事件", !g_field && !ed_visible && ev_n == 0);
 }
+typedef struct {
+  int answer, focus, blur, down, drag, up, wheel, text, drop, resize;
+  float w, h, x, y;
+  uint32_t button;
+  char key[16];
+} SurfLog;
+static void us_resize(void *ud, float w, float h, float s) { SurfLog *l = ud; l->resize++, l->w = w, l->h = h; }
+static int us_key(void *ud, const KKey *k) { SurfLog *l = ud; snprintf(l->key, sizeof l->key, "%s", k->name); return l->answer; }
+static void us_text(void *ud, const char *s, uint32_t n) { ((SurfLog *)ud)->text += (int)n; }
+static void us_focus(void *ud, bool on) { SurfLog *l = ud; if (on) l->focus++; else l->blur++; }
+static void us_drop(void *ud) { ((SurfLog *)ud)->drop++; }
+static bool us_wheel(void *ud, float x, float y, float dy, uint32_t m) { ((SurfLog *)ud)->wheel++; return true; }
+static bool us_pointer(void *ud, uint32_t phase, uint32_t button, float x, float y, uint32_t m) {
+  SurfLog *l = ud;
+  if (phase == SURF_HOVER) return false;
+  l->x = x, l->y = y, l->button = button;
+  if (phase == SURF_DOWN) l->down++;
+  else if (phase == SURF_DRAG) l->drag++;
+  else l->up++;
+  return button == 0;
+}
+static void surface(void) {
+  static const KSurfaceOps OPS = {.resize = us_resize, .key = us_key, .text = us_text, .focus = us_focus, .drop = us_drop, .wheel = us_wheel, .pointer = us_pointer};
+  enum { SURF = 2, FIELD = 3 };
+  SurfLog l = {0};
+  Fb f = {0};
+  core_reset();
+  KStyle pad10 = {.flags = 1u << S_BORDER, .pad = 10u * 0x01010101u}, field = {.h = 30};
+  uint32_t a[13] = {1};
+  memcpy(a + 1, &pad10, sizeof pad10);
+  fb_op(&f, OP_DEFSTYLE, 13, a);
+  a[0] = 2;
+  memcpy(a + 1, &field, sizeof field);
+  fb_op(&f, OP_DEFSTYLE, 13, a);
+  FB_OP(&f, OP_CREATE, SURF, K_SURFACE, 1);
+  FB_OP(&f, OP_CREATE, FIELD, K_INPUT, 2);
+  FB_OP(&f, OP_INSERT, 1, SURF, 0);
+  FB_OP(&f, OP_INSERT, 1, FIELD, 0);
+  const char *e = fb_apply(&f);
+  core_layout(400, 300);
+  field_sync();
+  Node *n = &g_nodes[SURF];
+  bool wrong = core_surface_bind(FIELD, &OPS, &l), bound = core_surface_bind(SURF, &OPS, &l);
+  ok("自绘表面：只有表面节点能绑，绑上就告诉扩展内容区多大（扣掉边框和内边距）",
+     !e && !wrong && bound && l.resize == 1 && l.w == n->w - 22 && l.h == n->h - 22 && n->h > 200);
+  core_layout(500, 300);
+  field_sync();
+  field_sync();
+  ok("自绘表面：尺寸变了通知一次，没变不重复通知", l.resize == 2 && l.w == n->w - 22);
+
+  uint32_t id = 0;
+  bool nl = false;
+  int act = core_pointer_down(n->x + 31, n->y + 41, &id, &nl);
+  ok("自绘表面：点中就拿到键盘焦点，坐标以内容区左上角为原点",
+     act == DOWN_SURFACE && id == SURF && g_surface == SURF && l.focus == 1 && l.down == 1 && l.x == 20 && l.y == 30 && ev_last[0] == EV_SURFACE && ev_last[2] == 1);
+  core_pointer_move(n->x - 9, n->y + 41, &nl);
+  float dragged = l.x;
+  core_pointer_up(n->x - 9, n->y + 41);
+  ok("自绘表面：按住拖到外面照样收到移动和松开", l.drag == 1 && dragged == -20 && l.up == 1 && !core_dragging());
+
+  l.answer = SURF_KEY_EATEN;
+  ev_n = 0;
+  bool eaten = core_key("Tab", 0) && !strcmp(l.key, "Tab") && ev_n == 0 && !g_field;
+  l.answer = SURF_KEY_APP;
+  bool app = core_key("b", KMOD_CTRL) && ev_n == 1 && ev_last[0] == EV_KEY && ev_last[1] == SURF && !strcmp(ev_text, "b");
+  l.answer = SURF_KEY_TEXT;
+  ev_n = 0;
+  bool typed = !core_key("a", 0) && ev_n == 0;
+  core_surface_text("中", 3);
+  ok("自绘表面：按键三种答复——吃掉（Tab 也不跳焦点）、还给应用、交给输入法", eaten && app && typed && l.text == 3);
+  ok("自绘表面：滚轮归它，右键它不要就放行", core_wheel(n->x + 50, n->y + 50, 10) && l.wheel == 1 && !core_context(n->x + 50, n->y + 50) && l.button == 1);
+
+  field_enter(FIELD);
+  bool to_field = g_field == FIELD && !g_surface && l.blur == 1;
+  core_surface_focus(SURF);
+  ok("自绘表面：键盘只有一个主人，和输入框互相让出", to_field && !g_field && g_surface == SURF && !ed_visible && l.focus == 2);
+
+  KDamage d;
+  core_take_damage(500, 300, &d);
+  core_surface_damage(SURF, (float[4]){0, 0, 8, 16});
+  bool part = core_take_damage(500, 300, &d) && !d.full && d.count == 1 && d.rects[0][2] < 16 && d.rects[0][3] < 24 && fabsf(d.rects[0][0] - (n->x + 11)) <= 3;
+  ok("自绘表面：只重画说的那一小块", part);
+
+  FB_OP(&f, OP_STYLE, SURF, 1 | NF_HIDE << 16);
+  e = fb_apply(&f);
+  core_layout(500, 300);
+  field_sync();
+  bool hidden_ok = !e && !g_surface && l.blur == 2;
+  FB_OP(&f, OP_REMOVE, SURF);
+  e = fb_apply(&f);
+  ev_n = 0;
+  core_surface_focus(SURF);
+  core_surface_text("x", 1);
+  ok("自绘表面：藏起来自动交出焦点；删掉只通知一次，之后不再有任何回调", hidden_ok && !e && l.drop == 1 && !g_surface && l.text == 3 && ev_n == 0 && !core_surface_bind(SURF, &OPS, &l));
+  core_reset();
+}
 static void table(void) {
   ok("2 万行被接受", !scene_table());
   core_layout(640, 480);
@@ -2632,6 +2728,7 @@ int main(void) {
   styles();
   layout_fields();
   input();
+  surface();
   table();
   m2_primitives();
   m3_svg_and_cmd();

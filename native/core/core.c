@@ -269,7 +269,7 @@ void core_restyle(uint32_t id) {
       YGNodeStyleSetHeight(y, dh);
     }
   }
-  if ((n->kind == K_VLIST || n->kind == K_SCROLL) && !s->h) {
+  if ((n->kind == K_VLIST || n->kind == K_SCROLL || n->kind == K_SURFACE) && !s->h) {
     YGNodeStyleSetFlexGrow(y, 1);
     YGNodeStyleSetFlexShrink(y, 1);
     YGNodeStyleSetFlexBasis(y, 0);
@@ -478,7 +478,7 @@ static void set_aria(uint32_t id, uint32_t role, const char *s, uint32_t len) {
   n->alen = len;
 }
 bool core_create_node(uint32_t id, uint32_t kind, uint32_t sf) {
-  if (!id || id >= MAX_ID || kind > K_IMAGE || !defined(sf & 0xffff)) return false;
+  if (!id || id >= MAX_ID || kind > K_SURFACE || !defined(sf & 0xffff)) return false;
   if (id >= g_cap) {
     uint32_t c = g_cap ? g_cap : 256;
     while (c <= id) c *= 2;
@@ -561,6 +561,7 @@ static void drop(uint32_t id) {
   }
   if (id == g_field) field_leave(false);
   if (id == g_modal_id) g_modal_id = 0;
+  if (n->kind == K_SURFACE) core_surface_drop(id);
   core_forget_interaction(id);
   core_anim_drop(id);
   plat_destroy(id);
@@ -1009,6 +1010,10 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
         bool ok = false;
         if (!p[2]) {
           field_leave(true);
+          core_surface_focus(0);
+          ok = true;
+        } else if (core_is_surface(p[2]) && !(g_nodes[p[2]].flags & NF_HIDE) && !core_inert(p[2]) && core_in_modal_scope(p[2])) {
+          core_surface_focus(p[2]);
           ok = true;
         } else if (core_alive(p[2]) && g_nodes[p[2]].kind == K_INPUT && !(g_nodes[p[2]].flags & NF_HIDE) && !core_inert(p[2]) && core_in_modal_scope(p[2])) {
           if ((g_nodes[p[2]].w <= 0.f || g_nodes[p[2]].h <= 0.f) && last_w > 0.f && last_h > 0.f) {

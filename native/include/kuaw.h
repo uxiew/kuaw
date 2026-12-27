@@ -54,7 +54,7 @@ enum {
   OP_SPANS,      // id, count, count×{start_byte, byte_len, sid | mask<<16}（内联富文本字节分段样式表；count=0 清空）
   OP_MAX
 };
-enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG, K_IMAGE };
+enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG, K_IMAGE, K_SURFACE };
 enum {
   NF_CLICK = 1,   // 可左键点击（@click）
   NF_HIDE = 2,    // 隐藏（v-show="false"）
@@ -91,6 +91,7 @@ enum {
   EV_DROP,        // 操作系统外部文件拖入窗口：node 为命中节点，seq 为 DROP_* 阶段，payload 为 "x,y\n/abs/path1\n..."
   EV_LIFECYCLE,   // 应用前后台与系统内存告警生命周期：seq 为 LIFE_* 阶段，payload 为 "active"|"inactive"|"background"|"memory-warning"
   EV_APP_MENU,    // 系统顶部原生菜单栏点击事件：payload 为菜单项 id
+  EV_SURFACE,     // 自绘表面的键盘焦点变了：node 为表面 ID，seq 1=拿到，0=失去
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
@@ -105,7 +106,7 @@ enum {
   KMOD_PRIMARY = 16 // 跨平台主快捷键修饰符：macOS/iOS 为 Command(⌘)，Windows/Linux/Android 为 Ctrl
 };
 enum { CUR_ARROW = 0, CUR_IBEAM = 1, CUR_COL_RESIZE = 2, CUR_ROW_RESIZE = 3 };
-enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3, DOWN_SELECT = 4 };
+enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3, DOWN_SELECT = 4, DOWN_SURFACE = 5 };
 enum { SVG_STROKE = 1, SVG_FILL = 2, SVG_EVENODD = 4 };
 enum { SVG_M = 0, SVG_L = 1, SVG_C = 2, SVG_Z = 3 };
 enum { IMG_FIT_CONTAIN = 0, IMG_FIT_COVER = 1, IMG_FIT_FILL = 2 };
@@ -492,7 +493,47 @@ void field_leave(bool commit); // commit=false：节点正在被删，不能再�
 void field_changed(void);      // 控件内容变了
 void field_sync(void);         // 布局、滚动、缩放、换主题之后调：跟过去，或者收起来
 
+// ---------- 自绘表面 K_SURFACE（core/surface.c）----------
+typedef struct {
+  const char *name; // 标准键名，同 EV_KEY
+  const char *text; // 这一下会打出的字，没有就是 ""
+  uint32_t mods;    // KMOD_*
+  bool repeat, up;  // 按住连发；松开
+} KKey;
+enum { SURF_DOWN = 0, SURF_DRAG = 1, SURF_UP = 2, SURF_HOVER = 3 };
+// 表面对一次按键的答复：还给应用（发 EV_KEY）；吃掉；是普通打字，交给输入法，上屏的字再走 text
+enum { SURF_KEY_APP = 0, SURF_KEY_EATEN = 1, SURF_KEY_TEXT = 2 };
+// 扩展实现的回调，都在界面主线程上调，不用的留 NULL。除 paint 外，坐标都以内容区左上角为原点
+typedef struct KSurfaceOps {
+  void (*paint)(void *ud, void *g, const float box[4], const float dirty[4], float alpha); // g 交给 plat_surface_* 用；box、dirty 是画布坐标
+  void (*resize)(void *ud, float w, float h, float scale);
+  int (*key)(void *ud, const KKey *k);                  // 返回 SURF_KEY_*
+  void (*text)(void *ud, const char *s, uint32_t n);    // 上屏的字
+  void (*preedit)(void *ud, const char *s, uint32_t n); // 正在组的拼音；n = 0 是取消
+  bool (*caret)(void *ud, float out[4]);                // 光标在哪，候选窗跟着它
+  bool (*pointer)(void *ud, uint32_t phase, uint32_t button, float x, float y, uint32_t mods); // button 0 左 1 右。返回 true：按下时表示这个键归我，移动时表示要重画
+  bool (*wheel)(void *ud, float x, float y, float dy, uint32_t mods); // false = 让外层滚
+  void (*focus)(void *ud, bool on);
+  void (*drop)(void *ud); // 节点没了，之后不会再调任何回调
+} KSurfaceOps;
+extern uint32_t g_surface; // 拿着键盘焦点的表面，0 = 没有。和 g_field 不会同时有
+bool core_surface_bind(uint32_t id, const KSurfaceOps *ops, void *ud); // ops 为 NULL 是解绑；false = 不是表面节点
+void core_surface_focus(uint32_t id);                                  // 0 = 收起焦点
+void core_surface_sync(void);                                          // 布局之后调：尺寸变了告诉扩展，藏起来了收焦点
+void core_surface_paint(uint32_t id, void *g, const float dirty[4], float alpha);
+void core_surface_damage(uint32_t id, const float *r); // 标记内容区里的一块要重画；r 为 NULL 是整块
+int core_surface_key(const KKey *k);                   // 发给当前焦点表面，返回 SURF_KEY_*
+void core_surface_text(const char *s, uint32_t n);
+void core_surface_preedit(const char *s, uint32_t n);
+bool core_surface_caret(float out[4]); // 窗口坐标
+
 // ---------- 平台层要实现的 ----------
+// 表面的画笔，只在 paint 回调里能用。cell_w > 0：第 i 个码点固定画在 x + i × cell_w，字体自己的字宽不算数，每列才对得齐；
+// cell_w = 0：整段当一个字画在 x（中文、带肤色的 emoji 这种占两格或由几个码点拼成的）
+enum { SURF_BOLD = 1, SURF_ITALIC = 2, SURF_UNDERLINE = 4, SURF_STRIKE = 8 };
+void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba);
+void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba); // y 是格子上沿
+void plat_surface_cell(float size, float *w, float *h); // 等宽字体一格多大
 void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h); // maxw <= 0 不限宽
 void plat_measure_node(const Node *n, float maxw, float *w, float *h); // 算上等宽字体与内联分段的节点文字测量
 uint32_t plat_text_hit(uint32_t id, float local_x, float local_y);     // 给定节点内容区相对坐标，反查最近的 UTF-8 码点字节偏移（0..n->len）

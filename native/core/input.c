@@ -2,7 +2,7 @@
 #include "internal.h"
 #include <stdio.h>
 
-enum { DRAG_NONE = 0, DRAG_BAR = 1, DRAG_SPLIT = 2, DRAG_NODE = 3, DRAG_SEL = 4 };
+enum { DRAG_NONE = 0, DRAG_BAR = 1, DRAG_SPLIT = 2, DRAG_NODE = 3, DRAG_SEL = 4, DRAG_SURF = 5 };
 enum { TOUCH_IDLE = 0, TOUCH_PENDING = 1, TOUCH_PAN = 2, TOUCH_SPLIT = 3 };
 
 uint32_t g_hot_leaf, g_down_node;
@@ -394,7 +394,7 @@ static void sel_word_bounds(const char *s, uint32_t n, uint32_t off, uint32_t *l
   *hi_out = in_run ? run_ed : pick_ed;
 }
 
-static bool map_to_node_inner(uint32_t id, float wx, float wy, float *lx_out, float *ly_out) {
+bool core_node_local(uint32_t id, float wx, float wy, float *lx_out, float *ly_out) {
   uint32_t chain[MAX_DEPTH];
   int d = 0;
   for (uint32_t k = id; k && d < MAX_DEPTH; k = g_nodes[k].parent) chain[d++] = k;
@@ -419,7 +419,7 @@ static uint32_t hit_node_text(uint32_t id, float wx, float wy) {
   const Node *n = &g_nodes[id];
   if (!n->text || !n->len) return 0;
   float lx = 0.f, ly = 0.f;
-  if (!map_to_node_inner(id, wx, wy, &lx, &ly)) return 0;
+  if (!core_node_local(id, wx, wy, &lx, &ly)) return 0;
   return core_u8_snap(n->text, n->len, plat_text_hit(id, lx, ly));
 }
 
@@ -450,18 +450,20 @@ int core_cursor(float x, float y) {
   if (drag_kind == DRAG_NODE && core_alive(drag_id)) return CUR_COL_RESIZE;
   if (drag_kind == DRAG_SPLIT && core_alive(drag_id)) return (style_of(&g_nodes[drag_id])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
   if (drag_kind == DRAG_BAR) return CUR_ARROW;
+  if (drag_kind == DRAG_SURF) return CUR_IBEAM;
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   if (find_bar_at(x, y, deep, NULL, NULL, NULL, NULL, NULL)) return CUR_ARROW;
   if (find_drag_node(deep)) return CUR_COL_RESIZE;
   uint32_t sp = find_split_at(1, x, y, NULL);
   if (sp && nearest_float(sp) == nearest_float(deep)) return (style_of(&g_nodes[sp])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
-  if (click && g_nodes[click].kind == K_INPUT) return CUR_IBEAM;
+  if ((click && g_nodes[click].kind == K_INPUT) || core_is_surface(deep)) return CUR_IBEAM;
   if (!click && core_is_selectable(deep)) return CUR_IBEAM;
   return CUR_ARROW;
 }
 
 bool core_pointer_move(float x, float y, bool *need_layout) {
   if (need_layout) *need_layout = false;
+  if (drag_kind == DRAG_SURF) return core_surface_pointer(drag_id, SURF_DRAG, 0, x, y); // 拖出边界也照发：选区要能边拖边滚
   if (drag_kind == DRAG_SEL) {
     if (!core_is_selectable(drag_id)) {
       drag_kind = DRAG_NONE;
@@ -534,6 +536,7 @@ bool core_pointer_move(float x, float y, bool *need_layout) {
   }
   hot_split = ns;
   if (update_hover_chain(nb ? nb : deep, bar_node)) dirty = true;
+  if (!nb && !dn && !ns && core_is_surface(deep) && core_surface_pointer(deep, SURF_HOVER, 0, x, y)) dirty = true;
   return dirty;
 }
 
@@ -586,6 +589,16 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
     update_hover_chain(sp_bar ? sp_bar : sp, sp_bar);
     if (out_id) *out_id = sp;
     return DOWN_DRAG;
+  }
+  if (core_is_surface(deep)) { // 点到表面才换焦点；点按钮、标签这些不会让终端丢焦点
+    core_surface_focus(deep);
+    g_down_node = 0;
+    update_hover_chain(deep, 0);
+    core_surface_pointer(deep, SURF_DOWN, 0, x, y);
+    drag_kind = DRAG_SURF;
+    drag_id = deep;
+    if (out_id) *out_id = deep;
+    return DOWN_SURFACE;
   }
   if (click && g_nodes[click].kind == K_INPUT) {
     core_clear_selection();
@@ -661,7 +674,8 @@ void core_pointer_up(float x, float y) {
     drag_kind = DRAG_NONE;
     drag_id = 0;
     if (was_kind == DRAG_NODE && core_alive(id)) emit_drag(id, 2, x - drag_p0, y - drag_v0, x, y);
-    if (was_kind != DRAG_SEL && core_alive(id)) core_notify_damage(id);
+    if (was_kind == DRAG_SURF) core_surface_pointer(id, SURF_UP, 0, x, y); // 要重画哪里由表面自己说
+    else if (was_kind != DRAG_SEL && core_alive(id)) core_notify_damage(id);
     bool nl = false;
     core_pointer_move(x, y, &nl);
     return;
@@ -683,6 +697,7 @@ void core_pointer_leave(void) {
 
 bool core_wheel(float x, float y, float dy) {
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
+  if (core_is_surface(deep) && core_surface_wheel(deep, x, y, dy)) return true;
   for (uint32_t id = deep; id; id = g_nodes[id].parent) {
     float s;
     if (!core_has_scroll(&g_nodes[id], &s)) continue;
@@ -698,6 +713,10 @@ bool core_wheel(float x, float y, float dy) {
 bool core_context(float x, float y) {
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   if (!deep) return false;
+  if (core_is_surface(deep) && core_surface_pointer(deep, SURF_DOWN, 1, x, y)) { // 终端里的程序自己要右键（开了鼠标上报），就不弹菜单
+    core_surface_pointer(deep, SURF_UP, 1, x, y);
+    return true;
+  }
   char pos[32];
   uint32_t plen = (uint32_t)snprintf(pos, sizeof pos, "%.1f,%.1f", x, y);
   uint32_t row = 0, table = core_row(deep, &row);
@@ -957,6 +976,7 @@ static bool is_native_edit_chord(const char *key, uint32_t mods) {
 bool core_key(const char *key, uint32_t mods) {
   if (!key || !key[0]) return false;
   uint32_t klen = (uint32_t)strlen(key);
+  if (g_surface) return core_surface_key(&(KKey){.name = key, .text = "", .mods = mods}) != SURF_KEY_TEXT; // Tab、回车、方向键都归它，不做焦点跳转
   if (g_field && plat_edit_composing()) return false;
   if (!strcmp(key, "Tab") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {
     uint32_t n = core_next_field(g_field, (mods & KMOD_SHIFT) != 0);

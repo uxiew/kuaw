@@ -80,6 +80,7 @@ void field_sync(void) {
 #ifdef KUAW_WITH_EXT
   kuaw_ext_ui_sync();
 #endif
+  core_surface_sync();
   if (!g_field) return;
   float box[4], clip[4], alpha, scale;
   if (!core_box(g_field, box, clip)) {
@@ -122,6 +123,7 @@ void field_enter(uint32_t id) {
   core_clear_selection();
   field_leave(true);
   if (g_nodes[id].kind != K_INPUT) return;
+  core_surface_focus(0);
   g_field = id;
   g_field_veiled = false;
   dressed_mode = g_nodes[id].flags & (NF_PASS | NF_MULTI);

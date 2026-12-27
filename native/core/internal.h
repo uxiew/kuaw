@@ -87,3 +87,10 @@ void core_reset_interaction(void);
 bool core_bar_is_active(uint32_t id);
 void core_validate_selection(void);
 void core_clear_selection_on(uint32_t id);
+bool core_node_local(uint32_t id, float wx, float wy, float *lx_out, float *ly_out); // 窗口坐标 → 节点内容区坐标
+
+// surface.c
+static inline bool core_is_surface(uint32_t id) { return core_alive(id) && g_nodes[id].kind == K_SURFACE; }
+void core_surface_drop(uint32_t id);
+bool core_surface_pointer(uint32_t id, uint32_t phase, uint32_t button, float wx, float wy);
+bool core_surface_wheel(uint32_t id, float wx, float wy, float dy);

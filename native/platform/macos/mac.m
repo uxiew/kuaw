@@ -316,6 +316,87 @@ static void draw_image(CGContextRef c, Node *n, float rad, float al) {
   CGContextDrawImage(c, CGRectMake(0, 0, dst[2], dst[3]), cg);
   CGContextRestoreGState(c);
 }
+// ---------- 自绘表面的画笔 ----------
+static CTFontRef surface_font(float size, uint32_t flags) {
+  static CTFontRef slant[2][128]; // 系统等宽字体没有斜体，用切变代替
+  CTFontRef up = font(size, (flags & SURF_BOLD) != 0, true);
+  if (!(flags & SURF_ITALIC)) return up;
+  int b = (flags & SURF_BOLD) != 0, i = MIN(127, MAX(1, (int)size));
+  CGAffineTransform m = CGAffineTransformMake(1, 0, .2, 1, 0, 0);
+  if (!slant[b][i]) slant[b][i] = CTFontCreateCopyWithAttributes(up, 0, &m, NULL);
+  return slant[b][i] ?: up;
+}
+void plat_surface_cell(float size, float *w, float *h) {
+  CTFontRef f = font(size, false, true);
+  UniChar m = 'M';
+  CGGlyph g = 0;
+  CGSize adv = {0, 0};
+  CTFontGetGlyphsForCharacters(f, &m, &g, 1);
+  CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, &g, &adv, 1);
+  CGFloat k = g_win.backingScaleFactor > 0 ? g_win.backingScaleFactor : 2;
+  *w = (float)(round(adv.width * k) / k); // 对齐到物理像素，否则每列的字清晰度不一样
+  *h = (float)ceil(CTFontGetAscent(f) + CTFontGetDescent(f) + CTFontGetLeading(f));
+}
+void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
+  if (!(rgba & 255)) return;
+  CGContextSetFillColorWithColor(g, color(rgba));
+  CGContextFillRect(g, CGRectMake(x, y, w, h));
+}
+void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
+  enum { BATCH = 256 };
+  CGContextRef c = g;
+  CTFontRef f = surface_font(size, flags);
+  CGFloat base = y + ceil(CTFontGetAscent(f));
+  CGContextSaveGState(c);
+  CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
+  CGContextSetFillColorWithColor(c, color(rgba));
+  CGGlyph glyphs[BATCH];
+  CGPoint at[BATCH];
+  uint32_t ng = 0, col = 0;
+  float right = x;
+  for (uint32_t i = 0; i < n; col++) {
+    uint32_t len = 1, cp = (uint8_t)s[i];
+    if (cp >= 0xf0) len = 4, cp &= 7;
+    else if (cp >= 0xe0) len = 3, cp &= 15;
+    else if (cp >= 0xc0) len = 2, cp &= 31;
+    if (i + len > n) break;
+    for (uint32_t k = 1; k < len; k++) cp = cp << 6 | ((uint8_t)s[i + k] & 63);
+    if (cell_w <= 0) len = n;
+    float gx = x + (float)col * cell_w;
+    UniChar u[2] = {(UniChar)cp, 0};
+    CGGlyph gl[2] = {0, 0};
+    CFIndex nu = 1;
+    if (cp > 0xffff) {
+      u[0] = (UniChar)(0xd800 + ((cp - 0x10000) >> 10));
+      u[1] = (UniChar)(0xdc00 + ((cp - 0x10000) & 0x3ff));
+      nu = 2;
+    }
+    if (cp == ' ' && cell_w > 0) {
+    } else if (cell_w > 0 && CTFontGetGlyphsForCharacters(f, u, gl, nu) && gl[0]) {
+      glyphs[ng] = gl[0];
+      at[ng++] = CGPointMake(gx, -base); // 文字矩阵把 y 翻了过来
+      if (ng == BATCH) {
+        CTFontDrawGlyphs(f, glyphs, at, ng, c);
+        ng = 0;
+      }
+    } else { // 等宽字体里没有这个字：交给 CoreText 找后备字体
+      CFAttributedStringRef a = attr(s + i, len, f, rgba, KTA_LEFT);
+      CTLineRef l = CTLineCreateWithAttributedString(a);
+      CGContextSetTextPosition(c, gx, base);
+      CTLineDraw(l, c);
+      if (cell_w <= 0) right = gx + (float)CTLineGetTypographicBounds(l, NULL, NULL, NULL);
+      CFRelease(l);
+      CFRelease(a);
+    }
+    i += len;
+  }
+  if (ng) CTFontDrawGlyphs(f, glyphs, at, ng, c);
+  CGContextRestoreGState(c);
+  if (cell_w > 0) right = x + (float)col * cell_w;
+  if (flags & SURF_UNDERLINE) plat_surface_fill(g, x, (float)base + 2, right - x, 1, rgba);
+  if (flags & SURF_STRIKE) plat_surface_fill(g, x, (float)(base - CTFontGetXHeight(f) / 2), right - x, 1, rgba);
+}
+
 static void paint_in(CGContextRef c, uint32_t id, NSRect r, float al);
 // al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
 static void paint(CGContextRef c, uint32_t id, NSRect r, float al) {
@@ -360,6 +441,12 @@ static void paint_in(CGContextRef c, uint32_t id, NSRect r, float al) {
     draw_node_text(c, id, n, al);
     if (n->kind == K_SVG) draw_svg(c, n, al);
     if (n->kind == K_IMAGE) draw_image(c, n, rad, al);
+    if (n->kind == K_SURFACE) {
+      CGContextSaveGState(c);
+      CGContextClipToRect(c, f);
+      core_surface_paint(id, c, (float[4]){(float)r.origin.x, (float)r.origin.y, (float)r.size.width, (float)r.size.height}, al);
+      CGContextRestoreGState(c);
+    }
   }
   if (scrollable) {
     float sc = n->vl ? n->vl->scroll : n->sc->scroll;
@@ -562,7 +649,9 @@ static void canvas_present(const KDamage *dmg) {
 }
 @end
 
-@interface KView : NSView <NSTextFieldDelegate, NSWindowDelegate, NSDraggingDestination>
+static NSString *g_marked; // 自绘表面里正在组的拼音。输入框的归系统控件管，不在这里
+static uint32_t g_marked_for;
+@interface KView : NSView <NSTextFieldDelegate, NSWindowDelegate, NSDraggingDestination, NSTextInputClient>
 @end
 @implementation KView {
   NSArray *_ax;
@@ -755,7 +844,58 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   }
   return [super performKeyEquivalent:e];
 }
+// ---------- 自绘表面的键盘与输入法 ----------
+- (NSTextInputContext *)inputContext { return g_surface ? super.inputContext : nil; } // 没有表面拿着焦点时，别让系统以为这里能打字
+- (void)surfaceKey:(NSEvent *)e {
+  if (!g_marked.length) { // 正在组词时所有按键先归输入法：方向键是选词，回车是上屏
+    char buf[16];
+    NSString *t = e.characters ?: @"";
+    unichar c0 = t.length ? [t characterAtIndex:0] : 0;
+    bool typed = c0 >= 0x20 && c0 != 0x7f && !(c0 >= 0xf700 && c0 <= 0xf8ff); // 方向键、F1 这些，系统用私有区字符表示
+    KKey k = {.name = mac_key_name(e, buf) ?: "", .text = typed ? t.UTF8String : "", .mods = mac_mods(e.modifierFlags), .repeat = e.isARepeat};
+    if (core_surface_key(&k) != SURF_KEY_TEXT) return;
+  }
+  [self interpretKeyEvents:@[ e ]];
+}
+- (void)insertText:(id)s replacementRange:(NSRange)r {
+  NSString *t = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
+  if (g_marked) core_surface_preedit("", 0);
+  g_marked = nil;
+  const char *u = t.UTF8String ?: "";
+  core_surface_text(u, (uint32_t)strlen(u));
+}
+- (void)setMarkedText:(id)s selectedRange:(NSRange)sel replacementRange:(NSRange)r {
+  NSString *t = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
+  g_marked = t.length ? [t copy] : nil;
+  g_marked_for = g_surface;
+  const char *u = t.UTF8String ?: "";
+  core_surface_preedit(u, (uint32_t)strlen(u));
+}
+- (void)unmarkText {
+  if (g_marked) core_surface_preedit("", 0);
+  g_marked = nil;
+}
+- (BOOL)hasMarkedText { return g_marked.length > 0; }
+- (NSRange)markedRange { return g_marked.length ? NSMakeRange(0, g_marked.length) : NSMakeRange(NSNotFound, 0); }
+- (NSRange)selectedRange { return NSMakeRange(0, 0); }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRangePointer)a { return nil; }
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
+- (NSUInteger)characterIndexForPoint:(NSPoint)p { return 0; }
+- (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a {
+  float b[4];
+  if (!core_surface_caret(b)) return NSZeroRect;
+  return [self.window convertRectToScreen:[self convertRect:NSMakeRect(b[0], b[1], b[2], b[3]) toView:nil]];
+}
+- (void)doCommandBySelector:(SEL)s {} // 默认实现会响提示音
+- (void)paste:(id)sender {
+  if (g_surface && core_key("v", KMOD_META | KMOD_PRIMARY)) mac_render();
+}
 - (void)keyDown:(NSEvent *)e {
+  if (g_surface) {
+    [self surfaceKey:e];
+    mac_render();
+    return;
+  }
   char buf[16];
   const char *k = mac_key_name(e, buf);
   if (k && core_key(k, mac_mods(e.modifierFlags))) mac_render();
@@ -2265,6 +2405,10 @@ void mac_render(void) {
     [g_doc setFrameSize:NSMakeSize(v.width, MAX(v.height, g_nodes[1].h))];
   }
   field_sync();
+  if (g_marked && g_marked_for != g_surface) { // 组到一半焦点走了：半截拼音作废，不能带到别处去
+    g_marked = nil;
+    [NSTextInputContext.currentInputContext discardMarkedText];
+  }
   match_theme();
   g_fi.layout_ms = ms(t);
   t = kuaw_now();
