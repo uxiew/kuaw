@@ -461,7 +461,7 @@ static int vt_dispatch_osc(PtyPane *p, bool st_is_bel, VtReplyWriteFn reply_fn) 
   return VT_OSC_NONE;
 }
 
-static void vt_apply_sgr(PtyPane *p, const int *params, int n) {
+static void vt_apply_sgr(PtyPane *p, const int *params, int n, uint16_t sub) {
   if (n <= 0) {
     p->pen_fg = 0;
     p->pen_bg = 0;
@@ -469,6 +469,7 @@ static void vt_apply_sgr(PtyPane *p, const int *params, int n) {
     return;
   }
   for (int i = 0; i < n; i++) {
+    if (sub >> i & 1) continue; // 没被主参数用掉的子参数，单独拿出来没有意义
     int c = params[i];
     if (c == 0) {
       p->pen_fg = 0;
@@ -481,7 +482,8 @@ static void vt_apply_sgr(PtyPane *p, const int *params, int n) {
     } else if (c == 3) {
       p->pen_flags |= VT_ATTR_ITALIC;
     } else if (c == 4) {
-      p->pen_flags |= VT_ATTR_UNDERLINE;
+      if (i + 1 < n && (sub >> (i + 1) & 1) && params[i + 1] == 0) p->pen_flags &= (uint16_t)~VT_ATTR_UNDERLINE; // 4:0 是取消
+      else p->pen_flags |= VT_ATTR_UNDERLINE;
     } else if (c == 7) {
       p->pen_flags |= VT_ATTR_INVERSE;
     } else if (c == 22) {
@@ -523,9 +525,12 @@ static void vt_apply_sgr(PtyPane *p, const int *params, int n) {
         }
         i += 2;
       } else if (i + 4 < n && params[i + 1] == 2) {
-        uint32_t r = (uint32_t)(params[i + 2] & 0xFF);
-        uint32_t g = (uint32_t)(params[i + 3] & 0xFF);
-        uint32_t b = (uint32_t)(params[i + 4] & 0xFF);
+        int at = i + 2, subs = 0;
+        while (i + 1 + subs < n && (sub >> (i + 1 + subs) & 1)) subs++;
+        if (subs >= 5) at++; // 冒号写法 38:2::r:g:b 中间多一个色彩空间字段，分号写法没有
+        uint32_t r = (uint32_t)(params[at] & 0xFF);
+        uint32_t g = (uint32_t)(params[at + 1] & 0xFF);
+        uint32_t b = (uint32_t)(params[at + 2] & 0xFF);
         uint32_t rgb = (r << 16) | (g << 8) | b;
         if (is_fg) {
           p->pen_fg = rgb;
@@ -565,8 +570,46 @@ static void vt_dispatch_csi(PtyPane *p, char final_ch, VtReplyWriteFn reply_fn) 
           else vt_leave_alt(p);
         } else if (mode == 2004) {
           p->bracketed_paste = on;
+        } else if (mode == 1000 || mode == 1002 || mode == 1003) {
+          p->mouse_mode = on ? (uint8_t)(mode == 1000 ? 1 : mode == 1002 ? 2 : 3) : 0;
+        } else if (mode == 1004) {
+          p->focus_events = on;
+        } else if (mode == 1006) {
+          p->mouse_sgr = on;
+        } else if (mode == 2026) {
+          p->sync_output = on;
         }
       }
+    } else if (final_ch == 'p' && vp->inter == '$' && reply_fn && vp->n_params > 0) { // DECRQM：程序先问支不支持，不答它就不用
+      int mode = vp->params[0];
+      int st = mode == 1 ? (p->app_cursor ? 1 : 2)
+             : mode == 7 ? (p->auto_wrap ? 1 : 2)
+             : mode == 25 ? (p->cursor_visible ? 1 : 2)
+             : mode == 1000 ? (p->mouse_mode == 1 ? 1 : 2)
+             : mode == 1002 ? (p->mouse_mode == 2 ? 1 : 2)
+             : mode == 1003 ? (p->mouse_mode == 3 ? 1 : 2)
+             : mode == 1004 ? (p->focus_events ? 1 : 2)
+             : mode == 1006 ? (p->mouse_sgr ? 1 : 2)
+             : mode == 1049 ? (p->alt_active ? 1 : 2)
+             : mode == 2004 ? (p->bracketed_paste ? 1 : 2)
+             : mode == 2026 ? (p->sync_output ? 1 : 2)
+             : 0;
+      char resp[32];
+      int rl = snprintf(resp, sizeof resp, "\x1b[?%d;%d$y", mode, st);
+      if (rl > 0) reply_fn(p, resp, (size_t)rl);
+    }
+    return;
+  }
+  // 带 < = > 前缀的是另一套指令（kitty 键盘协议 CSI > 1 u、modifyOtherKeys CSI > 4 ; 2 m）。
+  // 漏到下面会被当成"恢复光标"和"下划线"执行，画面直接乱掉
+  if (vp->prefix) {
+    if (vp->prefix == '>' && final_ch == 'c' && reply_fn) reply_fn(p, "\x1b[>1;10;0c", 10); // DA2
+    return;
+  }
+  if (vp->inter) { // 中间字节同理：CSI 2 SP q 是光标形状，不是别的
+    if (vp->inter == ' ' && final_ch == 'q') {
+      int st = vp->n_params > 0 ? vp->params[0] : 0;
+      p->cursor_style = (uint8_t)(st >= 0 && st <= 6 ? st : 0);
     }
     return;
   }
@@ -761,7 +804,7 @@ static void vt_dispatch_csi(PtyPane *p, char final_ch, VtReplyWriteFn reply_fn) 
       break;
     }
     case 'm': { // SGR 样式与颜色
-      vt_apply_sgr(p, vp->params, vp->n_params);
+      vt_apply_sgr(p, vp->params, vp->n_params, vp->sub_mask);
       break;
     }
     case 'r': { // DECSTBM 滚动区域
@@ -932,6 +975,7 @@ static int vt_parser_feed(PtyPane *p, const uint8_t *data, size_t len, VtReplyWr
         vp->state = VT_PARSE_CSI;
         vp->n_params = 0;
         vp->params[0] = 0;
+        vp->sub_mask = 0;
         vp->param_has_digit = false;
         vp->prefix = 0;
         vp->inter = 0;
@@ -983,6 +1027,8 @@ static int vt_parser_feed(PtyPane *p, const uint8_t *data, size_t len, VtReplyWr
           p->bracketed_paste = false;
           p->cursor_visible = true;
           p->auto_wrap = true;
+          p->mouse_mode = p->cursor_style = 0;
+          p->mouse_sgr = p->focus_events = p->sync_output = false;
         }
         vp->state = VT_PARSE_GROUND;
       }
@@ -1012,6 +1058,7 @@ static int vt_parser_feed(PtyPane *p, const uint8_t *data, size_t len, VtReplyWr
           vp->n_params = 1;
         }
         if (vp->n_params < 16) {
+          if (b == ':') vp->sub_mask |= (uint16_t)(1u << vp->n_params);
           vp->params[vp->n_params++] = 0;
         }
         vp->param_has_digit = false;

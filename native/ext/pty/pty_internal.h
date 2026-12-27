@@ -72,12 +72,14 @@ enum {
   VT_BG_TRUE = 1u << 10        // bg 为 0xRRGGBB 24-bit 真彩
 };
 
+// 12 字节一格：码点最多 21 位，剩下 11 位正好放完上面的属性。再加属性就放不下了，得先把颜色类型挪进 fg / bg 的高 8 位
 typedef struct {
-  uint32_t ch;
+  uint32_t ch : 21;
+  uint32_t flags : 11;
   uint32_t fg;
   uint32_t bg;
-  uint16_t flags;
 } VtCell;
+_Static_assert(sizeof(VtCell) == 12, "VtCell 必须是 12 字节：回滚历史按格子数占内存");
 
 typedef struct {
   VtCell *cells;
@@ -121,6 +123,7 @@ typedef struct {
   int state;
   int params[16];
   int n_params;
+  uint16_t sub_mask; // 第 i 位：params[i] 前面是冒号，属于上一个参数的子参数（4:3 是波浪下划线，不是"下划线 + 斜体"）
   bool param_has_digit;
   char prefix;
   char inter;
@@ -154,6 +157,11 @@ typedef struct PtyPane {
   bool bracketed_paste;
   bool cursor_visible;
   bool auto_wrap;
+  uint8_t mouse_mode;   // 0 不上报；1 只报按下松开（?1000）；2 加拖动（?1002）；3 加移动（?1003）
+  bool mouse_sgr;       // ?1006：坐标用十进制写，不受 223 列限制
+  bool focus_events;    // ?1004：得失焦点时告诉程序
+  bool sync_output;     // ?2026：程序正在画一帧，画完之前不要刷新，否则会看到半帧
+  uint8_t cursor_style; // DECSCUSR 原值：0/1/2 方块，3/4 下划线，5/6 竖线；奇数（和 0）闪烁
 
   VtParser parser;
 

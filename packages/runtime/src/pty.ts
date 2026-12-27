@@ -53,6 +53,10 @@ export interface PtyPaneMeta {
   readonly altScreen: boolean;
   readonly appCursor: boolean;
   readonly bracketedPaste: boolean;
+  /** 程序要不要鼠标事件：0 不要；1 按下松开；2 加拖动；3 加移动 */
+  readonly mouseMode: number;
+  /** DECSCUSR 原值：0/1/2 方块，3/4 下划线，5/6 竖线；0 和奇数闪烁 */
+  readonly cursorStyle: number;
   readonly cursorRow: number;
   readonly cursorCol: number;
   readonly cursorVisible: boolean;

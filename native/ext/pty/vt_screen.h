@@ -102,6 +102,8 @@ static void vt_grid_resize(VtGrid *g, int new_cols, int new_rows) {
   g->pending_wrap = false;
 }
 
+static int vt_trimmed_line_cols(const VtLine *ln);
+
 static void vt_sb_push(PtyPane *p, const VtLine *src) {
   if (!p->sb_lines || p->sb_cap <= 0 || !src->cells) return;
   int slot;
@@ -120,12 +122,13 @@ static void vt_sb_push(PtyPane *p, const VtLine *src) {
     }
     p->prompt_count = dst;
   }
-  p->sb_lines[slot].cols = src->cols;
-  p->sb_lines[slot].wrapped = src->wrapped;
-  p->sb_lines[slot].cells = (VtCell *)malloc((size_t)src->cols * sizeof(VtCell));
-  if (p->sb_lines[slot].cells) {
-    memcpy(p->sb_lines[slot].cells, src->cells, (size_t)src->cols * sizeof(VtCell));
-  }
+  // 只存到最后一个有内容的格子：回滚行不会再被改写，行尾空白存了也是白占。所以回滚行的 cols 可能比窗格窄，空行是 0 且 cells 为 NULL
+  int keep = vt_trimmed_line_cols(src);
+  VtLine *dst_ln = &p->sb_lines[slot];
+  dst_ln->cells = keep > 0 ? (VtCell *)malloc((size_t)keep * sizeof(VtCell)) : NULL;
+  dst_ln->cols = dst_ln->cells ? keep : 0;
+  dst_ln->wrapped = src->wrapped;
+  if (dst_ln->cells) memcpy(dst_ln->cells, src->cells, (size_t)keep * sizeof(VtCell));
 }
 
 static void vt_sb_clear(PtyPane *p) {
@@ -566,6 +569,7 @@ static void vt_append_pane_meta_fields(PtyPane *p, int eff_scroll, PtyBuf *out) 
                  p->alt_active ? "true" : "false",
                  p->app_cursor ? "true" : "false",
                  p->bracketed_paste ? "true" : "false");
+  pty_buf_printf(out, "\"mouseMode\":%d,\"cursorStyle\":%d,", p->mouse_mode, p->cursor_style);
   pty_buf_printf(out, "\"cursorRow\":%d,\"cursorCol\":%d,\"cursorVisible\":%s,",
                  g->cur_r, g->cur_c, p->cursor_visible ? "true" : "false");
   pty_buf_printf(out, "\"alive\":%s,\"exitCode\":%d,\"pid\":%u,",
@@ -645,6 +649,8 @@ static void vt_capture_text(const PtyPane *p, int max_lines, bool include_scroll
       size_t n = vt_utf8_encode(ln->cells[c].ch ? ln->cells[c].ch : ' ', u8);
       pty_buf_put_mem(out, u8, n);
     }
+    if (!trim_trailing) // 回滚行存的时候去掉了行尾空白，要求原样时补回来
+      for (int c = cols; c < g->n_cols; c++) pty_buf_putc(out, ' ');
     if (v + 1 < end_virt) pty_buf_putc(out, '\n');
   }
 }

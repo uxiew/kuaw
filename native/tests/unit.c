@@ -2447,6 +2447,34 @@ static void m21_m23_system_and_pty_ext(void) {
   (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)alt_out, strlen(alt_out), &a2_r);
   bool back_ok = ut_call_async_once("pty", "snapshot", "{\"paneId\":1}", NULL, 0, &s_back) &&
                  s_back.text && strstr(s_back.text, "\"altScreen\":false") != NULL && strstr(s_back.text, "AAAAAAAAA") != NULL;
+
+  // 带 < > 前缀的 CSI 不能当普通指令执行：以前 CSI > 1 u 会把光标拉回 (0,0)，CSI > 4 ; 2 m 会打开下划线
+  const char *pfx_in = "\x1b[2J\x1b[H\x1b[0mab\x1b[>1u\x1b[<u\x1b[>4;2mcd";
+  KuawExtResult x1 = {0}, x2 = {0}, x3 = {0}, x4 = {0}, x5 = {0}, x6 = {0}, x7 = {0}, x8 = {0};
+  (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)pfx_in, strlen(pfx_in), &x1);
+  bool pfx_ok = ut_call_async_once("pty", "snapshot", "{\"paneId\":1,\"focused\":false}", NULL, 0, &x2) &&
+                x2.text && strstr(x2.text, "{\"text\":\"abcd\",\"spans\":[]}") != NULL;
+  // 冒号子参数：38:2::r:g:b 多一个色彩空间字段；4:3 只是下划线；4:0 取消
+  const char *sub_in = "\x1b[2J\x1b[H\x1b[38:2::16:185:129mg\x1b[0;4:3mu\x1b[4:0mn\x1b[?1002h\x1b[?1006h\x1b[5 q";
+  (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)sub_in, strlen(sub_in), &x3);
+  bool sub_ok = ut_call_async_once("pty", "snapshot", "{\"paneId\":1,\"focused\":false}", NULL, 0, &x4) && x4.text &&
+                strstr(x4.text, "{\"text\":\"gun\",\"spans\":[[0,1,\"#10b981\",\"\",0],[1,2,\"\",\"\",4]]}") != NULL &&
+                strstr(x4.text, "\"mouseMode\":2,\"cursorStyle\":5") != NULL;
+  // 回滚行只存有内容的格子：去空白抓取照旧，要求原样时行尾空格要补齐到 10 列，空行也不能丢
+  const char *sb_in = "\x1b[?1002l\x1b[0m\x1b[2J\x1b[Hq1\r\n\r\nq3\r\nq4\r\nq5\r\nq6";
+  (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)sb_in, strlen(sb_in), &x5);
+  bool sb_ok = ut_call_async_once("pty", "capture", "{\"paneId\":1,\"trim\":true}", NULL, 0, &x6) && x6.text &&
+               strstr(x6.text, "q1\n\nq3\nq4\nq5\nq6") != NULL &&
+               ut_call_async_once("pty", "capture", "{\"paneId\":1,\"trim\":false}", NULL, 0, &x7) && x7.text &&
+               strstr(x7.text, "q1        \n          \nq3        \n") != NULL &&
+               ut_call_async_once("pty", "search", "{\"paneId\":1,\"query\":\"q1\"}", NULL, 0, &x8) && x8.text &&
+               strstr(x8.text, "\"count\":1") != NULL;
+  if (!pfx_ok) printf("  前缀序列快照：%s\n", x2.text ? x2.text : "(无)");
+  if (!sub_ok) printf("  子参数快照：%s\n", x4.text ? x4.text : "(无)");
+  if (!sb_ok) printf("  回滚抓取：[%s] / [%s] / %s\n", x6.text ? x6.text : "", x7.text ? x7.text : "", x8.text ? x8.text : "");
+  KuawExtResult *xs[] = {&x1, &x2, &x3, &x4, &x5, &x6, &x7, &x8};
+  for (size_t i = 0; i < sizeof xs / sizeof *xs; i++) kuaw_ext_result_dispose(xs[i]);
+
   bool close_ok = ut_call_async_once("pty", "close", "{\"paneId\":1}", NULL, 0, &cl_r);
   kuaw_ext_result_dispose(&a1_r);
   kuaw_ext_result_dispose(&s_alt);
@@ -2465,6 +2493,9 @@ static void m21_m23_system_and_pty_ext(void) {
 
   ok("M23 ext-pty C11 引擎：VT100 真彩 RLE、中日韩双宽右边界自动折行、?1049h/l 主备屏与 OSC 7501 状态机全通过",
      pty_inf_ok && sp_ok && fd_ok && sn_ok && alt_ok && back_ok && close_ok);
+  ok("ext-pty：带 < > 前缀的 CSI（kitty 键盘协议、modifyOtherKeys）不影响光标和样式", pfx_ok);
+  ok("ext-pty：SGR 冒号子参数、鼠标上报模式与光标形状解析正确", sub_ok);
+  ok("ext-pty：回滚行去掉行尾空白后，抓取（去空白 / 原样）与检索结果不变", sb_ok);
   core_reset();
 }
 
