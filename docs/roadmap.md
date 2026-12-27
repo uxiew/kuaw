@@ -1,4 +1,4 @@
-# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M20 · 当前 `v0.5.1` Beta）
+# `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M23 · 当前 `v0.6.0` Beta）
 
 核对日期：2026-12-27
 配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
@@ -143,6 +143,10 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
 8. **核心微内核、Vue 组件族与 CLI 移动端导出器正交解耦与设计模式重构**（✅ M20 / `v0.5.1` Beta 已完成，2026-12-27）：
    - C11 微内核按单一职责拆分为 `core.c`（场景树、样式表、协议解码与 Yoga 布局）、`damage.c`（零 Yoga 依赖的 4 槽不相交 `KDamage` 脏矩形代数）与 `vlist.c`（C 托管零白屏 `VList` 槽位池与滚动条几何），`ext.c` 引入系统线程 QoS 后台降级确保百万行 SQLite 扫描不抢占 UI 主线程 120Hz 帧预算；
    - `@kuaw/vue` 拆分为 `overlay/{position,modal,Overlay,Popover,Tooltip,Dialog,Select}.ts` 与 `virtual/{delimited,pool,VirtualList,VirtualTable}.ts`（纯算法/状态池与组件视图正交分离），`@kuaw/cli` 拆分为 `eject/{sdk,ios,android}.ts`（`MobileEjectStrategy` 策略模式），对外公共 API 与 `kuaw npm-pack` 1 对 1 `.mjs` + `.d.ts` 产物 100% 兼容，默认单文件保持 macOS `1.15 MB`（`1,209,040 B`）、Windows `1.33 MB`（`1,394,688 B`）、Linux x64 `1.17 MB`（`1,223,704 B`）/ arm64 `1.11 MB`（`1,168,544 B`）。
+9. **跨平台系统 API 齐平（M21）、零默认膨胀基础组件库 `@kuaw/ui`（M22）与 `--ext pty` / `examples/nex` 原生终端工作台（M23）**（✅ `v0.6.0` Beta 已完成，2026-12-27）：
+   - M21 对标主力跨端运行时补齐六端宿主与 Node 开发态同构的 `fs.{stat, listDir, rename, copyFile, writeAtomic}`、`os.*` 环境与纯路径工具、`createStorage`、JS+C 微内核双层协议白名单 `shell.{isSafeExternalUrl, openExternal, openPath, revealItem}`、`alertDialog` / `confirmDialog` / `notify` 及窗口居中/置顶/最小尺寸控制，默认 `examples/inspector` 单文件保持 macOS `1.15 MB`（`1,209,568 B`）、Linux arm64 `1.12 MB`（`1,175,296 B`）& x64 `1.17 MB`（`1,230,496 B`）、Windows `1.34 MB`（`1,402,880 B`）；
+   - M22 交付独立 Pure ESM 基础组件库 `@kuaw/ui`（`packages/ui/`，46 枚矢量图标 + 35+ 展示/表单/导航/弹层/树形无障碍组件，仅引用单组件增量 `+1,987 B`），纳入 `kuaw npm-pack` 第 7 个标准发布包；
+   - M23 交付纯 C11 `--ext pty` 伪终端与多智能体协作引擎（POSIX `posix_openpt` `O_NONBLOCK`+`poll` / Win32 动态 `ConPTY`、VT100 主备屏、环形回滚、中日韩双宽折行、24-bit 真彩 RLE、OSC 7501 状态感知、`127.0.0.1` `0600` Bearer 控制服务与 `kex`/`rex` CLI）及标杆工作台 `examples/nex`（macOS `1.31 MB` / Linux `1.33 MB` / Windows `1.49 MB` 单文件，0 非系统动态库），全量门禁升级至 **38 步 1,001 项**。
 
 ### 5.3 永久架构禁区（“三不做”红线）
 

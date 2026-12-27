@@ -100,6 +100,11 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['useViewport 的只读 keyboardHeight 字段禁止篡改', 'App.vue', 'const vp = useViewport()', 'const vp = useViewport(); vp.keyboardHeight = 300'],
     ['share 的 files 附件路径元素类型写错', 'App.vue', "} from '@kuaw/vue'", "share } from '@kuaw/vue'; void share({ title: 'x', files: [123] })"],
     ['useAppLifecycle 的只读 state 字段禁止篡改', 'App.vue', "} from '@kuaw/vue'", "useAppLifecycle } from '@kuaw/vue'; const _l = useAppLifecycle(); _l.state = 'background'"],
+    ['shell.openExternal 的 URL 参数类型写错', 'App.vue', "} from '@kuaw/vue'", "shell } from '@kuaw/vue'; void shell.openExternal(12345)"],
+    ['alertDialog 的 level 级别枚举值写错', 'App.vue', "} from '@kuaw/vue'", "alertDialog } from '@kuaw/vue'; void alertDialog('hi', { level: 'fatal' })"],
+    ['@kuaw/ui Badge 的 tone 语义枚举值写错', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { Badge } from '@kuaw/ui'"],
+    ['@kuaw/ui UiButton 的 variant 枚举值写错', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { UiButton } from '@kuaw/ui'"],
+    ['pty.spawn 的 cols 列数数值类型写错', 'App.vue', "} from '@kuaw/vue'", "pty } from '@kuaw/vue'; void pty.spawn({ cols: '80' })"],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([n, f, a, b], i) => {
@@ -108,6 +113,10 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     let s = readFileSync(join(d, f), 'utf8').replace(a, b);
     if (n === 'WebView 的 url 字符串属性类型写错') {
       s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<WebView :url="123" /><View class="col grow rounded-6 border-1 border-line bg-panel">');
+    } else if (n === '@kuaw/ui Badge 的 tone 语义枚举值写错') {
+      s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<Badge tone="purple" label="x" /><View class="col grow rounded-6 border-1 border-line bg-panel">');
+    } else if (n === '@kuaw/ui UiButton 的 variant 枚举值写错') {
+      s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<UiButton variant="neon" label="x" /><View class="col grow rounded-6 border-1 border-line bg-panel">');
     }
     writeFileSync(join(d, f), s);
   });

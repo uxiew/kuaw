@@ -1,0 +1,19 @@
+{
+  "name": "@kuaw/example-nex",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "description": "Cross-platform native terminal and coding-agent collaboration workbench built on kuaw",
+  "kuaw": {
+    "title": "kuaw Nex",
+    "appId": "dev.kuaw.nex",
+    "width": 1240,
+    "height": 800,
+    "extensions": ["pty", "keychain"]
+  },
+  "dependencies": {
+    "@kuaw/ui": "workspace:*",
+    "@kuaw/vue": "workspace:*",
+    "vue": "3.5.48"
+  }
+}

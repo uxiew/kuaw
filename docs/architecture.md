@@ -87,7 +87,8 @@ kuaw/
 │   ├── ext/                     # 官方可选社区引擎桥接与逃生舱插件（默认不编入 kuaw-stub-*，0 字节默认膨胀）
 │   │   ├── sqlite/ext_sqlite.c  # 官方 SQLite 3.49.1 Amalgamation 桥接（WAL、FTS5、JSON1、KSQLP 参数绑定与 KSQL 零拷贝结果帧）
 │   │   ├── keychain/ext_keychain.c # 系统级凭据存储（Security.framework / Win32 DPAPI / libsecret dlopen + KVLT v1 HMAC-SHA256 保险库）
-│   │   └── webview/             # WvBackendOps 多后端系统原生 WebView 逃生舱（webview_{internal,apple,win32,linux,android,headless}.h + ext_webview.c）
+│   │   ├── webview/             # WvBackendOps 多后端系统原生 WebView 逃生舱（webview_{internal,apple,win32,linux,android,headless}.h + ext_webview.c）
+│   │   └── pty/                 # 纯 C11 伪终端与多智能体控制引擎（{pty_internal,vt_utf8,vt_screen,vt_parser,pty_os,pty_ipc}.h + ext_pty.c）
 │   ├── headless/
 │   │   └── headless.c           # 纯 C11 跨平台无头测试宿主（零 AppKit/Win32 GUI 依赖，兼容嵌入式 JS、--ext 与 --child 管道）
 │   ├── js/
@@ -113,13 +114,14 @@ kuaw/
 ├── packages/
 │   ├── runtime/                 # @kuaw/runtime：协议帧编码器、ID 回收池、16 位驻留与可变样式表、系统服务/流式 HTTP、移动端桥、C 扩展同构桥与分层 Web 标准前奏
 │   │   └── src/
-│   │       ├── {index,protocol,style,rich,anim,blueprint,desktop,mobile,ext,sqlite,keychain,webview,sse,node-host,qjs-prelude}.ts
+│   │       ├── {index,protocol,style,rich,anim,blueprint,desktop,mobile,ext,sqlite,keychain,webview,pty,sse,node-host,qjs-prelude}.ts
 │   │       └── prelude/         # timers.ts(时钟/队列)、encoding.ts(流式 UTF-8/高速 Base64/深拷贝)、url.ts(RFC 3986 URL)、fetch.ts(ReadableStream/流式 fetch)
 │   ├── vue/                     # @kuaw/vue：Vue 3 createRenderer + 分层组件与纯算法引擎 + 托盘/全局热键 + 布局持久化 + 响应式视口/快捷键 + HMR + 严格 TSX 运行时
 │   │   └── src/
 │   │       ├── renderer.ts, primitives.ts, icons.ts, split.ts, transition.ts, webview.ts, components.ts, tray.ts, persist.ts, viewport.ts, lifecycle.ts, hotkeys.ts, hmr.ts, jsx-runtime.ts, vue.ts, env.d.ts
 │   │       ├── overlay/         # position.ts(纯视口翻转夹紧几何)、modal.ts(LIFO 模态栈与 CMD_MODAL)、{Overlay,Popover,Tooltip,Dialog,Select}.ts + barrel overlay.ts
 │   │       └── virtual/         # delimited.ts(RFC 4180 CSV/TSV 纯格式化)、pool.ts(跨挂载蓝图与可变 sid 复用池)、{VirtualList,VirtualTable}.ts + barrel virtual.ts
+│   ├── ui/                      # @kuaw/ui：零默认膨胀（sideEffects:false）跨平台基础组件库（src/{tokens,icons,display,forms,navigation,overlays,tree,index}.ts）
 │   ├── charts/                  # @kuaw/charts：零 C 微内核膨胀的 LTTB 保峰降采样硬件矢量微图表包（Sparkline / BarChart）
 │   │   └── src/index.ts
 │   ├── updater/                 # @kuaw/updater：零微内核指令膨胀的单文件安全自更新包（RFC 8032 Ed25519、SemVer 2.0.0、流式 SHA-256 与 useUpdater）
@@ -420,14 +422,27 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
    - Android 壳工程必须同时设置 `useLegacyPackaging = false`、`android:extractNativeLibs="false"` 与 CMake `-Wl,-z,max-page-size=16384`，并对任何 `--prebuilt-android` 执行 ELF64 `p_align >= 16384` 门禁校验；包名经 `androidPackageOf()` 清洗连字符、数字开头段与 Kotlin/Java 保留字。
    - `kuaw eject` 面对非空已存在目标目录默认拒绝覆盖，仅在显式 `--sync`（只刷新微内核库、`kuaw_bundle.h` 与 `KuawView.kt`）或 `--force`（整套重建）时放行。
 
-## 18. M1–M20（`v0.5.1` Beta）量化验收门禁
+## 18. M21–M23（`v0.6.0` Beta）：跨平台系统 API 齐平、`@kuaw/ui` 零膨胀基础组件库与 `--ext pty` / `examples/nex` 原生终端工作台
 
-所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 36 步 988 项，CI 跑其中 24 步 706+ 项。
+1. **M21 跨端系统服务与双边界安全白名单（`CMD_SHELL = 19`、`CMD_ALERT = 20`、`WIN_OP_CENTER/ALWAYS_ON_TOP/MIN_SIZE`）**：
+   - **JS 与 C 微内核协议层双重外链白名单**：`shell.openExternal(url)` 不仅在 JS 运行时校验 `isSafeExternalUrl`，`core.c` 在 `OP_CMD(CMD_SHELL, SHELL_OPEN_URL)` 解码入口亦强制执行 `kuaw_safe_ext_url(pool + off, len)`，仅放行不含空白/引号/反引号控制字符的 `https://`、`http://` 与 `mailto:`，从协议根源阻断伪造帧触发 `javascript:` / `file:` / `data:` 注入。
+   - **Linux GTK4 `GtkFixed` 最小尺寸隔离**：Linux 宿主窗口使用 `GtkFixed` 承载 `g_area` 与原生输入/WebView 叠层，因此 `WIN_OP_MIN_SIZE` 必须将 `(g_min_w, g_min_h)` 设在顶层 `g_win` 上，而 `g_area` 的 `size_request` 始终跟随当前 `(g_win_w, g_win_h)`，严禁将最小尺寸写入 `g_area` 导致画布塌缩。
+   - **同卷原子写盘（`fs.writeAtomic`）**：先写入同目录带进程号与计数器的临时文件落盘关闭后再 `rename`（Windows 走 `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`），杜绝断电或崩溃产生半截 JSON 配置文件。
+2. **M22 零默认膨胀基础组件库 `@kuaw/ui`（`packages/ui/`）**：
+   - 全包严格声明 `"sideEffects": false`，所有 `defineComponent` 导出均标注 `/* @__PURE__ */` 且模块顶层零全局副作用；实测业务仅 `import { Badge } from '@kuaw/ui'` 时生产包体积仅增长 **`+1,987 B`**（其余 34+ 组件与未用图标 100% 摇树消除），`kuaw npm-pack` 1 对 1 产出带 `.d.ts` 的第 7 个标准发布包。
+3. **M23 纯 C11 `--ext pty` 终端引擎、`kex` 控制面与 macOS XNU 非阻塞退场契约（`native/ext/pty/` + `examples/nex/`）**：
+   - **默认零膨胀与零外部库**：不传 `--ext pty` 时四端 `kuaw-stub-*` 严格 **`+0 B`**；POSIX 端使用标准 `posix_openpt`（不链接 `-lutil`），Windows 端运行时从 `kernel32.dll` 动态获取 `CreatePseudoConsole`（不增加编译期 DLL 依赖）。
+   - **macOS XNU 套接字/伪终端退场防死锁铁律**：在 macOS BSD/XNU 内核中，另一线程对正阻塞在 `accept()` 或阻塞态 `read()` 的描述符调用 `close(fd)` 会触发内核 `FP_INCLOSE` 等待死锁。因此 `pty_ipc_accept_loop` 与 `pty_posix_reader_entry` 一律使用 `O_NONBLOCK` + `poll(..., 30~40ms)` 轮询 `closing` 标志，且 `pty_os_close` 必须**先发 `SIGHUP`、等待 `reader_thread` 完成有界 `WNOHANG`/`SIGKILL` 子进程回收并 `pthread_join` 返回之后，最后再 `close(master_fd)`**，从根源消灭并发 fd 复用竞争与退场死锁。
+   - **本地回环控制安全边界**：控制服务硬绑定 `127.0.0.1`（`INADDR_LOOPBACK`），每次启动由系统 CSPRNG 生成 256-bit 随机令牌写入 `0600` 权限 `server.json`，请求鉴权采用恒定时间异或比对 `pty_constant_time_eq`，未授权请求一律回 `401 Unauthorized`。
 
-1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、托盘/全局热键/窗口命令契约、OS 原生位图（`OP_IMAGE` / `K_IMAGE`）、模态焦点陷阱（`CMD_MODAL`）、实时流式 HTTP、触屏物理、软键盘避让/前后台生命周期/系统分享、4K 脏矩形归并与静态选区/文件拖放全覆盖**：`unit` 微内核单测 **231/231 全过**；Linux GTK4、iOS UIKit（含软键盘通知、iPad `UIActivityViewController` Popover 锚点、离线 `NSURLProtocol` 流式/取消与 `KUAW_DATA_DIR` 写权限兜底）与 Android 单缓冲 JNI（含零扩展默认构建与 `-DKUAW_WITH_EXT` `WV_ANDROID_OPS` 多线程 WebView 主从调度构建、`KuawView.kt` ↔ `jni_abi.h` / `kuaw.h` `WV_OP_*/WV_EV_*/CMD_*/LIFE_*` 与 JNI 签名 1:1 防漂移、双向 Modified UTF-8 Emoji 转换及异步 HTTP 队列唤醒）三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
-2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 全栈联调及定制扩展基底秒级封包**：`vue-tsc` 严格类型反查 **65/65** 全过；`init` 脚手架门禁 **8/8** 全过；`kuaw-headless` **26/26**（`ASan` **24/24**）全过；macOS 真窗口 `--self-test` **37/37** 全过；`m8` 扩展专项门禁 **12/12** 全过（四端 `kuaw-stub-*` 零扩展膨胀，`1,012,032` / `1,211,904` / `1,041,000` / `985,840 B`，后台 C Worker QoS 降级下百万行 SQLite 扫描 120Hz 滚动帧耗时增量 `< 0.05 ms`）；无编译器沙箱 `pack` **16/16** 全过（含 `kuaw pack --stub <sqlite+keychain+webview>` 定制基底重封包实跑与默认裸基底 `< 1.2 MB` 超限负向拦截）；`hygiene` 仓库洁癖 **9/9** 全过。
-3. **五端体积、真实 Linux `aarch64` 内核运行、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.15 MB`** (`1,209,040 B`)、Linux arm64 **`1.11 MB`** (`1,168,544 B`)、Linux x64 **`1.17 MB`** (`1,223,704 B`)（均 `< 1.2 MB`），Windows x64 **`1.33 MB`** (`1,394,688 B`，`< 1.5 MB`)；`m5` **18/18** 在离线真实 Linux `aarch64`（`glibc 2.36`）内核中实跑 `/proc/self/exe` 2 万行 `examples/inspector`（首帧 `~40 ms`）、SQLite 3.49.1 FTS5 + WebView 原生扩展与 `dpkg-deb --info/--contents` 校验；40 万帧 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
-4. **静态下沉、npm 包与发布包（`m9`，57 项）**：同一界面下沉开、关两种产物跑同一套操作，每步逐节点比整棵树，`ASan + UBSan` 下重跑一遍；`v-if` 装拆 50 轮节点和编号零泄漏；6 个 npm 包解到仓库外、在没有编译器的 `PATH` 里封包、开发、类型检查；五个平台的发布包逐个拆开核对，macOS 的真的启动，Windows 的模拟签名后确认载荷还在。
+## 19. M1–M23（`v0.6.0` Beta）量化验收门禁
+
+所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 **38 步 1,001 项**，CI 跑其中 **26 步 719+ 项**。
+
+1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、M21 系统服务白名单、M23 `ext-pty` VT100/双宽/主备屏/OSC 7501 状态机、OS 原生位图、模态焦点陷阱、实时流式 HTTP、触屏物理、软键盘避让/生命周期/系统分享、4K 脏矩形归并与静态选区/文件拖放全覆盖**：`unit` 微内核单测 **233/233 全过**；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
+2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 & M21–M23 全栈联调及定制扩展基底秒级封包**：`vue-tsc` 严格类型反查 **70/70** 全过；`m21`（跨平台系统 API + `@kuaw/ui` 摇树与 35+ 组件无头交互）**4/4** 全过；`m22`（`--ext pty` + `kex`/`rex` CLI 实时分屏协作 + 4 格式主题导入 + `examples/nex` `1.31 MB` 单文件审计）**7/7** 全过；`init` **8/8**、`kuaw-headless` **26/26**（`ASan` **24/24**）、`m8` **12/12**（四端 `kuaw-stub-*` 零扩展膨胀：`1,012,560` / `1,218,560` / `1,046,168` / `990,896 B`）、`pack` **16/16**、`hygiene` **9/9** 全过。
+3. **五端体积、真实 Linux `aarch64` 内核运行、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.15 MB`** (`1,209,568 B`)、Linux arm64 **`1.12 MB`** (`1,175,296 B`)、Linux x64 **`1.17 MB`** (`1,230,496 B`)（均 `< 1.2 MB`），Windows x64 **`1.34 MB`** (`1,402,880 B`，`< 1.5 MB`)；`examples/nex`（`--ext pty,keychain` + `@kuaw/ui`）三端单文件 macOS **`1.31 MB`** (`1,375,728 B`)、Linux x64 **`1.33 MB`** (`1,390,216 B`)、Windows x64 **`1.49 MB`** (`1,564,672 B`)，均 **0 非系统动态库**；`m5` **18/18**、40 万帧 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+4. **静态下沉、npm 包与发布包（`m9`，57 项）**：同一界面下沉开、关两种产物跑同一套操作，每步逐节点比整棵树，`ASan + UBSan` 下重跑一遍；`v-if` 装拆 50 轮节点和编号零泄漏；7 个 npm 包解到仓库外、在没有编译器的 `PATH` 里封包、开发、类型检查；五个平台的发布包逐个拆开核对，macOS 的真的启动，Windows 的模拟签名后确认载荷还在。
 5. **动画与毛玻璃（`m10`，70 项）**：无头宿主用虚拟时钟逐毫秒推进，进场、退场、中途反向、折叠面板、弹窗焦点、业务线程卡死、减弱动态效果逐项核对，`ASan + UBSan` 下重跑一遍；三种过渡同时连点 200 次，节点一个不漏、最大编号不涨；macOS 真窗口上确认帧时钟播完就停。
 6. **富文本与等宽（`m11`，46 项）**：20 个嵌套 `<Span>` 只多 1 个原生节点；中英 Emoji 混排的字节区间逐字节核对；换主题、分段增删 400 次、1200 种样式同时在用时编号不涨也不串色，`ASan + UBSan` 下重跑一遍；macOS 真窗口上数像素，确认折行的两行都有底色、截断行的底色停在省略号前、等宽输入框点进去字不跳。
 7. **细粒度脏矩形裁剪与黄金像素回归（`m12`，27 项）**：4K（`3840×2160`）视口无头与 `ASan + UBSan` 双宿主核验单角标（`0.0170%`）、左上+右下对角双更（`0.0340%`）与 5 处并发归并（`0.2926%`，累计节省 `99.78%`）；macOS 真窗口开启 `pixdiff on` 走完 16 个交互阶段持久增量帧缓冲与全新整窗重绘 **0 像素差异**，并核对 4 块黄金区域特征及 2px 偏移负向防漏检；iOS `3x` Retina 7 阶段、Linux GTK4 HiDPI Cairo 与 Windows `win_m12_selftest` 同步覆盖。

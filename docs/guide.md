@@ -38,7 +38,7 @@ node packages/cli/bin/kuaw.mjs pack ./my-app --target linux --arch arm64
 node packages/cli/bin/kuaw.mjs pack ./my-app --stub ./custom-ext-stub
 
 # 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库（支持 --ext 按需静态编入官方或自定义 C/C++ 插件）
-node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain,webview|./native/my_ext.c]
+node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain,webview,pty|./native/my_ext.c]
 
 # 6. 出正式安装包（见 1.2）
 node packages/cli/bin/kuaw.mjs release ./my-app --target macos --arch universal
@@ -48,12 +48,12 @@ node packages/cli/bin/kuaw.mjs eject ./my-app --target all [--ext sqlite,webview
 node packages/cli/bin/kuaw.mjs update-keygen [--out ./keys]
 node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/kuaw-update.key --base-url <静态发布目录URL> /tmp/kuaw-build/dist/
 
-# 8. 把 @kuaw/*（含 @kuaw/updater）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
+# 8. 把 @kuaw/*（含 @kuaw/ui 与 @kuaw/updater 共 7 个包）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
 node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
-# 9. 运行全套或单项自动化验收门禁（全量 36 步 988 项）
+# 9. 运行全套或单项自动化验收门禁（全量 38 步 1001 项）
 node packages/cli/bin/kuaw.mjs test
-node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 hygiene
+node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m21 m22 hygiene
 ```
 
 `kuaw init` 默认生成放在本仓库里跑的项目；加 `--standalone` 就和 `npm create kuaw` 生成的一样，用 npm 装依赖。
@@ -94,6 +94,7 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m1
 | `KUAW_WIN_SIGN_CMD` | 未设置 | Windows 签名命令，`{file}` 会换成 `.exe` 路径，如 `signtool sign /fd SHA256 /a {file}` |
 | `KUAW_UPDATE_PRIVKEY` | 未设置 | `kuaw update-sign` 未传 `--key` 时读取的 Ed25519 私钥种子（64 位十六进制字符串、44 字符 Base64 或私钥文件路径，适合 CI Secrets） |
 | `KUAW_UPDATER_EXE` | 未设置 | `kuaw dev`（Node 子进程模式）下默认将 `getExecutablePath()` 置空以防误覆盖系统 `node`；确需在开发态演练自替换时指向独立测试二进制 |
+| `KUAW_NEX_HOME` | `<fs.dataDir('kuaw-nex')>` | `--ext pty` 写入 `server.json`（`0600`）与 `bin/kex`、`bin/rex` 控制 CLI 的隔离运行时目录 |
 | `KUAW_HIDDEN` | 未设置 | 设为 `1` 时以隐藏窗口模式运行 GUI 自检（`--self-test`） |
 
 ### 1.2 出正式安装包（`kuaw release`）
@@ -389,6 +390,43 @@ async function onMenu() {
 - **选词与快捷键**：支持按住拖拽逐字选中、**双击智能选词**（自动识别 ASCII 标识符 `[A-Za-z0-9_]`、连续中日韩词块、空白与标点/Emoji）、**三击全选当前文本块**、`Shift+Click` 扩选；无聚焦 `<Input>` 时按 `Mod+C` 由 C 微内核直接写入系统剪贴板（零跨线程往返）、`Mod+A` 全选当前块、`Escape` 清除选区（清除后 `Mod+C` 自动回落给业务 `useHotkey('Mod+C')`）。
 - **模态防穿透**：`<Dialog>` 打开期间，拖放到模态框外部背景区域的外部文件会被微内核严格钳制在当前模态作用域内，不会误触发底层主界面的拖放区。
 
+### 3.6 零默认膨胀跨平台基础组件库（`@kuaw/ui`）
+
+`@kuaw/ui`（`packages/ui/`）在 `@kuaw/vue` 原语之上提供一套开箱即用、键盘可导航、读屏友好且**默认零体积膨胀**（`"sideEffects": false` + 全量 `/* @__PURE__ */` 标记，实测仅引入 `<Badge>` 时打包增量仅 **`+1,987 B`**，未引用组件 100% 摇树剥离）的跨端基础组件库：
+
+| 模块分组 | 导出的组件与组合式工具 |
+| --- | --- |
+| **语义 Token 与矢量图标** | `ensureUiSemanticTheme()`、`resolveToneStyle()`、`UI_ICON_PATHS`（46 枚 24×24 矢量图标）、`<UiIcon name="..." :size="16" />` |
+| **按钮与展示组件** | `<UiButton>`（`primary / secondary / ghost / danger / outline`，支持 `size` / `icon` / `loading` / `disabled`）、`<IconButton>`（含 Tooltip）、`<ButtonGroup>`、`<Badge>`（`neutral / accent / success / warning / danger / info`，可选状态圆点）、`<Kbd>`（自动按 macOS `⌘⌥⇧⌃` 与 Win/Linux `Ctrl+Alt+Shift` 格式化快捷键）、`<Card>`、`<Alert>`、`<Progress>`、`<Skeleton>`、`<Empty>`、`<Avatar>`、`<Divider>`、`<StatCard>` |
+| **表单与输入组件** | `<Switch>`、`<Checkbox>`（支持 `indeterminate`）、`<RadioGroup>`、`<Slider>`（支持轨道点击、手柄拖拽与键盘步进）、`<NumberInput>`、`<SearchInput>`（带一键清除与快捷键角标）、`<Textarea>`、`<FormField>`（标签、必填项、说明文案与错误校验态） |
+| **导航与布局切换** | `<Tabs>`（`line / pill / card` 三种样式与键盘左右切页）、`<SegmentedControl>`、`<Breadcrumb>`、`<Pagination>` |
+| **浮层、命令面板与轻提示** | `<ActionSheet>`（移动端底部动作面板 / 桌面居中卡片自适应）、`<Drawer>`（左/右/底侧滑抽屉）、`<CommandPalette>`（模糊检索 + 分组 + `↑/↓/Enter/Escape` 全键盘驱动）、`<ContextMenu>`、`<ToastHost>` + `useToast()`（非阻塞队列通知） |
+| **层次树与折叠面板** | `<Tree>`（可展开层级节点、图标、角标、右键与键盘上下左右导航）、`<Accordion>`、`<Collapsible>` |
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue'
+import { View } from '@kuaw/vue'
+import { Badge, CommandPalette, ensureUiSemanticTheme, SegmentedControl, Switch, ToastHost, UiButton, useToast } from '@kuaw/ui'
+
+ensureUiSemanticTheme()
+const mode = ref<'split' | 'focus'>('split')
+const followAgent = ref(true)
+const paletteOpen = ref(false)
+const toast = useToast()
+</script>
+<template>
+  <View class="row items-center gap-8 p-10 bg-panel">
+    <Badge tone="success" dot>Agent Ready</Badge>
+    <SegmentedControl v-model="mode" :options="[{ value: 'split', label: '分屏视图' }, { value: 'focus', label: '专注视图' }]" />
+    <Switch v-model="followAgent" label="自动跟随告警窗格" />
+    <UiButton variant="primary" icon="terminal" @click="toast.success('已同步工作区配置')">保存</UiButton>
+    <CommandPalette v-model:open="paletteOpen" :items="[{ id: 'new-pane', label: '向右新建分屏', shortcut: 'Mod+D' }]" />
+    <ToastHost />
+  </View>
+</template>
+```
+
 ## 4. 原子样式类、`StyleProps` 与零重建主题系统
 
 ### 4.1 支持的原子类速查表（数值单位均为逻辑像素 DIP）
@@ -527,6 +565,47 @@ if (saveTo) {
 
 // 6. 窗口毛玻璃：'mica' | 'acrylic' | 'tabbed' | 'none'
 const glass = await setWindowBackdrop('mica');
+```
+
+此外，M21 在六大原生宿主与 `kuaw dev` Node 宿主上统一补齐了日常文件系统、运行环境/纯路径工具、键值原子存储、双层协议白名单外链/本地文件定位、原生模态确认框与窗口进阶控制 API：
+
+```ts
+import {
+  alertDialog, centerWindow, confirmDialog, createStorage,
+  fs, notify, os, setWindowAlwaysOnTop, setWindowMinSize, shell,
+} from '@kuaw/vue';
+
+// 1. 增强文件系统（stat / listDir / rename / copyFile / writeAtomic 同目录临时文件原子落盘）
+const dir = os.joinPath(fs.dataDir('my-workbench'), 'sessions');
+fs.mkdir(dir);
+fs.writeAtomic(os.joinPath(dir, 'layout.json'), JSON.stringify({ panes: 2 }));
+const info = fs.stat(os.joinPath(dir, 'layout.json')); // { exists, isFile, isDir, size, mtimeMs }
+const entries = fs.listDir(dir);                       // [{ name, isDir, isFile }, ...]
+
+// 2. 跨平台 OS 环境与零 Node 依赖纯路径工具（QuickJS 单文件与 Node 开发态 100% 同构）
+const envHome = os.homedir();
+const sysInfo = os.info(); // { platform, arch, target, isDesktop, isMobile, sep, homedir, tmpdir, cwd, locale, hostname, pid }
+
+// 3. 轻量 JSON 键值原子持久化存储
+const store = createStorage<{ recentFiles: string[] }>('my-workbench', 'state.json');
+store.set('recentFiles', [os.joinPath(envHome, 'notes.md')]);
+
+// 4. JS + C 微内核双层协议白名单外链与本地文件管理器定位（仅放行 https://、http://、mailto:，严密拦截 javascript:/file:/data:）
+if (shell.isSafeExternalUrl('https://github.com/uxiew/kuaw')) {
+  await shell.openExternal('https://github.com/uxiew/kuaw');
+}
+await shell.revealItem(os.joinPath(dir, 'layout.json')); // macOS Finder 高亮 / Win Explorer /select / Linux 父目录定位
+
+// 5. 系统原生模态警告框、确认框与通知 + 窗口最小尺寸/置顶/居中
+await setWindowMinSize(720, 480);
+await centerWindow();
+await setWindowAlwaysOnTop(false);
+const confirmed = await confirmDialog('确定关闭当前活跃会话？', { title: '关闭确认', level: 'warning' });
+if (confirmed) {
+  await alertDialog('会话已归档保存', { title: '操作完成' });
+  await notify('后台构建已完成', '耗时 2.4 秒');
+}
+void info; void entries; void sysInfo;
 ```
 
 毛玻璃要两步：打开材质，再让最外层的底色带透明度（比如 `:class="glass ? 'bg-#ffffffb0' : 'bg-surface'"`）。底色不透明的话打开了也看不见。macOS 和 Windows 11 22H2 以上返回 `true`；老 Windows、Linux、手机上返回 `false`，这时别用透明底色。
@@ -774,6 +853,28 @@ async function onShare() {
   </View>
 </template>
 ```
+
+### 6.8 原生伪终端与编程智能体协作引擎（`--ext pty`、`kex` CLI 与 `examples/nex`）
+
+通过 `kuaw dev --ext pty` 或 `kuaw build --ext pty`（默认不传时单文件与 `kuaw-stub-*` 严格 **`+0 B`**），`kuaw` 可按需静态编入纯 C11 伪终端与多智能体控制引擎 `native/ext/pty/`：
+
+- **跨平台零外部库 PTY 后端**：macOS / Linux 直接基于标准 libc `posix_openpt` + `O_NONBLOCK` `poll` + `fork/setsid/TIOCSCTTY`（`0` `-lutil` 依赖）；Windows 运行时从 `kernel32.dll` 动态解析 `CreatePseudoConsole` / `ResizePseudoConsole`（`ConPTY`，`0` 额外 DLL 导入）。
+- **C11 VT100/xterm 终端屏幕与编程智能体状态机**：内置主/备双屏幕（`?1049h` / `?1049l`，完美兼容 `vim` / `htop` / `lazygit` / `claude` / `codex` 全屏 TUI）、3,000+ 行环形回滚缓冲、中日韩/Emoji 双宽字符右边界自动折行与半格擦写保护、16 主题索引色 + 256 色 + 24-bit 真彩 RLE 行快照、回滚全文检索，以及 OSC `0/2`（标题）、`7`（当前目录 + 纯 C11 `.git/HEAD` 分支名免子进程检测）、`9` / `777`（桌面提醒）、`9;4`（任务进度条）、`133`（Shell 提示符/命令退出码）与 **`OSC 7501`**（`state=running|idle|attention|done|error;agent=<name>;msg=<summary>` 编程智能体状态感知）。
+- **本地回环控制服务与 `kex`（兼容别名 `rex`）多智能体 CLI**：启动首个终端窗格时自动在 `127.0.0.1` 随机空闲端口拉起 256-bit CSPRNG Bearer Token 认证控制服务（`<KUAW_NEX_HOME>/server.json` 权限严格锁为 `0600`），并向每个 PTY 子进程注入 `KUAW_NEX_HOME`、`KUAW_NEX_PANE_ID`、`KUAW_NEX_SESSION_ID` 与 `<KUAW_NEX_HOME>/bin`（`PATH` 前置），使终端内运行的脚本或 AI 编程智能体可直接编排兄弟分屏：
+
+```bash
+kex whoami                                        # 查看当前所在窗格 ID、会话、CWD 与 Git 分支
+kex ls                                            # 列出所有活跃窗格、运行进程与智能体状态
+PANE=$(kex run --split right -- "npm test")       # 在右侧自动切出新分屏运行测试并拿到窗格编号
+kex send --pane "$PANE" --submit "echo done"      # 向指定分屏发送指令并回车提交
+kex send-key --pane "$PANE" Ctrl+C                # 发送命名控制键序列
+kex wait --pane "$PANE" --pattern "done" --idle-ms 300 --timeout-ms 10000
+kex capture --pane "$PANE" --lines 50 --trim      # 抓取终端屏幕与历史回滚纯文本输出
+kex agent --state attention --agent claude --msg "等待确认数据库迁移方案"
+kex close --pane "$PANE"                          # 任务完成后关闭协作分屏并自动回收工作台布局树
+```
+
+完整标杆应用见 **`examples/nex/`**（`pnpm dev:nex` / `pnpm build:nex:macos`），同时吃狗粮集成了 M21 系统服务、`@kuaw/ui` 组件库、`--ext pty,keychain`、多会话工作区、递归可拖拽二叉树分屏、10 套内置配色及 4 种外部终端配色文件（iTerm2 `.itermcolors`、Ghostty、Alacritty `.toml`、Windows Terminal `.json`）拖放一键导入。
 
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
 

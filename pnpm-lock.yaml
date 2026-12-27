@@ -203,6 +203,18 @@ importers:
         specifier: 3.5.48
         version: 3.5.48(typescript@5.9.3)
 
+  examples/nex:
+    dependencies:
+      '@kuaw/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../../packages/vue
+      vue:
+        specifier: 3.5.48
+        version: 3.5.48(typescript@5.9.3)
+
   packages/charts:
     dependencies:
       '@kuaw/runtime':
@@ -223,6 +235,9 @@ importers:
       '@kuaw/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@kuaw/ui':
+        specifier: workspace:*
+        version: link:../ui
       '@kuaw/vue':
         specifier: workspace:*
         version: link:../vue
@@ -239,6 +254,18 @@ importers:
   packages/create-kuaw: {}
 
   packages/runtime: {}
+
+  packages/ui:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../vue
+      '@vue/runtime-core':
+        specifier: 3.5.48
+        version: 3.5.48
 
   packages/updater:
     dependencies:

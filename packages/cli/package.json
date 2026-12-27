@@ -1,12 +1,13 @@
 {
   "name": "@kuaw/cli",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "bin": { "kuaw": "./bin/kuaw.mjs" },
   "dependencies": {
     "@kuaw/charts": "workspace:*",
     "@kuaw/runtime": "workspace:*",
+    "@kuaw/ui": "workspace:*",
     "@kuaw/vue": "workspace:*",
     "@vue/compiler-sfc": "3.5.48",
     "@vue/runtime-core": "3.5.48",

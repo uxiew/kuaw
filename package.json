@@ -8,12 +8,16 @@
   },
   "scripts": {
     "dev": "node packages/cli/bin/kuaw.mjs dev examples/inspector",
+    "dev:nex": "node packages/cli/bin/kuaw.mjs dev examples/nex",
     "pack:macos": "node packages/cli/bin/kuaw.mjs pack examples/inspector --target macos",
     "pack:windows": "node packages/cli/bin/kuaw.mjs pack examples/inspector --target windows",
     "pack:linux": "node packages/cli/bin/kuaw.mjs pack examples/inspector --target linux",
     "build:macos": "node packages/cli/bin/kuaw.mjs build examples/inspector --target macos",
     "build:windows": "node packages/cli/bin/kuaw.mjs build examples/inspector --target windows",
     "build:linux": "node packages/cli/bin/kuaw.mjs build examples/inspector --target linux",
+    "build:nex:macos": "node packages/cli/bin/kuaw.mjs build examples/nex --target macos",
+    "build:nex:windows": "node packages/cli/bin/kuaw.mjs build examples/nex --target windows",
+    "build:nex:linux": "node packages/cli/bin/kuaw.mjs build examples/nex --target linux",
     "test": "node packages/cli/bin/kuaw.mjs test"
   },
   "devDependencies": {

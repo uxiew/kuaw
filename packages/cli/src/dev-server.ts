@@ -55,6 +55,7 @@ class Graph {
       client: fileURLToPath(new URL(`dev-client${extname(import.meta.url)}`, import.meta.url)),
       'node-host': A['@kuaw/runtime/node-host']!,
     };
+    if (A['@kuaw/ui']) entryPoints.ui = A['@kuaw/ui'];
     if (A['@kuaw/charts']) entryPoints.charts = A['@kuaw/charts'];
     if (A['@kuaw/updater']) entryPoints.updater = A['@kuaw/updater'];
     await this.es.build({
@@ -88,8 +89,8 @@ class Graph {
   }
   private vendorName(id: string): string | undefined {
     const A = ALIAS();
-    if ((id === '@kuaw/charts' || id === '@kuaw/updater') && !A[id]) return undefined;
-    return ({ vue: 'vue', '@vue/runtime-core': 'core', '@kuaw/vue': 'kuaw-vue', '@kuaw/charts': 'charts', '@kuaw/updater': 'updater', '@kuaw/vue/jsx-runtime': 'jsx', '@kuaw/vue/jsx-dev-runtime': 'jsx', '@kuaw/runtime': 'runtime' } as Record<string, string>)[id];
+    if ((id === '@kuaw/ui' || id === '@kuaw/charts' || id === '@kuaw/updater') && !A[id]) return undefined;
+    return ({ vue: 'vue', '@vue/runtime-core': 'core', '@kuaw/vue': 'kuaw-vue', '@kuaw/ui': 'ui', '@kuaw/charts': 'charts', '@kuaw/updater': 'updater', '@kuaw/vue/jsx-runtime': 'jsx', '@kuaw/vue/jsx-dev-runtime': 'jsx', '@kuaw/runtime': 'runtime' } as Record<string, string>)[id];
   }
   /** 第三方包（pinia 之类）：每个包打一份，互相之间也走外部引用，保证单例 */
   private async dep(id: string, from: string): Promise<string> {

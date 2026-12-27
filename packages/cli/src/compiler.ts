@@ -16,6 +16,7 @@ async function compilerSfc(): Promise<typeof Sfc> {
 /** 框架模块 → 仓库里的源码位置（packages/ 下）。装成 npm 包时按同样的名字去 node_modules 里找编译好的 .mjs */
 const SOURCES: Record<string, string> = {
   '@kuaw/vue': 'vue/src/index.ts', '@kuaw/vue/vue': 'vue/src/vue.ts', '@kuaw/vue/jsx-runtime': 'vue/src/jsx-runtime.ts', '@kuaw/vue/jsx-dev-runtime': 'vue/src/jsx-runtime.ts', '@kuaw/vue/hmr': 'vue/src/hmr.ts',
+  '@kuaw/ui': 'ui/src/index.ts',
   '@kuaw/charts': 'charts/src/index.ts',
   '@kuaw/updater': 'updater/src/index.ts',
   '@kuaw/runtime': 'runtime/src/index.ts', '@kuaw/runtime/node-host': 'runtime/src/node-host.ts', '@kuaw/runtime/qjs-prelude': 'runtime/src/qjs-prelude.ts',
