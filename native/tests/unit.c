@@ -2572,6 +2572,18 @@ static void m21_m23_system_and_pty_ext(void) {
   for (size_t i = 0; i < sizeof xs / sizeof *xs; i++) kuaw_ext_result_dispose(xs[i]);
 
   bool close_ok = ut_call_async_once("pty", "close", "{\"paneId\":1}", NULL, 0, &cl_r);
+  // 关窗格时子进程先写几句再自己退出，而这时已经没人读它的输出：以前会永远卡在 waitpid
+  KuawExtResult b1 = {0}, b2 = {0};
+  bool bye_ok = ut_call_async_once("pty", "spawn", "{\"cols\":80,\"rows\":10,\"shell\":\"/bin/sh\",\"cmd\":\"trap 'echo bye bye bye; exit 0' HUP; while :; do sleep 0.02; done\"}", NULL, 0, &b1);
+  usleep(250000);
+  uint64_t bye_t0 = kuaw_now();
+  bye_ok = bye_ok && ut_call_async_once("pty", "close", "{\"paneId\":2}", NULL, 0, &b2) && b2.text && strstr(b2.text, "true");
+  double bye_ms = (double)(kuaw_now() - bye_t0) / 1e6;
+  bye_ok = bye_ok && bye_ms < 1000;
+  if (!bye_ok) printf("  关闭用了 %.0f ms：%s\n", bye_ms, b2.text ? b2.text : "(无)");
+  kuaw_ext_result_dispose(&b1);
+  kuaw_ext_result_dispose(&b2);
+
   kuaw_ext_result_dispose(&a1_r);
   kuaw_ext_result_dispose(&s_alt);
   kuaw_ext_result_dispose(&a2_r);
@@ -2589,6 +2601,7 @@ static void m21_m23_system_and_pty_ext(void) {
 
   ok("M23 ext-pty C11 引擎：VT100 真彩 RLE、中日韩双宽右边界自动折行、?1049h/l 主备屏与 OSC 7501 状态机全通过",
      pty_inf_ok && sp_ok && fd_ok && sn_ok && alt_ok && back_ok && close_ok);
+  ok("ext-pty：子进程临退出还在输出时关窗格，不会挂死", bye_ok);
   ok("ext-pty：带 < > 前缀的 CSI（kitty 键盘协议、modifyOtherKeys）不影响光标和样式", pfx_ok);
   ok("ext-pty：SGR 冒号子参数、鼠标上报模式与光标形状解析正确", sub_ok);
   ok("ext-pty：回滚行去掉行尾空白后，抓取（去空白 / 原样）与检索结果不变", sb_ok);

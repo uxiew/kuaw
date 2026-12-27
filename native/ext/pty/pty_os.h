@@ -207,6 +207,27 @@ static unsigned __stdcall pty_win_reader_entry(void *arg) {
   return 0;
 }
 #elif !KUAW_PTY_MOBILE
+// 等子进程退出并收走它，返回退出码。必须边等边读主端：macOS 上进程退出时，内核要等终端里没读走的输出排空，
+// 没人读它就停在退出半路，这时 SIGKILL 也没用，waitpid 永远不返回，关窗格、退程序一起挂死（实测剩 67 字节没读就会）。
+static int pty_reap_child(PtyPane *p, int fd) {
+  uint8_t sink[4096];
+  int status = 0;
+  for (uint32_t closing_ms = 0;;) {
+    for (int i = 0; i < 64 && fd >= 0 && read(fd, sink, sizeof sink) > 0; i++) {} // 有上限：碰上狂刷输出的程序也要能走到下面的 SIGKILL
+    pid_t r = waitpid(p->child_pid, &status, WNOHANG);
+    if (r > 0) return WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 0;
+    if (r < 0 && errno != EINTR) return 0; // 已经被别处收走
+    if (p->closing) {
+      if (closing_ms == 80) {
+        (void)kill(-p->child_pid, SIGKILL);
+        (void)kill(p->child_pid, SIGKILL);
+      }
+      if (closing_ms >= 2000) return -1; // 一个收不回来的子进程不能拖住整个程序
+      closing_ms += 5;
+    }
+    pty_sleep_ms(p->closing ? 5 : 20);
+  }
+}
 static void *pty_posix_reader_entry(void *arg) {
   PtyPane *p = (PtyPane *)arg;
   uint8_t buf[8192];
@@ -237,29 +258,7 @@ static void *pty_posix_reader_entry(void *arg) {
     }
     break;
   }
-  int status = 0;
-  int ec = 0;
-  if (p->child_pid > 0) {
-    pid_t wr = 0;
-    for (int w = 0; w < 16; w++) {
-      wr = waitpid(p->child_pid, &status, WNOHANG);
-      if (wr != 0) break;
-      if (!p->closing && w == 0) {
-        do { wr = waitpid(p->child_pid, &status, 0); } while (wr < 0 && errno == EINTR);
-        break;
-      }
-      pty_sleep_ms(5);
-    }
-    if (wr == 0) {
-      (void)kill(-p->child_pid, SIGKILL);
-      (void)kill(p->child_pid, SIGKILL);
-      do { wr = waitpid(p->child_pid, &status, 0); } while (wr < 0 && errno == EINTR);
-    }
-    if (wr > 0) {
-      if (WIFEXITED(status)) ec = WEXITSTATUS(status);
-      else if (WIFSIGNALED(status)) ec = 128 + WTERMSIG(status);
-    }
-  }
+  int ec = p->child_pid > 0 ? pty_reap_child(p, p->master_fd) : 0;
   const KuawExtHostApi *host = p->host;
   pty_mutex_lock(&p->mu);
   p->alive = false;
