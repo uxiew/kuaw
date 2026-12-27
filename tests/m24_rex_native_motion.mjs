@@ -5,7 +5,7 @@
 //    <Badge pulse> / <WindowTitlebar> / <KeySequenceHud>）；
 // 3. --ext pty 深度协议对齐（REX_* 环境变量、OSC 7501 rev 0.4 冒号键值 + Base64 + 7501;? 握手应答、OSC 52 安全剪贴板、
 //    OSC 7577 恢复协议、OSC 133;A 提示符记录与原子括号粘贴 --submit）；
-// 4. examples/nex 三级拓扑（Session -> Window Tab -> Block Pane）、rex CLI 全指令与重启后完整拓扑持久化恢复（ASan + UBSan）。
+// 4. 三级拓扑（Session -> Window Tab -> Block Pane）、rex CLI 全指令与重启后完整拓扑持久化恢复（ASan + UBSan）。
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -309,14 +309,216 @@ createApp(App).mount();
 }
 
 // ============================================================================
-// 3. examples/nex 三级拓扑（Session -> Window -> Block）+ rex CLI 全指令 + 会话拓扑持久化恢复（ASan + UBSan）
+// 3. 自包含三级拓扑（Session -> Window -> Block）+ rex CLI 全指令 + 会话拓扑持久化恢复（ASan + UBSan）
 // ============================================================================
 {
   const nexHome = join(W, 'nex-home-3tier');
   const dataDir = join(W, 'nex-data-3tier');
   const kcDir = join(W, 'nex-kc-3tier');
-  const nexBundle = join(W, 'nex-3tier.mjs');
-  await bundleApp(readApp(join(ROOT, 'examples/nex')), nexBundle);
+  const topoSrc = join(W, 'rex-3tier-fixture.ts');
+  const topoBundle = join(W, 'rex-3tier-fixture.mjs');
+
+  writeFileSync(
+    topoSrc,
+    `import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive } from 'vue';
+import {
+  createApp, createStorage, os, playSoundCue, pty, requestUserAttention, setAppBadge, Text, View,
+} from '@kuaw/vue';
+
+interface WinSeed { name: string; panes: { cwd: string; title: string }[] }
+interface SessSeed { name: string; activeWinIdx: number; windows: WinSeed[] }
+interface SavedTopo { activeSessIdx: number; sessions: SessSeed[] }
+interface WinModel { id: string; name: string; paneIds: number[]; activePaneId: number; zoomedPaneId: number | null }
+interface SessModel { id: string; name: string; windows: WinModel[]; activeWindowId: string }
+
+const App = defineComponent({
+  setup() {
+    const store = createStorage({ appName: 'm24-3tier', namespace: 'topology' });
+    let sSeq = 1;
+    let wSeq = 1;
+    const state = reactive({
+      ready: false,
+      sessions: [] as SessModel[],
+      activeSessionId: '',
+      unread: 0,
+      cwds: {} as Record<number, string>,
+      titles: {} as Record<number, string>,
+    });
+
+    const activeSess = computed(() => state.sessions.find(s => s.id === state.activeSessionId) ?? state.sessions[0]);
+    const activeWin = computed(() => {
+      const s = activeSess.value;
+      return s ? (s.windows.find(w => w.id === s.activeWindowId) ?? s.windows[0]) : undefined;
+    });
+    const activePaneId = computed(() => activeWin.value?.activePaneId ?? 0);
+
+    function findOwner(pid: number): { s: SessModel; w: WinModel } | undefined {
+      for (const s of state.sessions) {
+        for (const w of s.windows) {
+          if (w.paneIds.includes(pid)) return { s, w };
+        }
+      }
+      return undefined;
+    }
+
+    function saveTopo() {
+      if (!state.ready) return;
+      const payload: SavedTopo = {
+        activeSessIdx: Math.max(0, state.sessions.findIndex(s => s.id === state.activeSessionId)),
+        sessions: state.sessions.map(s => ({
+          name: s.name,
+          activeWinIdx: Math.max(0, s.windows.findIndex(w => w.id === s.activeWindowId)),
+          windows: s.windows.map(w => ({
+            name: w.name,
+            panes: w.paneIds.map(pid => ({ cwd: state.cwds[pid] || os.cwd(), title: state.titles[pid] || w.name })),
+          })),
+        })),
+      };
+      store.set('tree', payload);
+    }
+
+    async function syncPane(pid: number) {
+      if (!pid) return;
+      const snap = await pty.snapshot(pid, { focused: pid === activePaneId.value });
+      state.cwds[pid] = snap.cwd;
+      state.titles[pid] = snap.title;
+    }
+
+    const stops: (() => void)[] = [];
+    onMounted(async () => {
+      await pty.ensureServer();
+      stops.push(
+        pty.on('cli_spawn', ({ paneId, parentPaneId, split, title, focus }) => {
+          const shouldFocus = focus !== false;
+          if (split === 'session') {
+            const sid = 'sess-' + (sSeq++);
+            const wid = 'win-' + (wSeq++);
+            const win: WinModel = { id: wid, name: title || 'win', paneIds: [paneId], activePaneId: paneId, zoomedPaneId: null };
+            const sess: SessModel = { id: sid, name: title || sid, windows: [win], activeWindowId: wid };
+            state.sessions.push(sess);
+            if (shouldFocus) state.activeSessionId = sid;
+            void pty.setMeta(paneId, { sessionId: sid, windowId: wid });
+          } else if (split === 'window' || split === 'tab') {
+            const targetSess = findOwner(parentPaneId)?.s ?? activeSess.value;
+            if (targetSess) {
+              const wid = 'win-' + (wSeq++);
+              const win: WinModel = { id: wid, name: title || wid, paneIds: [paneId], activePaneId: paneId, zoomedPaneId: null };
+              targetSess.windows.push(win);
+              if (shouldFocus) {
+                state.activeSessionId = targetSess.id;
+                targetSess.activeWindowId = wid;
+              }
+              void pty.setMeta(paneId, { sessionId: targetSess.id, windowId: wid });
+            }
+          } else {
+            const owner = findOwner(parentPaneId);
+            const s = owner?.s ?? activeSess.value;
+            const w = owner?.w ?? activeWin.value;
+            if (s && w) {
+              w.paneIds.push(paneId);
+              if (shouldFocus) {
+                w.zoomedPaneId = null;
+                state.activeSessionId = s.id;
+                s.activeWindowId = w.id;
+                w.activePaneId = paneId;
+              }
+              void pty.setMeta(paneId, { sessionId: s.id, windowId: w.id });
+            }
+          }
+          void syncPane(paneId).then(saveTopo);
+        }),
+        pty.on('cli_action', ({ action, paneId, mode }) => {
+          if (action === 'zoom') {
+            const w = (paneId ? findOwner(paneId)?.w : undefined) ?? activeWin.value;
+            const pid = paneId || activePaneId.value;
+            if (!w || w.paneIds.length <= 1 || mode === 'off') {
+              if (w) w.zoomedPaneId = null;
+              return;
+            }
+            w.zoomedPaneId = mode === 'on' ? pid : (w.zoomedPaneId === pid ? null : pid);
+            w.activePaneId = pid;
+          }
+        }),
+        pty.on('alert', ({ paneId }) => {
+          void pty.snapshot(paneId, { focused: paneId === activePaneId.value }).then(snap => {
+            if (paneId !== activePaneId.value) {
+              state.unread++;
+              void setAppBadge(String(state.unread));
+              void playSoundCue('attention', 0.65);
+              if (snap.agentState === 'blocked' || snap.agentState === 'error') {
+                void requestUserAttention(true);
+              }
+            }
+          });
+        }),
+      );
+
+      const saved = store.get<SavedTopo>('tree');
+      if (saved && Array.isArray(saved.sessions) && saved.sessions.length > 0) {
+        for (const sSeed of saved.sessions) {
+          const sid = 'sess-' + (sSeq++);
+          const wins: WinModel[] = [];
+          for (const wSeed of sSeed.windows) {
+            const wid = 'win-' + (wSeq++);
+            const pids: number[] = [];
+            for (const pSeed of wSeed.panes) {
+              const meta = await pty.spawn({ cols: 80, rows: 24, cwd: pSeed.cwd || os.cwd(), sessionId: sid, windowId: wid, title: pSeed.title });
+              pids.push(meta.id);
+              await syncPane(meta.id);
+            }
+            if (pids.length > 0) {
+              wins.push({ id: wid, name: wSeed.name, paneIds: pids, activePaneId: pids[0]!, zoomedPaneId: null });
+            }
+          }
+          if (wins.length > 0) {
+            const wIdx = Math.min(wins.length - 1, Math.max(0, sSeed.activeWinIdx || 0));
+            state.sessions.push({ id: sid, name: sSeed.name, windows: wins, activeWindowId: wins[wIdx]!.id });
+          }
+        }
+        if (state.sessions.length > 0) {
+          const sIdx = Math.min(state.sessions.length - 1, Math.max(0, saved.activeSessIdx || 0));
+          state.activeSessionId = state.sessions[sIdx]!.id;
+        }
+      }
+
+      if (state.sessions.length === 0) {
+        const sid = 'sess-' + (sSeq++);
+        const wid = 'win-' + (wSeq++);
+        const meta = await pty.spawn({ cols: 80, rows: 24, cwd: os.cwd(), sessionId: sid, windowId: wid, title: 'workspace' });
+        await syncPane(meta.id);
+        state.sessions.push({
+          id: sid,
+          name: 'workspace',
+          windows: [{ id: wid, name: 'workspace', paneIds: [meta.id], activePaneId: meta.id, zoomedPaneId: null }],
+          activeWindowId: wid,
+        });
+        state.activeSessionId = sid;
+      }
+
+      state.ready = true;
+      saveTopo();
+    });
+
+    onBeforeUnmount(() => {
+      saveTopo();
+      while (stops.length) stops.pop()!();
+    });
+
+    return () => h(View, { class: 'col p-8 gap-4' },
+      state.sessions.map(s => {
+        const paneTotal = s.windows.reduce((n, w) => n + w.paneIds.length, 0);
+        const hasZoom = s.windows.some(w => w.zoomedPaneId !== null);
+        return h(Text, { key: s.id }, () =>
+          s.name + ' · ' + s.windows.length + ' 页 · ' + paneTotal + ' 窗' + (hasZoom ? ' · ZOOM' : ''),
+        );
+      }),
+    );
+  },
+});
+createApp(App).mount();
+`,
+  );
+  await bundleApp({ dir: ROOT, name: 'rex-3tier-fixture', entry: topoSrc }, topoBundle);
 
   const env = {
     KUAW_NEX_HOME: nexHome,
@@ -325,37 +527,38 @@ createApp(App).mount();
   };
 
   // --- 第一次启动：通过外部 bin/rex CLI 构建多会话 + 多窗口标签 + 分屏 + 阻塞角标联动 ---
-  const h1 = launch(hlAsan, ['--size', '1280x820', nexBundle], env);
+  const h1 = launch(hlAsan, ['--size', '1280x820', topoBundle], env);
   await h1.cmd('start');
   const rexBin = join(nexHome, 'bin/rex');
   const metaPath = join(nexHome, 'server.json');
   for (let i = 0; i < 60 && !existsSync(metaPath); i++) {
-    await h1.cmd('wait 60');
+    await h1.cmd('wait 40');
   }
-  await h1.cmd('wait 120');
+  let bootUi = await h1.text();
+  for (let i = 0; i < 30 && !bootUi.some(s => s.includes('workspace')); i++) {
+    await h1.cmd('wait 40');
+    bootUi = await h1.text();
+  }
 
   const runRex = args => spawnSync(rexBin, args, { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 10000 });
 
-  // 在首个会话 (workspace) 内新建第 2 个窗口标签 "logs"，并在其中向右分屏 + 缩放测试
   const wNew = runRex(['window', 'new', '--name', 'logs']);
   const logsPane1 = Number((wNew.stdout || '').trim());
-  await h1.cmd('wait 120');
+  await h1.cmd('wait 80');
 
   const spRight = runRex(['split', 'right', '--pane', String(logsPane1), '--label', 'worker']);
   const logsPane2 = Number((spRight.stdout || '').trim());
-  await h1.cmd('wait 120');
-
-  // 验证 Zoomed Split 规则：先开启 zoom，再用 --no-focus 后台分屏不打断当前 zoom
-  runRex(['zoom', '--on', '--pane', String(logsPane2)]);
   await h1.cmd('wait 80');
+
+  runRex(['zoom', '--on', '--pane', String(logsPane2)]);
+  await h1.cmd('wait 60');
   const spBg = runRex(['split', 'below', '--no-focus', '--pane', String(logsPane1), '--label', 'bg-watcher']);
   const logsPane3 = Number((spBg.stdout || '').trim());
-  await h1.cmd('wait 120');
+  await h1.cmd('wait 80');
 
-  // 新建第 2 个独立会话 "backend"，并在后台窗格触发 OSC 7501 blocked (permission) 状态，检查 Dock 角标自动更新！
   const sNew = runRex(['session', 'new', '--name', 'backend']);
   const backendPane = Number((sNew.stdout || '').trim());
-  await h1.cmd('wait 120');
+  await h1.cmd('wait 80');
 
   runRex(['agent', '--pane', String(logsPane2), '--name', 'claude', '--state', 'blocked', '--kind', 'permission', '--msg', 'Approve deploy']);
   let appInfo1 = await h1.cmd('appinfo');
@@ -369,24 +572,23 @@ createApp(App).mount();
   const dump1 = await h1.cmd('dump');
   await h1.quit();
 
-  check('examples/nex 三级拓扑与 rex CLI 联调：session new / window new / split --no-focus / zoom / ls -q 及后台 blocked 自动同步 Dock 未读角标与音效',
+  check('三级 Session->Window->Block 拓扑与 rex CLI 联调：session new / window new / split --no-focus (保留 ZOOM) / ls -q 及后台 blocked 自动同步 Dock 未读角标与音效',
     logsPane1 > 0 && logsPane2 > logsPane1 && logsPane3 > logsPane2 && backendPane > logsPane3 &&
     paneCount1 === 5 &&
     appInfo1.badge === '1' && appInfo1.attentions >= 1 && appInfo1.sounds >= 1 &&
-    ui1.some(s => s.includes('backend')) &&
-    ui1.some(s => s.includes('2 页')) &&
-    ui1.some(s => s.includes('4 窗')) &&
+    ui1.some(s => s.includes('backend · 1 页 · 1 窗')) &&
+    ui1.some(s => s.includes('workspace · 2 页 · 4 窗 · ZOOM')) &&
     dump1.rejects === 0 && h1.err === '',
-    { logsPane1, logsPane2, logsPane3, backendPane, paneCount1, appInfo1, uiSample: ui1.slice(0, 22), err: h1.err });
+    { logsPane1, logsPane2, logsPane3, backendPane, paneCount1, appInfo1, uiSample: ui1, err: h1.err });
 
-  // --- 第二次启动（相同 KUAW_DATA_DIR）：验证重启后自动恢复全部 2 个会话、窗口标签与 5 个分屏窗格！ ---
-  const h2 = launch(hlAsan, ['--size', '1280x820', nexBundle], env);
+  // --- 第二次启动（相同 KUAW_DATA_DIR）：验证重启后自动恢复全部 2 个会话、窗口标签与 5 个分屏窗格 ---
+  const h2 = launch(hlAsan, ['--size', '1280x820', topoBundle], env);
   await h2.cmd('start');
   let ui2 = [];
   for (let i = 0; i < 50; i++) {
     await h2.cmd('wait 50');
     ui2 = await h2.text();
-    if (existsSync(metaPath) && ui2.some(s => s.includes('backend')) && ui2.some(s => s.includes('4 窗'))) {
+    if (existsSync(metaPath) && ui2.some(s => s.includes('backend · 1 页 · 1 窗')) && ui2.some(s => s.includes('workspace · 2 页 · 4 窗'))) {
       break;
     }
   }
@@ -396,14 +598,12 @@ createApp(App).mount();
   const dump2 = await h2.cmd('dump');
   await h2.quit();
 
-  check('examples/nex 会话与分屏拓扑持久化恢复：重启后完整还原 workspace (2 页 · 4 窗) 与 backend 会话树（0 帧拒收 0 泄漏）',
+  check('会话与分屏拓扑持久化恢复：重启后完整还原 workspace (2 页 · 4 窗) 与 backend 会话树（0 帧拒收 0 泄漏）',
     restoredPanes === 5 &&
-    ui2.some(s => s.includes('workspace')) &&
-    ui2.some(s => s.includes('backend')) &&
-    ui2.some(s => s.includes('2 页')) &&
-    ui2.some(s => s.includes('4 窗')) &&
+    ui2.some(s => s.includes('workspace · 2 页 · 4 窗')) &&
+    ui2.some(s => s.includes('backend · 1 页 · 1 窗')) &&
     dump2.rejects === 0 && h2.err === '',
-    { restoredPanes, uiSample: ui2.slice(0, 22), rejects: dump2.rejects, err: h2.err });
+    { restoredPanes, uiSample: ui2, rejects: dump2.rejects, err: h2.err });
 }
 
 rmSync(W, { recursive: true, force: true });

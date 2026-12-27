@@ -194,6 +194,18 @@ importers:
         specifier: 3.4.4
         version: 3.4.4(typescript@5.9.3)
 
+  examples/hello:
+    dependencies:
+      '@kuaw/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../../packages/vue
+      vue:
+        specifier: 3.5.48
+        version: 3.5.48(typescript@5.9.3)
+
   examples/inspector:
     dependencies:
       '@kuaw/vue':
@@ -203,7 +215,7 @@ importers:
         specifier: 3.5.48
         version: 3.5.48(typescript@5.9.3)
 
-  examples/nex:
+  examples/pty-mini:
     dependencies:
       '@kuaw/ui':
         specifier: workspace:*

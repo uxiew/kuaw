@@ -10,7 +10,7 @@
 ### 1.0 版本号去泡沫化（`2.x` → `0.4.0` → `0.5.0` Beta）与 `v1.0.0` 晋升铁律
 
 - **为什么从内部 `2.x` 回归 `0.x` Beta**：此前 M9～M17 迭代中曾按功能批次将 `package.json` 递增至 `2.4.0`（远端留有 `v2.1.0`、`v2.1.1`、`v2.2.0` 三个早期里程碑 Git 标签，尚未向 `npmjs.com` 发布过任何包）。经总架构师全局审校：尽管 macOS 与 Windows 11 已完成物理真机真窗口实测，但 **Linux Wayland 物理桌面、iOS 完整 Xcode 真机归档与 Android Gradle/NDK 物理真机 APK 尚未走完物理真机终验**。在未达成五端真机全闭环前挂 `v2.*` 属于版本号虚高，因此自 `v0.4.0` 起统一回归 `0.x` Beta 治理，并在 M18（`v0.5.0` Beta）补齐 Android 原生 `android.webkit.WebView` 后端实现五端代码能力 100% 齐平。
-- **当前版本定级**：全仓 9 个 `package.json`（`@kuaw/{runtime,vue,ui,charts,updater,cli}`、`create-kuaw`、`examples/inspector` 与 `examples/nex`）统一为 **`0.7.0`**（Pre-1.0 Beta）；远端已有 `v2.1.0`～`v2.2.0` Git 标签作为历史内部里程碑保留，后续标签按 `v0.7.x` → `v1.0.0` 严守 SemVer 推进。
+- **当前版本定级**：全仓 10 个 `package.json`（`@kuaw/{runtime,vue,ui,charts,updater,cli}`、`create-kuaw`、`examples/hello`、`examples/pty-mini` 与 `examples/inspector`）统一为 **`0.7.0`**（Pre-1.0 Beta）；生产级原生终端工作台已独立为 [`uxiew/kex`](https://github.com/uxiew/kex)（`v0.1.0`）；远端已有 `v2.1.0`～`v2.2.0` Git 标签作为历史内部里程碑保留，后续标签按 `v0.7.x` → `v1.0.0` 严守 SemVer 推进。
 - **晋升 `v1.0.0` 的五项硬门槛（缺一不可升 `1.0`）**：
   1. **Linux 物理桌面终验**：在 Ubuntu 24.04+（Wayland + GTK4 + Fcitx5/IBus）真机安装 `.deb`，实测中文输入预编辑、脏矩形刷新、文件拖放与 `WebKitGTK 6.0` `<WebView>` OAuth 登录。
   2. **iOS 完整 Xcode 与真机终验**：在安装完整 Xcode（`iphoneos` SDK）的 macOS 上对 `kuaw eject ios` 产物执行 `xcodebuild archive`，并在物理 iPhone / iPad 真机实测 120Hz 滚动、软键盘避让、`NSURLSession` 流式 HTTPS、`UIActivityViewController` 分享与 `WKWebView`。
@@ -20,7 +20,7 @@
 
 ### 1.1 主线里程碑与总架构师审计交付基线（M0 → M24）
 
-- **里程碑完成度**：M0 至 M24 五端代码能力、完整跨平台系统与应用原生 API、C11 VSync 循环/旋转动效、`@kuaw/ui` 基础与桌面工作台组件库、`--ext pty` + `examples/nex` 三级拓扑智能体工作台与真实跨端工具链已全面闭环（**39 步、1,016 项断言**，CI 子集 26 步 728+ 项）。
+- **里程碑完成度**：M0 至 M24 五端代码能力、完整跨平台系统与应用原生 API、C11 VSync 循环/旋转动效、`@kuaw/ui` 基础与桌面工作台组件库、`--ext pty` 多智能体引擎（配轻量示例 `examples/hello` / `examples/pty-mini` 与独立产品仓 [`uxiew/kex`](https://github.com/uxiew/kex)）及真实跨端工具链已全面闭环（**39 步、1,016 项断言**，CI 子集 26 步 728+ 项）。
 - **最近十五项关键交付**：
   1. **M9（`7b989eb`，历史标签 `v2.0`）**：`.vue` 编译期静态子树自动蓝图化（100 张卡片首帧指令 `-93.4%`、内联 `v-for` 挂载提速 `3.7x`）、Pure ESM 1 对 1 转译 `kuaw npm-pack` + `create-kuaw`、五端零重型外部依赖发布打包器 `kuaw release`。
   2. **M10（`8068e5a`）**：C 主线程 `OP_ANIM` 属性插值动画引擎（`native/core/anim.c`，合成通道零 Yoga 重排、中途打断无缝折返、静止态 0 唤醒停表）、Vue `<Transition>` / `useAnimate` 与系统原生窗口毛玻璃材质（macOS `NSVisualEffectView` + Windows 11 DWM `mica / acrylic / tabbed`）。
@@ -43,14 +43,14 @@
   13. **M20 核心微内核、Vue 组件族与 CLI 移动端导出器正交解耦与设计模式重构（`v0.5.1` Beta，✅ 本轮完成）**：
       - **C11 微内核单一职责（SRP）物理拆分（`native/core/{core,damage,vlist}.c`）与后台工作池线程 QoS 分级（`native/core/ext.c`）**：将原 1,879 行单文件 `core.c` 拆分为 `core.c`（场景树、16 位样式表、`KUAW` v1 帧解码与 Yoga 布局）、`damage.c`（零 Yoga 依赖的 4 槽不相交 `KDamage` 脏矩形代数）与 `vlist.c`（C 托管零白屏 `VList` 槽位池与滚动条几何），内部通过私有 `internal.h` 协作，保持 `native/include/kuaw.h` 公共 ABI 100% 冻结；`ext.c` 为后台 C Worker 线程设置系统后台优先级（Apple `QOS_CLASS_UTILITY`、Windows `THREAD_PRIORITY_BELOW_NORMAL`），百万行 SQLite 并发扫描下 120Hz 滚动帧耗时增量压至 `< 0.05 ms`。
       - **`@kuaw/vue` 纯算法引擎与视图层分离（`overlay/*`、`virtual/*`）及 `@kuaw/cli` 策略模式解耦（`eject/*`）**：将 `overlay.ts`（846 行）拆分为 `overlay/{position,modal,Overlay,Popover,Tooltip,Dialog,Select}.ts` 7 个职责正交模块，将 `virtual.ts`（815 行）拆分为 `virtual/{delimited,pool,VirtualList,VirtualTable}.ts` 4 个模块，将 `eject.ts`（1,324 行）按 `MobileEjectStrategy` 策略契约拆分为 `eject/{sdk,ios,android}.ts` 3 个模块，顶层入口保持 100% 向后兼容重导出与 `kuaw npm-pack` 1 对 1 纯 ESM `.mjs` + `.d.ts` 零错误产物。
-  14. **M21–M23 跨平台系统 API 齐平、`@kuaw/ui` 零膨胀基础组件库与 `--ext pty` / `examples/nex` 原生终端工作台（`v0.6.0` Beta，✅ 已推送 `b962b80`）**：
+  14. **M21–M23 跨平台系统 API 齐平、`@kuaw/ui` 零膨胀基础组件库与 `--ext pty` 原生终端引擎（`v0.6.0` Beta，✅ 已推送 `b962b80`）**：
       - **M21 跨端系统 API 夯实**：六大原生宿主与 Node 开发态同构补齐 `fs.{stat, listDir, rename, copyFile, writeAtomic}`、`os.*`、`createStorage`、JS+C 微内核双层协议白名单 `shell.{isSafeExternalUrl, openExternal, openPath, revealItem}`、`alertDialog` / `confirmDialog` / `notify` 与窗口居中/置顶/最小尺寸控制（同步修复 Linux GTK4 `GtkFixed` `WIN_OP_MIN_SIZE` 画布尺寸隔离）。
       - **M22 `@kuaw/ui` 基础组件库（`packages/ui/`）**：交付 46 枚矢量图标与 35+ 展示/表单/导航/弹层/树形无障碍键盘可导航组件，严守 `"sideEffects": false` + `/* @__PURE__ */`（单组件引用增量仅 `+1,987 B`），接入 `kuaw npm-pack` 第 7 个标准发布包（`tests/m21_api_ui.mjs` 4/4）。
-      - **M23 纯 C11 `--ext pty`、`kex` 多智能体 CLI 与 `examples/nex` 工作台**：交付零外部库 POSIX PTY（`O_NONBLOCK` + `poll` + 先 `pthread_join` 后 `close` 零死锁退场）与 Windows 动态 `ConPTY`、VT100 主备屏、环形回滚、中日韩双宽折行、24-bit 真彩 RLE、OSC 7501 编程智能体状态机、`127.0.0.1` `0600` Bearer 控制服务、`bin/kex`（`rex`）分屏编排 CLI 及完整 `examples/nex` 工作台（macOS `1.31 MB` / Linux `1.33 MB` / Windows `1.49 MB` 单文件，0 非系统库，`tests/m22_nex.mjs` 7/7）。
-  15. **M24 原生桌面/移动应用级 API、C11 VSync 循环旋转动效、`@kuaw/ui` 沉浸式顶栏与 Rex 1.0.2 / Nex 0.4.0 深度对齐（`v0.7.0` Beta，✅ 本轮完成）**：
+      - **M23 纯 C11 `--ext pty` 与 `kex` 多智能体 CLI**：交付零外部库 POSIX PTY（`O_NONBLOCK` + `poll` + 先 `pthread_join` 后 `close` 零死锁退场）与 Windows 动态 `ConPTY`、VT100 主备屏、环形回滚、中日韩双宽折行、24-bit 真彩 RLE、OSC 7501 编程智能体状态机、`127.0.0.1` `0600` Bearer 控制服务与 `bin/kex`（`rex`）分屏编排 CLI（`tests/m22_nex.mjs` 7/7）。
+  15. **M24 原生桌面/移动应用级 API、C11 VSync 循环旋转动效、`@kuaw/ui` 沉浸式顶栏、Rex 1.0.2 / Nex 0.4.0 深度对齐及独立 `Kex` 产品仓拆离（`v0.7.0` Beta，✅ 本轮完成）**：
       - **M24-Native 六端应用与窗口进阶控制**：补齐 `WIN_OP_TITLEBAR`（`default | hiddenInset | frameless`）、`WIN_OP_FULLSCREEN`、`WIN_OP_START_DRAG`、`WIN_OP_GET` 8 字段状态及 `CMD_APP = 21` / `EV_APP_MENU = 22`（Dock 角标、注意弹跳、15 套程序化 SDF PNG 图标生成器、7 种 22.05kHz PCM WAV 耳标音合成器与原生顶部应用菜单栏），未使用时业务包 `+0 B` 摇树剥离。
       - **M24-Motion & UI 组件进化**：C11 微内核新增零重排中心旋转 `KANIM_ROTATE` 与零 JS 唤醒 VSync 循环/往返标记 `KANIM_DLY_LOOP` / `KANIM_DLY_PINGPONG` 及全局 `MotionProfile`；`@kuaw/ui` 新增 `<WindowTitlebar>`、`<WindowDragRegion>`、`<KeySequenceHud>` 并为 `<Spinner>`、`<Skeleton>`、`<Badge pulse>`、`<Tabs>`、`<Collapsible>`、`<ToastHost>` 接入原生动效（单 `<Badge>` 引用增量仅 `+2,307 B < 2,500 B`）。
-      - **M24-Nex 协议与三级工作台闭环**：消除 `vt_parser_feed` 持锁回包自死锁与跨线程 `fork()` 竞争（`spawn_mu`），完整对齐 OSC 7501 rev 0.4（含 `7501;?` 握手与 Base64 键值）、OSC 133 `A` 提示符跳转、OSC 52 安全剪贴板、OSC 7577 恢复协议、原子括号粘贴 `--submit`、全指令 `bin/rex`（`kex`）CLI，以及三级 `Session -> Window (Tab) -> Block (Pane)` 架构与跨重启拓扑恢复的 `examples/nex`（macOS `1.38 MB` / Linux `1.38 MB` / Windows `1.55 MB`，`tests/m24_rex_native_motion.mjs` 4/4）。
+      - **M24-Kex 协议闭环与框架/产品解耦**：消除 `vt_parser_feed` 持锁回包自死锁与跨线程 `fork()` 竞争（`spawn_mu`），完整对齐 OSC 7501 rev 0.4（含 `7501;?` 握手与 Base64 键值）、OSC 133 `A` 提示符跳转、OSC 52 安全剪贴板、OSC 7577 恢复协议、原子括号粘贴 `--submit` 与全指令 `bin/rex`（`kex`）CLI（`tests/m24_rex_native_motion.mjs` 4/4）；框架仓 `examples/` 收敛为轻量示例 `examples/hello`（`< 1.20 MB`）、`examples/pty-mini`（`< 1.35 MB`）与性能基准 `examples/inspector`，完整三级 `Session -> Window -> Block` 终端工作台迁入独立仓库 [`uxiew/kex`](https://github.com/uxiew/kex)（macOS `1.39 MB`，0 非系统库）。
 - **校准后（`v0.7.0` Beta）默认单文件体积与红线余量（不含 `--ext`，基于完整 `examples/inspector`，四端预编译 `kuaw-stub-*` 零扩展膨胀：`1,045,872` / `1,224,192` / `1,048,600` / `992,992 B`）**：
   - **macOS arm64**：`1,226,464 B`（`1.17 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`31.1 KB`**）
   - **Linux arm64**：`1,177,632 B`（`1.12 MB`，距 `< 1.20 MB` / `1,258,291 B` 红线余 **`78.8 KB`**）

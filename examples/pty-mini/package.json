@@ -1,0 +1,19 @@
+{
+  "name": "@kuaw/example-pty-mini",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal <100-line native PTY terminal and OSC 7501 agent status example",
+  "kuaw": {
+    "title": "kuaw PTY Mini",
+    "appId": "dev.kuaw.pty-mini",
+    "width": 860,
+    "height": 540,
+    "extensions": ["pty"]
+  },
+  "dependencies": {
+    "@kuaw/ui": "workspace:*",
+    "@kuaw/vue": "workspace:*",
+    "vue": "3.5.48"
+  }
+}

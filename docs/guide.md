@@ -51,9 +51,9 @@ node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/k
 # 8. 把 @kuaw/*（含 @kuaw/ui 与 @kuaw/updater 共 7 个包）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
 node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
-# 9. 运行全套或单项自动化验收门禁（全量 38 步 1001 项）
+# 9. 运行全套或单项自动化验收门禁（全量 39 步 1016 项）
 node packages/cli/bin/kuaw.mjs test
-node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m21 m22 hygiene
+node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m21 m22 m24 hygiene
 ```
 
 `kuaw init` 默认生成放在本仓库里跑的项目；加 `--standalone` 就和 `npm create kuaw` 生成的一样，用 npm 装依赖。
@@ -858,7 +858,7 @@ async function onShare() {
 </template>
 ```
 
-### 6.8 原生伪终端与编程智能体协作引擎（`--ext pty`、`kex` CLI 与 `examples/nex`）
+### 6.8 原生伪终端与编程智能体协作引擎（`--ext pty`、`kex` CLI 与轻量示例）
 
 通过 `kuaw dev --ext pty` 或 `kuaw build --ext pty`（默认不传时单文件与 `kuaw-stub-*` 严格 **`+0 B`**），`kuaw` 可按需静态编入纯 C11 伪终端与多智能体控制引擎 `native/ext/pty/`：
 
@@ -878,7 +878,7 @@ kex agent --state attention --agent claude --msg "等待确认数据库迁移方
 kex close --pane "$PANE"                          # 任务完成后关闭协作分屏并自动回收工作台布局树
 ```
 
-完整标杆应用见 **`examples/nex/`**（`pnpm dev:nex` / `pnpm build:nex:macos`），同时吃狗粮集成了 M21 系统服务、`@kuaw/ui` 组件库、`--ext pty,keychain`、多会话工作区、递归可拖拽二叉树分屏、10 套内置配色及 4 种外部终端配色文件（iTerm2 `.itermcolors`、Ghostty、Alacritty `.toml`、Windows Terminal `.json`）拖放一键导入。
+约 120 行的最小接入示例见仓内 **`examples/pty-mini/`**（`pnpm dev:pty` / `pnpm build:pty:macos`）；完整生产级原生终端与多智能体工作台见独立仓库 [**`uxiew/kex`**](https://github.com/uxiew/kex)（集成三级 `Session -> Window -> Block` 拓扑持久化恢复、15 套程序化应用图标、7 种合成耳标音效、10 套内置配色及 4 种外部终端配色文件一键导入）。
 
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
 

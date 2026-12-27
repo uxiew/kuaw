@@ -16,7 +16,7 @@ npm run dev        # 开窗口，改代码立刻生效
 
 ## 版本定位与五端真实成熟度矩阵（v0.7.0 Beta）
 
-`kuaw` 当前处于 **`v0.7.0`（Pre-1.0 Beta）** 阶段（注：早期内部迭代曾使用 `v2.0`～`v2.2.0` 里程碑标签，为真实反映跨端物理设备实测进度、杜绝版本号虚高，在正式发布至 npm 前统一回归 **`0.x` 语义化版本治理**；远端历史 Git 标签仅作里程碑归档保留）。目前五端核心原语、完整跨平台桌面与应用级原生 API（`fs.*` / `os.*` / `createStorage` / 双层协议白名单 `shell.*` / `alertDialog` / `confirmDialog` / `notify` / 沉浸式 `hiddenInset` 与无边框标题栏 / 原生全屏与窗口拖拽 / Dock 角标与注意弹跳 / 15 套程序化动态应用图标 / 7 种 PCM 耳标音效 / 原生顶部应用菜单栏）、C11 VSync 零 JS 唤醒循环/往返与旋转动效引擎、零默认膨胀基础组件库 **`@kuaw/ui`**（38+ 无障碍键盘可导航组件，含 `<WindowTitlebar>` 与 `<KeySequenceHud>`）以及 `--ext sqlite / keychain / webview / pty` 原生扩展均已齐平，同时内置深度对齐 Rex 1.0.2 & Nex 0.4.0 的跨平台原生终端与多智能体协作工作台 **`examples/nex`**（三级 `Session -> Window -> Block` 拓扑持久化恢复 + OSC 7501 rev 0.4 / OSC 52 / OSC 7577 / OSC 133 + `rex` / `kex` CLI 控制面，桌面单文件仅 `1.38～1.55 MB`）；在完成物理真机终验与商业证书公证前，版本号严格保持 `0.x`：
+`kuaw` 当前处于 **`v0.7.0`（Pre-1.0 Beta）** 阶段（注：早期内部迭代曾使用 `v2.0`～`v2.2.0` 里程碑标签，为真实反映跨端物理设备实测进度、杜绝版本号虚高，在正式发布至 npm 前统一回归 **`0.x` 语义化版本治理**；远端历史 Git 标签仅作里程碑归档保留）。目前五端核心原语、完整跨平台桌面与应用级原生 API（`fs.*` / `os.*` / `createStorage` / 双层协议白名单 `shell.*` / `alertDialog` / `confirmDialog` / `notify` / 沉浸式 `hiddenInset` 与无边框标题栏 / 原生全屏与窗口拖拽 / Dock 角标与注意弹跳 / 15 套程序化动态应用图标 / 7 种 PCM 耳标音效 / 原生顶部应用菜单栏）、C11 VSync 零 JS 唤醒循环/往返与旋转动效引擎、零默认膨胀基础组件库 **`@kuaw/ui`**（38+ 无障碍键盘可导航组件，含 `<WindowTitlebar>` 与 `<KeySequenceHud>`）以及 `--ext sqlite / keychain / webview / pty` 原生扩展均已齐平；框架仓 `examples/` 保持轻量教学示例（`examples/hello`、`examples/pty-mini` 与万行压测基准 `examples/inspector`），基于 `kuaw` 构建的完整原生终端与多智能体协作工作台已解耦为独立产品仓库 [**Kex**](https://github.com/uxiew/kex)（对标 Rex 1.0.2 & Nex 0.4.0，三级 `Session -> Window -> Block` 拓扑持久化恢复 + OSC 7501 rev 0.4 / OSC 52 / OSC 7577 / OSC 133 + `rex` / `kex` CLI 控制面，macOS 单文件仅 `1.39 MB`）；在完成物理真机终验与商业证书公证前，版本号严格保持 `0.x`：
 
 | 平台目标 | 当前成熟度等级 | 已完成的真实工具链与宿主实证 | 晋升 `v1.0.0` 前待补齐的物理真机项 |
 | --- | --- | --- | --- |
@@ -33,7 +33,7 @@ npm run dev        # 开窗口，改代码立刻生效
 | 指标 | macOS arm64 | Windows 11 x64 | Linux x64 / arm64 | iOS / Android 移动端（无 JIT） |
 | --- | --- | --- | --- | --- |
 | **默认单文件发布体积（`inspector`）** | **`1.17 MB`** (`1,226,464 B`) | **`1.34 MB`** (`1,409,024 B`) | x64 **`1.18 MB`** (`1,233,272 B`) / arm64 **`1.12 MB`** (`1,177,632 B`) | 双切片 `.xcframework` / `16 KB` 对齐 `.aar` & `.apk` |
-| **`examples/nex`（`--ext pty,keychain` + `@kuaw/ui`）** | **`1.38 MB`** (`1,441,840 B`) | **`1.55 MB`** (`1,628,160 B`) | x64 **`1.38 MB`** (`1,450,768 B`) | 0 非系统动态库、0 本机路径泄漏 |
+| **独立实战项目 [`Kex`](https://github.com/uxiew/kex)（`--ext pty,keychain` + `@kuaw/ui`）** | **`1.39 MB`** (`1,458,240 B`) | **`1.55 MB`** (`1,628,160 B`) | x64 **`1.38 MB`** (`1,450,768 B`) | 0 非系统动态库、0 本机路径泄漏 |
 | **系统库依赖** | 仅系统 AppKit / CoreText / ImageIO（Carbon 按需 `dlopen`） | 仅 Win10+ 系统自带 DLL（`Shell_NotifyIconW` / WIC COM） | 仅 `glibc 2.28`（GTK4 / GdkPixbuf 运行时 `dlopen`） | 仅系统 UIKit / ImageIO / Android NDK `liblog` |
 | **零 C 编译器秒级封包（`kuaw pack`）** | **`0.27～0.35 秒`**（纯 JS SHA-256 重签） | **`0.27～0.42 秒`**（PE Overlay） | **`0.27～0.61 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
 | **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`12.9 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`33.5 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |
@@ -52,7 +52,7 @@ npm run dev        # 开窗口，改代码立刻生效
 - **轻量单文件安全自更新（`@kuaw/updater` + `kuaw update-keygen` / `kuaw update-sign`，M15）**：`0` 新增 C 微内核指令，无需引入 Electron Squirrel / Sparkle 等重型更新器，同时支持零编译器 `kuaw pack` 与 `kuaw build --ext` 单文件应用；远端仅需静态托管 `latest.json` 与单文件二进制，客户端先通过内置 RFC 8032 / ZIP-215 Ed25519（`kuaw-update-v1` 域隔离签名锁死 `appId / version / platform / size / sha256`）与 SemVer 2.0.0 防降级校验清单（验签失败时 **0 字节**拉取二进制），再流式增量计算 FIPS 180-4 SHA-256 写入同卷临时文件，校验无误后执行跨平台原子自替换（macOS / Linux 同卷新 inode `rename` 规避 `ETXTBSY` 与 Apple Silicon `amfid` 页哈希 `SIGKILL`，Windows `MoveFileExW` `.old` 移位加失败回滚与重启自动清理）并平滑拉起新版本（[用法](./docs/guide.md#65-单文件安全自更新kuawupdater-与-kuaw-update-sign)）。
 - **五端全齐平按需系统原生 WebView 逃生舱（`--ext webview` + `<WebView>`，M16 & M18）**：`0` 新增 C 微内核指令，默认应用与四端预编译 `kuaw-stub-*` 严格保持 **`+0 B`**（未引用时 JS 运行时与组件 100% 摇树剥离）；仅当业务确需内嵌第三方 OAuth 2.0 网页授权、扫码鉴权或富 HTML 报表预览时，通过 `--ext webview` 按需接入 `WvBackendOps` 统一后端虚表，运行时对接五端系统内置 WebView：**`WKWebView`**（macOS / iOS `dlopen` `WebKit.framework` + KVO 实时标题监听 + 受限只读沙盒自动降级内存级 `nonPersistentDataStore`）、**`WebView2`**（Windows 动态 COM vtable + `SetWindowRgn` 裁剪）、**`WebKitGTK 6.0`**（Linux `dlopen` + `GtkFixed` + `notify::title`）与 **`android.webkit.WebView`**（Android UI Looper 主从队列 + `FrameLayout` 硬件裁剪 + `@JavascriptInterface` 双向桥），在 `<Split>` 拖拽缩放、`<ScrollView>` 滚动裁剪与 `<Dialog>` 模态遮挡下实时同步原生子视图几何与显隐，内置 `window.kuaw.{postMessage, onMessage}`、`initScript` 文档起点注入与 `evaluateJavaScript`（含 UTF-16 Emoji 代理对还原与 JS 异常透传），桌面四目标单文件（macOS arm64 `1.17 MB`、Windows x64 `1.35 MB`、Linux x64 `1.19 MB` / arm64 `1.13 MB`）保持 **0 非系统动态库依赖**（[用法](./docs/guide.md#66-可选系统原生-webview-逃生舱--ext-webview-与-webview)）。
 - **跨平台系统与应用原生 API 齐平（M21 & M24）及零默认膨胀基础组件库 `@kuaw/ui`（M22 & M24）**：在六大原生宿主与 `kuaw dev` Node 宿主上补齐文件系统原语 `fs.{stat, listDir, rename, copyFile, writeAtomic}`、环境与纯路径工具 `os.*`、键值原子存储 `createStorage`、JS+C 微内核双层协议白名单 `shell.{isSafeExternalUrl, openExternal, openPath, revealItem}`、系统原生模态确认框与通知 `alertDialog` / `confirmDialog` / `notify`、桌面窗口进阶控制（`centerWindow` / `setWindowAlwaysOnTop` / `setWindowMinSize` / `setWindowTitlebar('default' | 'hiddenInset' | 'frameless')` / `setWindowFullscreen` / `toggleWindowFullscreen` / `startWindowDrag` / `getWindowState`），以及按需摇树 **`+0 B`** 的应用级原生集成（`setAppBadge` / `requestUserAttention` / `setAppIcon` + 15 套程序化 SDF PNG 图标生成器 `generateAppIconPngUri` / `playSound` & 7 种 22.05kHz PCM 耳标音效 `playSoundCue` / `setAppMenu` & `onAppMenu`）；配套独立 Pure ESM 组件库 **`@kuaw/ui`**（`packages/ui/`，`"sideEffects": false` + `/* @__PURE__ */`，仅引入 `<Badge>` 打包增量仅 **`+2,307 B`**），提供 46 枚矢量图标与 38+ 无障碍键盘可导航组件（含原生 VSync 旋转 `<Spinner>`、呼吸 `<Skeleton>` 与 `<Badge pulse>`、弹簧滑动 `<Tabs>`、折叠动画 `<Collapsible>` / `<Accordion>`、沉浸式红绿灯自适应 `<WindowTitlebar>` / `<WindowDragRegion>` 与 `which-key` 前缀提示胶囊 `<KeySequenceHud>`）（[用法](./docs/guide.md#36-零默认膨胀跨平台基础组件库kuawui)）。
-- **纯 C11 原生伪终端引擎（`--ext pty`）、`rex` / `kex` 多智能体 CLI 与 `examples/nex` 原生终端工作台（M23 & M24）**：不传 `--ext pty` 时默认应用与四端 `kuaw-stub-*` 严格保持 **`+0 B`**；启用后在纯 C11 内提供 POSIX `posix_openpt`（`0` `-lutil` 外部依赖）与 Windows 动态 `ConPTY`（`0` 额外 DLL 导入）、完整 VT100/xterm 状态机、主/备双屏幕（`?1049h/l`）、3,000+ 行环形历史回滚、中日韩/Emoji 双宽折行、24-bit 真彩 RLE 快照、全文检索，并深度对齐 **OSC 7501 rev 0.4**（冒号键值、Base64 `title`/`msg` 解码、`ESC ] 7501 ; ? ST` 特性握手回写、`blocked` + `kind=permission|question|auth`）、**OSC 133 `A`**（64 槽提示符行索引支持 `Mod+Up/Down` 跳转，自动清除 `working`/`blocked` 且保留 `done`/`error`）、**OSC 52**（焦点窗格门控安全剪贴板）、**OSC 7577**（进程恢复元数据）与原子括号粘贴 `--submit`；自动向子进程注入 `$REX_BLOCK` / `$REX_SERVER` / `$REX_BIN_DIR` / `$OSC7577_TOKEN` 与完整 `bin/rex`（同构 `bin/kex`：`new / ls -q / run / split --no-focus / focus / zoom / swap / resize / send --submit / send-key / capture / wait / agent / open / close / session / window / block / whoami`）；标杆工作台 **`examples/nex`** 完整实现三级 **`Session -> Window (Tab) -> Block (Pane)`** 架构与跨重启会话/分屏树持久化恢复、15 套实时应用图标、7 种合成耳标音效、文件拖放投递与复制光效，macOS `1.38 MB` / Linux `1.38 MB` / Windows `1.55 MB` 单文件直出（[用法](./docs/guide.md#68-原生伪终端与编程智能体协作引擎--ext-ptykex-cli-与-examplesnex)）。
+- **纯 C11 原生伪终端引擎（`--ext pty`）、`rex` / `kex` 多智能体 CLI 与独立终端工作台 [Kex](https://github.com/uxiew/kex)（M23 & M24）**：不传 `--ext pty` 时默认应用与四端 `kuaw-stub-*` 严格保持 **`+0 B`**；启用后在纯 C11 内提供 POSIX `posix_openpt`（`0` `-lutil` 外部依赖）与 Windows 动态 `ConPTY`（`0` 额外 DLL 导入）、完整 VT100/xterm 状态机、主/备双屏幕（`?1049h/l`）、3,000+ 行环形历史回滚、中日韩/Emoji 双宽折行、24-bit 真彩 RLE 快照、全文检索，并深度对齐 **OSC 7501 rev 0.4**（冒号键值、Base64 `title`/`msg` 解码、`ESC ] 7501 ; ? ST` 特性握手回写、`blocked` + `kind=permission|question|auth`）、**OSC 133 `A`**（64 槽提示符行索引支持 `Mod+Up/Down` 跳转，自动清除 `working`/`blocked` 且保留 `done`/`error`）、**OSC 52**（焦点窗格门控安全剪贴板）、**OSC 7577**（进程恢复元数据）与原子括号粘贴 `--submit`；自动向子进程注入 `$REX_BLOCK` / `$REX_SERVER` / `$REX_BIN_DIR` / `$OSC7577_TOKEN` 与完整 `bin/rex`（同构 `bin/kex`：`new / ls -q / run / split --no-focus / focus / zoom / swap / resize / send --submit / send-key / capture / wait / agent / open / close / session / window / block / whoami`）。仓内提供约 120 行轻量接入示例 **`examples/pty-mini`**（`< 1.35 MB`），完整三级 **`Session -> Window (Tab) -> Block (Pane)`** 原生终端产品已解耦至独立仓库 [**`uxiew/kex`**](https://github.com/uxiew/kex)（[用法](./docs/guide.md#68-原生伪终端与编程智能体协作引擎--ext-ptykex-cli-与轻量示例)）。
 - **移动端独立上架壳工程导出与输入/生命周期/分享闭环（`kuaw eject ios|android`，M17）**：桌面四端预编译 `kuaw-stub-*` 与默认单文件应用严格保持 **`+0 B`**（`KUAW_MOBILE_CAP` 编译门控 + 未引用时 JS 100% 摇树剥离）；`kuaw eject` 一键导出 Xcode 工程（`ios/`：通过 `plutil -lint` 的确定性 `project.pbxproj`、`SceneDelegate`、`LaunchScreen.storyboard`、防 `ITMS-91053` 的 `PrivacyInfo.xcprivacy`、防 `ITMS-90717` 的 24 位无透明通道 `1024×1024` 图标与 `KuawCore.xcframework`）及 Android Studio / Gradle 工程（`android/`：`compileSdk/targetSdk = 35`、`16 KB` 页对齐 `useLegacyPackaging = false` / `extractNativeLibs="false"`、`adjustResize` + `WindowInsets.Type.ime()`、内置零 AndroidX 依赖的只读沙盒分享 `KuawFileProvider` 与无 NDK 自动回退的内置 `CMakeLists.txt`），并提供 `--sync` 增量刷新业务包而不覆盖用户手改签名与权限；内置 `useViewport().keyboardHeight` / `keyboardOpen` 与 `<ScrollView>` 聚焦 `<Input>` 软键盘双向自动避让（含短表单动态滚动余量与收起归位）、`useAppLifecycle` / `onAppLifecycle` 前后台与低内存状态流（进后台自动取消未闭合触屏手势）及 `share()` 系统原生分享面板（iOS `UIActivityViewController` 含 iPad Popover 锚点、Android `KuawFileProvider` + `Intent.createChooser`）（[用法](./docs/guide.md#67-移动端独立上架壳工程kuaw-eject与软键盘避让--生命周期--系统分享)）。
 - **一条命令出安装包（`kuaw release`）**：macOS `.app` / `.dmg`（可同时支持 Intel 和 Apple 芯片）、Windows `.exe` / `.zip`、Linux `.deb` / `.tar.gz`、iOS `.xcframework`、Android `.aar`，附 `SHA256SUMS.txt`。Windows 和 Linux 的包在任何系统上都能出，不需要额外工具。
 - **M1–M8 & M16 全平台原生组件、宿主无关 C 扩展插件 ABI（`kuaw_ext_v1` / 按需静态编入 `ext-sqlite`、`ext-keychain` & `ext-webview`）、系统托盘/全局热键/跨重启布局恢复、顶层浮层/模态焦点陷阱、OS 原生位图、零膨胀矢量微图表、触屏物理、读屏无障碍与系统/网络服务矩阵**：
@@ -89,7 +89,8 @@ node packages/cli/bin/kuaw.mjs init ./my-workbench --title "跨端工作台"
 
 # 1. 开发模式：自动增量编译原生宿主、拉起窗口、开启 <60ms HMR 与 9229 调试端口
 pnpm dev
-pnpm dev:nex
+pnpm dev:hello
+pnpm dev:pty
 
 # 2. 零 C 编译器秒级单文件封包（< 0.4 秒注入 JS 包并完成纯 JS Mach-O SHA-256 重签 / PE / ELF64 封包）
 pnpm pack:macos
@@ -100,7 +101,7 @@ pnpm pack:linux
 pnpm build:macos
 pnpm build:windows
 pnpm build:linux
-pnpm build:nex:macos
+pnpm build:pty:macos
 node packages/cli/bin/kuaw.mjs build ./my-workbench --ext sqlite,keychain,webview,pty
 
 # 4. 出正式安装包、导出 iOS/Android 独立上架壳工程、生成 Ed25519 自更新签名清单 latest.json、把 @kuaw/* 打成 npm 包
@@ -172,9 +173,10 @@ kuaw/
 │   ├── updater/             # @kuaw/updater：单文件安全自更新包（RFC 8032 / ZIP-215 Ed25519 验签、SemVer 2.0.0 防降级、流式 FIPS 180-4 SHA-256、原子自替换与 useUpdater）
 │   ├── cli/                 # @kuaw/cli：脚手架（init）、开发服务（dev）、SFC/TSX 编译与静态下沉、封包（pack）、源码编译（build --ext）、安装包（release）、iOS/Android 上架壳工程策略导出（eject/{sdk,ios,android}）、自更新密钥/清单签名（update-keygen / update-sign）、npm 打包（npm-pack）与二进制审计
 │   └── create-kuaw/         # create-kuaw：npm create kuaw 用的零依赖脚手架
-├── examples/
-│   ├── inspector/           # 跨桌面与移动端自适应报文检视工作台（50/s 实时流、系统托盘与全局热键唤醒、跨重启窗口/分栏恢复、Dialog 模态新建、Tooltip、Image、顶层 Select、冻结列/多选导出/排序/调列宽 VirtualTable、Sparkline 趋势）
-│   └── nex/                 # 跨平台原生终端与编程智能体协作工作台（--ext pty,keychain + @kuaw/ui，多会话工作区、递归分屏树、OSC 7501 状态感知、kex/rex 多分屏 CLI、4 格式配色拖放导入）
+├── examples/                # 轻量教学与基准示例（大型实战项目解耦为独立仓库，如 https://github.com/uxiew/kex）
+│   ├── hello/               # ~50 行极简起步示例（Vue 3 SFC + @kuaw/ui 卡片/开关/角标 + 主题热切 + 原生通知，< 1.20 MB）
+│   ├── pty-mini/            # ~120 行轻量伪终端示例（--ext pty + WindowTitlebar + OSC 7501 状态感知 + kex/rex CLI 挂载，< 1.35 MB）
+│   └── inspector/           # 20,000+ 行 VirtualTable 性能基准与全原语检视示例（50/s 实时流、托盘/全局热键、文件拖放、Sparkline）
 ├── tests/                   # 端到端自动化门禁套件（单测、40 万帧 Fuzz、类型反查、无头回归、封包、脚手架、移动端、C 扩展、静态下沉与发布包、动画与毛玻璃、富文本、脏矩形与黄金像素、划词复制与文件拖放、ProxyDesk 实战长尾门禁、单文件自更新门禁、系统 WebView 逃生舱门禁、仓库洁癖）
 └── docs/
     ├── guide.md             # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport/useAppLifecycle/useHotkey、fetch/系统服务/share、C 扩展、单文件自更新、系统 WebView 逃生舱、kuaw eject、无障碍与无头 REPL）

@@ -38,12 +38,12 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run full headless, sanitizer, fuzz, cross-compile, pack, m5, init, m8..m17, m21, m22 & hygiene gates
+      - name: Run full headless, sanitizer, fuzz, cross-compile, pack, m5, init, m8..m17, m21, m22, m24 & hygiene gates
         run: |
           node tests/run.mjs \
             build-native build-macos build-windows build-linux \
             unit types fuzz-1 fuzz-2 \
-            headless asan-headless pack m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m21 m22 hygiene
+            headless asan-headless pack m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m21 m22 m24 hygiene
 
       - name: Build and audit prebuilt zero-compiler stubs (macOS / Windows / Linux)
         run: |
@@ -71,11 +71,13 @@ jobs:
           VERSION="$(jq -r .version packages/cli/package.json)"
           UI_VERSION="$(jq -r .version packages/ui/package.json)"
           APP_VERSION="$(jq -r .version examples/inspector/package.json)"
-          NEX_VERSION="$(jq -r .version examples/nex/package.json)"
+          HELLO_VERSION="$(jq -r .version examples/hello/package.json)"
+          PTY_VERSION="$(jq -r .version examples/pty-mini/package.json)"
           test "$GITHUB_REF_NAME" = "v$VERSION" || { echo "tag $GITHUB_REF_NAME != package version $VERSION"; exit 1; }
           test "$UI_VERSION" = "$VERSION" || { echo "ui version $UI_VERSION != package version $VERSION"; exit 1; }
           test "$APP_VERSION" = "$VERSION" || { echo "inspector version $APP_VERSION != package version $VERSION"; exit 1; }
-          test "$NEX_VERSION" = "$VERSION" || { echo "nex version $NEX_VERSION != package version $VERSION"; exit 1; }
+          test "$HELLO_VERSION" = "$VERSION" || { echo "hello version $HELLO_VERSION != package version $VERSION"; exit 1; }
+          test "$PTY_VERSION" = "$VERSION" || { echo "pty-mini version $PTY_VERSION != package version $VERSION"; exit 1; }
 
       # KUAW_APPLE_SIGN_IDENTITY / KUAW_APPLE_NOTARY_PROFILE / KUAW_WIN_SIGN_CMD 没配置时出临时签名的包，见 docs/guide.md
       - name: Build npm tarballs and desktop release bundles
