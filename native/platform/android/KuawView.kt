@@ -218,6 +218,8 @@ class KuawView(
     const val CMD_HTTP_STREAM = 10
     const val CMD_HTTP_ABORT = 11
     const val CMD_SHARE = 18
+    const val CMD_SHELL = 19
+    const val CMD_ALERT = 20
 
     const val WV_OP_PROBE = 0
     const val WV_OP_CREATE = 1
@@ -1344,6 +1346,73 @@ class KuawView(
                 nativeReplyCmd(reqId, 0, "")
               }
             }
+            postInvalidateOnAnimation()
+          }
+        }
+        CMD_SHELL -> {
+          val lower = payload.lowercase()
+          val safeScheme = argA == 0u && payload.length in 7..4096 &&
+            (lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:")) &&
+            payload.none { it.code <= 0x20 || it.code == 0x7f || it == '"' || it == '\'' || it == '`' }
+          if (!safeScheme) {
+            nativeReplyCmd(reqId, 0, "")
+          } else {
+            try {
+              val intent = Intent(Intent.ACTION_VIEW, Uri.parse(payload)).apply {
+                if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              }
+              context.startActivity(intent)
+              nativeReplyCmd(reqId, 1, "")
+            } catch (_: Throwable) {
+              nativeReplyCmd(reqId, 0, "")
+            }
+          }
+          postInvalidateOnAnimation()
+        }
+        CMD_ALERT -> {
+          val n0 = payload.indexOf('\n')
+          val n1 = if (n0 >= 0) payload.indexOf('\n', n0 + 1) else -1
+          val n2 = if (n1 >= 0) payload.indexOf('\n', n1 + 1) else -1
+          val title = if (n0 >= 0) payload.substring(0, n0) else payload
+          val okLbl = if (n0 >= 0 && n1 >= 0) payload.substring(n0 + 1, n1) else ""
+          val cancelLbl = if (n1 >= 0 && n2 >= 0) payload.substring(n1 + 1, n2) else ""
+          val msg = if (n2 >= 0) payload.substring(n2 + 1) else ""
+          if (argA == 1u) {
+            val txt = if (title.isNotEmpty() && msg.isNotEmpty()) "$title: $msg" else msg.ifEmpty { title }
+            android.widget.Toast.makeText(context, txt.ifEmpty { "kuaw" }, android.widget.Toast.LENGTH_LONG).show()
+            nativeReplyCmd(reqId, 1, "")
+            postInvalidateOnAnimation()
+          } else if (context is android.app.Activity) {
+            var replied = false
+            val b = android.app.AlertDialog.Builder(context)
+              .setTitle(title.ifEmpty { "kuaw" })
+              .setMessage(msg)
+              .setPositiveButton(okLbl.ifEmpty { "确定" }) { _, _ ->
+                if (!replied) {
+                  replied = true
+                  nativeReplyCmd(reqId, 1, "")
+                  postInvalidateOnAnimation()
+                }
+              }
+              .setOnCancelListener {
+                if (!replied) {
+                  replied = true
+                  nativeReplyCmd(reqId, 0, "")
+                  postInvalidateOnAnimation()
+                }
+              }
+            if (cancelLbl.isNotEmpty()) {
+              b.setNegativeButton(cancelLbl) { _, _ ->
+                if (!replied) {
+                  replied = true
+                  nativeReplyCmd(reqId, 0, "")
+                  postInvalidateOnAnimation()
+                }
+              }
+            }
+            b.show()
+          } else {
+            nativeReplyCmd(reqId, 0, "")
             postInvalidateOnAnimation()
           }
         }

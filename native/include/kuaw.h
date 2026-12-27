@@ -130,23 +130,31 @@ enum {
 #endif
   CMD_SEL_GET = 17,     // 读取当前活跃静态文本选区 UTF-8 字符串（无选区回 seq=0, ""）
   CMD_SHARE = 18,       // 系统原生分享面板（UIActivityViewController / Intent.ACTION_SEND）：前三行 title/url/files，第 4 行起为正文
+  CMD_SHELL = 19,       // 系统安全外链/本地文件/目录打开与高亮定位：arg_a 为 SHELL_OP_*，payload 为 URL 或 UTF-8 路径
+  CMD_ALERT = 20,       // 系统原生模态警告/确认框与桌面通知：arg_a 为 ALERT_OP_*，arg_b 为级别，payload 按行分段
   CMD_MAX
 };
+enum { SHELL_OPEN_URL = 0, SHELL_OPEN_PATH = 1, SHELL_REVEAL_PATH = 2 };
+enum { ALERT_MODAL = 0, ALERT_NOTIFY = 1 };
+enum { ALERT_INFO = 0, ALERT_WARN = 1, ALERT_ERROR = 2 };
 #define KSEL_BG 0x3b82f655u
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
 enum { TRAY_ENABLE = 1, TRAY_CLOSE_HIDE = 2 };
 enum { TRAY_EV_ACTIVATE = 0, TRAY_EV_MENU = 1, TRAY_EV_CLOSE_HIDE = 2 };
 enum { GKEY_MAX_SLOTS = 64, GKEY_REG_BIT = 0x8000u };
 enum {
-  WIN_OP_GET = 0,        // 查询当前窗口几何与显隐："x,y,w,h,visible,maximized"（w,h 为内容区 DIP 逻辑尺寸）
-  WIN_OP_SET_BOUNDS = 1, // 设置窗口位置与内容区逻辑尺寸：payload 为 "x,y,w,h"（x 或 y 为 nan 表示不移动仅改尺寸）
-  WIN_OP_SHOW = 2,       // 显示并激活主窗口（从托盘隐藏或最小化态唤醒）
-  WIN_OP_HIDE = 3,       // 隐藏主窗口至后台/托盘（不退出进程）
-  WIN_OP_MINIMIZE = 4,   // 最小化主窗口
-  WIN_OP_MAXIMIZE = 5,   // 最大化/缩放主窗口
-  WIN_OP_RESTORE = 6,    // 从最大化或最小化恢复常规窗口
-  WIN_OP_QUIT = 7,       // 忽略 closeToTray 拦截，立即退出宿主进程
-  WIN_OP_SET_BACKDROP = 8, // 窗口背后的系统毛玻璃材质：arg_b 为 WIN_BACKDROP_*。这个系统没有就回 0，不报错
+  WIN_OP_GET = 0,            // 查询当前窗口几何与显隐："x,y,w,h,visible,maximized"（w,h 为内容区 DIP 逻辑尺寸）
+  WIN_OP_SET_BOUNDS = 1,     // 设置窗口位置与内容区逻辑尺寸：payload 为 "x,y,w,h"（x 或 y 为 nan 表示不移动仅改尺寸）
+  WIN_OP_SHOW = 2,           // 显示并激活主窗口（从托盘隐藏或最小化态唤醒）
+  WIN_OP_HIDE = 3,           // 隐藏主窗口至后台/托盘（不退出进程）
+  WIN_OP_MINIMIZE = 4,       // 最小化主窗口
+  WIN_OP_MAXIMIZE = 5,       // 最大化/缩放主窗口
+  WIN_OP_RESTORE = 6,        // 从最大化或最小化恢复常规窗口
+  WIN_OP_QUIT = 7,           // 忽略 closeToTray 拦截，立即退出宿主进程
+  WIN_OP_SET_BACKDROP = 8,   // 窗口背后的系统毛玻璃材质：arg_b 为 WIN_BACKDROP_*。这个系统没有就回 0，不报错
+  WIN_OP_CENTER = 9,         // 将主窗口在当前显示器工作区居中，回传最新几何状态
+  WIN_OP_ALWAYS_ON_TOP = 10, // 设置窗口置顶状态：arg_b 为 1 置顶，0 取消置顶
+  WIN_OP_MIN_SIZE = 11,      // 设置窗口最小内容区逻辑宽高：payload 为 "min_w,min_h"
   WIN_OP_MAX
 };
 enum { WIN_BACKDROP_NONE = 0, WIN_BACKDROP_MICA = 1, WIN_BACKDROP_ACRYLIC = 2, WIN_BACKDROP_TABBED = 3, WIN_BACKDROP_MAX };
@@ -445,6 +453,20 @@ static inline float radius_of(const KStyle *s) { return s->flags >> S_RADIUS; }
 static inline uint32_t hint_color_of(const KStyle *s) { return (s->fg & 0xffffff00u) | (((s->fg & 0xffu) * 115u) / 255u); }
 static inline bool is_multi_input(const Node *n) { return n->kind == K_INPUT && (n->flags & NF_MULTI) && !(n->flags & NF_PASS); }
 static inline bool is_pass_input(const Node *n) { return n->kind == K_INPUT && (n->flags & NF_PASS); }
+// 跨端外链白名单校验：仅放行 https://、http:// 与 mailto:，阻断 javascript: / data: / file: 与命令控制字符注入
+static inline bool kuaw_safe_ext_url(const char *s, uint32_t len) {
+  if (!s || len < 7u || len > 4096u) return false;
+  for (uint32_t i = 0; i < len; i++) {
+    uint8_t c = (uint8_t)s[i];
+    if (c <= 0x20u || c == 0x7fu || c == '"' || c == '\'' || c == '`') return false;
+  }
+  char p[8] = {0};
+  for (uint32_t i = 0; i < 8u && i < len; i++) p[i] = (s[i] >= 'A' && s[i] <= 'Z') ? (char)(s[i] + 32) : s[i];
+  bool https = len > 8u && p[0]=='h' && p[1]=='t' && p[2]=='t' && p[3]=='p' && p[4]=='s' && p[5]==':' && p[6]=='/' && p[7]=='/';
+  bool http = len > 7u && p[0]=='h' && p[1]=='t' && p[2]=='t' && p[3]=='p' && p[4]==':' && p[5]=='/' && p[6]=='/';
+  bool mail = len > 7u && p[0]=='m' && p[1]=='a' && p[2]=='i' && p[3]=='l' && p[4]=='t' && p[5]=='o' && p[6]==':';
+  return https || http || mail;
+}
 
 // ---------- 共享原生输入框状态机（core/field.c）----------
 // 全窗口按模式（单行 / 多行 / 密码）共享常数个系统输入控件，谁被点中就归谁。版本号、预编辑、收起时机都在公共代码里。

@@ -464,6 +464,10 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     host_emit(EV_REPLY, req_id, 0, "", 0);
     return;
   }
+  if (cmd == CMD_SHELL && (a != SHELL_OPEN_URL || !kuaw_safe_ext_url(s, len))) {
+    host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
   if (cmd == CMD_WINDOW) {
     if (a == WIN_OP_GET) {
       char buf[80];

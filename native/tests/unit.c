@@ -2365,6 +2365,109 @@ static void m17_mobile_keyboard_lifecycle_share(void) {
   core_reset();
 }
 
+static void m21_m23_system_and_pty_ext(void) {
+  core_reset();
+  // 1. M21 C 边界 URL 白名单、CMD_SHELL / CMD_ALERT / WIN_OP_* 协议防篡改与合法帧透传
+  bool url_guard = kuaw_safe_ext_url("https://github.com/uxiew/kuaw", 29) &&
+                   kuaw_safe_ext_url("mailto:dev@example.com", 22) &&
+                   !kuaw_safe_ext_url("javascript:alert(1)", 19) &&
+                   !kuaw_safe_ext_url("file:///etc/passwd", 18) &&
+                   !kuaw_safe_ext_url("data:text/html,<h1>x</h1>", 25) &&
+                   !kuaw_safe_ext_url("https://a.com/\"inject", 21);
+  Fb bad_sh = {0};
+  sc_cmd(&bad_sh, 921, CMD_SHELL, SHELL_OPEN_URL, 0, "javascript:evil()");
+  bool rej_js = fb_apply(&bad_sh) != NULL;
+  sc_cmd(&bad_sh, 922, CMD_SHELL, SHELL_OPEN_URL, 0, "file:///etc/hosts");
+  bool rej_file = fb_apply(&bad_sh) != NULL;
+  sc_cmd(&bad_sh, 923, CMD_SHELL, 99u, 0, "/tmp");
+  bool rej_op = fb_apply(&bad_sh) != NULL;
+  sc_cmd(&bad_sh, 924, CMD_ALERT, 99u, 0, "x");
+  bool rej_al = fb_apply(&bad_sh) != NULL;
+
+  Fb ok_m21 = {0};
+  sc_cmd(&ok_m21, 925, CMD_SHELL, SHELL_OPEN_URL, 0, "https://github.com/uxiew/kuaw");
+  bool sh_pass = !fb_apply(&ok_m21) && cmd_last[0] == 925 && cmd_last[1] == CMD_SHELL && cmd_last[2] == SHELL_OPEN_URL;
+  sc_cmd(&ok_m21, 926, CMD_ALERT, ALERT_MODAL, ALERT_WARN, "确认\n确定\n取消\n是否继续？");
+  bool al_pass = !fb_apply(&ok_m21) && cmd_last[0] == 926 && cmd_last[1] == CMD_ALERT && cmd_last[3] == ALERT_WARN;
+  sc_cmd(&ok_m21, 927, CMD_WINDOW, WIN_OP_MIN_SIZE, 0, "640,420");
+  bool min_pass = !fb_apply(&ok_m21) && cmd_last[1] == CMD_WINDOW && cmd_last[2] == WIN_OP_MIN_SIZE && !strcmp(cmd_text, "640,420");
+  sc_cmd(&ok_m21, 928, CMD_WINDOW, WIN_OP_ALWAYS_ON_TOP, 1, "");
+  bool top_pass = !fb_apply(&ok_m21) && cmd_last[2] == WIN_OP_ALWAYS_ON_TOP && cmd_last[3] == 1;
+  sc_cmd(&ok_m21, 929, CMD_WINDOW, WIN_OP_CENTER, 0, "");
+  bool cen_pass = !fb_apply(&ok_m21) && cmd_last[2] == WIN_OP_CENTER;
+  ok("M21 CMD_SHELL C 协议层 URL 白名单拦截（阻断 javascript:/file:/data:）及 CMD_ALERT / WIN_OP_* 透传全准确",
+     url_guard && rej_js && rej_file && rej_op && rej_al && sh_pass && al_pass && min_pass && top_pass && cen_pass);
+
+  // 2. M23 ext-pty C11 引擎单测：真实 PTY 窗格生命周期、中日韩双宽右边界折行、24-bit 真彩 RLE、?1049h/l 主备屏与 OSC 7501
+  kuaw_ext_shutdown();
+  g_ut_done_cnt = 0;
+  char nex_dir[256];
+  snprintf(nex_dir, sizeof nex_dir, "/tmp/kuaw-ut-nex-%d", (int)getpid());
+  setenv("KUAW_NEX_HOME", nex_dir, 1);
+
+  bool pty_reg = kuaw_ext_register(kuaw_ext_pty());
+  KuawExtResult p_inf = {0};
+  bool pty_inf_ok = pty_reg && kuaw_ext_call_sync("pty", "info", "", 0, NULL, 0, &p_inf) &&
+                    p_inf.text && strstr(p_inf.text, "\"backend\":\"posix-pty\"") != NULL;
+  kuaw_ext_result_dispose(&p_inf);
+
+  KuawExtResult sp_r = {0};
+  bool sp_ok = ut_call_async_once(
+    "pty", "spawn",
+    "{\"cols\":10,\"rows\":4,\"scrollback\":120,\"shell\":\"/bin/sh\",\"cmd\":\"cat\",\"sessionId\":\"ut\"}",
+    NULL, 0, &sp_r) && sp_r.text && strstr(sp_r.text, "\"id\":1") != NULL;
+  kuaw_ext_result_dispose(&sp_r);
+
+  // 10 列宽：9 个 ASCII 'A' + 双宽汉字"中"（第 10 列放不下双宽字符，自动在下一行首列落位）+ 24-bit 真彩 + OSC 7501
+  const char *vt_seq = "\x1b[2J\x1b[H"
+                       "AAAAAAAAA\x1b[1;38;2;16;185;129m中文\x1b[0m"
+                       "\x1b]7501;state=attention;agent=codex;msg=Unit check\x07";
+  KuawExtResult fd_r = {0};
+  bool fd_ok = ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}",
+                                  (const uint8_t *)vt_seq, strlen(vt_seq), &fd_r);
+  kuaw_ext_result_dispose(&fd_r);
+
+  KuawExtResult sn_r = {0};
+  bool sn_ok = ut_call_async_once("pty", "snapshot", "{\"paneId\":1,\"scrollOffset\":0,\"focused\":true}", NULL, 0, &sn_r) &&
+               sn_r.text &&
+               strstr(sn_r.text, "\"text\":\"AAAAAAAAA\"") != NULL &&
+               strstr(sn_r.text, "\"text\":\"中文 \"") != NULL &&
+               strstr(sn_r.text, "\"#10b981\"") != NULL &&
+               strstr(sn_r.text, "\"agentName\":\"codex\"") != NULL &&
+               strstr(sn_r.text, "\"agentState\":\"attention\"") != NULL;
+  kuaw_ext_result_dispose(&sn_r);
+
+  // ?1049h 进备用屏 -> ?1049l 退回主屏保持原内容
+  const char *alt_in = "\x1b[?1049h\x1b[HTUI_ALT";
+  KuawExtResult a1_r = {0}, s_alt = {0}, a2_r = {0}, s_back = {0}, cl_r = {0};
+  (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)alt_in, strlen(alt_in), &a1_r);
+  bool alt_ok = ut_call_async_once("pty", "snapshot", "{\"paneId\":1}", NULL, 0, &s_alt) &&
+                s_alt.text && strstr(s_alt.text, "\"altScreen\":true") != NULL && strstr(s_alt.text, "TUI_ALT") != NULL;
+  const char *alt_out = "\x1b[?1049l";
+  (void)ut_call_async_once("pty", "feedSynthetic", "{\"paneId\":1}", (const uint8_t *)alt_out, strlen(alt_out), &a2_r);
+  bool back_ok = ut_call_async_once("pty", "snapshot", "{\"paneId\":1}", NULL, 0, &s_back) &&
+                 s_back.text && strstr(s_back.text, "\"altScreen\":false") != NULL && strstr(s_back.text, "AAAAAAAAA") != NULL;
+  bool close_ok = ut_call_async_once("pty", "close", "{\"paneId\":1}", NULL, 0, &cl_r);
+  kuaw_ext_result_dispose(&a1_r);
+  kuaw_ext_result_dispose(&s_alt);
+  kuaw_ext_result_dispose(&a2_r);
+  kuaw_ext_result_dispose(&s_back);
+  kuaw_ext_result_dispose(&cl_r);
+
+  kuaw_ext_shutdown();
+  char p1[300];
+  snprintf(p1, sizeof p1, "%s/bin/kex", nex_dir); unlink(p1);
+  snprintf(p1, sizeof p1, "%s/bin/rex", nex_dir); unlink(p1);
+  snprintf(p1, sizeof p1, "%s/bin", nex_dir); rmdir(p1);
+  snprintf(p1, sizeof p1, "%s/server.json", nex_dir); unlink(p1);
+  rmdir(nex_dir);
+  unsetenv("KUAW_NEX_HOME");
+
+  ok("M23 ext-pty C11 引擎：VT100 真彩 RLE、中日韩双宽右边界自动折行、?1049h/l 主备屏与 OSC 7501 状态机全通过",
+     pty_inf_ok && sp_ok && fd_ok && sn_ok && alt_ok && back_ok && close_ok);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   protocol();
@@ -2388,6 +2491,7 @@ int main(void) {
   m13_selection_and_drop();
   m16_webview_ext();
   m17_mobile_keyboard_lifecycle_share();
+  m21_m23_system_and_pty_ext();
   shims();
   free(ed_text);
   free(clip_text);

@@ -148,6 +148,13 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
       }
       continue;
     }
+    if (low === 'pty' || low === 'ext-pty') {
+      if (!seen.has('pty')) {
+        seen.add('pty');
+        out.push({ id: 'pty', builtin: true, entrySym: 'kuaw_ext_pty', file: join(NATIVE, 'ext/pty/ext_pty.c'), own: 1 });
+      }
+      continue;
+    }
     if (item.includes('/') || item.includes('\\') || /\.(c|cc|cpp)$/i.test(item.split(':')[0] ?? '')) {
       const colIdx = item.lastIndexOf(':');
       const hasSym = colIdx > 1 && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(item.slice(colIdx + 1));
@@ -162,7 +169,7 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
       }
       continue;
     }
-    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain、webview，或传入自定义 .c/.cpp 插件源文件路径）`);
+    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain、webview、pty，或传入自定义 .c/.cpp 插件源文件路径）`);
   }
   return out;
 }
@@ -385,6 +392,7 @@ export async function buildNative(o) {
       ['ext_sqlite', 'ext/sqlite/ext_sqlite.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
       ['ext_keychain', 'ext/keychain/ext_keychain.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
       ['ext_webview', 'ext/webview/ext_webview.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
+      ['ext_pty', 'ext/pty/ext_pty.c', ['-std=gnu11', ...warn, ...mobDefs], 1],
     );
   }
   if (resolvedExts.length > 0) {

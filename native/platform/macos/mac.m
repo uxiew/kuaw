@@ -812,8 +812,8 @@ extern bool st_spy;
 static NSString *g_mock_menu, *g_mock_dialog, *g_last_menu, *g_mem_clip, *g_last_tray;
 static NSStatusItem *g_status_item;
 static uint32_t g_tray_flags;
-static bool g_force_quit, g_logical_vis = true, g_logical_max, g_has_logical_pos;
-static float g_logical_x = 120.f, g_logical_y = 80.f;
+static bool g_force_quit, g_logical_vis = true, g_logical_max, g_has_logical_pos, g_logical_topmost;
+static float g_logical_x = 120.f, g_logical_y = 80.f, g_mac_min_w = 320.f, g_mac_min_h = 200.f;
 static bool headless_mode(void) { return st_spy || getenv("KUAW_REPL") != NULL || getenv("KUAW_HIDDEN") != NULL; }
 
 @interface KMenuTarget : NSObject
@@ -1387,8 +1387,8 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
           fh = (float)cs0.height;
         }
         sscanf(payload.UTF8String ?: "", "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
-        if (!isfinite(fw) || fw < 320.f) fw = 320.f;
-        if (!isfinite(fh) || fh < 200.f) fh = 200.f;
+        if (!isfinite(fw) || fw < g_mac_min_w) fw = g_mac_min_w;
+        if (!isfinite(fh) || fh < g_mac_min_h) fh = g_mac_min_h;
         if (g_win) [g_win setContentSize:NSMakeSize(fw, fh)];
         if (isfinite(fx) && isfinite(fy) && fx > -1e8f && fy > -1e8f) {
           g_logical_x = fx;
@@ -1451,6 +1451,42 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
         host_emit(EV_REPLY, req_id, g_win != nil, "", 0);
         return;
       }
+      if (a == WIN_OP_CENTER) {
+        NSSize cs = g_win ? g_scroll.contentSize : NSMakeSize(960, 640);
+        g_logical_x = roundf((float)(1440.0 - cs.width) * 0.5f);
+        g_logical_y = roundf((float)(900.0 - cs.height) * 0.5f);
+        g_has_logical_pos = true;
+        if (g_win && !headless_mode()) {
+          [g_win center];
+          g_has_logical_pos = false;
+        }
+        int n = mac_format_bounds(wbuf);
+        host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
+        return;
+      }
+      if (a == WIN_OP_ALWAYS_ON_TOP) {
+        g_logical_topmost = b != 0;
+        if (g_win && !headless_mode()) g_win.level = b ? NSFloatingWindowLevel : NSNormalWindowLevel;
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+        return;
+      }
+      if (a == WIN_OP_MIN_SIZE) {
+        float mw = g_mac_min_w, mh = g_mac_min_h;
+        if (sscanf(payload.UTF8String ?: "", "%f,%f", &mw, &mh) == 2 && isfinite(mw) && isfinite(mh)) {
+          g_mac_min_w = fmaxf(120.f, mw);
+          g_mac_min_h = fmaxf(80.f, mh);
+          if (g_win) {
+            g_win.contentMinSize = NSMakeSize(g_mac_min_w, g_mac_min_h);
+            NSSize cs = g_scroll.contentSize;
+            if (cs.width < g_mac_min_w || cs.height < g_mac_min_h) {
+              [g_win setContentSize:NSMakeSize(MAX(cs.width, (CGFloat)g_mac_min_w), MAX(cs.height, (CGFloat)g_mac_min_h))];
+              mac_render();
+            }
+          }
+          host_emit(EV_REPLY, req_id, 1, "", 0);
+        } else host_emit(EV_REPLY, req_id, 0, "", 0);
+        return;
+      }
       if (a == WIN_OP_QUIT) {
         g_force_quit = true;
         if (g_status_item) {
@@ -1465,6 +1501,85 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     };
     if (NSThread.isMainThread) applyWin();
     else dispatch_async(dispatch_get_main_queue(), applyWin);
+    return;
+  }
+  if (cmd == CMD_SHELL) {
+    if (a == SHELL_OPEN_URL) {
+      if (!kuaw_safe_ext_url(s, len)) { host_emit(EV_REPLY, req_id, 0, "", 0); return; }
+      if (headless_mode()) { host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+      dispatch_async(dispatch_get_main_queue(), ^{
+        NSURL *u = [NSURL URLWithString:payload];
+        BOOL ok = u != nil && [NSWorkspace.sharedWorkspace openURL:u];
+        host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+      });
+      return;
+    }
+    if (a == SHELL_OPEN_PATH || a == SHELL_REVEAL_PATH) {
+      if (!len || ![NSFileManager.defaultManager fileExistsAtPath:payload]) {
+        host_emit(EV_REPLY, req_id, 0, "", 0);
+        return;
+      }
+      if (headless_mode()) { host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+      dispatch_async(dispatch_get_main_queue(), ^{
+        NSURL *fu = [NSURL fileURLWithPath:payload];
+        BOOL ok = NO;
+        if (fu) {
+          if (a == SHELL_OPEN_PATH) ok = [NSWorkspace.sharedWorkspace openURL:fu];
+          else { [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[fu]]; ok = YES; }
+        }
+        host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+      });
+      return;
+    }
+    host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  if (cmd == CMD_ALERT) {
+    const char *p0 = s ? s : "";
+    const char *end = p0 + len;
+    const char *n0 = memchr(p0, '\n', (size_t)(end - p0));
+    const char *n1 = n0 ? memchr(n0 + 1, '\n', (size_t)(end - (n0 + 1))) : NULL;
+    const char *n2 = n1 ? memchr(n1 + 1, '\n', (size_t)(end - (n1 + 1))) : NULL;
+    NSString *title = n0 ? str(p0, (uint32_t)(n0 - p0)) : payload;
+    NSString *okLbl = (n0 && n1) ? str(n0 + 1, (uint32_t)(n1 - (n0 + 1))) : @"";
+    NSString *cancelLbl = (n1 && n2) ? str(n1 + 1, (uint32_t)(n2 - (n1 + 1))) : @"";
+    NSString *msg = n2 ? str(n2 + 1, (uint32_t)(end - (n2 + 1))) : @"";
+    if (headless_mode()) {
+      host_emit(EV_REPLY, req_id, 1, "", 0);
+      return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (a == ALERT_NOTIFY) {
+        BOOL sent = NO;
+        if (NSBundle.mainBundle.bundleIdentifier.length > 0) {
+          Class noteCls = NSClassFromString(@"NSUserNotification");
+          Class ctrCls = NSClassFromString(@"NSUserNotificationCenter");
+          SEL defSel = NSSelectorFromString(@"defaultUserNotificationCenter");
+          SEL delivSel = NSSelectorFromString(@"deliverNotification:");
+          if (noteCls && ctrCls && [ctrCls respondsToSelector:defSel]) {
+            id note = [noteCls new];
+            [note setValue:(title.length ? title : (g_win.title ?: @"kuaw")) forKey:@"title"];
+            if (cancelLbl.length) [note setValue:cancelLbl forKey:@"subtitle"];
+            if (msg.length) [note setValue:msg forKey:@"informativeText"];
+            id ctr = ((id (*)(id, SEL))objc_msgSend)(ctrCls, defSel);
+            if (ctr && [ctr respondsToSelector:delivSel]) {
+              ((void (*)(id, SEL, id))objc_msgSend)(ctr, delivSel, note);
+              sent = YES;
+            }
+          }
+        }
+        host_emit(EV_REPLY, req_id, sent ? 1u : 0u, "", 0);
+        return;
+      }
+      NSAlert *al = [NSAlert new];
+      al.alertStyle = b == ALERT_ERROR ? NSAlertStyleCritical : b == ALERT_WARN ? NSAlertStyleWarning : NSAlertStyleInformational;
+      al.messageText = title.length ? title : (g_win.title ?: @"kuaw");
+      al.informativeText = msg;
+      [al addButtonWithTitle:(okLbl.length ? okLbl : @"确定")];
+      if (cancelLbl.length) [al addButtonWithTitle:cancelLbl];
+      NSModalResponse r = [al runModal];
+      host_emit(EV_REPLY, req_id, r == NSAlertFirstButtonReturn ? 1u : 0u, "", 0);
+    });
     return;
   }
   host_emit(EV_REPLY, req_id, 0, "", 0);

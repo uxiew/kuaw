@@ -1,7 +1,7 @@
 // 让业务跑在标准 Node 子进程里：fd 0 收事件，fd 3 交帧。加 --inspect 就能用任何 Node 调试器。必须最先执行，所以用 node --import 加载。
 import { spawn } from 'node:child_process';
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import './protocol.ts';
 
@@ -61,6 +61,76 @@ globalThis.kuaw = {
     }
     const base = process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), '.config');
     return app ? join(base, app) : base;
+  },
+  statFile(path) {
+    try {
+      if (!path) return null;
+      const st = statSync(path);
+      return `${st.isDirectory() ? 'd' : 'f'}\t${Math.max(0, Math.trunc(st.size))}\t${Math.max(0, Math.trunc(st.mtimeMs))}`;
+    } catch {
+      return null;
+    }
+  },
+  listDir(path) {
+    try {
+      if (!path) return null;
+      const names = readdirSync(path);
+      let out = '';
+      for (const rawName of names) {
+        if (rawName === '.' || rawName === '..') continue;
+        const clean = rawName.replace(/[\t\r\n]/g, ' ');
+        let kind = 'f', sz = 0, mt = 0;
+        try {
+          const st = statSync(join(path, rawName));
+          kind = st.isDirectory() ? 'd' : 'f';
+          sz = Math.max(0, Math.trunc(st.size));
+          mt = Math.max(0, Math.trunc(st.mtimeMs));
+        } catch {}
+        out += `${clean}\t${kind}\t${sz}\t${mt}\n`;
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  },
+  renameFile(from, to) {
+    try {
+      if (!from || !to) return false;
+      try {
+        renameSync(from, to);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+        copyFileSync(from, to);
+        unlinkSync(from);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  copyFile(from, to) {
+    try {
+      if (!from || !to || statSync(from).isDirectory()) return false;
+      copyFileSync(from, to);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  osInfo() {
+    const home = process.env.HOME || process.env.USERPROFILE || homedir() || '.';
+    const tmp = process.env.TMPDIR || tmpdir() || '/tmp';
+    let cwd = '.';
+    try { cwd = process.cwd(); } catch {}
+    const loc = process.env.LC_ALL || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale || 'en-US';
+    let host = 'localhost';
+    try { host = hostname() || 'localhost'; } catch {}
+    return `${home}\n${tmp}\n${cwd}\n${loc}\n${host}\n${process.pid}`;
+  },
+  getEnv(key) {
+    if (!key) return null;
+    const v = process.env[key];
+    return v === undefined ? null : v;
   },
   platformInfo() {
     const os = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';

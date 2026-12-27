@@ -414,6 +414,26 @@ export async function setWindowBackdrop(backdrop: WindowBackdrop): Promise<boole
   return r.ok;
 }
 
+/** 将主窗口在当前所在显示器工作区内居中，并返回最新几何信息 */
+export async function centerWindow(): Promise<WindowBounds | null> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.CENTER, 0, '');
+  return r.ok ? parseWindowBounds(r.text) : null;
+}
+
+/** 设置主窗口置顶（Always-on-Top / Floating）状态 */
+export async function setWindowAlwaysOnTop(alwaysOnTop: boolean): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.ALWAYS_ON_TOP, alwaysOnTop ? 1 : 0, '');
+  return r.ok;
+}
+
+/** 设置主窗口最小内容区逻辑尺寸（DIP） */
+export async function setWindowMinSize(minWidth: number, minHeight: number): Promise<boolean> {
+  if (!Number.isFinite(minWidth) || !Number.isFinite(minHeight)) return false;
+  const payload = `${Math.max(100, Math.round(minWidth))},${Math.max(80, Math.round(minHeight))}`;
+  const r = await sendCmd(CMD.WINDOW, WIN_OP.MIN_SIZE, 0, payload);
+  return r.ok;
+}
+
 /** 忽略 closeToTray 关闭拦截，立即干净退出宿主进程 */
 export async function quitApp(): Promise<boolean> {
   const r = await sendCmd(CMD.WINDOW, WIN_OP.QUIT, 0, '');
@@ -423,6 +443,9 @@ export async function quitApp(): Promise<boolean> {
 export const windowControl = {
   getBounds: getWindowBounds,
   setBounds: setWindowBounds,
+  center: centerWindow,
+  setAlwaysOnTop: setWindowAlwaysOnTop,
+  setMinSize: setWindowMinSize,
   show: showWindow,
   hide: hideWindow,
   toggle: toggleWindow,
@@ -468,6 +491,29 @@ export async function saveFileDialog(options?: SaveFileOptions): Promise<string 
   return r.ok && r.text ? r.text : null;
 }
 
+export interface FileStat {
+  readonly isFile: boolean;
+  readonly isDirectory: boolean;
+  readonly size: number;
+  readonly mtimeMs: number;
+}
+
+export interface DirEntry extends FileStat {
+  readonly name: string;
+  readonly path: string;
+}
+
+let atomicSeq = 0;
+function joinChildPath(dir: string, name: string): string {
+  const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
+  const cleanDir = dir.length > 1 ? dir.replace(/[\\/]+$/, '') : dir;
+  return `${cleanDir}${sep}${name}`;
+}
+function parentDirOf(p: string): string {
+  const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  return idx > 0 ? p.slice(0, idx) : '';
+}
+
 /** 跨平台本地文件系统（QuickJS 单文件与 Node 开发态 100% 同构） */
 export const fs = {
   readText: (path: string): string | null => kuaw.readFile(path),
@@ -484,6 +530,61 @@ export const fs = {
   mkdir: (path: string): boolean => kuaw.mkdirp(path),
   remove: (path: string): boolean => kuaw.removeFile(path),
   dataDir: (appName = 'kuaw'): string => kuaw.dataDir(appName),
+  stat(path: string): FileStat | null {
+    const raw = kuaw.statFile(path);
+    if (!raw) return null;
+    const [kind, sz, mt] = raw.split('\t');
+    const isDirectory = kind === 'd';
+    return {
+      isFile: !isDirectory,
+      isDirectory,
+      size: Number(sz) || 0,
+      mtimeMs: Number(mt) || 0,
+    };
+  },
+  listDir(path: string): DirEntry[] | null {
+    const raw = kuaw.listDir(path);
+    if (raw === null) return null;
+    if (!raw) return [];
+    const entries: DirEntry[] = [];
+    for (const line of raw.split('\n')) {
+      if (!line) continue;
+      const [name, kind, sz, mt] = line.split('\t');
+      if (!name) continue;
+      const isDirectory = kind === 'd';
+      entries.push({
+        name,
+        path: joinChildPath(path, name),
+        isFile: !isDirectory,
+        isDirectory,
+        size: Number(sz) || 0,
+        mtimeMs: Number(mt) || 0,
+      });
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return entries;
+  },
+  rename: (from: string, to: string): boolean => kuaw.renameFile(from, to),
+  copyFile: (from: string, to: string): boolean => kuaw.copyFile(from, to),
+  writeAtomic(path: string, data: string | Uint8Array | ArrayBuffer): boolean {
+    if (!path) return false;
+    const dir = parentDirOf(path);
+    if (dir && !kuaw.existsFile(dir) && !kuaw.mkdirp(dir)) return false;
+    const tag = `${Math.trunc(kuaw.now() % 1e9).toString(36)}.${(++atomicSeq).toString(36)}`;
+    const tmp = `${path}.kuaw-tmp.${tag}`;
+    const wrote = typeof data === 'string'
+      ? kuaw.writeFile(tmp, data)
+      : fs.writeBytes(tmp, data);
+    if (!wrote) {
+      kuaw.removeFile(tmp);
+      return false;
+    }
+    if (!kuaw.renameFile(tmp, path)) {
+      kuaw.removeFile(tmp);
+      return false;
+    }
+    return true;
+  },
 };
 
 /** 返回当前单文件可执行程序的磁盘绝对路径（kuaw dev 开发态默认返回空串以保护系统 node，可通过 KUAW_UPDATER_EXE 指定测试目标） */

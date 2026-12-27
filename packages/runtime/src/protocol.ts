@@ -25,13 +25,18 @@ export const CMD = {
   CLIP_GET: 1, CLIP_SET: 2, MENU: 3, OPEN_FILE: 4, SAVE_FILE: 5, HTTP: 6,
   FOCUS: 7, TITLE: 8, RECT: 9, HTTP_STREAM: 10, HTTP_ABORT: 11, MODAL: 12,
   TRAY: 13, GLOBAL_KEY: 14, WINDOW: 15, EXT: 16, SEL_GET: 17, SHARE: 18,
+  SHELL: 19, ALERT: 20,
 } as const;
+export const SHELL_OP = { OPEN_URL: 0, OPEN_PATH: 1, REVEAL_PATH: 2 } as const;
+export const ALERT_OP = { MODAL: 0, NOTIFY: 1 } as const;
+export const ALERT_KIND = { INFO: 0, WARN: 1, ERROR: 2 } as const;
 export const MENU_FLAG = { DISABLED: 1, CHECKED: 2, SEP: 4 } as const;
 export const TRAY_FLAG = { ENABLE: 1, CLOSE_HIDE: 2 } as const;
 export const TRAY_EV = { ACTIVATE: 0, MENU: 1, CLOSE_HIDE: 2 } as const;
 export const GKEY = { MAX_SLOTS: 64, REG_BIT: 0x8000 } as const;
 export const WIN_OP = {
   GET: 0, SET_BOUNDS: 1, SHOW: 2, HIDE: 3, MINIMIZE: 4, MAXIMIZE: 5, RESTORE: 6, QUIT: 7, SET_BACKDROP: 8,
+  CENTER: 9, ALWAYS_ON_TOP: 10, MIN_SIZE: 11,
 } as const;
 export const KEASE = { LINEAR: 0, EASE_OUT: 1, EASE_IN: 2, EASE_IN_OUT: 3, SPRING: 4 } as const;
 /** OP.ANIM 的通道（要左移 20 位）和标记（已经在位） */
@@ -56,6 +61,12 @@ export interface KuawHost {
   mkdirp(path: string): boolean;
   removeFile(path: string): boolean;
   dataDir(appName?: string): string;
+  statFile(path: string): string | null;
+  listDir(path: string): string | null;
+  renameFile(from: string, to: string): boolean;
+  copyFile(from: string, to: string): boolean;
+  osInfo(): string;
+  getEnv(key: string): string | null;
   platformInfo(): string;
   exePath(): string;
   readBytes(path: string): ArrayBuffer | null;

@@ -74,7 +74,7 @@ bool st_spy; // 自检时打开：事件不发给业务，只记下来；业务�
 uint32_t st_ev[4];
 static HWND g_win, g_edit, g_edit_single, g_edit_multi, g_edit_secure;
 static HFONT g_edit_font;
-static float g_scale = 1, g_scroll;
+static float g_scale = 1, g_scroll, g_min_w = 320.f, g_min_h = 200.f;
 static FrameInfo g_fi;
 static HRESULT g_hr;
 static ID2D1Factory *g_d2d;
@@ -2163,8 +2163,8 @@ static void exec_async_cmd(CmdMsg *cm) {
       float fx = NAN, fy = NAN, fw = 960.f, fh = 640.f;
       if (g_win) client(&fw, &fh);
       sscanf(cm->s, "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
-      fw = isfinite(fw) ? hi(320.f, fw) : 960.f;
-      fh = isfinite(fh) ? hi(200.f, fh) : 640.f;
+      fw = isfinite(fw) ? hi(g_min_w, fw) : 960.f;
+      fh = isfinite(fh) ? hi(g_min_h, fh) : 640.f;
       UINT dpi = g_win ? GetDpiForWindow(g_win) : 96;
       RECT r = {0, 0, (LONG)lroundf(fw * g_scale), (LONG)lroundf(fh * g_scale)};
       AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi ? dpi : 96);
@@ -2205,6 +2205,38 @@ static void exec_async_cmd(CmdMsg *cm) {
       host_emit(EV_REPLY, cm->req, 1, "", 0);
     } else if (cm->a == WIN_OP_SET_BACKDROP) {
       host_emit(EV_REPLY, cm->req, set_backdrop(cm->b) ? 1u : 0u, "", 0);
+    } else if (cm->a == WIN_OP_CENTER) {
+      RECT wr = {0, 0, 0, 0};
+      GetWindowRect(g_win, &wr);
+      int ow = wr.right - wr.left, oh = wr.bottom - wr.top;
+      HMONITOR mon = MonitorFromWindow(g_win, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi; memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi;
+      if (mon && GetMonitorInfoW(mon, &mi)) {
+        int px = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - ow) / 2;
+        int py = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - oh) / 2;
+        SetWindowPos(g_win, nullptr, px, py, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+      int n = win_format_bounds(wbuf);
+      host_emit(EV_REPLY, cm->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
+    } else if (cm->a == WIN_OP_ALWAYS_ON_TOP) {
+      SetWindowPos(g_win, cm->b ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      host_emit(EV_REPLY, cm->req, 1, "", 0);
+    } else if (cm->a == WIN_OP_MIN_SIZE) {
+      float mw = g_min_w, mh = g_min_h;
+      if (sscanf(cm->s, "%f,%f", &mw, &mh) == 2 && isfinite(mw) && isfinite(mh)) {
+        g_min_w = hi(120.f, mw);
+        g_min_h = hi(80.f, mh);
+        float cw = 0.f, ch = 0.f;
+        client(&cw, &ch);
+        if (cw < g_min_w || ch < g_min_h) {
+          UINT dpi = GetDpiForWindow(g_win);
+          RECT r = {0, 0, (LONG)lroundf(hi(cw, g_min_w) * g_scale), (LONG)lroundf(hi(ch, g_min_h) * g_scale)};
+          AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi ? dpi : 96);
+          SetWindowPos(g_win, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+          relayout();
+        }
+        host_emit(EV_REPLY, cm->req, 1, "", 0);
+      } else host_emit(EV_REPLY, cm->req, 0, "", 0);
     } else if (cm->a == WIN_OP_QUIT) {
       g_force_quit = true;
       if (g_tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray_added = false; }
@@ -2213,6 +2245,62 @@ static void exec_async_cmd(CmdMsg *cm) {
     } else {
       host_emit(EV_REPLY, cm->req, 0, "", 0);
     }
+  } else if (cm->cmd == CMD_SHELL) {
+    if (cm->a == SHELL_OPEN_URL) {
+      if (!kuaw_safe_ext_url(cm->s, cm->len)) { host_emit(EV_REPLY, cm->req, 0, "", 0); return; }
+      Wide wu(cm->s, cm->len);
+      INT_PTR r = (INT_PTR)ShellExecuteW(g_win, L"open", wu.s, nullptr, nullptr, SW_SHOWNORMAL);
+      host_emit(EV_REPLY, cm->req, r > 32 ? 1u : 0u, "", 0);
+      return;
+    }
+    if (cm->a == SHELL_OPEN_PATH || cm->a == SHELL_REVEAL_PATH) {
+      if (!cm->len) { host_emit(EV_REPLY, cm->req, 0, "", 0); return; }
+      Wide wp(cm->s, cm->len);
+      for (int i = 0; i < wp.n; i++) if (wp.s[i] == L'/') wp.s[i] = L'\\';
+      if (GetFileAttributesW(wp.s) == INVALID_FILE_ATTRIBUTES) { host_emit(EV_REPLY, cm->req, 0, "", 0); return; }
+      INT_PTR r = 0;
+      if (cm->a == SHELL_OPEN_PATH) {
+        r = (INT_PTR)ShellExecuteW(g_win, L"open", wp.s, nullptr, nullptr, SW_SHOWNORMAL);
+      } else {
+        size_t al = (size_t)wp.n + 16;
+        wchar_t *arg = (wchar_t *)malloc(al * sizeof(wchar_t));
+        swprintf(arg, al, L"/select,\"%ls\"", wp.s);
+        r = (INT_PTR)ShellExecuteW(g_win, L"open", L"explorer.exe", arg, nullptr, SW_SHOWNORMAL);
+        free(arg);
+      }
+      host_emit(EV_REPLY, cm->req, r > 32 ? 1u : 0u, "", 0);
+      return;
+    }
+    host_emit(EV_REPLY, cm->req, 0, "", 0);
+  } else if (cm->cmd == CMD_ALERT) {
+    const char *p0 = cm->s, *end = cm->s + cm->len;
+    const char *n0 = (const char *)memchr(p0, '\n', (size_t)(end - p0));
+    const char *n1 = n0 ? (const char *)memchr(n0 + 1, '\n', (size_t)(end - (n0 + 1))) : nullptr;
+    const char *n2 = n1 ? (const char *)memchr(n1 + 1, '\n', (size_t)(end - (n1 + 1))) : nullptr;
+    uint32_t tl = (uint32_t)((n0 ? n0 : end) - p0);
+    uint32_t cl = (n1 && n2) ? (uint32_t)(n2 - (n1 + 1)) : 0u;
+    const char *ms = n2 ? n2 + 1 : "";
+    uint32_t ml = n2 ? (uint32_t)(end - (n2 + 1)) : 0u;
+    Wide wt(tl ? p0 : KUAW_TITLE, tl ? tl : (uint32_t)strlen(KUAW_TITLE));
+    Wide wm(ms, ml);
+    if (cm->a == ALERT_NOTIFY) {
+      NOTIFYICONDATAW nid;
+      memset(&nid, 0, sizeof nid);
+      nid.cbSize = sizeof nid;
+      nid.hWnd = g_win;
+      nid.uID = g_tray_added ? 1u : 2u;
+      nid.uFlags = NIF_INFO | (g_tray_added ? 0u : NIF_ICON);
+      if (!g_tray_added) nid.hIcon = g_small_icon ? g_small_icon : LoadIconW(nullptr, IDI_APPLICATION);
+      nid.dwInfoFlags = cm->b == ALERT_ERROR ? NIIF_ERROR : cm->b == ALERT_WARN ? NIIF_WARNING : NIIF_INFO;
+      wcsncpy(nid.szInfoTitle, wt.s, (sizeof nid.szInfoTitle / sizeof(wchar_t)) - 1);
+      wcsncpy(nid.szInfo, wm.s[0] ? wm.s : wt.s, (sizeof nid.szInfo / sizeof(wchar_t)) - 1);
+      BOOL ok = Shell_NotifyIconW(g_tray_added ? NIM_MODIFY : NIM_ADD, &nid);
+      host_emit(EV_REPLY, cm->req, ok ? 1u : 0u, "", 0);
+      return;
+    }
+    UINT flags = (cl > 0 ? MB_OKCANCEL : MB_OK) | (cm->b == ALERT_ERROR ? MB_ICONERROR : cm->b == ALERT_WARN ? MB_ICONWARNING : MB_ICONINFORMATION);
+    int r = MessageBoxW(g_win, wm.s, wt.s, flags);
+    host_emit(EV_REPLY, cm->req, (r == IDOK || r == IDYES) ? 1u : 0u, "", 0);
   }
 }
 static char *g_win_clip;
@@ -2372,7 +2460,13 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       UpdateWindow(h);
     }
     return 0;
-  case WM_GETMINMAXINFO: ((MINMAXINFO *)l)->ptMinTrackSize = POINT{(LONG)(320 * g_scale), (LONG)(200 * g_scale)}; return 0;
+  case WM_GETMINMAXINFO: {
+    UINT dpi = h ? GetDpiForWindow(h) : 96;
+    RECT mr = {0, 0, (LONG)lroundf(g_min_w * g_scale), (LONG)lroundf(g_min_h * g_scale)};
+    AdjustWindowRectExForDpi(&mr, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi ? dpi : 96);
+    ((MINMAXINFO *)l)->ptMinTrackSize = POINT{mr.right - mr.left, mr.bottom - mr.top};
+    return 0;
+  }
   case WM_DPICHANGED: {
     RECT *r = (RECT *)l;
     set_scale(HIWORD(w));

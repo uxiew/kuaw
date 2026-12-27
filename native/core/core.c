@@ -1000,7 +1000,10 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       if (p[1] == CMD_TRAY && (p[2] & ~(uint32_t)(TRAY_ENABLE | TRAY_CLOSE_HIDE))) return "托盘标记不合法";
       if (p[1] == CMD_GLOBAL_KEY && p[2] > GKEY_MAX_SLOTS) return "全局热键槽位越界";
       if (p[1] == CMD_WINDOW && (p[2] >= WIN_OP_MAX || (p[2] == WIN_OP_SET_BACKDROP && p[3] >= WIN_BACKDROP_MAX))) return "窗口控制动作不合法";
+      if (p[1] == CMD_SHELL && p[2] > SHELL_REVEAL_PATH) return "系统打开动作不合法";
+      if (p[1] == CMD_ALERT && (p[2] > ALERT_NOTIFY || p[3] > ALERT_ERROR)) return "对话框动作不合法";
       STR(p[4], p[5]);
+      if (p[1] == CMD_SHELL && p[2] == SHELL_OPEN_URL && !kuaw_safe_ext_url(pool + p[4], p[5])) return "外链协议不在安全白名单";
       if (p[1] == CMD_FOCUS) {
         bool ok = false;
         if (!p[2]) {

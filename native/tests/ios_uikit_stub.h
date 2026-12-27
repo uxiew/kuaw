@@ -35,10 +35,10 @@ typedef NSInteger UIGestureRecognizerState;
 enum { UIGestureRecognizerStatePossible = 0, UIGestureRecognizerStateBegan = 1 };
 
 typedef NSInteger UIAlertControllerStyle;
-enum { UIAlertControllerStyleActionSheet = 0 };
+enum { UIAlertControllerStyleActionSheet = 0, UIAlertControllerStyleAlert = 1 };
 
 typedef NSInteger UIAlertActionStyle;
-enum { UIAlertActionStyleDefault = 0, UIAlertActionStyleCancel = 1 };
+enum { UIAlertActionStyleDefault = 0, UIAlertActionStyleCancel = 1, UIAlertActionStyleDestructive = 2 };
 
 typedef uint64_t UIAccessibilityTraits;
 enum {
@@ -68,6 +68,11 @@ enum {
 
 @interface UIWindow : NSObject
 @property(nonatomic, strong) UIScreen *screen;
+@end
+
+@interface UIApplication : NSObject
++ (UIApplication *)sharedApplication;
+- (void)openURL:(NSURL *)url options:(NSDictionary *)options completionHandler:(void (^)(BOOL success))completion;
 @end
 
 @interface NSValue (KuawUIKitStub)

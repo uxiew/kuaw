@@ -1,0 +1,588 @@
+// 跨平台伪终端（POSIX posix_openpt + fork/setsid/TIOCSCTTY 与 Windows 动态 ConPTY）进程生命周期实现。
+// - POSIX 仅依赖标准 libc，零 -lutil 外部库依赖；
+// - Windows 通过 GetModuleHandleW(L"kernel32.dll") 动态解析 CreatePseudoConsole，零额外 DLL 导入，Win10 1809+ / Win11 原生运行。
+#pragma once
+#include "vt_parser.h"
+
+#if !defined(_WIN32) && !KUAW_PTY_MOBILE
+#include <poll.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#endif
+
+#ifdef _WIN32
+#ifndef PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
+#define PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
+#endif
+typedef void *PtyHPCON;
+typedef struct { SHORT X; SHORT Y; } PtyCoord;
+typedef HRESULT(WINAPI *FnCreatePseudoConsole)(PtyCoord, HANDLE, HANDLE, DWORD, PtyHPCON *);
+typedef HRESULT(WINAPI *FnResizePseudoConsole)(PtyHPCON, PtyCoord);
+typedef void(WINAPI *FnClosePseudoConsole)(PtyHPCON);
+typedef BOOL(WINAPI *FnInitProcAttrList)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD, PSIZE_T);
+typedef BOOL(WINAPI *FnUpdateProcAttr)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD_PTR, PVOID, SIZE_T, PVOID, PSIZE_T);
+typedef void(WINAPI *FnDeleteProcAttrList)(LPPROC_THREAD_ATTRIBUTE_LIST);
+
+typedef struct {
+  bool tried;
+  bool ok;
+  FnCreatePseudoConsole create_pc;
+  FnResizePseudoConsole resize_pc;
+  FnClosePseudoConsole close_pc;
+  FnInitProcAttrList init_attr;
+  FnUpdateProcAttr update_attr;
+  FnDeleteProcAttrList delete_attr;
+} WinConPtyApi;
+
+static WinConPtyApi g_conpty;
+
+static bool ensure_win_conpty(void) {
+  if (g_conpty.tried) return g_conpty.ok;
+  g_conpty.tried = true;
+  HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+  if (!k32) return false;
+  g_conpty.create_pc = (FnCreatePseudoConsole)(void *)GetProcAddress(k32, "CreatePseudoConsole");
+  g_conpty.resize_pc = (FnResizePseudoConsole)(void *)GetProcAddress(k32, "ResizePseudoConsole");
+  g_conpty.close_pc = (FnClosePseudoConsole)(void *)GetProcAddress(k32, "ClosePseudoConsole");
+  g_conpty.init_attr = (FnInitProcAttrList)(void *)GetProcAddress(k32, "InitializeProcThreadAttributeList");
+  g_conpty.update_attr = (FnUpdateProcAttr)(void *)GetProcAddress(k32, "UpdateProcThreadAttribute");
+  g_conpty.delete_attr = (FnDeleteProcAttrList)(void *)GetProcAddress(k32, "DeleteProcThreadAttributeList");
+  g_conpty.ok = g_conpty.create_pc && g_conpty.resize_pc && g_conpty.close_pc &&
+                g_conpty.init_attr && g_conpty.update_attr && g_conpty.delete_attr;
+  return g_conpty.ok;
+}
+#endif
+
+static bool pty_os_write_raw(PtyPane *p, const void *data, size_t len) {
+  if (!p || !data || !len) return true;
+#ifdef _WIN32
+  if (!p->h_in || p->h_in == INVALID_HANDLE_VALUE) return false;
+  const uint8_t *ptr = (const uint8_t *)data;
+  size_t off = 0;
+  while (off < len) {
+    DWORD chunk = (len - off) > 65536u ? 65536u : (DWORD)(len - off);
+    DWORD wr = 0;
+    if (!WriteFile(p->h_in, ptr + off, chunk, &wr, NULL) || wr == 0) return false;
+    off += (size_t)wr;
+  }
+  return true;
+#elif !KUAW_PTY_MOBILE
+  pty_mutex_lock(&p->mu);
+  int fd = p->closing ? -1 : p->master_fd;
+  pty_mutex_unlock(&p->mu);
+  if (fd < 0) return false;
+  const uint8_t *ptr = (const uint8_t *)data;
+  size_t off = 0;
+  int retries = 0;
+  while (off < len) {
+    if (p->closing) return false;
+    ssize_t wr = write(fd, ptr + off, len - off);
+    if (wr < 0) {
+      if (errno == EINTR) continue;
+      if ((errno == EAGAIN || errno == EWOULDBLOCK) && retries++ < 2000) {
+        pty_sleep_ms(1);
+        continue;
+      }
+      return false;
+    }
+    retries = 0;
+    off += (size_t)wr;
+  }
+  return true;
+#else
+  (void)p; (void)data; (void)len;
+  return false;
+#endif
+}
+
+static void pty_vt_reply_cb(PtyPane *p, const char *data, size_t len) {
+  (void)pty_os_write_raw(p, data, len);
+}
+
+static void pty_emit_pane_event(const KuawExtHostApi *host, const char *ev_name, uint32_t pane_id, uint64_t seq, int exit_code, const char *extra_key, const char *extra_val) {
+  if (!host || !host->emit_event) return;
+  PtyBuf jb;
+  pty_buf_init(&jb, 192);
+  pty_buf_printf(&jb, "{\"paneId\":%u,\"seq\":%llu", pane_id, (unsigned long long)seq);
+  if (!strcmp(ev_name, "exit")) pty_buf_printf(&jb, ",\"exitCode\":%d", exit_code);
+  if (extra_key && extra_val) {
+    pty_buf_putc(&jb, ',');
+    pty_buf_json_str(&jb, extra_key);
+    pty_buf_putc(&jb, ':');
+    pty_buf_json_str(&jb, extra_val);
+  }
+  pty_buf_putc(&jb, '}');
+  if (jb.data) host->emit_event("pty", ev_name, jb.data, jb.len);
+  pty_buf_free(&jb);
+}
+
+static void pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
+  const KuawExtHostApi *host = p->host;
+  uint64_t now = host && host->now_ns ? host->now_ns() : 0;
+  bool emit_dirty = false;
+  int osc_ev = 0;
+  uint64_t seq = 0;
+  uint32_t pid_id = 0;
+  char alert_copy[256] = {0};
+  char state_copy[32] = {0};
+
+  pty_mutex_lock(&p->mu);
+  osc_ev = vt_parser_feed(p, buf, n, pty_vt_reply_cb);
+  p->last_output_ns = now;
+  seq = p->seq;
+  pid_id = p->id;
+  // 脏帧合并：距上次通知 >= 8ms 或前端已消费完上一轮 snapshot 时立即通知，避免百 MB 输出淹没事件队列
+  if (!p->dirty_notified || (now > p->last_emit_ns && (now - p->last_emit_ns) >= 8000000ull)) {
+    p->dirty_notified = true;
+    p->last_emit_ns = now;
+    emit_dirty = true;
+  }
+  if (osc_ev & VT_OSC_ALERT) snprintf(alert_copy, sizeof alert_copy, "%s", p->last_alert);
+  if (osc_ev & VT_OSC_AGENT) snprintf(state_copy, sizeof state_copy, "%s", p->agent_state);
+  pty_mutex_unlock(&p->mu);
+
+  if (emit_dirty) pty_emit_pane_event(host, "dirty", pid_id, seq, 0, NULL, NULL);
+  if (osc_ev & (VT_OSC_TITLE | VT_OSC_CWD | VT_OSC_AGENT)) {
+    pty_emit_pane_event(host, "meta", pid_id, seq, 0, state_copy[0] ? "agentState" : NULL, state_copy[0] ? state_copy : NULL);
+  }
+  if (osc_ev & VT_OSC_ALERT) {
+    pty_emit_pane_event(host, "alert", pid_id, seq, 0, "message", alert_copy);
+  }
+}
+
+#ifdef _WIN32
+static unsigned __stdcall pty_win_reader_entry(void *arg) {
+  PtyPane *p = (PtyPane *)arg;
+  uint8_t buf[8192];
+  for (;;) {
+    DWORD rd = 0;
+    BOOL ok = p->h_out && ReadFile(p->h_out, buf, sizeof buf, &rd, NULL);
+    if (!ok || rd == 0) break;
+    pty_on_chunk_received(p, buf, (size_t)rd);
+  }
+  DWORD code = 0;
+  if (p->h_proc) {
+    WaitForSingleObject(p->h_proc, 1500);
+    if (!GetExitCodeProcess(p->h_proc, &code) || code == STILL_ACTIVE) code = 0;
+  }
+  const KuawExtHostApi *host = p->host;
+  pty_mutex_lock(&p->mu);
+  p->alive = false;
+  p->exit_code = (int)code;
+  p->seq++;
+  uint32_t id = p->id;
+  uint64_t seq = p->seq;
+  int ec = p->exit_code;
+  pty_mutex_unlock(&p->mu);
+  pty_emit_pane_event(host, "exit", id, seq, ec, NULL, NULL);
+  return 0;
+}
+#elif !KUAW_PTY_MOBILE
+static void *pty_posix_reader_entry(void *arg) {
+  PtyPane *p = (PtyPane *)arg;
+  uint8_t buf[8192];
+  for (;;) {
+    pty_mutex_lock(&p->mu);
+    int fd = p->master_fd;
+    bool closing = p->closing;
+    pty_mutex_unlock(&p->mu);
+    if (closing || fd < 0) break;
+
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN | POLLHUP | POLLERR;
+    pfd.revents = 0;
+    int pr = poll(&pfd, 1, 30);
+    if (p->closing) break;
+    if (pr == 0 || (pr < 0 && errno == EINTR)) continue;
+    if (pr < 0) break;
+
+    ssize_t rd = read(fd, buf, sizeof buf);
+    if (rd > 0) {
+      pty_on_chunk_received(p, buf, (size_t)rd);
+      continue;
+    }
+    if (rd < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+      if (pfd.revents & (POLLHUP | POLLERR)) break;
+      continue;
+    }
+    break;
+  }
+  int status = 0;
+  int ec = 0;
+  if (p->child_pid > 0) {
+    pid_t wr = 0;
+    for (int w = 0; w < 16; w++) {
+      wr = waitpid(p->child_pid, &status, WNOHANG);
+      if (wr != 0) break;
+      if (!p->closing && w == 0) {
+        do { wr = waitpid(p->child_pid, &status, 0); } while (wr < 0 && errno == EINTR);
+        break;
+      }
+      pty_sleep_ms(5);
+    }
+    if (wr == 0) {
+      (void)kill(-p->child_pid, SIGKILL);
+      (void)kill(p->child_pid, SIGKILL);
+      do { wr = waitpid(p->child_pid, &status, 0); } while (wr < 0 && errno == EINTR);
+    }
+    if (wr > 0) {
+      if (WIFEXITED(status)) ec = WEXITSTATUS(status);
+      else if (WIFSIGNALED(status)) ec = 128 + WTERMSIG(status);
+    }
+  }
+  const KuawExtHostApi *host = p->host;
+  pty_mutex_lock(&p->mu);
+  p->alive = false;
+  p->exit_code = ec;
+  p->seq++;
+  uint32_t id = p->id;
+  uint64_t seq = p->seq;
+  pty_mutex_unlock(&p->mu);
+  pty_emit_pane_event(host, "exit", id, seq, ec, NULL, NULL);
+  return NULL;
+}
+#endif
+
+static bool pty_os_spawn(
+  PtyPane *p,
+  const char *shell_override,
+  const char *cmd_str,
+  const char *cwd_override,
+  const char *nex_home,
+  char err_out[256]
+) {
+  err_out[0] = 0;
+#if KUAW_PTY_MOBILE
+  (void)p; (void)shell_override; (void)cmd_str; (void)cwd_override; (void)nex_home;
+  snprintf(err_out, 256, "当前移动操作系统不支持本地 PTY 子进程");
+  return false;
+#elif defined(_WIN32)
+  if (!ensure_win_conpty()) {
+    snprintf(err_out, 256, "当前 Windows 版本不支持 ConPTY (需 Windows 10 1809+)");
+    return false;
+  }
+  HANDLE in_r = NULL, in_w = NULL, out_r = NULL, out_w = NULL;
+  if (!CreatePipe(&in_r, &in_w, NULL, 0) || !CreatePipe(&out_r, &out_w, NULL, 0)) {
+    if (in_r) CloseHandle(in_r);
+    if (in_w) CloseHandle(in_w);
+    if (out_r) CloseHandle(out_r);
+    if (out_w) CloseHandle(out_w);
+    snprintf(err_out, 256, "创建 ConPTY 匿名管道失败");
+    return false;
+  }
+  PtyCoord sz = {(SHORT)p->primary.n_cols, (SHORT)p->primary.n_rows};
+  PtyHPCON hpc = NULL;
+  HRESULT hr = g_conpty.create_pc(sz, in_r, out_w, 0, &hpc);
+  CloseHandle(in_r);
+  CloseHandle(out_w);
+  if (FAILED(hr) || !hpc) {
+    CloseHandle(in_w);
+    CloseHandle(out_r);
+    snprintf(err_out, 256, "CreatePseudoConsole 失败 (0x%08lx)", (unsigned long)hr);
+    return false;
+  }
+
+  SIZE_T attr_sz = 0;
+  g_conpty.init_attr(NULL, 1, 0, &attr_sz);
+  LPPROC_THREAD_ATTRIBUTE_LIST attr = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_sz);
+  if (!attr || !g_conpty.init_attr(attr, 1, 0, &attr_sz) ||
+      !g_conpty.update_attr(attr, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc, sizeof(PtyHPCON), NULL, NULL)) {
+    free(attr);
+    g_conpty.close_pc(hpc);
+    CloseHandle(in_w);
+    CloseHandle(out_r);
+    snprintf(err_out, 256, "配置 ConPTY 进程属性表失败");
+    return false;
+  }
+
+  char cmd_u8[2048];
+  if (cmd_str && cmd_str[0]) {
+    snprintf(cmd_u8, sizeof cmd_u8, "cmd.exe /C %s", cmd_str);
+    snprintf(p->shell_path, sizeof p->shell_path, "cmd.exe");
+  } else if (shell_override && shell_override[0]) {
+    snprintf(cmd_u8, sizeof cmd_u8, "%s", shell_override);
+    snprintf(p->shell_path, sizeof p->shell_path, "%s", shell_override);
+  } else {
+    snprintf(cmd_u8, sizeof cmd_u8, "powershell.exe -NoLogo");
+    snprintf(p->shell_path, sizeof p->shell_path, "powershell.exe");
+  }
+
+  if (cwd_override && cwd_override[0]) snprintf(p->cwd, sizeof p->cwd, "%s", cwd_override);
+  else {
+    wchar_t wcwd[512];
+    if (GetCurrentDirectoryW(512, wcwd) > 0) WideCharToMultiByte(CP_UTF8, 0, wcwd, -1, p->cwd, (int)sizeof p->cwd, NULL, NULL);
+    else snprintf(p->cwd, sizeof p->cwd, ".");
+  }
+
+  // 为子进程注入 KUAW_NEX_* 环境变量及 PATH 前缀
+  if (nex_home && nex_home[0]) {
+    char bin_dir[768], old_path[3072] = {0}, new_path[3840];
+    snprintf(bin_dir, sizeof bin_dir, "%s\\bin", nex_home);
+    wchar_t wpath[3072];
+    if (GetEnvironmentVariableW(L"Path", wpath, 3072) > 0) {
+      WideCharToMultiByte(CP_UTF8, 0, wpath, -1, old_path, (int)sizeof old_path, NULL, NULL);
+    }
+    if (!strstr(old_path, bin_dir)) {
+      snprintf(new_path, sizeof new_path, "%s;%s", bin_dir, old_path);
+      wchar_t wnew[3840];
+      if (MultiByteToWideChar(CP_UTF8, 0, new_path, -1, wnew, 3840)) SetEnvironmentVariableW(L"Path", wnew);
+    }
+    wchar_t wh[768];
+    if (MultiByteToWideChar(CP_UTF8, 0, nex_home, -1, wh, 768)) SetEnvironmentVariableW(L"KUAW_NEX_HOME", wh);
+  }
+  wchar_t wpane[32], wsess[64];
+  _snwprintf(wpane, 32, L"%u", p->id);
+  SetEnvironmentVariableW(L"KUAW_NEX_PANE_ID", wpane);
+  if (MultiByteToWideChar(CP_UTF8, 0, p->session_id, -1, wsess, 64)) SetEnvironmentVariableW(L"KUAW_NEX_SESSION_ID", wsess);
+  SetEnvironmentVariableW(L"TERM", L"xterm-256color");
+  SetEnvironmentVariableW(L"COLORTERM", L"truecolor");
+  SetEnvironmentVariableW(L"TERM_PROGRAM", L"kuaw-nex");
+
+  wchar_t wcmd[2048], wdir[512];
+  MultiByteToWideChar(CP_UTF8, 0, cmd_u8, -1, wcmd, 2048);
+  bool has_dir = p->cwd[0] && MultiByteToWideChar(CP_UTF8, 0, p->cwd, -1, wdir, 512) &&
+                 GetFileAttributesW(wdir) != INVALID_FILE_ATTRIBUTES;
+
+  STARTUPINFOEXW si;
+  PROCESS_INFORMATION pi;
+  memset(&si, 0, sizeof si);
+  memset(&pi, 0, sizeof pi);
+  si.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+  si.lpAttributeList = attr;
+
+  BOOL created = CreateProcessW(
+    NULL, wcmd, NULL, NULL, FALSE,
+    EXTENDED_STARTUPINFO_PRESENT,
+    NULL, has_dir ? wdir : NULL,
+    &si.StartupInfo, &pi
+  );
+  g_conpty.delete_attr(attr);
+  free(attr);
+
+  if (!created) {
+    g_conpty.close_pc(hpc);
+    CloseHandle(in_w);
+    CloseHandle(out_r);
+    snprintf(err_out, 256, "启动 ConPTY 子进程失败");
+    return false;
+  }
+  CloseHandle(pi.hThread);
+  p->hpc = hpc;
+  p->h_in = in_w;
+  p->h_out = out_r;
+  p->h_proc = pi.hProcess;
+  p->pid = (uint32_t)pi.dwProcessId;
+  p->alive = true;
+  if (!p->title[0]) snprintf(p->title, sizeof p->title, "%s", p->shell_path);
+  vt_detect_git_branch(p->cwd, p->git_branch);
+  snprintf(p->last_git_cwd, sizeof p->last_git_cwd, "%s", p->cwd);
+  p->h_reader = (HANDLE)_beginthreadex(NULL, 1 << 20, pty_win_reader_entry, p, 0, NULL);
+  return true;
+#else
+  int master_fd = posix_openpt(O_RDWR | O_NOCTTY);
+  if (master_fd < 0) {
+    snprintf(err_out, 256, "posix_openpt 失败: %s", strerror(errno));
+    return false;
+  }
+  if (grantpt(master_fd) != 0 || unlockpt(master_fd) != 0) {
+    snprintf(err_out, 256, "grantpt/unlockpt 失败: %s", strerror(errno));
+    close(master_fd);
+    return false;
+  }
+  char slave_name[256] = {0};
+#if defined(__linux__) && defined(_GNU_SOURCE)
+  if (ptsname_r(master_fd, slave_name, sizeof slave_name) != 0) slave_name[0] = 0;
+#endif
+  if (!slave_name[0]) {
+    const char *sn = ptsname(master_fd);
+    if (sn) snprintf(slave_name, sizeof slave_name, "%s", sn);
+  }
+  if (!slave_name[0]) {
+    snprintf(err_out, 256, "ptsname 获取从设备路径失败");
+    close(master_fd);
+    return false;
+  }
+  int fl = fcntl(master_fd, F_GETFD);
+  if (fl >= 0) (void)fcntl(master_fd, F_SETFD, fl | FD_CLOEXEC);
+  int status_fl = fcntl(master_fd, F_GETFL);
+  if (status_fl >= 0) (void)fcntl(master_fd, F_SETFL, status_fl | O_NONBLOCK);
+
+  struct winsize ws;
+  memset(&ws, 0, sizeof ws);
+  ws.ws_col = (unsigned short)p->primary.n_cols;
+  ws.ws_row = (unsigned short)p->primary.n_rows;
+  (void)ioctl(master_fd, TIOCSWINSZ, &ws);
+
+  const char *sh_bin = (shell_override && shell_override[0]) ? shell_override : getenv("SHELL");
+  if (!sh_bin || !sh_bin[0] || access(sh_bin, X_OK) != 0) {
+    sh_bin = access("/bin/zsh", X_OK) == 0 ? "/bin/zsh" : access("/bin/bash", X_OK) == 0 ? "/bin/bash" : "/bin/sh";
+  }
+  snprintf(p->shell_path, sizeof p->shell_path, "%s", sh_bin);
+
+  if (cwd_override && cwd_override[0]) {
+    snprintf(p->cwd, sizeof p->cwd, "%s", cwd_override);
+  } else {
+    const char *home = getenv("HOME");
+    if (!getcwd(p->cwd, sizeof p->cwd)) snprintf(p->cwd, sizeof p->cwd, "%s", (home && home[0]) ? home : "/");
+  }
+  vt_detect_git_branch(p->cwd, p->git_branch);
+  snprintf(p->last_git_cwd, sizeof p->last_git_cwd, "%s", p->cwd);
+  if (!p->title[0]) {
+    const char *base = strrchr(sh_bin, '/');
+    snprintf(p->title, sizeof p->title, "%s", base ? base + 1 : sh_bin);
+  }
+
+  char pane_id_str[32];
+  snprintf(pane_id_str, sizeof pane_id_str, "%u", p->id);
+  char new_path[4096] = {0};
+  const char *old_path = getenv("PATH");
+  if (nex_home && nex_home[0]) {
+    snprintf(new_path, sizeof new_path, "%s/bin:%s", nex_home, (old_path && old_path[0]) ? old_path : "/usr/local/bin:/usr/bin:/bin");
+  }
+
+  pid_t pid = fork();
+  if (pid < 0) {
+    snprintf(err_out, 256, "fork 失败: %s", strerror(errno));
+    close(master_fd);
+    return false;
+  }
+  if (pid == 0) {
+    close(master_fd);
+    (void)setsid();
+    int slave_fd = open(slave_name, O_RDWR);
+    if (slave_fd < 0) _exit(126);
+#ifdef TIOCSCTTY
+    (void)ioctl(slave_fd, TIOCSCTTY, 0);
+#endif
+    (void)ioctl(slave_fd, TIOCSWINSZ, &ws);
+    (void)dup2(slave_fd, STDIN_FILENO);
+    (void)dup2(slave_fd, STDOUT_FILENO);
+    (void)dup2(slave_fd, STDERR_FILENO);
+    if (slave_fd > STDERR_FILENO) close(slave_fd);
+    int max_fd = (int)sysconf(_SC_OPEN_MAX);
+    if (max_fd < 64 || max_fd > 4096) max_fd = 1024;
+    for (int fd = 3; fd < max_fd; fd++) close(fd);
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = SIG_DFL;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGQUIT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+    sigaction(SIGPIPE, &sa, NULL);
+    sigaction(SIGCHLD, &sa, NULL);
+    sigset_t empty;
+    sigemptyset(&empty);
+    pthread_sigmask(SIG_SETMASK, &empty, NULL);
+
+    if (p->cwd[0]) (void)chdir(p->cwd);
+    setenv("TERM", "xterm-256color", 1);
+    setenv("COLORTERM", "truecolor", 1);
+    setenv("TERM_PROGRAM", "kuaw-nex", 1);
+    setenv("KUAW_NEX_PANE_ID", pane_id_str, 1);
+    if (p->session_id[0]) setenv("KUAW_NEX_SESSION_ID", p->session_id, 1);
+    if (nex_home && nex_home[0]) {
+      setenv("KUAW_NEX_HOME", nex_home, 1);
+      if (new_path[0]) setenv("PATH", new_path, 1);
+    }
+
+    if (cmd_str && cmd_str[0]) {
+      char *argv_cmd[4] = {(char *)sh_bin, (char *)"-c", (char *)cmd_str, NULL};
+      execv(sh_bin, argv_cmd);
+    } else {
+      // 交互式登录 Shell（抑制 macOS zsh 末尾残留 % 提示或静默初始化）
+      setenv("PROMPT_EOL_MARK", "", 1);
+      char *argv_sh[3] = {(char *)sh_bin, (char *)"-i", NULL};
+      execv(sh_bin, argv_sh);
+    }
+    _exit(127);
+  }
+
+  p->master_fd = master_fd;
+  p->child_pid = pid;
+  p->pid = (uint32_t)pid;
+  p->alive = true;
+
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 1 << 20);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
+  if (pthread_create(&p->reader_thread, &attr, pty_posix_reader_entry, p) == 0) {
+    p->reader_started = true;
+  } else {
+    pthread_attr_destroy(&attr);
+    kill(pid, SIGKILL);
+    close(master_fd);
+    p->master_fd = -1;
+    p->alive = false;
+    snprintf(err_out, 256, "启动 PTY 读取线程失败");
+    return false;
+  }
+  pthread_attr_destroy(&attr);
+  return true;
+#endif
+}
+
+static void pty_os_resize(PtyPane *p, int cols, int rows) {
+#ifdef _WIN32
+  if (p->hpc && g_conpty.resize_pc) {
+    PtyCoord sz = {(SHORT)cols, (SHORT)rows};
+    (void)g_conpty.resize_pc(p->hpc, sz);
+  }
+#elif !KUAW_PTY_MOBILE
+  if (p->master_fd >= 0) {
+    struct winsize ws;
+    memset(&ws, 0, sizeof ws);
+    ws.ws_col = (unsigned short)cols;
+    ws.ws_row = (unsigned short)rows;
+    (void)ioctl(p->master_fd, TIOCSWINSZ, &ws);
+    if (p->alive && p->child_pid > 0) (void)kill(-p->child_pid, SIGWINCH);
+  }
+#else
+  (void)p; (void)cols; (void)rows;
+#endif
+}
+
+static void pty_os_close(PtyPane *p) {
+  if (!p) return;
+  pty_mutex_lock(&p->mu);
+  if (p->closing) {
+    pty_mutex_unlock(&p->mu);
+    return;
+  }
+  p->closing = true;
+  pty_mutex_unlock(&p->mu);
+
+#ifdef _WIN32
+  if (p->h_in) { CloseHandle(p->h_in); p->h_in = NULL; }
+  if (p->hpc && g_conpty.close_pc) { g_conpty.close_pc(p->hpc); p->hpc = NULL; }
+  if (p->h_out) { CloseHandle(p->h_out); p->h_out = NULL; }
+  if (p->h_proc) {
+    if (WaitForSingleObject(p->h_proc, 120) == WAIT_TIMEOUT) TerminateProcess(p->h_proc, 0);
+  }
+  if (p->h_reader) {
+    WaitForSingleObject(p->h_reader, 2000);
+    CloseHandle(p->h_reader);
+    p->h_reader = NULL;
+  }
+  if (p->h_proc) { CloseHandle(p->h_proc); p->h_proc = NULL; }
+#elif !KUAW_PTY_MOBILE
+  if (p->child_pid > 0 && p->alive) {
+    (void)kill(-p->child_pid, SIGHUP);
+    (void)kill(p->child_pid, SIGHUP);
+  }
+  if (p->reader_started) {
+    pthread_join(p->reader_thread, NULL);
+    p->reader_started = false;
+  }
+  pty_mutex_lock(&p->mu);
+  int fd = p->master_fd;
+  p->master_fd = -1;
+  pty_mutex_unlock(&p->mu);
+  if (fd >= 0) close(fd);
+#endif
+}

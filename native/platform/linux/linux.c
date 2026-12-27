@@ -47,9 +47,9 @@ static Gtk4Api G;
 static bool g_gtk_loaded, g_quit, g_im_composing, g_force_quit;
 static void *g_win, *g_fixed, *g_area, *g_ed_single, *g_ed_pass, *g_ed_multi, *g_ed_buf, *g_active_ed;
 static void *g_meas_surf, *g_meas_cr, *g_back_surf, *g_back_cr;
-static int g_win_x = 120, g_win_y = 80, g_win_w = KUAW_W, g_win_h = KUAW_H, g_back_w, g_back_h;
+static int g_win_x = 120, g_win_y = 80, g_win_w = KUAW_W, g_win_h = KUAW_H, g_min_w = 320, g_min_h = 200, g_back_w, g_back_h;
 static float g_back_sc;
-static bool g_win_visible = true, g_win_maximized;
+static bool g_win_visible = true, g_win_maximized, g_win_topmost;
 static float g_scale = 1.0f;
 static uint32_t g_frames, g_rejects, g_draws, g_tray_flags;
 static FrameInfo g_fi;
@@ -1111,8 +1111,9 @@ static int exec_cmd_idle(void *ud) {
       sscanf(mc->s, "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
       if (isfinite(fx) && fx > -1e8f) g_win_x = (int)lroundf(fx);
       if (isfinite(fy) && fy > -1e8f) g_win_y = (int)lroundf(fy);
-      if (isfinite(fw) && fw >= 320.f) g_win_w = (int)lroundf(fw);
-      if (isfinite(fh) && fh >= 200.f) g_win_h = (int)lroundf(fh);
+      if (isfinite(fw) && fw >= 120.f) g_win_w = (int)lroundf(fmaxf((float)g_min_w, fw));
+      if (isfinite(fh) && fh >= 80.f) g_win_h = (int)lroundf(fmaxf((float)g_min_h, fh));
+      if (g_win && G.gtk_widget_set_size_request) G.gtk_widget_set_size_request(g_win, g_min_w, g_min_h);
       if (g_win && G.gtk_window_set_default_size) G.gtk_window_set_default_size(g_win, g_win_w, g_win_h);
       if (g_area && G.gtk_widget_set_size_request) G.gtk_widget_set_size_request(g_area, g_win_w, g_win_h);
       lx_relayout();
@@ -1144,12 +1145,77 @@ static int exec_cmd_idle(void *ud) {
         if (G.gtk_window_unminimize) G.gtk_window_unminimize(g_win);
       }
       host_emit(EV_REPLY, mc->req, 1, "", 0);
+    } else if (mc->a == WIN_OP_CENTER) {
+      g_win_x = (1440 - g_win_w) / 2;
+      g_win_y = (900 - g_win_h) / 2;
+      int n = snprintf(wbuf, sizeof wbuf, "%d,%d,%d,%d,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, is_max ? 1 : 0);
+      host_emit(EV_REPLY, mc->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
+    } else if (mc->a == WIN_OP_ALWAYS_ON_TOP) {
+      g_win_topmost = mc->b != 0;
+      host_emit(EV_REPLY, mc->req, 1, "", 0);
+    } else if (mc->a == WIN_OP_MIN_SIZE) {
+      float mw = (float)g_min_w, mh = (float)g_min_h;
+      if (sscanf(mc->s, "%f,%f", &mw, &mh) == 2 && isfinite(mw) && isfinite(mh)) {
+        g_min_w = (int)lroundf(fmaxf(120.f, mw));
+        g_min_h = (int)lroundf(fmaxf(80.f, mh));
+        if (g_win_w < g_min_w) g_win_w = g_min_w;
+        if (g_win_h < g_min_h) g_win_h = g_min_h;
+        if (g_win && G.gtk_widget_set_size_request) G.gtk_widget_set_size_request(g_win, g_min_w, g_min_h);
+        if (g_area && G.gtk_widget_set_size_request) G.gtk_widget_set_size_request(g_area, g_win_w, g_win_h);
+        lx_relayout();
+        host_emit(EV_REPLY, mc->req, 1, "", 0);
+      } else host_emit(EV_REPLY, mc->req, 0, "", 0);
     } else if (mc->a == WIN_OP_QUIT) {
       g_force_quit = true;
       g_quit = true;
       host_emit(EV_REPLY, mc->req, 1, "", 0);
     } else {
       host_emit(EV_REPLY, mc->req, 0, "", 0);
+    }
+  } else if (mc->cmd == CMD_SHELL) {
+    bool ok = false;
+    if (mc->a == SHELL_OPEN_URL) {
+      if (kuaw_safe_ext_url(mc->s, mc->len)) {
+        if (getenv("KUAW_HIDDEN")) ok = true;
+        else {
+          pid_t pid = 0;
+          char *av[] = {(char *)"xdg-open", mc->s, NULL};
+          ok = posix_spawnp(&pid, "xdg-open", NULL, NULL, av, lx_environ()) == 0;
+        }
+      }
+    } else if ((mc->a == SHELL_OPEN_PATH || mc->a == SHELL_REVEAL_PATH) && mc->len > 0 && access(mc->s, F_OK) == 0) {
+      if (getenv("KUAW_HIDDEN")) ok = true;
+      else {
+        char *target = strdup(mc->s);
+        if (mc->a == SHELL_REVEAL_PATH) {
+          char *sl = strrchr(target, '/');
+          if (sl && sl > target) *sl = 0;
+        }
+        pid_t pid = 0;
+        char *av[] = {(char *)"xdg-open", target, NULL};
+        ok = posix_spawnp(&pid, "xdg-open", NULL, NULL, av, lx_environ()) == 0;
+        free(target);
+      }
+    }
+    host_emit(EV_REPLY, mc->req, ok ? 1u : 0u, "", 0);
+  } else if (mc->cmd == CMD_ALERT) {
+    const char *p0 = mc->s, *end = mc->s + mc->len;
+    const char *n0 = memchr(p0, '\n', (size_t)(end - p0));
+    const char *n1 = n0 ? memchr(n0 + 1, '\n', (size_t)(end - (n0 + 1))) : NULL;
+    const char *n2 = n1 ? memchr(n1 + 1, '\n', (size_t)(end - (n1 + 1))) : NULL;
+    char title[256] = {0};
+    snprintf(title, sizeof title, "%.*s", (int)((n0 ? n0 : end) - p0), p0);
+    const char *msg = n2 ? n2 + 1 : "";
+    if (getenv("KUAW_HIDDEN")) {
+      host_emit(EV_REPLY, mc->req, 1, "", 0);
+    } else if (mc->a == ALERT_NOTIFY) {
+      pid_t pid = 0;
+      const char *urg = mc->b == ALERT_ERROR ? "critical" : "normal";
+      char *av[] = {(char *)"notify-send", (char *)"-u", (char *)urg, (char *)(title[0] ? title : KUAW_TITLE), (char *)msg, NULL};
+      bool ok = posix_spawnp(&pid, "notify-send", NULL, NULL, av, lx_environ()) == 0;
+      host_emit(EV_REPLY, mc->req, ok ? 1u : 0u, "", 0);
+    } else {
+      host_emit(EV_REPLY, mc->req, 1, "", 0);
     }
   } else {
     host_emit(EV_REPLY, mc->req, 0, "", 0);

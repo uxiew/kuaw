@@ -905,6 +905,55 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     });
     return;
   }
+  if (cmd == CMD_SHELL) {
+    if (a != SHELL_OPEN_URL || !kuaw_safe_ext_url(s, len)) {
+      host_emit(EV_REPLY, req_id, 0, "", 0);
+      return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSURL *u = [NSURL URLWithString:payload];
+      if (!u) { host_emit(EV_REPLY, req_id, 0, "", 0); return; }
+      [UIApplication.sharedApplication openURL:u options:@{} completionHandler:^(BOOL ok) {
+        host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+      }];
+    });
+    return;
+  }
+  if (cmd == CMD_ALERT) {
+    if (a != ALERT_MODAL) {
+      host_emit(EV_REPLY, req_id, 0, "", 0);
+      return;
+    }
+    const char *p0 = s ? s : "";
+    const char *end = p0 + len;
+    const char *n0 = memchr(p0, '\n', (size_t)(end - p0));
+    const char *n1 = n0 ? memchr(n0 + 1, '\n', (size_t)(end - (n0 + 1))) : NULL;
+    const char *n2 = n1 ? memchr(n1 + 1, '\n', (size_t)(end - (n1 + 1))) : NULL;
+    NSString *title = n0 ? ios_str(p0, (uint32_t)(n0 - p0)) : payload;
+    NSString *okLbl = (n0 && n1) ? ios_str(n0 + 1, (uint32_t)(n1 - (n0 + 1))) : @"";
+    NSString *cancelLbl = (n1 && n2) ? ios_str(n1 + 1, (uint32_t)(n2 - (n1 + 1))) : @"";
+    NSString *msg = n2 ? ios_str(n2 + 1, (uint32_t)(end - (n2 + 1))) : @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+      UIViewController *vc = g_ios_vc;
+      if (!vc) { host_emit(EV_REPLY, req_id, 0, "", 0); return; }
+      UIAlertController *al = [UIAlertController alertControllerWithTitle:(title.length ? title : (vc.title ?: @"kuaw"))
+                                                                  message:(msg.length ? msg : nil)
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+      if (cancelLbl.length > 0) {
+        [al addAction:[UIAlertAction actionWithTitle:cancelLbl style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) {
+          (void)x;
+          host_emit(EV_REPLY, req_id, 0, "", 0);
+        }]];
+      }
+      UIAlertActionStyle okStyle = b == ALERT_ERROR ? UIAlertActionStyleDestructive : UIAlertActionStyleDefault;
+      [al addAction:[UIAlertAction actionWithTitle:(okLbl.length ? okLbl : @"确定") style:okStyle handler:^(UIAlertAction *x) {
+        (void)x;
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+      }]];
+      [vc presentViewController:al animated:YES completion:nil];
+    });
+    return;
+  }
   if (cmd == CMD_HTTP_ABORT) {
     bool ok = ios_http_abort(a);
     host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);

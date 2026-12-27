@@ -84,8 +84,8 @@ static void hl_sleep_ms(int ms) {
 }
 #endif
 
-static float g_win_x = 120.f, g_win_y = 80.f, g_win_w = KUAW_W, g_win_h = KUAW_H, g_scale = 2.0f;
-static bool g_win_visible = true, g_win_minimized, g_win_maximized;
+static float g_win_x = 120.f, g_win_y = 80.f, g_win_w = KUAW_W, g_win_h = KUAW_H, g_min_w = 100.f, g_min_h = 100.f, g_scale = 2.0f;
+static bool g_win_visible = true, g_win_minimized, g_win_maximized, g_win_topmost;
 static uint32_t g_backdrop, g_anim_done; // 当前毛玻璃材质；播完了几段动画
 static uint64_t g_vclock = 1; // 动画用的虚拟时钟（纳秒）。只有 tick、wait 这类命令会推进它，机器忙不忙都不影响动画走到哪
 static char g_title[128] = KUAW_TITLE;
@@ -336,7 +336,8 @@ void plat_destroy(uint32_t id) { (void)id; }
 void plat_damage(uint32_t id) { (void)id; }
 
 // ---------- 桌面能力模拟与真实无头异步 HTTP（剪贴板 / 菜单 / 文件对话框完全隔离在进程内）----------
-static char *g_mock_menu, *g_mock_dialog, *g_mock_http, *g_mock_share, *g_last_menu, *g_last_http, *g_last_share, *g_mem_clip, *g_last_tray;
+static char *g_mock_menu, *g_mock_dialog, *g_mock_http, *g_mock_share, *g_mock_alert;
+static char *g_last_menu, *g_last_http, *g_last_share, *g_last_shell, *g_last_alert, *g_mem_clip, *g_last_tray;
 static char g_tray_title[128], g_tray_tip[256];
 static uint32_t g_mock_http_code, g_mock_hang_req;
 static bool g_mock_http_hang;
@@ -476,6 +477,57 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     }
     return;
   }
+  if (cmd == CMD_SHELL) {
+    bool ok = false;
+    const char *tag = a == SHELL_OPEN_URL ? "url" : a == SHELL_OPEN_PATH ? "open" : "reveal";
+    if (a == SHELL_OPEN_URL) {
+      ok = kuaw_safe_ext_url(s, len);
+    } else if ((a == SHELL_OPEN_PATH || a == SHELL_REVEAL_PATH) && s && len > 0 && len < 4096) {
+      bool clean = true;
+      for (uint32_t i = 0; i < len; i++) if ((uint8_t)s[i] < 0x20u) { clean = false; break; }
+      if (clean) {
+        char *p = malloc(len + 1);
+        memcpy(p, s, len);
+        p[len] = 0;
+#ifdef _WIN32
+        int wn = MultiByteToWideChar(CP_UTF8, 0, p, -1, NULL, 0);
+        wchar_t *wp = wn > 0 ? malloc((size_t)wn * sizeof(wchar_t)) : NULL;
+        if (wp) { MultiByteToWideChar(CP_UTF8, 0, p, -1, wp, wn); ok = GetFileAttributesW(wp) != INVALID_FILE_ATTRIBUTES; free(wp); }
+#else
+        ok = access(p, F_OK) == 0;
+#endif
+        free(p);
+      }
+    }
+    size_t rl = strlen(tag) + 4 + len;
+    char *rec = malloc(rl + 1);
+    int hn = snprintf(rec, rl + 1, "%s:%d\t", tag, ok ? 1 : 0);
+    if (len && s) memcpy(rec + hn, s, len);
+    rec[hn + (int)len] = 0;
+    set_str_slot(&g_last_shell, rec, (uint32_t)(hn + (int)len));
+    free(rec);
+    host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
+    return;
+  }
+  if (cmd == CMD_ALERT) {
+    const char *kind = a == ALERT_NOTIFY ? "notify" : "modal";
+    size_t rl = strlen(kind) + 16 + len;
+    char *rec = malloc(rl + 1);
+    int hn = snprintf(rec, rl + 1, "%s:%u\n", kind, b);
+    if (len && s) memcpy(rec + hn, s, len);
+    rec[hn + (int)len] = 0;
+    set_str_slot(&g_last_alert, rec, (uint32_t)(hn + (int)len));
+    free(rec);
+    uint32_t ok = 1u;
+    if (a == ALERT_MODAL && g_mock_alert) {
+      char *m = g_mock_alert;
+      g_mock_alert = NULL;
+      if (!strcmp(m, "0") || !strcmp(m, "cancel") || !strcmp(m, "false")) ok = 0u;
+      free(m);
+    }
+    host_emit(EV_REPLY, req_id, ok, "", 0);
+    return;
+  }
   if (cmd == CMD_HTTP_ABORT) {
     bool ok = false;
     if (a && g_mock_hang_req == a) {
@@ -584,8 +636,8 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       sscanf(tmp, "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
       if (isfinite(fx) && fx > -1e8f) g_win_x = fx;
       if (isfinite(fy) && fy > -1e8f) g_win_y = fy;
-      if (isfinite(fw) && fw >= 100.f) g_win_w = fw;
-      if (isfinite(fh) && fh >= 100.f) g_win_h = fh;
+      if (isfinite(fw) && fw >= 100.f) g_win_w = fmaxf(g_min_w, fw);
+      if (isfinite(fh) && fh >= 100.f) g_win_h = fmaxf(g_min_h, fh);
       hl_render();
       int n = snprintf(wbuf, sizeof wbuf, "%.0f,%.0f,%.0f,%.0f,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, g_win_maximized ? 1 : 0);
       host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
@@ -598,6 +650,30 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     if (a == WIN_OP_RESTORE) { g_win_maximized = false; g_win_minimized = false; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
     if (a == WIN_OP_QUIT) { g_tray_flags = 0; g_win_visible = false; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
     if (a == WIN_OP_SET_BACKDROP) { g_backdrop = b; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_CENTER) {
+      g_win_x = roundf((1440.f - g_win_w) * 0.5f);
+      g_win_y = roundf((900.f - g_win_h) * 0.5f);
+      int n = snprintf(wbuf, sizeof wbuf, "%.0f,%.0f,%.0f,%.0f,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, g_win_maximized ? 1 : 0);
+      host_emit(EV_REPLY, req_id, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
+      return;
+    }
+    if (a == WIN_OP_ALWAYS_ON_TOP) { g_win_topmost = b != 0; host_emit(EV_REPLY, req_id, 1, "", 0); return; }
+    if (a == WIN_OP_MIN_SIZE) {
+      char tmp[64] = {0};
+      snprintf(tmp, sizeof tmp, "%.*s", (int)len, s ? s : "");
+      float mw = g_min_w, mh = g_min_h;
+      if (sscanf(tmp, "%f,%f", &mw, &mh) == 2 && isfinite(mw) && isfinite(mh)) {
+        g_min_w = fmaxf(100.f, mw);
+        g_min_h = fmaxf(80.f, mh);
+        if (g_win_w < g_min_w || g_win_h < g_min_h) {
+          g_win_w = fmaxf(g_win_w, g_min_w);
+          g_win_h = fmaxf(g_win_h, g_min_h);
+          hl_render();
+        }
+        host_emit(EV_REPLY, req_id, 1, "", 0);
+      } else host_emit(EV_REPLY, req_id, 0, "", 0);
+      return;
+    }
     host_emit(EV_REPLY, req_id, 0, "", 0);
     return;
   }
@@ -1479,6 +1555,23 @@ static void run_cmd(const char *line) {
     fputs("}\n", stdout);
     goto done;
   }
+  if (!strcmp(cmd, "lastshell")) {
+    fputs("{\"ok\":true,\"shell\":", stdout);
+    jstr(g_last_shell ? g_last_shell : "");
+    fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "mockalert")) {
+    set_str_slot(&g_mock_alert, arg[0] ? arg : NULL, (uint32_t)strlen(arg));
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "lastalert")) {
+    fputs("{\"ok\":true,\"alert\":", stdout);
+    jstr(g_last_alert ? g_last_alert : "");
+    fputs("}\n", stdout);
+    goto done;
+  }
   if (!strcmp(cmd, "clip")) {
     fputs("{\"ok\":true,\"text\":", stdout);
     jstr(g_mem_clip ? g_mem_clip : "");
@@ -1608,11 +1701,12 @@ static void run_cmd(const char *line) {
     goto done;
   }
   if (!strcmp(cmd, "wininfo")) {
-    fprintf(stdout, "{\"ok\":true,\"x\":%.0f,\"y\":%.0f,\"w\":%.0f,\"h\":%.0f,\"visible\":%s,\"minimized\":%s,\"maximized\":%s,\"backdrop\":%u,\"title\":",
-            g_win_x, g_win_y, g_win_w, g_win_h,
+    fprintf(stdout, "{\"ok\":true,\"x\":%.0f,\"y\":%.0f,\"w\":%.0f,\"h\":%.0f,\"minW\":%.0f,\"minH\":%.0f,\"visible\":%s,\"minimized\":%s,\"maximized\":%s,\"topmost\":%s,\"backdrop\":%u,\"title\":",
+            g_win_x, g_win_y, g_win_w, g_win_h, g_min_w, g_min_h,
             g_win_visible ? "true" : "false",
             g_win_minimized ? "true" : "false",
-            g_win_maximized ? "true" : "false", g_backdrop);
+            g_win_maximized ? "true" : "false",
+            g_win_topmost ? "true" : "false", g_backdrop);
     jstr(g_title);
     fputs("}\n", stdout);
     goto done;
@@ -1994,9 +2088,12 @@ int main(int ac, char **av) {
   free(g_mock_dialog);
   free(g_mock_http);
   free(g_mock_share);
+  free(g_mock_alert);
   free(g_last_menu);
   free(g_last_http);
   free(g_last_share);
+  free(g_last_shell);
+  free(g_last_alert);
   free(g_mem_clip);
   free(g_last_tray);
 #ifdef KUAW_WITH_EXT

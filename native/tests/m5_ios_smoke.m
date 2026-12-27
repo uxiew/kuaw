@@ -53,6 +53,18 @@ void KuawIOSSetTestContext(CGContextRef ctx) { g_test_cg = ctx; }
 @implementation UIWindow
 @end
 
+@implementation UIApplication
++ (UIApplication *)sharedApplication {
+  static UIApplication *app;
+  if (!app) app = [UIApplication new];
+  return app;
+}
+- (void)openURL:(NSURL *)url options:(NSDictionary *)options completionHandler:(void (^)(BOOL success))completion {
+  (void)options;
+  if (completion) completion(url != nil);
+}
+@end
+
 @implementation NSValue (KuawUIKitStub)
 + (NSValue *)valueWithCGRect:(CGRect)rect {
   return [NSValue valueWithBytes:&rect objCType:@encode(CGRect)];

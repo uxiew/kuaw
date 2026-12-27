@@ -1,0 +1,216 @@
+// 官方可选原生伪终端与编程智能体协作 SDK（对接 ext-pty，需 kuaw build --ext pty 或 kuaw dev --ext pty）：
+// - 跨平台桌面伪终端：macOS / Linux 对接 POSIX PTY，Windows 对接动态 ConPTY；
+// - C11 VT100/xterm 状态机：主/备双屏幕（?1049h/l）、环形历史回滚、中日韩/Emoji 双宽对齐、24-bit 真彩 RLE 快照；
+// - 原生感知 OSC 0/2/7/9/9;4/133/777/7501 编程智能体（Claude Code / Codex / Gemini CLI）状态与通知，并驱动本地认证 kex CLI。
+import { callExtension, callExtensionSync, onExtensionEvent } from './ext.ts';
+
+export type PtyBackend = 'posix-pty' | 'windows-conpty' | 'unsupported-mobile';
+export type AgentState = 'idle' | 'working' | 'attention' | 'done' | 'error';
+
+export interface PtyRuntimeInfo {
+  readonly backend: PtyBackend;
+  readonly serverRunning: boolean;
+  readonly serverPort: number;
+  readonly maxPanes: number;
+  readonly nexHome: string;
+}
+
+export interface PtyServerInfo {
+  readonly ok: boolean;
+  readonly port: number;
+  readonly nexHome: string;
+  readonly cliBin: string;
+}
+
+export interface PtySpawnOptions {
+  readonly cols?: number;
+  readonly rows?: number;
+  readonly scrollback?: number;
+  readonly cwd?: string;
+  readonly shell?: string;
+  readonly cmd?: string;
+  readonly sessionId?: string;
+  readonly title?: string;
+}
+
+/** RLE 着色区间元组：[startUtf16, endUtf16, fgTag, bgTag, styleBits(1=bold,2=dim,4=underline,8=cursor)] */
+export type PtySpanTuple = readonly [number, number, string, string, number];
+
+export interface PtySnapshotLine {
+  readonly text: string;
+  readonly spans: readonly PtySpanTuple[];
+}
+
+export interface PtyPaneMeta {
+  readonly id: number;
+  readonly seq: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly scrollbackLen: number;
+  readonly scrollOffset: number;
+  readonly altScreen: boolean;
+  readonly appCursor: boolean;
+  readonly bracketedPaste: boolean;
+  readonly cursorRow: number;
+  readonly cursorCol: number;
+  readonly cursorVisible: boolean;
+  readonly alive: boolean;
+  readonly exitCode: number;
+  readonly pid: number;
+  readonly sessionId: string;
+  readonly title: string;
+  readonly cwd: string;
+  readonly gitBranch: string;
+  readonly shell: string;
+  readonly agentName: string;
+  readonly agentState: AgentState;
+  readonly agentSummary: string;
+  readonly progressState: number;
+  readonly progressPct: number;
+  readonly unreadAlerts: number;
+  readonly lastAlert: string;
+  readonly nexHome?: string;
+}
+
+export interface PtySnapshot extends PtyPaneMeta {
+  readonly lines: readonly PtySnapshotLine[];
+}
+
+export interface PtySearchMatch {
+  readonly virtualLine: number;
+  readonly scrollOffset: number;
+  readonly byteCol: number;
+  readonly preview: string;
+}
+
+export interface PtySearchResult {
+  readonly matches: readonly PtySearchMatch[];
+  readonly count: number;
+}
+
+export interface PtyEventMap {
+  dirty: { readonly paneId: number; readonly seq: number };
+  meta: { readonly paneId: number; readonly seq: number; readonly agentState?: AgentState };
+  alert: { readonly paneId: number; readonly seq: number; readonly message: string };
+  exit: { readonly paneId: number; readonly seq: number; readonly exitCode: number };
+  cli_spawn: {
+    readonly paneId: number;
+    readonly parentPaneId: number;
+    readonly split: 'right' | 'down' | 'tab' | string;
+    readonly sessionId: string;
+  };
+  cli_close: { readonly paneId: number };
+}
+
+export const pty = {
+  /** 查询当前平台生效的 PTY 后端与本地控制面目录信息（同步方法仅限嵌入式 QuickJS 模式） */
+  info(): PtyRuntimeInfo {
+    const r = callExtensionSync('pty', 'info');
+    return JSON.parse(r.text) as PtyRuntimeInfo;
+  },
+
+  /** 确保本地回环认证控制服务与 $KUAW_NEX_HOME/bin/kex CLI 已就绪 */
+  async ensureServer(nexHome?: string): Promise<PtyServerInfo> {
+    const r = await callExtension('pty', 'ensureServer', JSON.stringify({ nexHome: nexHome ?? '' }));
+    return JSON.parse(r.text) as PtyServerInfo;
+  },
+
+  /** 启动一个新的伪终端窗格进程并返回初始元数据 */
+  async spawn(options: PtySpawnOptions = {}): Promise<PtyPaneMeta> {
+    const r = await callExtension('pty', 'spawn', JSON.stringify(options));
+    return JSON.parse(r.text) as PtyPaneMeta;
+  },
+
+  /** 向指定终端窗格写入 UTF-8 文本或原始字节流（paste=true 时按终端 ?2004h 状态自动包裹括号粘贴序列） */
+  async write(paneId: number, data: string | Uint8Array | ArrayBuffer, options?: { paste?: boolean }): Promise<void> {
+    const paste = options?.paste ?? false;
+    if (typeof data === 'string') {
+      await callExtension('pty', 'write', JSON.stringify({ paneId, data, paste }));
+      return;
+    }
+    await callExtension('pty', 'write', JSON.stringify({ paneId, paste }), { input: data });
+  },
+
+  /** 发送命名功能键（如 Enter / Escape / Tab / Shift+Tab / ArrowUp / Ctrl+C / F1..F12，自动感知 ?1h 应用光标模式） */
+  async sendKey(paneId: number, key: string): Promise<void> {
+    await callExtension('pty', 'sendKey', JSON.stringify({ paneId, key }));
+  },
+
+  /** 调整终端网格行列数并向子进程组发送 TIOCSWINSZ + SIGWINCH / ResizePseudoConsole */
+  async resize(paneId: number, cols: number, rows: number): Promise<{ cols: number; rows: number }> {
+    const r = await callExtension('pty', 'resize', JSON.stringify({ paneId, cols, rows }));
+    return JSON.parse(r.text) as { cols: number; rows: number };
+  },
+
+  /** 拉取指定窗格当前视口（含历史回滚偏移）的预合并 RLE 富文本快照与智能体元数据 */
+  async snapshot(paneId: number, options?: { scrollOffset?: number; focused?: boolean }): Promise<PtySnapshot> {
+    const r = await callExtension('pty', 'snapshot', JSON.stringify({
+      paneId,
+      scrollOffset: options?.scrollOffset ?? 0,
+      focused: options?.focused ?? true,
+    }));
+    return JSON.parse(r.text) as PtySnapshot;
+  },
+
+  /** 抓取终端纯文本输出（支持历史回滚与行尾空白裁剪） */
+  async capture(paneId: number, options?: { lines?: number; scrollback?: boolean; trim?: boolean }): Promise<string> {
+    const r = await callExtension('pty', 'capture', JSON.stringify({
+      paneId,
+      lines: options?.lines ?? 0,
+      scrollback: options?.scrollback ?? true,
+      trim: options?.trim ?? true,
+    }));
+    return r.text;
+  },
+
+  /** 在整个回滚历史与当前屏幕中检索关键字，返回命中行与对应 scrollOffset */
+  async search(paneId: number, query: string, options?: { caseSensitive?: boolean; maxHits?: number }): Promise<PtySearchResult> {
+    const r = await callExtension('pty', 'search', JSON.stringify({
+      paneId,
+      query,
+      caseSensitive: options?.caseSensitive ?? false,
+      maxHits: options?.maxHits ?? 200,
+    }));
+    return JSON.parse(r.text) as PtySearchResult;
+  },
+
+  /** 列出当前所有活跃或已退出的终端窗格元数据 */
+  async list(): Promise<PtyPaneMeta[]> {
+    const r = await callExtension('pty', 'list', '{}');
+    return JSON.parse(r.text) as PtyPaneMeta[];
+  },
+
+  /** 清除指定窗格的未读智能体提醒计数 */
+  async clearAlerts(paneId: number): Promise<void> {
+    await callExtension('pty', 'clearAlerts', JSON.stringify({ paneId }));
+  },
+
+  /** 向指定窗格直接注入合成 VT/OSC 字节流（用于离线测试与终端状态回放） */
+  async feedSynthetic(paneId: number, data: string | Uint8Array): Promise<void> {
+    if (typeof data === 'string') {
+      await callExtension('pty', 'feedSynthetic', JSON.stringify({ paneId, data }));
+      return;
+    }
+    await callExtension('pty', 'feedSynthetic', JSON.stringify({ paneId }), { input: data });
+  },
+
+  /** 终止并释放指定终端窗格 */
+  async close(paneId: number): Promise<boolean> {
+    const r = await callExtension('pty', 'close', JSON.stringify({ paneId }));
+    return (JSON.parse(r.text) as { ok: boolean }).ok;
+  },
+
+  /** 订阅底层 PTY 引擎事件（dirty / meta / alert / exit / cli_spawn / cli_close），返回取消订阅函数 */
+  on<K extends keyof PtyEventMap>(event: K, handler: (payload: PtyEventMap[K]) => void): () => void {
+    return onExtensionEvent('pty', (eventName, data, rawText) => {
+      if (eventName !== event) return;
+      if (data && typeof data === 'object') {
+        handler(data as PtyEventMap[K]);
+        return;
+      }
+      try {
+        handler(JSON.parse(rawText) as PtyEventMap[K]);
+      } catch {}
+    });
+  },
+} as const;

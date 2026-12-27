@@ -217,6 +217,7 @@ void kuaw_ext_ui_node_drop(uint32_t node_id);
 const KuawExtensionV1 *kuaw_ext_sqlite(void);
 const KuawExtensionV1 *kuaw_ext_keychain(void);
 const KuawExtensionV1 *kuaw_ext_webview(void);
+const KuawExtensionV1 *kuaw_ext_pty(void);
 
 #ifdef __cplusplus
 }

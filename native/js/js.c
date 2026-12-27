@@ -88,7 +88,86 @@ static void datadir_utf8(const char *app, char *out, size_t cap) {
   if (app && app[0]) snprintf(out, cap, "%s\\%s", base, app);
   else snprintf(out, cap, "%s", base);
 }
+static uint64_t win_ft_ms(FILETIME ft) {
+  uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+  return t > 116444736000000000ull ? (t - 116444736000000000ull) / 10000ull : 0ull;
+}
+static bool stat_utf8(const char *p, char *out, size_t cap) {
+  wchar_t w[1024];
+  WIN32_FILE_ATTRIBUTE_DATA fad;
+  if (!p || !p[0] || !MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1024) || !GetFileAttributesExW(w, GetFileExInfoStandard, &fad)) return false;
+  uint64_t sz = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+  snprintf(out, cap, "%c\t%llu\t%llu", (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 'd' : 'f', (unsigned long long)sz, (unsigned long long)win_ft_ms(fad.ftLastWriteTime));
+  return true;
+}
+static char *listdir_utf8(const char *p, size_t *out_len) {
+  wchar_t w[1024], pat[1032];
+  if (!p || !p[0] || !MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1020)) return NULL;
+  DWORD a0 = GetFileAttributesW(w);
+  if (a0 == INVALID_FILE_ATTRIBUTES || !(a0 & FILE_ATTRIBUTE_DIRECTORY)) return NULL;
+  size_t wl = wcslen(w);
+  while (wl > 1 && (w[wl - 1] == L'\\' || w[wl - 1] == L'/') && !(wl == 3 && w[1] == L':')) w[--wl] = 0;
+  _snwprintf(pat, 1032, L"%ls\\*", w);
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW(pat, &fd);
+  if (h == INVALID_HANDLE_VALUE) return NULL;
+  size_t cap = 1024, len = 0;
+  char *buf = malloc(cap);
+  if (!buf) { FindClose(h); return NULL; }
+  buf[0] = 0;
+  do {
+    if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+    char nm[768];
+    if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nm, (int)sizeof nm, NULL, NULL)) continue;
+    for (char *q = nm; *q; q++) if (*q == '\t' || *q == '\n' || *q == '\r') *q = ' ';
+    uint64_t sz = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+    char line[896];
+    int ln = snprintf(line, sizeof line, "%s\t%c\t%llu\t%llu\n", nm, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 'd' : 'f', (unsigned long long)sz, (unsigned long long)win_ft_ms(fd.ftLastWriteTime));
+    if (ln <= 0) continue;
+    while (len + (size_t)ln + 1 > cap) { cap *= 2; buf = realloc(buf, cap); }
+    memcpy(buf + len, line, (size_t)ln);
+    len += (size_t)ln;
+    buf[len] = 0;
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  if (out_len) *out_len = len;
+  return buf;
+}
+static bool copy_utf8(const char *from, const char *to) {
+  wchar_t wf[1024], wt[1024];
+  if (!from || !to || !from[0] || !to[0]) return false;
+  return MultiByteToWideChar(CP_UTF8, 0, from, -1, wf, 1024) && MultiByteToWideChar(CP_UTF8, 0, to, -1, wt, 1024) && CopyFileW(wf, wt, FALSE) != 0;
+}
+static bool rename_utf8(const char *from, const char *to) {
+  wchar_t wf[1024], wt[1024];
+  if (!from || !to || !from[0] || !to[0]) return false;
+  return MultiByteToWideChar(CP_UTF8, 0, from, -1, wf, 1024) && MultiByteToWideChar(CP_UTF8, 0, to, -1, wt, 1024) &&
+         MoveFileExW(wf, wt, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) != 0;
+}
+static void osinfo_utf8(char *out, size_t cap) {
+  wchar_t wh[768] = L".", wt[768] = L".", wc[768] = L".", wl[85] = L"en-US", wn[256] = L"localhost";
+  char home[768] = ".", tmp[768] = ".", cwd[768] = ".", loc[96] = "en-US", host[256] = "localhost";
+  if (GetEnvironmentVariableW(L"USERPROFILE", wh, 768) > 0) WideCharToMultiByte(CP_UTF8, 0, wh, -1, home, (int)sizeof home, NULL, NULL);
+  if (GetTempPathW(768, wt) > 0) WideCharToMultiByte(CP_UTF8, 0, wt, -1, tmp, (int)sizeof tmp, NULL, NULL);
+  if (GetCurrentDirectoryW(768, wc) > 0) WideCharToMultiByte(CP_UTF8, 0, wc, -1, cwd, (int)sizeof cwd, NULL, NULL);
+  if (GetUserDefaultLocaleName(wl, 85) > 0) WideCharToMultiByte(CP_UTF8, 0, wl, -1, loc, (int)sizeof loc, NULL, NULL);
+  DWORD hsz = 255;
+  if (GetComputerNameW(wn, &hsz)) WideCharToMultiByte(CP_UTF8, 0, wn, -1, host, (int)sizeof host, NULL, NULL);
+  snprintf(out, cap, "%s\n%s\n%s\n%s\n%s\n%lu", home, tmp, cwd, loc, host, (unsigned long)GetCurrentProcessId());
+}
+static bool getenv_utf8(const char *key, char *out, size_t cap) {
+  wchar_t wk[256], wv[2048];
+  if (!key || !key[0] || !MultiByteToWideChar(CP_UTF8, 0, key, -1, wk, 256)) return false;
+  SetLastError(0);
+  DWORD n = GetEnvironmentVariableW(wk, wv, 2048);
+  if (!n && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return false;
+  if (n >= 2048) return false;
+  wv[n] = 0;
+  WideCharToMultiByte(CP_UTF8, 0, wv, -1, out, (int)cap, NULL, NULL);
+  return true;
+}
 #else
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -207,6 +286,105 @@ static void datadir_utf8(const char *app, char *out, size_t cap) {
 #endif
   if (app && app[0]) snprintf(out, cap, "./%s", app);
   else snprintf(out, cap, ".");
+}
+static uint64_t posix_mtime_ms(const struct stat *st) {
+#ifdef __APPLE__
+  return (uint64_t)st->st_mtimespec.tv_sec * 1000ull + (uint64_t)(st->st_mtimespec.tv_nsec / 1000000L);
+#else
+  return (uint64_t)st->st_mtim.tv_sec * 1000ull + (uint64_t)(st->st_mtim.tv_nsec / 1000000L);
+#endif
+}
+static bool stat_utf8(const char *p, char *out, size_t cap) {
+  struct stat st;
+  if (!p || !p[0] || stat(p, &st) != 0) return false;
+  uint64_t sz = st.st_size > 0 ? (uint64_t)st.st_size : 0ull;
+  snprintf(out, cap, "%c\t%llu\t%llu", S_ISDIR(st.st_mode) ? 'd' : 'f', (unsigned long long)sz, (unsigned long long)posix_mtime_ms(&st));
+  return true;
+}
+static char *listdir_utf8(const char *p, size_t *out_len) {
+  DIR *d = (p && p[0]) ? opendir(p) : NULL;
+  if (!d) return NULL;
+  size_t cap = 1024, len = 0, pl = strlen(p);
+  while (pl > 1 && p[pl - 1] == '/') pl--;
+  char *buf = malloc(cap);
+  if (!buf) { closedir(d); return NULL; }
+  buf[0] = 0;
+  struct dirent *de;
+  while ((de = readdir(d)) != NULL) {
+    if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+    char full[1536], nm[512];
+    snprintf(nm, sizeof nm, "%s", de->d_name);
+    for (char *q = nm; *q; q++) if (*q == '\t' || *q == '\n' || *q == '\r') *q = ' ';
+    snprintf(full, sizeof full, "%.*s/%s", (int)pl, p, de->d_name);
+    struct stat st;
+    bool ok_st = stat(full, &st) == 0;
+    bool is_dir = ok_st && S_ISDIR(st.st_mode);
+    uint64_t sz = (ok_st && st.st_size > 0) ? (uint64_t)st.st_size : 0ull;
+    uint64_t mt = ok_st ? posix_mtime_ms(&st) : 0ull;
+    char line[640];
+    int ln = snprintf(line, sizeof line, "%s\t%c\t%llu\t%llu\n", nm, is_dir ? 'd' : 'f', (unsigned long long)sz, (unsigned long long)mt);
+    if (ln <= 0) continue;
+    while (len + (size_t)ln + 1 > cap) { cap *= 2; buf = realloc(buf, cap); }
+    memcpy(buf + len, line, (size_t)ln);
+    len += (size_t)ln;
+    buf[len] = 0;
+  }
+  closedir(d);
+  if (out_len) *out_len = len;
+  return buf;
+}
+static bool copy_utf8(const char *from, const char *to) {
+  if (!from || !to || !from[0] || !to[0]) return false;
+  struct stat st;
+  if (stat(from, &st) != 0 || S_ISDIR(st.st_mode)) return false;
+  FILE *rf = fopen(from, "rb");
+  if (!rf) return false;
+  FILE *wf = fopen(to, "wb");
+  if (!wf) { fclose(rf); return false; }
+  uint8_t chunk[16384];
+  bool ok = true;
+  size_t r = 0;
+  while ((r = fread(chunk, 1, sizeof chunk, rf)) > 0) {
+    if (fwrite(chunk, 1, r, wf) != r) { ok = false; break; }
+  }
+  if (ferror(rf)) ok = false;
+  fclose(rf);
+  (void)fchmod(fileno(wf), st.st_mode & 0777);
+  if (fclose(wf) != 0) ok = false;
+  if (!ok) (void)unlink(to);
+  return ok;
+}
+static bool rename_utf8(const char *from, const char *to) {
+  if (!from || !to || !from[0] || !to[0]) return false;
+  if (rename(from, to) == 0) return true;
+  if (errno == EXDEV && copy_utf8(from, to)) {
+    (void)unlink(from);
+    return true;
+  }
+  return false;
+}
+static void osinfo_utf8(char *out, size_t cap) {
+  const char *home = getenv("HOME");
+  const char *tmp = getenv("TMPDIR");
+  const char *loc = getenv("LC_ALL");
+  if (!loc || !loc[0]) loc = getenv("LANG");
+  char cwd[1024] = ".", host[256] = "localhost";
+  if (!getcwd(cwd, sizeof cwd)) snprintf(cwd, sizeof cwd, ".");
+  if (gethostname(host, sizeof host - 1) != 0) snprintf(host, sizeof host, "localhost");
+  host[sizeof host - 1] = 0;
+  snprintf(out, cap, "%s\n%s\n%s\n%s\n%s\n%lu",
+           (home && home[0]) ? home : ".",
+           (tmp && tmp[0]) ? tmp : "/tmp",
+           cwd,
+           (loc && loc[0]) ? loc : "en_US.UTF-8",
+           host,
+           (unsigned long)getpid());
+}
+static bool getenv_utf8(const char *key, char *out, size_t cap) {
+  const char *v = (key && key[0]) ? getenv(key) : NULL;
+  if (!v) return false;
+  snprintf(out, cap, "%s", v);
+  return true;
 }
 #endif
 
@@ -341,6 +519,56 @@ FN(f_data_dir) {
   datadir_utf8(app ? app : "kuaw", out, sizeof out);
   if (app) JS_FreeCString(c, app);
   return JS_NewString(c, out);
+}
+FN(f_stat_file) {
+  const char *p = JS_ToCString(c, av[0]);
+  if (!p) return JS_EXCEPTION;
+  char out[128];
+  bool ok = stat_utf8(p, out, sizeof out);
+  JS_FreeCString(c, p);
+  return ok ? JS_NewString(c, out) : JS_NULL;
+}
+FN(f_list_dir) {
+  const char *p = JS_ToCString(c, av[0]);
+  if (!p) return JS_EXCEPTION;
+  size_t len = 0;
+  char *buf = listdir_utf8(p, &len);
+  JS_FreeCString(c, p);
+  if (!buf) return JS_NULL;
+  JSValue v = JS_NewStringLen(c, buf, len);
+  free(buf);
+  return v;
+}
+FN(f_rename_file) {
+  const char *from = JS_ToCString(c, av[0]);
+  const char *to = from ? JS_ToCString(c, av[1]) : NULL;
+  if (!from || !to) { JS_FreeCString(c, from); return JS_EXCEPTION; }
+  bool ok = rename_utf8(from, to);
+  JS_FreeCString(c, to);
+  JS_FreeCString(c, from);
+  return JS_NewBool(c, ok);
+}
+FN(f_copy_file) {
+  const char *from = JS_ToCString(c, av[0]);
+  const char *to = from ? JS_ToCString(c, av[1]) : NULL;
+  if (!from || !to) { JS_FreeCString(c, from); return JS_EXCEPTION; }
+  bool ok = copy_utf8(from, to);
+  JS_FreeCString(c, to);
+  JS_FreeCString(c, from);
+  return JS_NewBool(c, ok);
+}
+FN(f_os_info) {
+  char out[3072];
+  osinfo_utf8(out, sizeof out);
+  return JS_NewString(c, out);
+}
+FN(f_get_env) {
+  const char *k = JS_ToCString(c, av[0]);
+  if (!k) return JS_EXCEPTION;
+  char out[4096];
+  bool ok = getenv_utf8(k, out, sizeof out);
+  JS_FreeCString(c, k);
+  return ok ? JS_NewString(c, out) : JS_NULL;
 }
 
 static const char *platform_info_str(void) {
@@ -940,7 +1168,9 @@ static bool boot(const char *path) {
     {"log", f_log, 1}, {"mem", f_mem, 0}, {"readFile", f_read_file, 1}, {"writeFile", f_write_file, 2},
     {"existsFile", f_exists_file, 1}, {"mkdirp", f_mkdirp, 1}, {"removeFile", f_remove_file, 1}, {"dataDir", f_data_dir, 1},
     {"platformInfo", f_platform_info, 0}, {"exePath", f_exe_path, 0}, {"readBytes", f_read_bytes, 1},
-    {"writeBytes", f_write_bytes, 5}, {"replaceExe", f_replace_exe, 2}, {"relaunch", f_relaunch, 2}
+    {"writeBytes", f_write_bytes, 5}, {"replaceExe", f_replace_exe, 2}, {"relaunch", f_relaunch, 2},
+    {"statFile", f_stat_file, 1}, {"listDir", f_list_dir, 1}, {"renameFile", f_rename_file, 2},
+    {"copyFile", f_copy_file, 2}, {"osInfo", f_os_info, 0}, {"getEnv", f_get_env, 1}
 #ifdef KUAW_WITH_EXT
     , {"extList", f_ext_list, 0}, {"extSync", f_ext_sync, 7}, {"extAsync", f_ext_async, 8}
 #endif
