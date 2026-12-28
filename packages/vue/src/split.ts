@@ -16,7 +16,7 @@ export interface SplitProps {
   ref?: VNodeRef;
   /** 分栏方向：horizontal 左右分栏（默认），vertical 上下分栏 */
   direction?: 'horizontal' | 'vertical';
-  /** 受控第一栏宽/高（支持 v-model:size）；0 或不传则默认 50/50 对半平分 */
+  /** 受控第一栏宽/高（支持 v-model:size）。0 到 1 之间是占比，窗口变大小时两栏跟着按比例变；1 以上是像素，第一栏固定这么宽；0 或不传则对半平分 */
   size?: number;
   /** 非受控初始第一栏宽/高 */
   defaultSize?: number;
@@ -38,6 +38,9 @@ export interface SplitProps {
   class?: any;
   style?: StyleProps;
 }
+
+/** 差不到这么多就当没变。占比和像素差着几百倍，不能用同一个尺子 */
+const same = (a: number, b: number): boolean => Math.abs(a - b) <= (Math.min(a, b) < 1 ? 0.00005 : 0.25);
 
 function flattenPanes(nodes: VNode[] | undefined): VNode[] {
   if (!nodes) return [];
@@ -78,7 +81,7 @@ export const Split = defineComponent({
       if (!p.persistKey || !Number.isFinite(sz) || sz <= 0) return;
       const storageKey = `split:${p.persistKey}`;
       const prev = readPersistedValue<PersistedSplitSizes>(storageKey, p.persistApp) ?? {};
-      const rounded = Math.round(sz * 100) / 100;
+      const rounded = Math.round(sz * 1e4) / 1e4;
       if (prev[dir] === rounded) return;
       writePersistedValue<PersistedSplitSizes>(storageKey, { ...prev, [dir]: rounded }, p.persistApp);
     };
@@ -88,7 +91,7 @@ export const Split = defineComponent({
     let fromNative = initSaved ?? -1;
     let hydratedOverride = initSaved;
 
-    if (initSaved !== undefined && p.size !== undefined && Math.abs(initSaved - p.size) > 0.25) {
+    if (initSaved !== undefined && p.size !== undefined && !same(initSaved, p.size)) {
       emit('update:size', initSaved);
     }
 
@@ -98,7 +101,7 @@ export const Split = defineComponent({
         own.value = saved;
         fromNative = saved;
         hydratedOverride = saved;
-        if (p.size !== undefined && Math.abs(saved - p.size) > 0.25) emit('update:size', saved);
+        if (p.size !== undefined && !same(saved, p.size)) emit('update:size', saved);
       } else {
         hydratedOverride = undefined;
       }
@@ -106,7 +109,7 @@ export const Split = defineComponent({
 
     watch(() => p.size, v => {
       hydratedOverride = undefined;
-      if (v !== undefined && Math.abs(v - fromNative) > 0.25) own.value = v;
+      if (v !== undefined && !same(v, fromNative)) own.value = v;
     });
 
     const onSplit = (sz: number) => {
@@ -132,7 +135,7 @@ export const Split = defineComponent({
       }
       const sz = hydratedOverride !== undefined
         ? hydratedOverride
-        : (p.size !== undefined && Math.abs(p.size - fromNative) > 0.25 ? p.size : (p.size !== undefined ? fromNative : own.value));
+        : (p.size !== undefined && !same(p.size, fromNative) ? p.size : (p.size !== undefined ? fromNative : own.value));
       return h(
         'split',
         {

@@ -1214,9 +1214,15 @@ static float split_avail(const Node *n) {
   float gaps = (c1 && bar ? gap : 0.f) + (bar && c2 ? gap : 0.f);
   return fmaxf(0.f, inner - bar_sz - gaps);
 }
+// 拖到 px 像素之后该记成多少。原来是占比就还记占比，否则拖过一次之后窗口再变大小，它就不跟着变了
+float core_split_size(const Node *n, float px) {
+  float avail = split_avail(n);
+  if (n->sp->size <= 0.f || n->sp->size >= 1.f || avail < 1.f) return fmaxf(1.f, px); // 不到 1 会被当成占比，0 会被当成对半
+  return fmaxf(1e-4f, fminf(.9999f, roundf(px / avail * 1e4f) / 1e4f));
+}
 float core_split_clamp(const Node *n, float want) {
   float avail = split_avail(n);
-  float w = want > 0.f ? want : roundf(avail * 0.5f);
+  float w = want >= 1.f ? want : roundf(avail * (want > 0.f ? want : .5f));
   float hi = fmaxf(n->sp->min_a, avail - n->sp->min_b);
   return fminf(avail, fminf(fmaxf(w, n->sp->min_a), hi));
 }
@@ -1300,7 +1306,7 @@ static bool sync_scrolls(uint32_t id) {
 bool core_layout(float w, float h) {
   YGNodeRef r = g_nodes[1].yg;
   bool laid = false;
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 12; i++) { // 按占比嵌套的分栏，里层要等外层定下来才算得准，一层一轮；没变化就提前停
     bool step = false;
     if (YGNodeIsDirty(r) || w != last_w || h != last_h) {
       if (w != last_w || h != last_h) core_damage_all();

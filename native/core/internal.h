@@ -52,6 +52,7 @@ void core_set_style(uint32_t id, uint32_t sf);
 void core_set_text(uint32_t id, const char *s, uint32_t len, uint32_t ack);
 void core_apply_visual_style(uint32_t id, uint16_t prev_asid);
 float core_split_clamp(const Node *n, float want);
+float core_split_size(const Node *n, float px);
 void core_restyle(uint32_t id);
 #if KUAW_MOBILE_CAP
 float core_scroll_max_of(const Node *n);

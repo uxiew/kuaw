@@ -514,11 +514,12 @@ bool core_pointer_move(float x, float y, bool *need_layout) {
     Node *n = &g_nodes[drag_id];
     bool row = (style_of(n)->flags & S_ROW) != 0;
     float next = core_split_clamp(n, drag_v0 + ((row ? x : y) - drag_p0));
-    if (fabsf(next - n->sp->actual) < 0.2f && fabsf(next - n->sp->size) < 0.2f) return false;
-    n->sp->size = next;
+    float size = core_split_size(n, next);
+    if (fabsf(next - n->sp->actual) < 0.2f && fabsf(size - n->sp->size) < (size < 1.f ? 1e-4f : 0.2f)) return false;
+    n->sp->size = size;
     n->sp->dirty = true;
     char buf[24];
-    host_emit(EV_SPLIT, drag_id, 0, buf, (uint32_t)snprintf(buf, sizeof buf, "%.1f", next));
+    host_emit(EV_SPLIT, drag_id, 0, buf, (uint32_t)snprintf(buf, sizeof buf, size < 1.f ? "%.4f" : "%.1f", size));
     if (need_layout) *need_layout = true;
     return true;
   }

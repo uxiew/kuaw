@@ -336,6 +336,46 @@ static bool aligned_all(float s) {
   return true;
 }
 
+// 0~1 的 size 是占比：窗口变大小两栏一起变，嵌套几层都要在一次布局里算准，拖过之后仍是占比
+static void split_ratio(void) {
+  core_reset();
+  Fb f = {0};
+  sc_style(&f, 1, 0, 0, 0, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 3, S_GROW, 0, 0, 0, 0, 0, SC_INK);
+  sc_style(&f, 4, 0, 1, 0, 0, 0, SC_INK, SC_INK);
+  sc_style(&f, 5, S_ROW | S_GROW, 0, 0, 0, 0, 0, SC_INK);
+  // 第 i 层：分栏 10i，左 10i+1，分隔条 10i+2，右 10i+3；下一层放在右栏里
+  for (uint32_t i = 1, up = 1; i <= 5; up = 10 * i++ + 3) {
+    sc_node(&f, 10 * i, K_SPLIT, 5, up, NULL);
+    FB_OP(&f, OP_SPLIT, 10 * i, sc_f(i == 1 ? .25f : .5f), sc_f(20), sc_f(20));
+    sc_node(&f, 10 * i + 1, K_BOX, 1, 10 * i, NULL);
+    sc_node(&f, 10 * i + 2, K_BOX, 4, 10 * i, NULL);
+    sc_node(&f, 10 * i + 3, K_BOX, i == 5 ? 3 : 5, 10 * i, NULL);
+  }
+  const char *e = fb_apply(&f);
+  ok(e ? e : "嵌套五层的占比分栏被接受", !e);
+  bool fits = true;
+  for (int k = 0; k < 3; k++) {
+    float w = k == 0 ? 1601.f : k == 1 ? 1201.f : 1601.f, left = w;
+    core_layout(w, 300);
+    for (uint32_t i = 1; i <= 5; i++) {
+      float want = roundf((left - 1.f) * (i == 1 ? .25f : .5f));
+      if (fabsf(g_nodes[10 * i + 1].w - want) > 1.f) fits = false;
+      left -= 1.f + g_nodes[10 * i + 1].w;
+    }
+  }
+  ok("占比分栏：嵌套五层，窗口缩小再放大，每一层都一次算准", fits);
+  uint32_t hit = 0;
+  bool nl = false;
+  core_pointer_down(g_nodes[12].x, 100, &hit, &nl);
+  core_pointer_move(g_nodes[12].x + 400.f, 100, &nl);
+  bool told = ev_last[0] == EV_SPLIT && ev_last[1] == 10;
+  core_pointer_up(g_nodes[12].x + 400.f, 100);
+  core_layout(1601, 300);
+  float dragged = g_nodes[11].w;
+  core_layout(801, 300);
+  ok("占比分栏：拖到一半之后报的还是占比，窗口缩一半它也缩一半", told && fabsf(dragged - 800.f) < 1.5f && fabsf(g_nodes[11].w - 400.f) < 1.5f);
+}
 static void m2_primitives(void) {
   core_reset();
   ok("M2 综合交互场景被接受", !scene_m2());
@@ -3053,6 +3093,7 @@ int main(void) {
   input();
   surface();
   table();
+  split_ratio();
   m2_primitives();
   m3_svg_and_cmd();
   m4_accessibility();

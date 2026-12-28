@@ -45,7 +45,7 @@ enum {
   OP_SCROLL,     // id, 滚到的位置 f32（超出会被夹到末尾；支持 K_VLIST 与 K_SCROLL）
   OP_HINT,       // id, off, len（输入框占位提示语 placeholder）
   OP_HOVER,      // id, hover_sid（0 = 清除；C 主线程零延迟切换悬停样式，天然跟随换主题）
-  OP_SPLIT,      // id, size_f32, min_a_f32, min_b_f32（K_SPLIT 分栏：size=0 默认对半）
+  OP_SPLIT,      // id, size_f32, min_a_f32, min_b_f32（K_SPLIT 分栏：size=0 默认对半，0~1 之间是占比，其余是像素）
   OP_SVG,        // id, mode_flags, vb_w_f32, vb_h_f32, stroke_w_f32, off, len（SVG 路径或完整 <svg> 片段）
   OP_CMD,        // req_id, cmd_kind, arg_a, arg_b, off, len（剪贴板 / 原生弹出菜单 / 原生文件对话框 / 异步与流式 HTTP / 模态根）
   OP_ARIA,       // id, role, off, len（显式无障碍角色与读屏标签 aria-label）
@@ -76,7 +76,7 @@ enum {
   EV_ENTER,       // 鼠标进入节点子树
   EV_LEAVE,       // 鼠标离开节点子树
   EV_CONTEXT,     // 右键节点：payload 为 "x,y"（窗口布局坐标）
-  EV_SPLIT,       // 拖动分栏条：payload 为新主栏尺寸 "size"
+  EV_SPLIT,       // 拖动分栏条：payload 为新主栏尺寸 "size"，原来给的是占比就还是占比
   EV_SCROLL,      // 用户滚动 ScrollView / 拖动滚动条：payload 为当前滚动偏移 "scroll"
   EV_ROW_CTX,     // 右键 VirtualTable 某一行：seq 为行号，payload 为 "x,y"
   EV_REPLY,       // OP_CMD 原生桌面能力异步结果：node 为 req_id，seq 为状态（1=成功/选中，0=取消/空），payload 为 UTF-8 结果
