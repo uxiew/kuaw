@@ -19,8 +19,8 @@ const cli = join(ROOT, 'packages/cli/bin/kuaw.mjs');
 const STUB_BASELINES = [
   ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1047088],
   ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1224704],
-  ['linux', 'x64', 'kuaw-stub-linux-x64', 1049872],
-  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 994216],
+  ['linux', 'x64', 'kuaw-stub-linux-x64', 1049952],
+  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 994280],
 ];
 
 const stubCheckDir = join(TMP, `m8-stub-check-${process.pid}`);
