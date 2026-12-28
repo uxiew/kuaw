@@ -212,3 +212,7 @@ kuaw/
 - [M9（v2.0）实施方案、五项避坑契约与全平台验收报告](./docs/m9-report.md)
 - [M1 双端（macOS arm64 & Windows 11 真机）工程化实测报告](./docs/m1-report.md)
 - [Vue 接入路线辨析、四大流派边界对比与 M0–M16 路线图](./docs/roadmap.md)
+
+## 许可证
+
+[MIT](./LICENSE)

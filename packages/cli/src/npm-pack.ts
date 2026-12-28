@@ -80,6 +80,7 @@ export async function npmPack(outDir?: string): Promise<{ name: string; file: st
     const sources = [join(dir, 'bin'), ...(pkg === 'cli' ? [NATIVE] : [])].filter(d => readdirSync(dirname(d)).includes(d.split(/[\\/]/).at(-1)!)).flatMap(walk);
     for (const f of sources) files.push({ name: staged(f, ''), data: /\.mjs$/.test(f) ? Buffer.from(rewrite(readFileSync(f, 'utf8'), f, '.mjs')) : readFileSync(f), mode: f.startsWith(join(dir, 'bin')) ? 0o755 : 0o644 });
     if (pkg === 'cli') files.push({ name: 'README.md', data: readFileSync(join(ROOT, 'README.md')) });
+    files.push({ name: 'LICENSE', data: readFileSync(join(ROOT, 'LICENSE')) });
     files.push({ name: 'package.json', data: manifest(pkg) });
     files.sort((a, b) => (a.name < b.name ? -1 : 1));
 

@@ -185,6 +185,7 @@ async function npmPart() {
       if (s === './npm-pack.mjs') continue; // 只在仓库里用，不发布；cli.mjs 走到它之前就拦下了，下面有一条专门测
       const at = join(f, '..', s); if (![at, at.replace(/\.js$/, '.d.ts'), at.replace(/\.mjs$/, '.d.mts')].some(existsSync)) bad.push(`${relative(x, f)} 引用了 ${s}`);
     }
+    if (!rel.includes('LICENSE')) bad.push(`${n} 缺 LICENSE`);
     if (n === 'create-kuaw' && Object.keys(pkg.dependencies ?? {}).length) bad.push('create-kuaw 有依赖');
     if (n === 'kuaw-cli' && !(rel.includes('README.md') && rel.includes('native/core/core.c') && rel.includes('native/scripts/build-native.mjs'))) bad.push('kuaw-cli 缺 native/ 或 README');
   }
