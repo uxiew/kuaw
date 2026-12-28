@@ -126,7 +126,7 @@ node packages/cli/bin/kuaw.mjs update-keygen --out ./keys
 node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/kuaw-update.key --base-url <静态发布目录URL> /tmp/kuaw-build/dist/
 node packages/cli/bin/kuaw.mjs npm-pack
 
-# 5. 运行全套自动化验收门禁（39 步 1016 项；CI 跑其中 26 步 728+ 项）
+# 5. 运行全套自动化验收门禁（40 步，本机约 7 分钟）
 pnpm test
 ```
 

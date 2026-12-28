@@ -15,8 +15,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 if (process.argv.includes('--setup')) process.exit(docker(['build', '-t', IMAGE, HERE], { stdio: 'inherit', timeout: 900000 }).status ?? 1);
 const arch = docker(['version', '--format', '{{.Server.Arch}}'], { timeout: 8000 }).stdout?.trim();
-if (!arch) { note('跳过：没有能用的 Docker'); finish(); }
-if (docker(['image', 'inspect', IMAGE, '--format', 'ok']).status) { note('跳过：还没准备环境，先跑一次 node tests/linux-desktop.mjs --setup'); finish(); }
+const skip = why => { if (process.env.CI) check(`CI 上不许跳过：${why}`, false); else note(`跳过：${why}`); finish(); };
+if (!arch) skip('没有能用的 Docker');
+if (docker(['image', 'inspect', IMAGE, '--format', 'ok']).status) skip('还没准备环境，先跑一次 node tests/linux-desktop.mjs --setup');
 
 // ---------- 编被测应用、起容器 ----------
 const dir = join(TMP, `linux-app-${process.pid}`), bin = join(dir, 'app');
@@ -35,7 +36,7 @@ process.on('exit', () => { docker(['rm', '-f', NAME]); rmSync(dir, { recursive: 
 docker(['cp', bin, `${NAME}:/root/app`]);
 
 const ENV = {
-  DISPLAY: ':9', LANG: 'C.UTF-8', HOME: '/root', SHELL: '/bin/bash', GSK_RENDERER: 'cairo', GTK_A11Y: 'none', XDG_RUNTIME_DIR: '/tmp/xdg',
+  DISPLAY: ':9', LANG: 'C.UTF-8', HOME: '/root', SHELL: '/bin/bash', GSK_RENDERER: 'cairo', GDK_BACKEND: 'x11', GTK_A11Y: 'none', XDG_RUNTIME_DIR: '/tmp/xdg',
   DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/bus', XMODIFIERS: '@im=fcitx', KUAW_DATA_DIR: '/tmp/data', KUAW_NEX_HOME: '/tmp/nex',
 };
 const envArgs = extra => Object.entries({ ...ENV, ...extra }).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
@@ -111,7 +112,7 @@ const ran = await start({ GTK_IM_MODULE: 'fcitx' });
 check('带终端的应用能启动，终端里出现提示符', ran, log());
 if (!ran) finish();
 let { box } = await look();
-check('窗口内容区正好是要求的 900×600', box?.w === 900 && box.h === 600 && now.w === 900 && now.h === 600, { box, w: now.w, h: now.h });
+check('窗口内容区正好是要求的 900×600', box?.w === 900 && box.h === 600 && await until(s => s.w === 900 && s.h === 600), { box, w: now.w, h: now.h });
 
 wheel(now.list, 5, 5);
 const down = await until(s => s.scrollTop > 100);

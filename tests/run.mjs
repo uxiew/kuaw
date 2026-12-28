@@ -25,7 +25,7 @@ const groups = [
   [['selftest', '发布版自检', [[dist(`kuaw-inspector-macos-${process.arch}`), '--self-test']], { KUAW_HIDDEN: '1' }, st]],
   [['table', '2 万行滚动、内存', [[N, t('func.mjs'), 'table']]]], [['m8', '原生 C 扩展 ABI 与 SQLite/Keychain 百万行门禁', [[N, t('m8.mjs')]]]], [['m9', '静态蓝图下沉、npm 包与五端发布包', [[N, t('m9.mjs')]]]], [['m10', '动画引擎、进出场过渡与窗口毛玻璃', [[N, t('m10.mjs')]]]], [['m11', '原生内联富文本、语法着色与等宽排版', [[N, t('m11.mjs')]]]], [['m12', '细粒度脏矩形裁剪与黄金像素对比回归', [[N, t('m12.mjs')]]]], [['m13', '静态文本选区复制、外部文件拖放与高刷同步', [[N, t('m13.mjs')]]]], [['m14', '主力代理工作台吃狗粮实战与长尾缺陷回归', [[N, t('m14.mjs')]]]], [['m15', '单文件安全自更新（Ed25519 + SHA-256 原子替换与重启）', [[N, t('m15.mjs')]]]], [['m16', '可选系统 WebView 逃生舱（--ext webview 挂载与双向桥）', [[N, t('m16.mjs')]]]], [['m17', '移动端独立上架壳工程与软键盘避让/生命周期/系统分享', [[N, t('m17.mjs')]]]], [['m21', '跨平台系统 API 与 @kuaw/ui 基础组件库门禁', [[N, t('m21_api_ui.mjs')]]]], [['m22', '原生 PTY 终端引擎、kex CLI 与轻量示例门禁', [[N, t('m22_nex.mjs')]]]], [['m24', 'Rex/Kex 协议对齐、系统原生应用 API 与 C11 循环旋转动效门禁', [[N, t('m24_rex_native_motion.mjs')]]]], [['hmr', '热更新', [[N, t('hmr.mjs')]]]], [['debug', '源码断点', [[N, t('debug.mjs')]]]], [['hygiene', '仓库洁癖', [[N, t('hygiene.mjs')]], { KUAW_ZIG_BASE: base }]],
 ];
-const only = process.argv.slice(2), sum = [];
+const only = process.argv.slice(2), sum = [], LIMIT = process.env.CI ? 600000 : 180000; // GitHub 的机器慢，又没有编译缓存，m17 光编译就要三分多钟
 const liveChildren = new Set();
 const killChild = (p, sig = 'SIGKILL') => {
   if (!p?.pid) return;
@@ -40,7 +40,7 @@ const run = ([cmd, ...args], env, cwd) => new Promise(ok => {
   let out = '';
   const p = spawn(cmd, args, { cwd: cwd ?? ROOT, env: { ...process.env, ...env }, detached: process.platform !== 'win32' });
   liveChildren.add(p);
-  const kill = setTimeout(() => { out += '\n超过 3 分钟，强制结束'; killChild(p, 'SIGKILL'); }, 180000);
+  const kill = setTimeout(() => { out += `\n超过 ${LIMIT / 60000} 分钟，强制结束`; killChild(p, 'SIGKILL'); }, LIMIT);
   for (const s of [p.stdout, p.stderr]) s.on('data', d => (out += d));
   p.on('error', e => { clearTimeout(kill); liveChildren.delete(p); ok([1, String(e)]); });
   p.on('exit', c => { clearTimeout(kill); liveChildren.delete(p); ok([c ?? 1, out]); });

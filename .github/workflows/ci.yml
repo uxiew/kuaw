@@ -2,43 +2,43 @@ name: kuaw CI & Stub Matrix
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
     tags: ['v*']
   pull_request:
     branches: [main]
 
 permissions:
-  contents: write
+  contents: read
 
+env:
+  ZIG_VERSION: 0.17.0 # libghostty-vt 只认 0.17.x；更新的 zig 带更新的 clang，多出来的警告会被 -Werror 当成错误
+
+# 三个平台互不等待：macOS 机器经常要排队，不能让它拖住另外两个
 jobs:
-  verify-and-build-stubs:
-    name: Full Microkernel Gates & Multi-Platform Stubs
+  macos:
+    name: macOS：全量门禁与预编译空壳
     runs-on: macos-15
+    timeout-minutes: 60
     env:
       KUAW_BUILD_DIR: /tmp/kuaw-build
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: 'pnpm'
-
-      - name: Setup Zig 0.17 cross-compiler
-        uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0 # libghostty-vt 只认 0.17.x，用别的版本会直接拒绝编译
+          version: ${{ env.ZIG_VERSION }}
           use-cache: true
+      - run: pnpm install --frozen-lockfile
 
-      - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+      # GitHub 的镜像默认开着“减弱动态效果”，应用会照规矩跳过动画，量动画的 m10 就没东西可量
+      - name: Turn animations back on
+        run: defaults write com.apple.universalaccess reduceMotion -bool false
 
-      - name: Run full headless, sanitizer, fuzz, cross-compile, pack, m5, init, m8..m17, m21, m22, m24 & hygiene gates
+      - name: Run gates
         run: |
           node tests/run.mjs \
             build-native build-macos build-windows build-linux \
@@ -57,16 +57,96 @@ jobs:
             node native/scripts/build-native.mjs audit "$f"
           done
 
-      - name: Upload prebuilt kuaw-stub bundle
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: kuaw-stubs
           path: /tmp/kuaw-stubs/*
           if-no-files-found: error
 
+  windows:
+    name: Windows：本机编译，开真窗口自检
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      KUAW_BUILD_DIR: C:\kuaw-build
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: true
+      - run: pnpm install --frozen-lockfile
+
+      # 这台机器没有显卡，Direct2D 自己退回系统自带的软件渲染。真输入法、真显卡、高分屏还得在真机上看
+      - name: Build the inspector example and run its self-test
+        run: node tests/windows-desktop.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-selftest
+          path: C:\kuaw-build\test\windows-selftest\selftest*
+          if-no-files-found: warn
+
+  linux:
+    name: Linux：真 GTK4 桌面（X11 + Wayland）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KUAW_BUILD_DIR: /tmp/kuaw-build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: true
+      - run: pnpm install --frozen-lockfile
+
+      # 桌面、输入法、虚拟显示器全在容器里，和本机跑的是同一份，不受 runner 上装了什么影响
+      - name: Prepare the desktop image
+        run: node tests/linux-desktop.mjs --setup
+      - name: Drive the app with real keyboard and mouse events
+        run: node tests/linux-desktop.mjs
+
+  # 只有打标签才发布，而且要等三个平台都过
+  publish:
+    name: 发布到 GitHub Release 和 npm
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows, linux]
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      KUAW_BUILD_DIR: /tmp/kuaw-build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: true
+      - run: pnpm install --frozen-lockfile
+
       # 已发布的 @kuaw/cli 会按 v<包版本> 去 Release 下载空壳，标签和包版本不一致的话用户第一次封包就 404
       - name: Check that the tag matches the package version
-        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           VERSION="$(jq -r .version packages/cli/package.json)"
           UI_VERSION="$(jq -r .version packages/ui/package.json)"
@@ -79,9 +159,13 @@ jobs:
           test "$HELLO_VERSION" = "$VERSION" || { echo "hello version $HELLO_VERSION != package version $VERSION"; exit 1; }
           test "$PTY_VERSION" = "$VERSION" || { echo "pty-mini version $PTY_VERSION != package version $VERSION"; exit 1; }
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: kuaw-stubs
+          path: /tmp/kuaw-stubs
+
       # KUAW_APPLE_SIGN_IDENTITY / KUAW_APPLE_NOTARY_PROFILE / KUAW_WIN_SIGN_CMD 没配置时出临时签名的包，见 docs/guide.md
       - name: Build npm tarballs and desktop release bundles
-        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           node packages/cli/bin/kuaw.mjs npm-pack --out /tmp/kuaw-npm
           for target in "macos --arch universal" "windows" "linux --arch x64" "linux --arch arm64"; do
@@ -94,7 +178,6 @@ jobs:
           cd /tmp/kuaw-release && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - name: Publish stubs, npm tarballs and installers to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -103,7 +186,6 @@ jobs:
 
       # 顺序不能乱：被依赖的包先发。没配 NPM_TOKEN 就跳过
       - name: Publish packages to npm
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |

@@ -20,9 +20,10 @@ const SYS_XPC_NOISE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ [^\n]*(?:Connec
 const hosts = new Set();
 process.on('exit', () => { for (const p of hosts) p.kill('SIGKILL'); });
 let dog;
+const LIMIT = process.env.CI ? 590 : 170;
 export function drive(p) {
   hosts.add(p);
-  dog ??= setTimeout(() => { console.log('失败 测试超过 170 秒，多半是宿主卡住了'); process.exit(1); }, 170000).unref(); // 起了宿主才计时：run.mjs 也引用这个文件，它自己要跑 5 分钟
+  dog ??= setTimeout(() => { console.log(`失败 测试超过 ${LIMIT} 秒，多半是宿主卡住了`); process.exit(1); }, LIMIT * 1000).unref(); // 起了宿主才计时：run.mjs 也引用这个文件，它自己要跑 5 分钟
   const wait = [];
   let err = '';
   const cleanErr = () => err.replace(SYS_XPC_NOISE, '');

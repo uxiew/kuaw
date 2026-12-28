@@ -25,7 +25,7 @@ static void fb_s(Fb *f, const char *s) {
     f->scap = f->scap ? f->scap * 2 : 4096;
     f->s = (char *)realloc(f->s, f->scap);
   }
-  memcpy(f->s + f->len, s, l);
+  if (l) memcpy(f->s + f->len, s, l); // 空字符串时 f->s 可能还是 NULL，对它做加法就算未定义行为
   fb_w(f, f->len);
   fb_w(f, l);
   f->len += l;
