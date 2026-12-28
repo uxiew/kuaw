@@ -6,6 +6,8 @@
 #include "kuaw_ext.h"
 #endif
 #include "scenes.h"
+#include <fcntl.h>
+#include <unistd.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdarg.h>
@@ -18,6 +20,7 @@ jint JNI_OnLoad(JavaVM *vm, void *reserved);
 void Java_dev_kuaw_KuawView_nativeSetDataDir(JNIEnv *env, jobject thiz, jstring dirPath);
 void Java_dev_kuaw_KuawView_nativeInit(JNIEnv *env, jobject thiz, jstring jsPath, jfloat scale);
 void Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject thiz);
+char *plat_tls_open(const char *host, int port, int fd);
 void Java_dev_kuaw_KuawView_nativeReduceMotion(JNIEnv *env, jobject thiz, jboolean on);
 void Java_dev_kuaw_KuawView_nativeResize(JNIEnv *env, jobject thiz, jfloat w, jfloat h, jfloat scale, jfloat top, jfloat right, jfloat bottom, jfloat left);
 void Java_dev_kuaw_KuawView_nativeKeyboard(JNIEnv *env, jobject thiz, jfloat heightDip);
@@ -77,7 +80,18 @@ static jmethodID jni_get_mid(JNIEnv *e, jclass c, const char *n, const char *s) 
   if (!strcmp(n, "requestFrame")) return (jmethodID)(uintptr_t)0x5678;
   if (!strcmp(n, "scheduleMainTasks")) return (jmethodID)(uintptr_t)0x9abc;
   if (!strcmp(n, "webViewOp")) return (jmethodID)(uintptr_t)0xdef0;
+  if (!strcmp(n, "tlsOpen")) return (jmethodID)(uintptr_t)0x7715;
   return NULL;
+}
+static int g_tls_mode, g_local_views; // tlsOpen 演哪种：0 连好了，1 说出错原因，2 抛异常，3 半路上界面被销毁
+static bool g_exc;
+static jobject jni_new_local(JNIEnv *e, jobject o) { (void)e; (void)o; g_local_views++; return calloc(1, 4); }
+static jboolean jni_exc_check(JNIEnv *e) { (void)e; return g_exc; }
+static void jni_exc_clear(JNIEnv *e) { (void)e; g_exc = false; }
+static jobject mock_tls_open(JNIEnv *e) {
+  if (g_tls_mode == 2) g_exc = true;
+  if (g_tls_mode == 3) Java_dev_kuaw_KuawView_nativeDestroy(e, NULL); // 等连接的这几十秒里不能占着锁，不然界面线程就卡死在这
+  return g_tls_mode == 1 ? (jobject)strdup("证书不对") : NULL;
 }
 static jobject jni_new_gref(JNIEnv *e, jobject o) { (void)e; return o; }
 static void jni_del_ref(JNIEnv *e, jobject o) { (void)e; (void)o; }
@@ -176,6 +190,7 @@ static MockAndWv *mock_wv_find(int id) {
 
 static jobject jni_call_obj(JNIEnv *e, jobject obj, jmethodID mid, ...) {
   (void)obj;
+  if (mid == (jmethodID)(uintptr_t)0x7715) return mock_tls_open(e);
   if (mid != (jmethodID)(uintptr_t)0xdef0) return NULL;
   va_list ap;
   va_start(ap, mid);
@@ -327,8 +342,8 @@ static bool call_wv_pumping_ui(JNIEnv *env, jobject view, const char *method, co
 }
 #else
 static jobject jni_call_obj(JNIEnv *e, jobject obj, jmethodID mid, ...) {
-  (void)e; (void)obj; (void)mid;
-  return NULL;
+  (void)obj;
+  return mid == (jmethodID)(uintptr_t)0x7715 ? mock_tls_open(e) : NULL;
 }
 #endif
 
@@ -339,6 +354,9 @@ int main(void) {
     .NewGlobalRef = jni_new_gref,
     .DeleteGlobalRef = jni_del_ref,
     .DeleteLocalRef = jni_del_local,
+    .NewLocalRef = jni_new_local,
+    .ExceptionCheck = jni_exc_check,
+    .ExceptionClear = jni_exc_clear,
     .NewStringUTF = jni_new_str,
     .GetStringUTFChars = jni_get_utf,
     .ReleaseStringUTFChars = jni_rel_utf,
@@ -815,6 +833,18 @@ int main(void) {
   if (g_mock_wv_live != 0) return 71;
 #endif
 
+  // wss:// 的 Java 桥：四种结局都要说得清楚，不能崩、不能卡
+  static const char *const say[] = {NULL, "证书不对", "Java 那边出错了", NULL, "界面还没准备好"};
+  for (g_tls_mode = 0; g_tls_mode < 5; g_tls_mode++) { // 最后一轮：界面已经没了
+    int fd = open("/dev/null", O_RDONLY);
+    char *e = plat_tls_open("example.com", 443, fd);
+    bool same = e && say[g_tls_mode] ? !strcmp(e, say[g_tls_mode]) : !e && !say[g_tls_mode];
+    free(e);
+    if (!same || g_exc) return 80 + g_tls_mode;
+    if ((g_tls_mode == 4) != (fcntl(fd, F_GETFD) < 0)) return 90; // 没交给 Java 的要自己关掉
+    close(fd);
+  }
+  if (g_local_views != 4) return 91;
   Java_dev_kuaw_KuawView_nativeDestroy(&env, &dummy_view);
   free(dl_mem);
   core_reset();

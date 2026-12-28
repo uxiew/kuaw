@@ -36,6 +36,9 @@ struct JNINativeInterface {
   jobject (*NewGlobalRef)(JNIEnv *env, jobject obj);
   void (*DeleteGlobalRef)(JNIEnv *env, jobject globalRef);
   void (*DeleteLocalRef)(JNIEnv *env, jobject localRef);
+  jobject (*NewLocalRef)(JNIEnv *env, jobject ref);
+  jboolean (*ExceptionCheck)(JNIEnv *env);
+  void (*ExceptionClear)(JNIEnv *env);
   jstring (*NewStringUTF)(JNIEnv *env, const char *bytes);
   const char *(*GetStringUTFChars)(JNIEnv *env, jstring str, jboolean *isCopy);
   void (*ReleaseStringUTFChars)(JNIEnv *env, jstring str, const char *utf);

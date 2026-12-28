@@ -445,18 +445,21 @@ class KuawView(
   /** wss:// 用：连上对方，再和 fd 那头的 C 代码互相转发。连好了返回 null，否则返回出错说明。由 C 侧的网络线程调，可以慢慢等 */
   @Suppress("unused")
   fun tlsOpen(host: String, port: Int, fd: Int): String? {
-    val local = ParcelFileDescriptor.adoptFd(fd)
+    var fdOwner: ParcelFileDescriptor? = null
+    val raw = java.net.Socket()
     val tls = try {
-      val raw = java.net.Socket().apply { connect(java.net.InetSocketAddress(host, port), 30_000); tcpNoDelay = true; soTimeout = 30_000 }
+      fdOwner = ParcelFileDescriptor.adoptFd(fd)
+      raw.apply { connect(java.net.InetSocketAddress(host, port), 30_000); tcpNoDelay = true; soTimeout = 30_000 }
       (javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory).createSocket(raw, host, port, true).let { it as javax.net.ssl.SSLSocket }.apply {
         sslParameters = sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" } // 默认只验证书真假，不验是不是这个网站的
         startHandshake()
         soTimeout = 0
       }
-    } catch (e: Exception) {
-      local.close()
-      return e.message ?: e.javaClass.simpleName
+    } catch (t: Throwable) { // 这里是 C 的线程，漏出去一个异常整个应用就崩了
+      try { fdOwner?.close(); raw.close() } catch (_: Throwable) {}
+      return t.message ?: t.javaClass.simpleName
     }
+    val local = fdOwner!!
     val left = java.util.concurrent.atomic.AtomicInteger(2)
     fun pump(from: java.io.InputStream, to: java.io.OutputStream) = Thread {
       try {

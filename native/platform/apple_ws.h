@@ -14,7 +14,7 @@ static NSOperationQueue *ws_queue;
   uint32_t _id;
   NSURLSession *_session;
   NSURLSessionWebSocketTask *_task;
-  BOOL _open, _over, _bye; // _bye：收到了对方的关闭帧
+  BOOL _open, _over, _bye, _asked; // _bye：收到了对方的关闭帧；_asked：我们要过子协议
   NSInteger _code;
   NSString *_why;
 }
@@ -58,6 +58,10 @@ static NSOperationQueue *ws_queue;
 }
 - (void)URLSession:(NSURLSession *)s webSocketTask:(NSURLSessionWebSocketTask *)t didOpenWithProtocol:(NSString *)proto {
   if (_over) return;
+  if (_asked && !proto.length) { // 系统放行，浏览器和 Node 都当失败，跟它们一致
+    [self finish:@"服务端没有选我们要的子协议"];
+    return;
+  }
   _open = YES;
   [self emit:WSEV_OPEN text:proto ?: @""];
   [self next];
@@ -92,7 +96,8 @@ void kuaw_ws_cmd(uint32_t id, uint32_t arg, const char *s, uint32_t len) {
       }
       NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:u];
       r.timeoutInterval = 86400 * 365; // 这个时限在连上之后还算数，超过这么久没消息系统就断开；连接的时限下面自己掐
-      if (ls.count > 1 && ls[1].length) [r setValue:ls[1] forHTTPHeaderField:@"Sec-WebSocket-Protocol"];
+      w->_asked = ls.count > 1 && ls[1].length;
+      if (w->_asked) [r setValue:ls[1] forHTTPHeaderField:@"Sec-WebSocket-Protocol"];
       for (NSUInteger i = 2; i < ls.count; i++) {
         NSRange c = [ls[i] rangeOfString:@":"];
         if (!c.length) continue;

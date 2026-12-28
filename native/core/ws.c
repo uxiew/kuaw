@@ -103,6 +103,7 @@ static WsOpen ws_open_parts(const char *s, uint32_t len) {
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <pthread.h>
 #include <unistd.h>
 
 // ---------- 协议部分 ----------
@@ -118,12 +119,17 @@ struct KuawWs {
   size_t in_off, out_off;
 };
 
+#ifndef __APPLE__
+static int rand_fd = -1; // 一直开着：每帧都要 4 个随机字节，反复打开太慢
+static void rand_open(void) { rand_fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC); }
+#endif
 static void ws_random(uint8_t *b, size_t n) {
 #ifdef __APPLE__
   arc4random_buf(b, n);
 #else
-  static int fd = -2; // 一直开着：每帧都要 4 个随机字节，反复打开太慢
-  if (fd == -2) fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+  static pthread_once_t once = PTHREAD_ONCE_INIT; // 好几条连接的线程会同时第一次用到
+  pthread_once(&once, rand_open);
+  int fd = rand_fd;
   for (size_t at = 0; at < n;) {
     ssize_t r = fd >= 0 ? read(fd, b + at, n - at) : -1;
     if (r > 0) at += (size_t)r;
@@ -274,6 +280,7 @@ static bool ws_hello(KuawWs *w) { // 收到了服务端的握手回应。true = 
   }
   if (!up || !conn || !acc) return ws_fail(w, 0, "服务端的握手回应不对（Upgrade / Connection / Sec-WebSocket-Accept）");
   if (bad_proto) return ws_fail(w, 0, "服务端选了我们没提过的子协议");
+  if (w->protos[0] && !proto[0]) return ws_fail(w, 0, "服务端没有选我们要的子协议"); // RFC 允许不选，浏览器和 Node 都当失败，跟它们一致
   w->in_off = body;
   w->st = ST_OPEN;
   w->told = true;
@@ -390,7 +397,6 @@ void kuaw_ws_end(KuawWs *w, const char *why) {
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <poll.h>
-#include <pthread.h>
 #include <sys/socket.h>
 
 typedef struct WsConn {
@@ -768,6 +774,25 @@ static bool receive(WsConn *c, uint32_t *code, char *reason, size_t cap, const c
   free(buf);
   return bye;
 }
+static const char *upgrade(WsConn *c, const WsOpen *o, HNET req, char *proto, size_t cap, HNET *ws) { // 服务端回话了：核对，再换成 WebSocket 句柄。返回出错说明
+  DWORD st = 0, n = sizeof st;
+  H.QueryHeaders(req, 19u | 0x20000000u, NULL, &st, &n, NULL);
+  if (st != 101) {
+    snprintf(c->err, sizeof c->err, "服务端没有升级成 WebSocket，回的是 HTTP %lu", (unsigned long)st);
+    return c->err;
+  }
+  wchar_t wp[128] = {0};
+  n = sizeof wp - sizeof wp[0];
+  if (H.QueryHeaders(req, 65535 /* 按名字查 */, L"Sec-WebSocket-Protocol", wp, &n, NULL)) WideCharToMultiByte(CP_UTF8, 0, wp, -1, proto, (int)cap - 1, NULL, NULL);
+  if (proto[0] && !in_list(o->protos, o->protos_n, proto, strlen(proto))) return "服务端选了我们没提过的子协议"; // 系统不查这个
+  if (o->protos_n && !proto[0]) return "服务端没有选我们要的子协议";
+  DWORD forever = 0xffffffffu; // 默认 30 秒没消息就当超时断开，长连接不能这样
+  H.SetOption(req, 6 /* RECEIVE_TIMEOUT */, &forever, sizeof forever);
+  *ws = H.Upgrade(req, 0);
+  if (!*ws) return "升级成 WebSocket 时出错";
+  H.SetOption(*ws, 6, &forever, sizeof forever);
+  return NULL;
+}
 static const char *dial(WsConn *c, HNET *sess, HNET *conn) { // 返回出错说明，NULL = 连上了
   WsOpen o = ws_open_parts(c->open, c->open_n);
   ParsedUrl u = {0};
@@ -811,33 +836,24 @@ static const char *dial(WsConn *c, HNET *sess, HNET *conn) { // 返回出错说�
     H.CloseHandle(req);
     return "还没连上就关了";
   }
-  DWORD st = 0, n = sizeof st;
-  if (!H.SendRequest(req, NULL, 0, NULL, 0, 0, 0) || !H.ReceiveResponse(req, NULL)) {
-    DWORD e = GetLastError();
-    snprintf(c->err, sizeof c->err, e == 12175 ? "加密连接没建成：证书不对（%lu）" : e == 12002 ? "连接超时（%lu）" : "连不上服务端（WinHTTP 错误 %lu）", (unsigned long)e);
-    return c->abort ? "还没连上就关了" : c->err;
-  }
-  H.QueryHeaders(req, 19u | 0x20000000u, NULL, &st, &n, NULL);
-  if (st != 101) {
-    snprintf(c->err, sizeof c->err, "服务端没有升级成 WebSocket，回的是 HTTP %lu", (unsigned long)st);
-    return c->err;
-  }
-  wchar_t wp[128] = {0};
+  bool ok = H.SendRequest(req, NULL, 0, NULL, 0, 0, 0) && H.ReceiveResponse(req, NULL);
+  DWORD e = ok ? 0 : GetLastError();
+  if (!take(&c->req)) return "还没连上就关了"; // 主线程已经把它关了。关掉的编号可能马上被别的连接用上，再碰就碰到别人的
+  HNET ws = NULL;
   char proto[384] = {0};
-  n = sizeof wp - sizeof wp[0];
-  if (H.QueryHeaders(req, 65535 /* 按名字查 */, L"Sec-WebSocket-Protocol", wp, &n, NULL)) WideCharToMultiByte(CP_UTF8, 0, wp, -1, proto, sizeof proto - 1, NULL, NULL);
-  if (proto[0] && !in_list(o.protos, o.protos_n, proto, strlen(proto))) return "服务端选了我们没提过的子协议"; // 系统不查这个
-  DWORD forever = 0xffffffffu; // 默认 30 秒没消息就当超时断开，长连接不能这样
-  H.SetOption(req, 6 /* RECEIVE_TIMEOUT */, &forever, sizeof forever);
-  HNET ws = H.Upgrade(req, 0);
-  if (ws) H.SetOption(ws, 6, &forever, sizeof forever);
-  if (!(req = take(&c->req))) { // 刚好在这一刻被要求关
-    if (ws) H.CloseHandle(ws);
+  const char *why = c->err;
+  if (ok) why = upgrade(c, &o, req, proto, sizeof proto, &ws);
+  else snprintf(c->err, sizeof c->err, e == 12175 ? "加密连接没建成：证书不对（%lu）" : e == 12002 ? "连接超时（%lu）" : "连不上服务端（WinHTTP 错误 %lu）", (unsigned long)e);
+  H.CloseHandle(req);
+  if (why) return why;
+  AcquireSRWLockExclusive(&ws_mu);
+  quit = c->abort;
+  if (!quit) c->ws = ws;
+  ReleaseSRWLockExclusive(&ws_mu);
+  if (quit) {
+    H.CloseHandle(ws);
     return "还没连上就关了";
   }
-  H.CloseHandle(req);
-  if (!ws) return "升级成 WebSocket 时出错";
-  c->ws = ws;
   ws_emit(c->id, WSEV_OPEN, proto, strlen(proto));
   return NULL;
 }
@@ -867,8 +883,7 @@ static unsigned __stdcall ws_main(void *arg) {
       break;
     }
   ReleaseSRWLockExclusive(&ws_mu);
-  if ((h = c->req)) H.CloseHandle(h);
-  if ((h = c->ws)) H.CloseHandle(h);
+  if ((h = take(&c->ws))) H.CloseHandle(h);
   if (conn) H.CloseHandle(conn);
   if (sess) H.CloseHandle(sess);
   for (WsItem *it = c->head, *nx; it; it = nx) nx = it->next, free(it);

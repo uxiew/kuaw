@@ -467,15 +467,34 @@ void host_emit(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32
 
 char *plat_tls_open(const char *host, int port, int fd) {
   JNIEnv *env = NULL;
-  if (!g_jvm || !g_view_ref || !g_mid_tls || (*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) != JNI_OK) {
+  if (!g_jvm || (*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) != JNI_OK) {
     close(fd);
     return strdup("界面还没准备好");
   }
-  jstring h = (*env)->NewStringUTF(env, host);
-  jstring e = (jstring)(*env)->CallObjectMethod(env, g_view_ref, g_mid_tls, h, (jint)port, (jint)fd);
-  const char *u = e ? (*env)->GetStringUTFChars(env, e, NULL) : NULL;
-  char *r = u ? strdup(u) : NULL;
-  if (u) (*env)->ReleaseStringUTFChars(env, e, u);
+  pthread_mutex_lock(&q_mu); // 界面线程可能正在 nativeDestroy，先在锁里攥住一份引用
+  jobject view = g_view_ref ? (*env)->NewLocalRef(env, g_view_ref) : NULL;
+  jmethodID open = g_mid_tls;
+  pthread_mutex_unlock(&q_mu);
+  char *r;
+  if (view && open) {
+    jstring h = (*env)->NewStringUTF(env, host);
+    jstring e = (jstring)(*env)->CallObjectMethod(env, view, open, h, (jint)port, (jint)fd);
+    if ((*env)->ExceptionCheck(env)) { // 有没处理的异常时，再调别的 JNI 函数会直接崩
+      (*env)->ExceptionClear(env);
+      e = NULL;
+      r = strdup("Java 那边出错了");
+    } else {
+      const char *u = e ? (*env)->GetStringUTFChars(env, e, NULL) : NULL;
+      r = u ? strdup(u) : NULL;
+      if (u) (*env)->ReleaseStringUTFChars(env, e, u);
+    }
+    if (e) (*env)->DeleteLocalRef(env, e);
+    if (h) (*env)->DeleteLocalRef(env, h);
+  } else {
+    close(fd);
+    r = strdup("界面还没准备好");
+  }
+  if (view) (*env)->DeleteLocalRef(env, view);
   (*g_jvm)->DetachCurrentThread(g_jvm); // 这是网络线程，用完就退出；不摘下来系统会直接让应用崩溃
   return r;
 }
@@ -829,7 +848,7 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject
   if (g_view_ref && env) {
     (*env)->DeleteGlobalRef(env, g_view_ref);
     g_view_ref = NULL;
-    g_mid_measure = g_mid_frame = g_mid_sched_main = g_mid_wv_op = NULL;
+    g_mid_measure = g_mid_frame = g_mid_sched_main = g_mid_wv_op = g_mid_tls = NULL;
   }
   pthread_mutex_unlock(&q_mu);
   drain_main_tasks_android();

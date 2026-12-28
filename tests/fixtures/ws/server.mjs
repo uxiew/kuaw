@@ -17,7 +17,7 @@ const shut = (code, why = '') => { const b = Buffer.alloc(2 + Buffer.byteLength(
 export const BAD = {
   rsv: [1002, () => frame(1, 'x', { rsv: 4 })], op: [1002, () => frame(3, 'x')], masked: [1002, () => frame(1, 'x', { mask: true })],
   ping: [1002, () => frame(9, 'x'.repeat(126))], cont: [1002, () => frame(0, 'x')], nested: [1002, () => Buffer.concat([frame(1, 'a', { fin: false }), frame(1, 'b')])],
-  utf8: [1007, () => frame(1, Buffer.from([0xe4, 0xbd]))], close1: [1002, () => frame(8, Buffer.from([3]))], code: [1002, () => frame(8, shut(1005))],
+  utf8: [1007, () => frame(1, Buffer.from([0xe4, 0xbd]))], utf8s: [1007, () => Buffer.concat([frame(1, Buffer.from([0xe4]), { fin: false }), frame(0, 'A')])], close1: [1002, () => frame(8, Buffer.from([3]))], code: [1002, () => frame(8, shut(1005))],
   big: [1009, () => { const h = Buffer.alloc(10); h[0] = 0x82; h[1] = 127; h.writeBigUInt64BE(33n << 20n, 2); return h; }],
 };
 
@@ -33,7 +33,7 @@ export async function serve(port = 0, tls, bind = '127.0.0.1') {
     if (path === 'silent') return;
     if (path === 'garbage') return void sock.end('SSH-2.0-OpenSSH_9.9\r\n');
     const accept = createHash('sha1').update(q.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-    const pick = path === 'odd' ? 'nobody.asked' : (q.headers['sec-websocket-protocol'] ?? '').split(/, */).at(-1);
+    const pick = path === 'mute' ? '' : path === 'odd' ? 'nobody.asked' : (q.headers['sec-websocket-protocol'] ?? '').split(/, */).at(-1);
     const hello = Buffer.from(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nconnection: ${path === 'multi' ? 'keep-alive, ' : ''}Upgrade\r\nSec-WebSocket-Accept: ${path === 'forged' ? 'AAAA' : accept}\r\n${pick ? `Sec-WebSocket-Protocol: ${pick}\r\n` : ''}\r\n`);
     const text = s => sock.write(frame(1, s));
     let buf = Buffer.alloc(0), parts = [], kind = 0;

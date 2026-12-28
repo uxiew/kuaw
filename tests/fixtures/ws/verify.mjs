@@ -16,7 +16,7 @@ export function verify(tag, r, log, { strict = true, tls = false, idle = false }
   check(`${tag}：服务端先说再见：关闭码、原因都拿得到，并且回了礼`, clean('bye', 4001, '服务端：再见') && log.closes.bye?.[0]?.[0] === 4001 && clean('bare', 1005), [see(['bye', 'bare']), log.closes.bye]);
   check(`${tag}：对方突然断线：先报错再关，码是 1006`, broke('drop'), r.drop);
   check(`${tag}：半个表情符号换成 �，不会害得连接被断开`, msgs('half')?.[0] === '坏\ufffd' && clean('half', 1000), r.half);
-  check(`${tag}：握手不对的都连不上，并说清楚原因`, ['refuse', 'garbage', 'forged', 'odd', 'nobody', 'nohost'].every(k => broke(k) && !has(k, 'open') && r[k][0][1].length > 3) && r.refuse[0][1].includes('403'), see(['refuse', 'garbage', 'forged', 'odd', 'nobody', 'nohost']));
+  check(`${tag}：握手不对的都连不上，并说清楚原因`, ['refuse', 'garbage', 'forged', 'odd', 'mute', 'nobody', 'nohost'].every(k => broke(k) && !has(k, 'open') && r[k][0][1].length > 3) && r.refuse[0][1].includes('403'), see(['refuse', 'garbage', 'forged', 'odd', 'mute', 'nobody', 'nohost']));
   const bads = Object.keys(BAD);
   if (strict) check(`${tag}：${bads.length} 种坏帧都断开，关闭帧里带的码正确`, bads.every(k => broke(k) && !msgs(k).length && log.closes[k]?.[0]?.[0] === BAD[k][0]), [see(bads), log.closes]);
   else check(`${tag}：坏帧都断得开，不会当成正常消息；33 MB 的消息收到一半就断`, [...bads.filter(k => k !== 'big'), 'huge'].every(k => end(k)[0] === 'close' && !msgs(k).length), see([...bads, 'huge']));

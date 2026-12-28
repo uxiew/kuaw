@@ -96,8 +96,9 @@ const jobs: Record<string, () => Promise<unknown>> = {
     log.push(['order', order.join()]);
   },
 };
-for (const b of ['refuse', 'garbage', 'forged', 'odd', ...bad]) jobs[b] = () => talk(b, `${base}/${b}`);
-if (system) jobs.huge = () => talk('huge', `${base}/huge`); // 真发 33 MB：系统的实现不看帧头里报的长度，收到了才知道超没超
+for (const b of ['refuse', 'garbage', 'forged', 'odd', ...bad]) if (!(system && b === 'big')) jobs[b] = () => talk(b, `${base}/${b}`);
+jobs.mute = () => talk('mute', `${base}/mute`, () => {}, 'v1');
+if (system) jobs.huge = () => talk('huge', `${base}/huge`); // 不演 big（只发帧头，不发内容）：系统的实现不看帧头里报的长度，会一直等。所以真发 33 MB
 else jobs.drip1 = () => talk('drip1', `${base}/drip1`, (w, t) => { if (t === 'msg') w.close(1000); });
 jobs.fetch = async () => { res.fetch = [['status', (await fetch(`${base.replace('ws', 'http')}/fetch`, { headers: { 'X-First': 'a', Authorization: 'Bearer t', 'X-Last': 'z' } })).status], ['中文', await fetch(base.replace('ws', 'http'), { headers: { 'X-A': '一' } }).then(() => '发出去了', e => e.name), err(() => new WebSocket(base, { headers: { 'X-A': '一' } }))]]; };
 if (tls) jobs.tls = () => talk('tls', `${tls}/echo`, once('加密的'));
