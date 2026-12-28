@@ -214,8 +214,8 @@ async function macWindowSuite() {
 // 3. examples/inspector 生产工作台端到端联动：拖入抓包 .json 自动显示导入横幅并解析入表 + 右侧详情面板零控件直接划词 Mod+C 复制
 async function inspectorSuite() {
   const h = launch(hl, [inspJs, '--size', '1040x680']), c = h.cmd;
-  /** 等到界面上出现这段文字（最多 2 秒），返回那一刻的界面。固定等几十毫秒的话，机器忙时业务还没画出来 */
-  const shows = async t => { for (let i = 0; i < 400; i++) { const d = await c('dump'); if (d.text.some(x => x.includes(t))) return d; await new Promise(r => setTimeout(r, 5)); } return c('dump'); };
+  /** 等到界面上出现这段文字（最多约 20 秒），返回那一刻的界面。固定等几十毫秒的话，机器忙时业务还没画出来 */
+  const shows = async t => { for (let i = 0; i < 4000; i++) { const d = await c('dump'); if (d.text.some(x => x.includes(t))) return d; await new Promise(r => setTimeout(r, 5)); } return c('dump'); };
   await c('start');
   await c('wait 35');
 
@@ -236,7 +236,7 @@ async function inspectorSuite() {
   const clipDetail = await c('clip');
   await c('key Escape');
   await c('key Mod+C');
-  let clipCurlFallback; for (let i = 0; i < 400 && !(clipCurlFallback = await c('clip')).text.includes('ingest_trace_v2'); i++) await new Promise(r => setTimeout(r, 5));
+  let clipCurlFallback; for (let i = 0; i < 4000 && !(clipCurlFallback = await c('clip')).text.includes('ingest_trace_v2'); i++) await new Promise(r => setTimeout(r, 5));
 
   const dump = await c('dump');
   await h.quit();

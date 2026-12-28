@@ -22,7 +22,7 @@ const pick = (n, t) => n.spans.find(s => s.text === t);
 async function open(bin) {
   const h = launch(bin, [js, '--size', '900x700']), c = h.cmd;
   await c('start'); await c('wait 20');
-  h.idle = async ok => { for (let i = 0; i < 400; i++) { const v = await ok(); if (v) return v; await new Promise(r => setTimeout(r, 5)); } return ok(); };
+  h.idle = async ok => { for (let i = 0; i < 4000; i++) { const v = await ok(); if (v) return v; await new Promise(r => setTimeout(r, 5)); } return ok(); };
   h.spans = t => c(`spans ${t}`);
   return h;
 }

@@ -25,10 +25,10 @@ async function open(bin, env) {
   h.anims = async () => (await c('anim')).items;
   h.y = async t => (await c(`node ${t}`)).y;
   /** 等业务把手头的事做完、帧也收完。不推进虚拟时钟 */
-  h.idle = async ok => { for (let i = 0; i < 400; i++) { const d = await c('dump'); if (ok(d)) return d; await new Promise(r => setTimeout(r, 5)); } return c('dump'); };
+  h.idle = async ok => { for (let i = 0; i < 4000; i++) { const d = await c('dump'); if (ok(d)) return d; await new Promise(r => setTimeout(r, 5)); } return c('dump'); };
   h.has = async (t, want = true) => (await h.idle(d => d.text.includes(t) === want)).text.includes(t) === want;
   /** 点一下，等动画状态变成想要的样子再读。click 只保证等到"一帧"，业务手头还有别的更新时等到的可能不是这次点击的那一帧 */
-  h.act = async (cmd, ok) => { await c(cmd); for (let i = 0; i < 400; i++) { const a = await h.anims(); if (ok(a)) return a; await new Promise(r => setTimeout(r, 5)); } return h.anims(); };
+  h.act = async (cmd, ok) => { await c(cmd); for (let i = 0; i < 4000; i++) { const a = await h.anims(); if (ok(a)) return a; await new Promise(r => setTimeout(r, 5)); } return h.anims(); };
   h.logged = async s => { await h.idle(d => d.text.some(x => x === `日志 ${s}`)); return await h.log() === s; };
   h.log = async () => (await h.text()).find(x => x.startsWith('日志')).slice(3);
   return h;
@@ -64,11 +64,11 @@ const suite = (tag, bin) => Promise.all([
     await h.act('click 显隐', a => a[0] && !a[0].inert); await c('tick 110');
 
     // v-if 打断时 Vue 会换一个新节点，走到哪了由 JS 按真实时间估；无头宿主的动画走虚拟时钟，机器忙时两边会差几十毫秒。
-    // 所以用一段 1 秒的动画，差 100 毫秒以内都算对（真窗口里两边是同一个钟，没有这个差）
-    await h.act('click 慢开关', a => a[0]?.inert); await c('wait 400');
+    // 所以用一段 4 秒的动画，差 400 毫秒以内都算对（真窗口里两边是同一个钟，没有这个差）
+    await h.act('click 慢开关', a => a[0]?.inert); await c('wait 1600');
     const [v0] = await h.anims(), [v1] = await h.act('click 慢开关', a => a[0] && !a[0].inert);
     check(`v-if 退到一半又打开：新节点接着旧节点的样子走，不从头开始${tag}`, close(v0.opacity, 0.6) && !v1.inert && close(v1.opacity, v0.opacity, 0.1) && close(v1.tx, v0.tx, 2.4), [v0, v1]);
-    await c('tick 1000');
+    await c('tick 4000');
     check(`没有报错、没有拒收${tag}`, !h.err && !(await c('dump')).rejects, h.err);
     await h.quit();
   })(),
@@ -86,7 +86,7 @@ const suite = (tag, bin) => Promise.all([
     await h.act('click 折叠', a => a[0]?.inert); await c('tick 50');
     const y4 = await h.y('面板下面');
     await c('tick 60');
-    let y5; for (let i = 0; i < 400 && (y5 = await h.y('面板下面')) !== y0; i++) await new Promise(r => setTimeout(r, 5)); // 播完之后业务还要把它藏起来，那道间距才收掉
+    let y5; for (let i = 0; i < 4000 && (y5 = await h.y('面板下面')) !== y0; i++) await new Promise(r => setTimeout(r, 5)); // 播完之后业务还要把它藏起来，那道间距才收掉
     check(`收起：下面的内容跟着上来，收完回到原位${tag}`, close(y4 - y0 - 2, full / 2, 3) && y5 === y0, [y0, y4, y5]);
     const [out] = await h.act('click 互换', a => a[0]?.inert); await c('tick 50');
     const both = await c('dump');
@@ -106,13 +106,15 @@ const suite = (tag, bin) => Promise.all([
   })(),
   (async () => { // 3. 连续快速开关
     const h = await open(bin), c = h.cmd, base = await c('tree');
+    /** 等退场的节点都收完。边等边让虚拟时钟往前走：机器慢时业务的最后几帧来得晚，时钟停着的话动画永远播不完 */
+    const settle = async () => { let d; for (let i = 0; i < 800 && (d = await c('dump')).live !== base.live; i++) await c('wait 25'); return d; };
     for (let i = 0; i < 100; i++) { await c('clickasync 开关'); await c('clickasync 显隐'); await c('clickasync 折叠'); await c(`tick ${i % 7 * 9}`); }
     await c('wait 400'); await c('wait 100');
-    const first = await h.idle(d => d.live === base.live);
+    const first = await settle();
     const top1 = (await c('tree')).top;
     for (let i = 0; i < 100; i++) { await c('clickasync 开关'); await c('clickasync 显隐'); await c('clickasync 折叠'); await c(`tick ${i % 5 * 13}`); }
     await c('wait 400'); await c('wait 100');
-    const second = await h.idle(d => d.live === base.live), top2 = (await c('tree')).top;
+    const second = await settle(), top2 = (await c('tree')).top;
     check(`三种过渡同时连点 100 次、再 100 次：节点一个不漏，最大编号不涨（${top1} → ${top2}），0 帧被拒收${tag}`, first.live === base.live && second.live === base.live && top2 <= top1 && !second.rejects && !h.err && !(await h.anims()).length, { live: [base.live, first.live, second.live], top: [top1, top2], rejects: second.rejects, err: h.err });
     await h.quit();
   })(),

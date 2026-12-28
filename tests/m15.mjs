@@ -457,19 +457,19 @@ for (const [label, stub] of [['无头单文件', hlBin], ['无头单文件（ASa
   check(`${label} v1.0.0 启动时自动清理遗留 .old 文件并定位自身路径`, p0.version === '1.0.0' && p0.oldLeft === false && !existsSync(`${liveExe}.old`), p0);
 
   await h.cmd('click 检查更新');
-  for (let i = 0; i < 60 && !(await h.text()).some(t => t.includes('发现新版本 1.1.0')); i++) await h.cmd('wait 25');
+  for (let i = 0; i < 800 && !(await h.text()).some(t => t.includes('发现新版本 1.1.0')); i++) await h.cmd('wait 25');
   const afterCheck = await h.text();
   check(`${label} useUpdater.check() 验签通过并渲染新版本号与发行说明`, afterCheck.some(t => t.includes('发现新版本 1.1.0') && t.includes('零停机平滑热更新')), afterCheck);
 
   await h.cmd('click 下载并暂存');
-  for (let i = 0; i < 400 && !(await h.text()).some(t => t.includes('已就绪 1.1.0')); i++) await h.cmd('wait 30');
+  for (let i = 0; i < 2000 && !(await h.text()).some(t => t.includes('已就绪 1.1.0')); i++) await h.cmd('wait 30');
   const afterDl = await h.text();
   check(`${label} 流式分块下载、进度回调 100% 与 SHA-256 校验落盘完成`, afterDl.some(t => t.includes('进度 100%')) && afterDl.some(t => t.includes('已就绪 1.1.0')), afterDl);
 
   // 无头宿主由 stdin REPL 驱动：先原子替换运行中的自身二进制，退出后再直接启动同一路径验证已升级为 v1.1.0（GUI 自动重启在 4.2 实测）
   rmSync(proof, { force: true });
   await h.cmd('click 替换不重启');
-  for (let i = 0; i < 80 && !(await h.text()).some(t => t.includes('已替换落盘')); i++) await h.cmd('wait 25');
+  for (let i = 0; i < 800 && !(await h.text()).some(t => t.includes('已替换落盘')); i++) await h.cmd('wait 25');
   await h.quit();
 
   const h2 = launch(liveExe);
@@ -510,7 +510,7 @@ if (process.platform === 'darwin') {
 
   const child = spawn(guiExe, [], { env: { ...process.env, KUAW_HIDDEN: '1' }, stdio: 'ignore' });
   let upgraded = null;
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 1000; i++) {
     await new Promise(r => setTimeout(r, 30));
     if (existsSync(guiProof)) {
       try {

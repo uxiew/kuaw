@@ -59,7 +59,7 @@ async function chop() {
     <Transition preset="slide-left" :duration="100" easing="linear" @before-enter="say('要进')" @after-enter="say('进了')" @enter-cancelled="say('进到一半')" @before-leave="say('要退')" @after-leave="say('退了')">
       <View v-if="vif" class="row gap-2 w-200"><Text>条件内容</Text><Text>第二段</Text></View>
     </Transition>
-    <Transition preset="slide-left" :duration="1000" easing="linear"><View v-if="slow" class="w-200"><Text>慢慢来</Text></View></Transition>
+    <Transition preset="slide-left" :duration="4000" easing="linear"><View v-if="slow" class="w-200"><Text>慢慢来</Text></View></Transition>
     <Transition :enter-from="{ opacity: 0, y: 40 }" :duration="100" easing="linear" @leave-cancelled="say('退到一半')">
       <View v-show="vshow" class="w-200"><Text>显隐内容</Text></View>
     </Transition>

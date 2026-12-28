@@ -295,7 +295,7 @@ async function dogfoodHeadlessSuite(tag, bin) {
   mkdirSync(dataDir, { recursive: true });
 
   const h = launch(bin, [jsLive, '--size', '1080x720'], { KUAW_DATA_DIR: dataDir }), c = h.cmd;
-  const waitText = async (pred, maxIter = 60) => {
+  const waitText = async (pred, maxIter = 800) => {
     let last = [];
     for (let i = 0; i < maxIter; i++) {
       last = await h.text();
@@ -304,7 +304,7 @@ async function dogfoodHeadlessSuite(tag, bin) {
     }
     return last;
   };
-  const waitDump = async (pred, maxIter = 60) => {
+  const waitDump = async (pred, maxIter = 800) => {
     let last = await c('dump');
     for (let i = 0; i < maxIter; i++) {
       if (pred(last)) return last;
@@ -314,7 +314,7 @@ async function dogfoodHeadlessSuite(tag, bin) {
     return last;
   };
   const st = await c('start');
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 800; i++) {
     const t = await h.text();
     if (t.some(x => x.includes('实时流已拉取 2 条'))) break;
     await c('wait 25');
@@ -326,23 +326,15 @@ async function dogfoodHeadlessSuite(tag, bin) {
 
   // 3.1 外部同时拖入 300 KB 单行压缩 JSON .har 归档与 .rules 代理规则文件：验证 0 拒收帧、自动跳转末行并匹配新规则
   await c(`dropfiles over 420 260 ${harFile}`);
-  const tOver = await h.text();
+  const tOver = await waitText(t => t.some(x => x.includes('松手即可导入 .har 抓包归档或 .rules 代理规则文件')));
   await c(`dropfiles drop 420 260 ${harFile}\\n${rulesFile}`);
-  for (let i = 0; i < 60; i++) {
-    if ((await h.text()).some(x => x.includes('已导入报文 1 条、规则 2 条'))) break;
-    await c('wait 25');
-  }
-  const dAfterDrop = await c('dump');
+  const dropped = ['已导入报文 1 条、规则 2 条', '条目=6/6 规则=3', '#6 GET gateway.internal/v2/items?limit=50', '命中规则：MOCK /v2/items* -> mock-items-fast', '分段 16384）', `… [已截断，共 ${harBigBody.length} 字符]`];
+  const dAfterDrop = await waitDump(d => dropped.every(t => d.text.some(x => x.includes(t))));
   check(`外部拖入 300 KB 单行 JSON .har + .rules 文件：显示拖拽横幅、入表自动同步选中末行、命中新规则且 <RichText> 安全截断在 65536 字符（0 拒收帧）${tag}`,
     tOver.some(x => x.includes('松手即可导入 .har 抓包归档或 .rules 代理规则文件')) &&
-    dAfterDrop.text.some(x => x.includes('已导入报文 1 条、规则 2 条')) &&
-    dAfterDrop.text.some(x => x.includes('条目=6/6 规则=3')) &&
-    dAfterDrop.text.some(x => x.includes('#6 GET gateway.internal/v2/items?limit=50')) &&
-    dAfterDrop.text.some(x => x.includes('命中规则：MOCK /v2/items* -> mock-items-fast')) &&
-    dAfterDrop.text.some(x => x.includes('分段 16384）')) &&
-    dAfterDrop.text.some(x => x.includes(`… [已截断，共 ${harBigBody.length} 字符]`)) &&
+    dropped.every(t => dAfterDrop.text.some(x => x.includes(t))) &&
     dAfterDrop.rejects === 0,
-    { over: tOver.slice(0, 4), text: dAfterDrop.text.slice(0, 12), rejects: dAfterDrop.rejects, err: h.err });
+    { over: tOver.slice(0, 40), missing: dropped.filter(t => !dAfterDrop.text.some(x => x.includes(t))), rejects: dAfterDrop.rejects, err: h.err });
 
   // 3.2 <RichText selectable> 零控件划词复制 Bearer Token vs 无选区时智能回退复制当前行 cURL
   const hdrNode = await c('spans Authorization: Bearer har_secret_token_2026');
@@ -477,7 +469,7 @@ async function dogfoodHeadlessSuite(tag, bin) {
   await c('trayclick dark');
   const tDark = await h.text();
   await c('click 保存快照');
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 800; i++) {
     if ((await h.text()).some(x => x.includes('SQLite 已落盘 6 条报文与 4 条规则'))) break;
     await c('wait 25');
   }
@@ -496,7 +488,7 @@ async function dogfoodHeadlessSuite(tag, bin) {
   // 第二次冷启动：共享同一 KUAW_DATA_DIR，不挂实时流，验证 ui-state.json (13px) 与 SQLite sessions.db 自动恢复
   const h2 = launch(bin, [jsPlain, '--size', '1080x720'], { KUAW_DATA_DIR: dataDir }), c2 = h2.cmd;
   await c2('start');
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 800; i++) {
     if ((await h2.text()).some(x => x.includes('已从 SQLite 恢复 6 条报文与 4 条规则'))) break;
     await c2('wait 25');
   }
@@ -528,7 +520,7 @@ async function macWindowDogfoodSuite() {
   };
 
   await c(`dropfiles drop 420 260 ${harFile}\\n${rulesFile}`);
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 800; i++) {
     if ((await h.text()).some(x => x.includes('已导入报文 1 条、规则 2 条'))) break;
     await c('wait 25');
   }
