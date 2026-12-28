@@ -486,6 +486,9 @@ FN(f_write_file) {
     return JS_EXCEPTION;
   }
   FILE *f = open_utf8(p, "wb");
+#ifndef _WIN32
+  if (f && ac > 2 && JS_ToBool(c, av[2]) > 0) (void)fchmod(fileno(f), 0600); // 要赶在写内容之前
+#endif
   bool ok = f && (!n || fwrite(s, 1, n, f) == n) && fclose(f) == 0;
   if (f && !ok) fclose(f);
   JS_FreeCString(c, s);
@@ -1165,7 +1168,7 @@ static bool boot(const char *path) {
     int c;
   } fs[] = {
     {"now", f_now, 0}, {"cpu", f_cpu, 0}, {"submit", f_submit, 2}, {"strs", f_strs, 4},
-    {"log", f_log, 1}, {"mem", f_mem, 0}, {"readFile", f_read_file, 1}, {"writeFile", f_write_file, 2},
+    {"log", f_log, 1}, {"mem", f_mem, 0}, {"readFile", f_read_file, 1}, {"writeFile", f_write_file, 3},
     {"existsFile", f_exists_file, 1}, {"mkdirp", f_mkdirp, 1}, {"removeFile", f_remove_file, 1}, {"dataDir", f_data_dir, 1},
     {"platformInfo", f_platform_info, 0}, {"exePath", f_exe_path, 0}, {"readBytes", f_read_bytes, 1},
     {"writeBytes", f_write_bytes, 5}, {"replaceExe", f_replace_exe, 2}, {"relaunch", f_relaunch, 2},

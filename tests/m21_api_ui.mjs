@@ -4,7 +4,7 @@
 //    shell.*（双边界 URL 协议白名单拦截 file:/javascript:/data:）、alertDialog/confirmDialog/notify 与窗口控制（置顶/居中/最小尺寸）；
 // 2. M22 @kuaw/ui 跨平台基础组件库（对标 nsh-longbridge）：验证按需 Tree-Shaking 零未使用组件膨胀，并在 ASan+UBSan 下驱动
 //    35+ 组件完整交互、键盘导航、模糊缩写命令打分与虚拟化树，确保 0 帧拒收、0 未知样式警告。
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildNative } from '../native/scripts/build-native.mjs';
 import { aliasPlugin, baseOptions, bundleApp, esbuild, vuePlugin } from '../packages/cli/src/compiler.ts';
@@ -182,13 +182,15 @@ createApp(App).mount();
   const win2 = await h1.cmd('wininfo');
   const d1 = await h1.cmd('dump');
   await h1.quit();
+  const ownerOnly = () => process.platform === 'win32' || (statSync(join(sandboxDir, 'corrupt-prefs.json')).mode & 0o777) === 0o600; // createStorage 的文件只有本人能读
+  const mode1 = ownerOnly();
 
   check('M21 跨平台系统 API（QuickJS + ASan/UBSan）：fs / os / createStorage / shell 白名单 / 对话框 / 窗口置顶与最小尺寸全通过',
     txt1.includes('FS_STAT_OK|FS_OPS_OK|OS_INFO_OK|PATH_OK|KV_OK|SHELL_GUARD_OK|CONFIRM_YES_OK|CONFIRM_NO:false') &&
     win1.minW === 680 && win1.minH === 460 && win1.topmost === true && win2.topmost === false &&
     sh1.shell?.endsWith('moved.txt') && al1.alert?.includes('全部测试通过') &&
-    d1.rejects === 0 && h1.err === '',
-    { txt1, win1, win2, sh1, al1, err: h1.err });
+    mode1 && d1.rejects === 0 && h1.err === '',
+    { txt1, mode1, win1, win2, sh1, al1, err: h1.err });
 
   // Node 子进程 (--child node) 双管道同构校验
   rmSync(sandboxDir, { recursive: true, force: true });
@@ -220,8 +222,8 @@ createApp(App).mount();
 
   check('M21 跨平台系统 API（kuaw dev --child node 双管道）：与嵌入式 QuickJS 100% 行为同构',
     txt2.includes('FS_STAT_OK|FS_OPS_OK|OS_INFO_OK|PATH_OK|KV_OK|SHELL_GUARD_OK|CONFIRM_YES_OK') &&
-    d2.rejects === 0 && h2.err === '',
-    { txt2, rejects: d2.rejects, err: h2.err });
+    ownerOnly() && d2.rejects === 0 && h2.err === '',
+    { txt2, ownerOnly: ownerOnly(), rejects: d2.rejects, err: h2.err });
 }
 
 // ============================================================================

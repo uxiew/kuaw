@@ -579,7 +579,7 @@ import {
 // 1. 增强文件系统（stat / listDir / rename / copyFile / writeAtomic 同目录临时文件原子落盘）
 const dir = os.joinPath(fs.dataDir('my-workbench'), 'sessions');
 fs.mkdir(dir);
-fs.writeAtomic(os.joinPath(dir, 'layout.json'), JSON.stringify({ panes: 2 }));
+fs.writeAtomic(os.joinPath(dir, 'layout.json'), JSON.stringify({ panes: 2 })); // 第三个参数传 true，文件就只有本人能读（createStorage 一直是这样）
 const info = fs.stat(os.joinPath(dir, 'layout.json')); // { exists, isFile, isDir, size, mtimeMs }
 const entries = fs.listDir(dir);                       // [{ name, isDir, isFile }, ...]
 

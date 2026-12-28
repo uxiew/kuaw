@@ -57,7 +57,7 @@ export function createStorage(options?: StorageOptions): KvStorage {
   };
 
   const persist = (changedKey: string | null): boolean => {
-    const ok = fs.writeAtomic(filePath, `${JSON.stringify(cache, null, 2)}\n`);
+    const ok = fs.writeAtomic(filePath, `${JSON.stringify(cache, null, 2)}\n`, true); // 应用会往里存命令行、令牌之类的，同机的别人不该读得到
     if (ok) {
       for (const fn of [...listeners]) fn(changedKey);
     }

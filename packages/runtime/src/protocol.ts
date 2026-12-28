@@ -59,7 +59,8 @@ export interface KuawHost {
   log(s: string): void;
   mem(): number;
   readFile(path: string): string | null;
-  writeFile(path: string, content: string): boolean;
+  /** ownerOnly：文件只有本人能读写（0600；Windows 靠用户目录自己的权限） */
+  writeFile(path: string, content: string, ownerOnly?: boolean): boolean;
   existsFile(path: string): boolean;
   mkdirp(path: string): boolean;
   removeFile(path: string): boolean;

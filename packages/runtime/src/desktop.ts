@@ -632,14 +632,15 @@ export const fs = {
   },
   rename: (from: string, to: string): boolean => kuaw.renameFile(from, to),
   copyFile: (from: string, to: string): boolean => kuaw.copyFile(from, to),
-  writeAtomic(path: string, data: string | Uint8Array | ArrayBuffer): boolean {
+  /** 先写临时文件再改名，断电也不会留下半截。ownerOnly 只对文本有效：文件只有本人能读写 */
+  writeAtomic(path: string, data: string | Uint8Array | ArrayBuffer, ownerOnly = false): boolean {
     if (!path) return false;
     const dir = parentDirOf(path);
     if (dir && !kuaw.existsFile(dir) && !kuaw.mkdirp(dir)) return false;
     const tag = `${Math.trunc(kuaw.now() % 1e9).toString(36)}.${(++atomicSeq).toString(36)}`;
     const tmp = `${path}.kuaw-tmp.${tag}`;
     const wrote = typeof data === 'string'
-      ? kuaw.writeFile(tmp, data)
+      ? kuaw.writeFile(tmp, data, ownerOnly)
       : fs.writeBytes(tmp, data);
     if (!wrote) {
       kuaw.removeFile(tmp);

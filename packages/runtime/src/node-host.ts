@@ -21,8 +21,8 @@ globalThis.kuaw = {
   readFile(path) {
     try { return readFileSync(path, 'utf8'); } catch { return null; }
   },
-  writeFile(path, content) {
-    try { writeFileSync(path, content, 'utf8'); return true; } catch { return false; }
+  writeFile(path, content, ownerOnly) {
+    try { writeFileSync(path, content, { encoding: 'utf8', mode: ownerOnly ? 0o600 : 0o666 }); return true; } catch { return false; }
   },
   existsFile(path) {
     try { return Boolean(path) && existsSync(path); } catch { return false; }
