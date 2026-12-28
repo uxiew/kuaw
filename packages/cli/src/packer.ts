@@ -339,7 +339,7 @@ export async function packApp(opts: PackOptions) {
       const nativeMb = nativeLen / (1024 * 1024);
       const bareBaseMb = target === 'windows' ? 1.15 : arch === 'arm64' ? 0.88 : 0.98;
       const stubDeltaMb = nativeMb > BARE_NATIVE_CEIL[target]
-        ? Math.max(0, Math.min(1.8, nativeMb - bareBaseMb))
+        ? Math.max(0, Math.min(extBudgetMb(['sqlite', 'keychain', 'webview', 'pty'].map(id => ({ id })), target), nativeMb - bareBaseMb)) // 应用没声明、底座却带着扩展：最多放宽到官方扩展全带上
         : 0;
       extraMb = Math.max(declaredMb, hasEmbeddedSqlite ? 0.95 : 0, stubDeltaMb);
     }

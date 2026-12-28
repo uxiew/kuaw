@@ -327,7 +327,7 @@ rmSync(mobileHl, { force: true });
         target: 'linux',
         arch: 'arm64',
         kind: 'headless',
-        exts: ['sqlite', 'keychain', 'webview'],
+        exts: ['sqlite', 'keychain', 'webview', 'pty'], // 官方扩展都要在：终端引擎曾经让 Linux 版一启动就段错误，只交叉编译是看不出来的
         out: linuxHlExtStub,
       });
 
@@ -350,7 +350,7 @@ rmSync(mobileHl, { force: true });
             title: 'Linux Kernel SelfCheck',
             width: 800,
             height: 520,
-            extensions: ['sqlite', 'keychain', 'webview'],
+            extensions: ['sqlite', 'keychain', 'webview', 'pty'],
           },
           dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' },
         }, null, 2),
@@ -358,7 +358,7 @@ rmSync(mobileHl, { force: true });
       writeFileSync(
         join(wLinux, 'ext-app/src/main.ts'),
         `import { h, onMounted, ref } from 'vue';
-import { createApp, hasExtension, openDatabase, sqliteVersion, Text, View, webview } from '@kuaw/vue';
+import { createApp, hasExtension, openDatabase, pty, sqliteVersion, Text, View, webview } from '@kuaw/vue';
 const App = {
   setup() {
     const msg = ref('LINUX_EXT_BOOT');
@@ -368,7 +368,14 @@ const App = {
       const rows = await db.query<{ title: string }>('SELECT title FROM notes WHERE notes MATCH \\'proc\\'');
       await db.close();
       const wv = webview.info();
-      msg.value = \`LINUX_EXT_OK:\${sqliteVersion()}:\${rows[0]?.title ?? 'none'}:\${hasExtension('keychain')}:\${wv.backend}\`;
+      const term = await pty.spawn({ shell: '/bin/sh', cmd: 'echo KERNEL=$(uname -s); sleep 5', cols: 40, rows: 5 });
+      let screen = '';
+      for (let i = 0; i < 60 && !screen.includes('KERNEL=Linux'); i++) {
+        await new Promise(r => setTimeout(r, 25));
+        screen = await pty.capture(term.id);
+      }
+      await pty.close(term.id);
+      msg.value = \`LINUX_EXT_OK:\${sqliteVersion()}:\${rows[0]?.title ?? 'none'}:\${hasExtension('keychain')}:\${wv.backend}:\${screen.trim()}\`;
     });
     return () => h(View, { class: 'p-12' }, () => [h(Text, null, () => msg.value)]);
   },
@@ -410,7 +417,7 @@ createApp(App).mount();
         'echo "=== INSPECTOR_HL ==="',
         'printf "start\\nwait 70\\ndump\\naxpress 清空\\nwait 40\\ndump\\n" | KUAW_REPL=1 KUAW_DATA_DIR=/tmp/kuaw-m5/d1 ./inspector-hl',
         'echo "=== EXT_HL ==="',
-        'printf "start\\nwait 90\\ndump\\n" | KUAW_REPL=1 KUAW_DATA_DIR=/tmp/kuaw-m5/d2 ./ext-hl',
+        'printf "start\\nwait 600\\ndump\\nwait 1200\\ndump\\n" | KUAW_REPL=1 KUAW_DATA_DIR=/tmp/kuaw-m5/d2 KUAW_NEX_HOME=/tmp/kuaw-m5/nex ./ext-hl',
         'echo "=== GUI_NO_GTK ==="',
         'set +e',
         './inspector-gui > /tmp/kuaw-m5/gui.out 2>&1',
@@ -442,7 +449,7 @@ createApp(App).mount();
       const dumps = jsonLines.filter(j => Array.isArray(j.text));
       const inspLoaded = dumps.some(d => d.text.includes('已匹配 20000 / 共 20000 条') && d.rejects === 0);
       const inspCleared = dumps.some(d => d.text.includes('已匹配 0 / 共 0 条') && d.rejects === 0);
-      const extOk = dumps.some(d => d.text.some(t => /^LINUX_EXT_OK:3\.\d+\.\d+:kernel:true:headless$/.test(t)));
+      const extOk = dumps.some(d => d.text.some(t => /^LINUX_EXT_OK:3\.\d+\.\d+:kernel:true:headless:KERNEL=Linux$/.test(t)));
       const guiGraceful = out.includes('GUI_EXIT=1') && /GTK4|libgtk-4\.so\.1/i.test(out);
       const hasDpkg = out.includes('=== DPKG_DEB ===');
       const dpkgOk = !hasDpkg || (
@@ -451,9 +458,9 @@ createApp(App).mount();
         out.includes('usr/bin/inspector') &&
         out.includes('usr/share/applications/dev.kuaw.inspector.desktop')
       );
-      note(`真实 Linux 内核（${linuxKernelInfo}）实跑 /proc/self/exe 封包 ELF64：2 万行冷启动 ${inspStart ? inspStart.ms.toFixed(2) : '?'} ms，SQLite FTS5 + WebView=${extOk}，dpkg-deb=${hasDpkg ? dpkgOk : 'skip'}`);
+      note(`真实 Linux 内核（${linuxKernelInfo}）实跑 /proc/self/exe 封包 ELF64：2 万行冷启动 ${inspStart ? inspStart.ms.toFixed(2) : '?'} ms，SQLite FTS5 + WebView + 终端=${extOk}，dpkg-deb=${hasDpkg ? dpkgOk : 'skip'}`);
       check(
-        '真实 Linux aarch64 内核（glibc）离线实跑：/proc/self/exe 自解压 2 万行工作台冷启动 < 200 ms、SQLite FTS5 + WebView 原生扩展、无 GTK4 优雅诊断退出与 dpkg-deb 包校验全通过',
+        '真实 Linux aarch64 内核（glibc）离线实跑：/proc/self/exe 自解压 2 万行工作台冷启动 < 200 ms、SQLite FTS5 + WebView + 终端原生扩展、无 GTK4 优雅诊断退出与 dpkg-deb 包校验全通过',
         packInspRun.status === 0 &&
         packExtRun.status === 0 &&
         packGuiRun.status === 0 &&

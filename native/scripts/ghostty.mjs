@@ -11,6 +11,19 @@ export const GHOSTTY_LOCK = {
   depsSha256: 'a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8',
 };
 
+/** 编译方法变了（比如下面的 patchLibc）就加一，让旧的缓存作废 */
+const RECIPE = 2;
+
+/**
+ * 让它老老实实用系统的 C 库。关了 SIMD 它就当没有 C 库，在 Linux 上往静态库里塞一个永远返回空的 calloc 和一个什么都不做的 free。
+ * 那两个是弱符号，作者以为真的会盖过它们，可真的在 libc.so 里，链接器偏偏选静态库里的：整个程序的 calloc 全坏，一启动就段错误。
+ */
+function patchLibc(dir) {
+  const f = join(dir, 'src/build/GhosttyZig.zig'), old = '.link_libc = if (cfg.simd) true else null,', s = readFileSync(f, 'utf8');
+  if (s.split(old).length !== 2) throw Error(`libghostty-vt 的 ${basename(f)} 变了，patchLibc 要跟着改。跳过它的话，Linux 版会一启动就崩`);
+  writeFileSync(f, s.replace(old, '.link_libc = true,'));
+}
+
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 /** 占着锁的进程是不是已经没了。没写上 pid 就被杀的，看锁建了多久 */
 function stale(lock) {
@@ -83,12 +96,13 @@ export async function ensureGhosttyVt({ target, arch, root, exec, log = () => {}
   const cpu = arch === 'arm64' ? 'aarch64' : 'x86_64';
   const triple = { macos: `${cpu}-macos.13.0`, linux: `${cpu}-linux-gnu.2.28`, windows: `${cpu}-windows-gnu` }[target];
   if (!triple) throw Error(`libghostty-vt 不支持 ${target}`);
-  const name = `libghostty-vt-${GHOSTTY_LOCK.version}`, base = join(root, name), out = join(base, triple);
+  const name = `libghostty-vt-${GHOSTTY_LOCK.version}`, base = join(root, `${name}-r${RECIPE}`), out = join(base, triple);
   await once(out, async part => {
     const src = join(base, 'src');
     await once(src, async p => {
       log(`下载 ${name}（约 10 MB）`);
       await Promise.all([unpack(`${name}.tar.gz`, GHOSTTY_LOCK.sha256, p, exec), unpack(`${name}-deps.tar.gz`, GHOSTTY_LOCK.depsSha256, p, exec)]);
+      patchLibc(join(p, name));
     });
     log(`编译 libghostty-vt（${triple}），只有第一次要等`);
     const prefix = join(part, 'prefix'), cache = join(part, 'cache');
@@ -99,7 +113,15 @@ export async function ensureGhosttyVt({ target, arch, root, exec, log = () => {}
     ], { ZIG_GLOBAL_CACHE_DIR: cache, ZIG_LOCAL_CACHE_DIR: cache });
     const lib = readdirSync(join(prefix, 'lib')).find(f => f === 'libghostty-vt.a' || f === 'ghostty-vt-static.lib');
     if (!lib) throw Error('libghostty-vt 编完了，但没有静态库');
-    cpSync(join(prefix, 'lib', lib), join(part, 'libghostty-vt.a'));
+    const a = join(part, 'libghostty-vt.a');
+    cpSync(join(prefix, 'lib', lib), a);
+    // 它捆着一份 zig 运行库，里面自带的 memcpy、strlen 会盖掉系统的快版本，全程序跟着变慢。最后链接时编译器本来就会补上需要的，删掉。
+    // macOS 上那份不带这些函数，而且苹果的链接器不会替 zig 的运行库补缺，留着
+    if (target !== 'macos') {
+      const extra = (await exec('zig', ['ar', 't', a])).split('\n').map(x => x.trim().split(/[\\/]/).at(-1)).filter(x => /^(compiler_rt|ubsan_rt)\.o(bj)?$/.test(x));
+      if (!extra.some(x => x.startsWith('compiler_rt'))) throw Error('libghostty-vt 的静态库里没找到 compiler_rt，打包方式变了，这里要跟着改');
+      await exec('zig', ['ar', 'd', a, ...extra]);
+    }
     cpSync(join(prefix, 'include'), join(part, 'include'), { recursive: true });
     cpSync(join(src, name, 'LICENSE'), join(part, 'LICENSE'));
     for (const d of [prefix, cache]) rmSync(d, { recursive: true, force: true });
