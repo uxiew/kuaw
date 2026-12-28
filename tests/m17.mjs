@@ -891,7 +891,7 @@ public final class MainActivity extends Activity {
           const rJavacApk = rLink.status === 0
             ? spawnSync(
                 javacBin,
-                ['-encoding', 'UTF-8', '-Werror', '-classpath', androidJar, '-d', clsDir, ...javaFiles],
+                ['--release', '17', '-encoding', 'UTF-8', '-Werror', '-classpath', androidJar, '-d', clsDir, ...javaFiles], // 和导出的 Gradle 工程一致；不固定的话，新 JDK 编出的字节码 d8 不认识
                 { encoding: 'utf8' },
               )
             : { status: 1, stdout: '', stderr: 'aapt2 link failed' };
