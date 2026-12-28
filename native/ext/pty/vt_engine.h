@@ -280,6 +280,7 @@ static void vt_on_pwd(GhosttyTerminal t, void *ud) {
     src += 2;
   }
   dir[o] = 0;
+  ((PtyPane *)ud)->cwd_told = true;
   vt_set_cwd((PtyPane *)ud, dir);
 }
 

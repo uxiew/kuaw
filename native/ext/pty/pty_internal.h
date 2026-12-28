@@ -216,6 +216,7 @@ typedef struct PtyPane {
   char window_id[64];
   char title[256];
   char cwd[512];
+  bool cwd_told;       // 目录是 shell 自己用 OSC 7 报的
   char last_git_cwd[512];
   char git_branch[128];
   char shell_path[256];
@@ -258,6 +259,7 @@ typedef struct PtyPane {
   pid_t fg_pid;      // 前台程序的进程号，收到输出时更新
   pid_t fg_told;     // 上次告诉前端的是哪个
   uint64_t fg_since; // fg_pid 从什么时候起没再变
+  char os_cwd[512];  // 上次问系统时，shell 在哪个目录
   pthread_t reader_thread;
   bool reader_started;
   PtyWaker waker; // 要关窗格、有积压的输入要写时叫醒读线程

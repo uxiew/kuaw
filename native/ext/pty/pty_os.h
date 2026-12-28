@@ -5,6 +5,7 @@
 #include "vt_engine.h"
 
 #if !defined(_WIN32) && !KUAW_PTY_MOBILE
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
@@ -153,6 +154,16 @@ static uint64_t pty_track_fg(PtyPane *p, uint64_t now, int *ev) {
   return 0;
 }
 
+#if !defined(_WIN32) && !KUAW_PTY_MOBILE
+/** shell 不发 OSC 7 时（macOS 和多数 Linux 的默认配置都不发），cd 之后就没人告诉我们目录变了，只能去问系统。持锁调用 */
+static void pty_track_cwd(PtyPane *p) {
+  char dir[512], real[PATH_MAX];
+  if (p->cwd_told || !p->alive || !pty_proc_cwd(p->child_pid, dir, sizeof dir) || !strcmp(dir, p->os_cwd)) return;
+  snprintf(p->os_cwd, sizeof p->os_cwd, "%s", dir);
+  if (realpath(p->cwd, real) && !strcmp(real, dir)) return; // 系统给的是解开符号链接后的路径，/tmp 会变成 /private/tmp；同一个目录就别改用户看惯的写法
+  vt_set_cwd(p, dir);
+}
+#endif
 
 /** 返回多久之后要去 pty_on_idle 看一次（纳秒） */
 static uint64_t pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
@@ -232,6 +243,9 @@ static int pty_on_idle(PtyPane *p) {
   int ev = 0;
   uint64_t again = pty_track_fg(p, now, &ev); // 启动了却一声不吭的程序（tail -f、开发服务器）只有在这里才发现得了
   if (again && again < next) next = again;
+  p->ev = 0;
+  pty_track_cwd(p);
+  ev |= p->ev;
   seq = p->seq;
   pty_mutex_unlock(&p->mu);
   if (ev) pty_emit_pane_event(p->host, "meta", p->id, seq, 0, NULL, NULL);
