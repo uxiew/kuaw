@@ -15,7 +15,7 @@ import { bundleApp } from '../packages/cli/src/compiler.ts';
 import { icoImages, loadIcon } from '../packages/cli/src/icon.ts';
 import { ensureStub, packElfBuffer, packMachoBuffer, packPeBuffer } from '../packages/cli/src/packer.ts';
 import { injectPeResources } from '../packages/cli/src/pe-resource.ts';
-import { fatMacho } from '../packages/cli/src/release.ts';
+import { fatMacho, release } from '../packages/cli/src/release.ts';
 import { buildSignedUpdateManifest } from '../packages/cli/src/update-sign.ts';
 import { CLI_VERSION, modulesDir } from '../packages/cli/src/workspace.ts';
 import {
@@ -691,6 +691,37 @@ if (process.platform === 'darwin') {
     pr.code === 0 && tc.code === 0 && pk.code === 0 && Boolean(pa) && pa.bytes < 1.2 * 1048576 && !pa.bad.length && !pa.leak,
     [tc.out.slice(0, 800), pk.out.slice(0, 800), pa],
   );
+}
+
+// ============================================================================
+// 6. 装成 .app 的应用：程序的签名认着 Info.plist，只换程序的话签名失效、版本号也停在旧的
+// ============================================================================
+{
+  const box = join(W, 'bundle'), site = join(box, 'site'), hits = [], appId = 'dev.kuaw.m15bundle';
+  const make = async v => {
+    const d = join(box, v, 'm15app');
+    mkdirSync(join(d, 'src'), { recursive: true });
+    writeFileSync(join(d, 'src/main.ts'), `import { createApp, Text } from '@kuaw/vue';\nimport { h } from 'vue';\ncreateApp({ render: () => h(Text, null, () => '版本 ${v}') }).mount();\n`);
+    writeFileSync(join(d, 'package.json'), JSON.stringify({ name: 'm15app', version: v, type: 'module', kuaw: { title: 'M15App', appId }, dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' } }));
+    await release({ dir: d, target: 'macos', out: join(box, `rel-${v}`) });
+    return join(box, `rel-${v}`, 'M15App.app');
+  };
+  const [old, next] = await Promise.all([make('1.0.0'), make('1.1.0')]), exe = join(old, 'Contents/MacOS/m15app');
+  const srv = createServer((q, r) => { const f = join(site, decodeURIComponent(q.url)); hits.push(q.url.slice(1)); if (existsSync(f)) r.end(readFileSync(f)); else { r.statusCode = 404; r.end(); } });
+  await new Promise(ok => srv.listen(0, '127.0.0.1', ok));
+  const at = `${HTTP_SCHEME}:${srv.address().port}`;
+  buildSignedUpdateManifest({ version: '1.1.0', privateKey: privKeyPath, inputs: [next], baseUrl: at, appId, outFile: join(site, 'latest.json') });
+  const found = await checkUpdate({ manifestUrl: `${at}/latest.json`, currentVersion: '1.0.0', publicKey: pubKeyHex, appId });
+  const swapped = structuredClone(found), plist = swapped.asset.bundle.find(f => f.path === 'Contents/Info.plist');
+  plist.sha256 = '0'.repeat(64);
+  const refused = await downloadUpdate(swapped, { targetPath: exe }).catch(e => e.code), clean = !readdirSync(join(old, 'Contents/MacOS')).some(f => f.includes('kuaw-new'));
+  hits.length = 0;
+  const staged = await downloadUpdate(found, { targetPath: exe });
+  await applyStagedUpdate(staged);
+  srv.close();
+  const verify = spawnSync('codesign', ['--verify', '--strict', old], { encoding: 'utf8' }), text = readFileSync(join(old, 'Contents/Info.plist'), 'utf8');
+  check('.app 里的应用更新后：签名仍然有效，版本号是新的，没变的图标不重下', verify.status === 0 && text.includes('1.1.0') && !text.includes('1.0.0') && hits.length === 2 && hits.some(x => x.endsWith('.delta')) && hits.some(x => x.endsWith('Info.plist')), [verify.stderr, hits, staged.bundle.map(f => f.path)]);
+  check('.app 里的其他文件也要验签：改过一个字就不装，不留临时文件', refused === 'SIGNATURE_INVALID' && clean, [refused, clean]);
 }
 
 await new Promise(ok => httpSrv.close(ok));

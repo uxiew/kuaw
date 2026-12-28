@@ -21,6 +21,8 @@ export interface SignedPlatformAsset {
   readonly signature: string;
   /** 见 @kuaw/updater 的 UpdateDelta */
   readonly delta?: UpdateDelta;
+  /** 见 @kuaw/updater 的 UpdateBundleFile */
+  readonly bundle?: readonly { readonly path: string; readonly url: string; readonly size: number; readonly sha256: string; readonly signature: string }[];
 }
 
 export interface SignedUpdateManifest {
@@ -154,27 +156,36 @@ export function buildSignedUpdateManifest(opts: SignUpdateOptions): {
     throw Error(`--date 必须是纯日期 YYYY-MM-DD（不带时区或时间），当前为 "${pubDate}"`);
   }
 
-  const filesByPlatform: Record<string, string> = {};
+  const filesByPlatform: Record<string, string> = {}, apps: Record<string, string> = {}; // 从 .app 里取的程序 → 那个 .app
+  /** 给的是 .app 就取里面的程序 */
+  const exeIn = (p: string): string => {
+    if (!p.endsWith('.app') || !statSync(p).isDirectory()) return p;
+    const bin = /<key>CFBundleExecutable<\/key>\s*<string>([^<]+)</.exec(readFileSync(join(p, 'Contents/Info.plist'), 'utf8'))?.[1];
+    if (!bin) throw Error(`${p} 的 Info.plist 里没有写程序名`);
+    const exe = join(p, 'Contents/MacOS', bin);
+    apps[exe] = p;
+    return exe;
+  };
   for (const raw of opts.inputs) {
     const eq = raw.indexOf('=');
     if (eq > 0 && /^[a-z0-9]+-[a-z0-9]+$/i.test(raw.slice(0, eq))) {
       const plat = raw.slice(0, eq).trim().toLowerCase();
-      const fp = resolve(raw.slice(eq + 1).trim());
+      const given = resolve(raw.slice(eq + 1).trim()), fp = existsSync(given) ? exeIn(given) : given;
       if (!existsSync(fp) || !statSync(fp).isFile()) throw Error(`找不到 ${plat} 对应的二进制文件：${fp}`);
       filesByPlatform[plat] = fp;
       continue;
     }
     const p = resolve(raw);
     if (!existsSync(p)) throw Error(`找不到输入路径：${p}`);
-    const candidates = statSync(p).isDirectory()
-      ? readdirSync(p).map(n => join(p, n)).filter(f => statSync(f).isFile() && !/\.(json|txt|dmg|zip|gz|deb|aar|delta)$/i.test(f)).sort()
+    const one = exeIn(p), candidates = one !== p ? [one] : statSync(p).isDirectory()
+      ? readdirSync(p).map(n => exeIn(join(p, n))).filter(f => statSync(f).isFile() && !/\.(json|txt|dmg|zip|gz|deb|aar|delta)$/i.test(f)).sort()
       : [p];
     for (const f of candidates) {
       const plats = detectBinaryPlatforms(f);
-      if (!plats.length && !statSync(p).isDirectory()) {
+      if (!plats.length && candidates.length === 1 && (one !== p || !statSync(p).isDirectory())) {
         throw Error(`无法自动识别文件所属平台，请改用 <平台>=<文件路径> 语法（如 macos-arm64=${raw}）`);
       }
-      for (const plat of plats) filesByPlatform[plat] = f;
+      for (const plat of plats) if (apps[f] || !apps[filesByPlatform[plat] ?? '']) filesByPlatform[plat] = f; // .app 优先：上次签清单时拷出来的程序可能还在同一个目录里
     }
   }
 
@@ -183,30 +194,33 @@ export function buildSignedUpdateManifest(opts: SignUpdateOptions): {
     throw Error('未找到任何可签名的桌面单文件可执行程序');
   }
 
-  const platforms: Record<string, SignedPlatformAsset> = {}, deltaDir = opts.outFile ? dirname(resolve(opts.outFile)) : '';
+  const platforms: Record<string, SignedPlatformAsset> = {}, siteDir = opts.outFile ? dirname(resolve(opts.outFile)) : '';
   /** 增量包：去掉原生那一段之后剩下的字节。不用签名：客户端拼完要和上面签过名的整包摘要对上，对不上就改下整包 */
-  const delta = (file: string, bytes: Buffer): { delta?: UpdateDelta } => {
-    const keep = deltaDir ? nativeSpan(bytes) : null;
+  const delta = (fileName: string, bytes: Buffer): { delta?: UpdateDelta } => {
+    const keep = siteDir ? nativeSpan(bytes) : null;
     if (!keep || keep[1] - keep[0] < bytes.length * 0.3) return {};
-    const name = `${basename(file)}.delta`, rest = Buffer.concat([bytes.subarray(0, keep[0]), bytes.subarray(keep[1])]);
-    mkdirSync(deltaDir, { recursive: true });
-    writeFileSync(join(deltaDir, name), rest);
-    return { delta: { url: baseUrl ? `${baseUrl}/${encodeURIComponent(name)}` : name, size: rest.length, keep } };
+    const rest = Buffer.concat([bytes.subarray(0, keep[0]), bytes.subarray(keep[1])]);
+    return { delta: { url: place(`${fileName}.delta`, rest), size: rest.length, keep } };
   };
+  const signed = (platform: string, bytes: Buffer) => {
+    const sha256 = createHash('sha256').update(bytes).digest('hex'), record = Buffer.from(formatSigningRecord(appId, version, platform, bytes.length, sha256), 'utf8'), s = sign(null, record, privateKey);
+    if (!verify(null, record, publicKey, s)) throw Error(`Ed25519 签名自检未通过：${platform}`);
+    return { size: bytes.length, sha256, signature: s.toString('base64') };
+  };
+  const urlOf = (name: string) => (baseUrl ? `${baseUrl}/${encodeURIComponent(name)}` : name);
+  /** 要上传的文件都放到清单旁边，返回下载地址 */
+  const place = (name: string, bytes: Buffer): string => { mkdirSync(siteDir, { recursive: true }); writeFileSync(join(siteDir, name), bytes); return urlOf(name); };
+  /** .app 里除了程序的每个文件。客户端只下和手上不一样的，平时就是 Info.plist 一个 */
+  const bundleOf = (app: string, exe: string, platform: string, tag: string) => (readdirSync(app, { recursive: true }) as string[])
+    .map(f => f.replaceAll('\\', '/')).filter(f => f.startsWith('Contents/') && join(app, f) !== exe && statSync(join(app, f)).isFile()).sort()
+    .map(path => { const bytes = readFileSync(join(app, path)); return { path, url: place(`${tag}-${version}-${path.replaceAll('/', '-')}`, bytes), ...signed(`${platform}:${path}`, bytes) }; });
   for (const platform of platKeys) {
-    const file = filesByPlatform[platform]!;
+    const file = filesByPlatform[platform]!, app = siteDir ? apps[file] : undefined;
     const bytes = readFileSync(file);
     if (bytes.length < 64) throw Error(`二进制文件过小（< 64 字节）：${file}`);
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    const size = bytes.length;
-    const record = Buffer.from(formatSigningRecord(appId, version, platform, size, sha256), 'utf8');
-    const sigBuf = sign(null, record, privateKey);
-    if (!verify(null, record, publicKey, sigBuf)) {
-      throw Error(`Ed25519 签名自检未通过：${platform}`);
-    }
-    const fileName = basename(file);
-    const url = baseUrl ? `${baseUrl}/${encodeURIComponent(fileName)}` : fileName;
-    platforms[platform] = { url, size, sha256, signature: sigBuf.toString('base64'), ...delta(file, bytes) };
+    const tag = platKeys.filter(k => filesByPlatform[k] === file).length > 1 ? 'macos' : platform; // 通用二进制两种芯片共用一份，别传两遍
+    const name = app ? `${basename(file)}-${tag}` : basename(file); // .app 里的程序单独拷一份出来，好上传
+    platforms[platform] = { url: app ? place(name, bytes) : urlOf(name), ...signed(platform, bytes), ...delta(name, bytes), ...(app ? { bundle: bundleOf(app, file, platform, tag) } : {}) };
   }
 
   const manifest: SignedUpdateManifest = {

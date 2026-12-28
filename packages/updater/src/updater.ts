@@ -2,7 +2,7 @@
 // 1. 拉取静态 latest.json → 先验 Ed25519 域隔离签名与 SemVer 防降级（篡改即在下载二进制前零字节拒收）；
 // 2. 流式 fetch 分块写入目标二进制同目录临时文件 .kuaw-new.<nonce>，边下边算 FIPS 180-4 SHA-256 并强校验字节上限 size；
 // 3. 摘要与尺寸 100% 吻合后调用宿主原子替换（POSIX 同卷 rename 新 inode；Windows MoveFileExW 改名 .old + 失败自动回滚），支持平滑重启。
-import { fs, getExecutablePath, getPlatformTarget, quitApp } from '@kuaw/runtime';
+import { dirname, fs, getExecutablePath, getPlatformTarget, quitApp } from '@kuaw/runtime';
 import { constantTimeEqualHex, Sha256, verifyUpdatePlatformEntry } from './crypto.ts';
 import { compareSemver } from './semver.ts';
 
@@ -43,6 +43,17 @@ export interface UpdatePlatformAsset {
   readonly signature: string;
   /** 有的话先试它，不成再下整包 */
   readonly delta?: UpdateDelta;
+  /** macOS 的 .app 里除了程序还有哪些文件。程序的签名认着 Info.plist，只换程序不换它们，整个 .app 的签名就失效了 */
+  readonly bundle?: readonly UpdateBundleFile[];
+}
+export interface UpdateBundleFile {
+  /** 在 .app 里的位置，如 Contents/Info.plist */
+  readonly path: string;
+  readonly url: string;
+  readonly size: number;
+  readonly sha256: string;
+  /** 和程序用同一种签名记录，平台那一栏写成“平台:位置” */
+  readonly signature: string;
 }
 /** 增量包：同一版 kuaw 打出来的程序，原生那一大段每次都一样，只下别的部分。
  *  这几项没有签名，也不用信：拼出来的整个文件照样要和签过名的 size、sha256 对上 */
@@ -119,6 +130,8 @@ export interface StagedUpdate {
   readonly sha256: string;
   /** 实际下载了多少字节。比 size 小就是增量更新生效了 */
   readonly downloaded: number;
+  /** 跑在 .app 里时，和程序一起换掉的文件（和手上不一样的才有） */
+  readonly bundle: readonly { readonly path: string; readonly data: Uint8Array }[];
 }
 
 export interface ApplyUpdateOptions {
@@ -133,6 +146,8 @@ export interface ApplyUpdateOptions {
 export interface DownloadAndInstallOptions extends CheckUpdateOptions, DownloadUpdateOptions, ApplyUpdateOptions {}
 
 let stageSeq = 0;
+/** 程序在 /某处/X.app/Contents/MacOS/ 里就返回 /某处/X.app，否则空串 */
+const appDirOf = (exe: string): string => /^(.+\.app)\/Contents\/MacOS\/[^/]+$/.exec(exe)?.[1] ?? '';
 
 function resolveAssetUrl(manifestUrl: string, rawAssetUrl: string): string {
   const u = String(rawAssetUrl ?? '').trim();
@@ -156,8 +171,11 @@ function validateAssetShape(raw: unknown, platform: string): UpdatePlatformAsset
   if (!url || !Number.isSafeInteger(size) || size < 64 || !/^[0-9a-f]{64}$/.test(sha256) || !signature) {
     throw new UpdaterError('MANIFEST_INVALID', `更新清单平台项 "${platform}" 缺少合法的 url / size(>=64) / sha256 / signature`);
   }
-  const delta = readDelta(r.delta, size);
-  return { url, size, sha256, signature, ...(delta ? { delta } : {}) };
+  const delta = readDelta(r.delta, size), bundle = Array.isArray(r.bundle) ? r.bundle as UpdateBundleFile[] : null;
+  if (bundle?.some(f => typeof f?.url !== 'string' || !/^Contents\/(?!.*\.\.)[^\0]+$/.test(f.path) || !Number.isSafeInteger(f.size) || f.size <= 0 || f.size > 1 << 25 || !/^[0-9a-f]{64}$/.test(f.sha256) || typeof f.signature !== 'string')) {
+    throw new UpdaterError('MANIFEST_INVALID', `更新清单平台项 "${platform}" 的 bundle 写得不对`);
+  }
+  return { url, size, sha256, signature, ...(delta ? { delta } : {}), ...(bundle ? { bundle } : {}) };
 }
 /** 写得不对就当没有，照样能下整包 */
 function readDelta(raw: unknown, full: number): UpdateDelta | null {
@@ -327,7 +345,7 @@ export async function downloadUpdate(
   }
 
   /** 下载 url，每来一块交给 sink。超过 limit 立刻掐断。返回一共收了多少 */
-  const pull = async (url: string, limit: number, sink: (chunk: Uint8Array) => void | Promise<void>): Promise<number> => {
+  const pull = async (url: string, limit: number, sink: (chunk: Uint8Array) => void | Promise<void>, quiet = false): Promise<number> => {
     let resp: Response, got = 0;
     try {
       resp = await fetch(url, { method: 'GET', headers: options.headers, signal: ac.signal });
@@ -341,7 +359,7 @@ export async function downloadUpdate(
       got += chunk.byteLength;
       if (got > limit) throw new UpdaterError('SIZE_MISMATCH', `更新包实际字节流超出签名声明上限（>${limit} 字节），已立即掐断`);
       await sink(chunk);
-      options.onProgress?.({ transferredBytes: got, totalBytes: limit, percent: Math.min(100, Math.round((got / limit) * 1000) / 10) });
+      if (!quiet) options.onProgress?.({ transferredBytes: got, totalBytes: limit, percent: Math.min(100, Math.round((got / limit) * 1000) / 10) });
     };
     if (resp.body) {
       const reader = resp.body.getReader();
@@ -372,7 +390,25 @@ export async function downloadUpdate(
     });
     const sha = hasher.digestHex();
     if (!constantTimeEqualHex(sha, checked.asset.sha256)) throw new UpdaterError('SHA256_MISMATCH', `更新包 SHA-256 摘要校验失败：期望 ${checked.asset.sha256}，实际 ${sha}`);
-    return { version: checked.latestVersion, platform: checked.platform, stagedPath, targetPath, size: checked.asset.size, sha256: sha, downloaded };
+    const bundle = await bundleFiles();
+    return { version: checked.latestVersion, platform: checked.platform, stagedPath, targetPath, size: checked.asset.size, sha256: sha, downloaded: downloaded + bundle.reduce((n, f) => n + f.data.byteLength, 0), bundle };
+  };
+  /** 跑在 .app 里：把和手上不一样的那几个文件也拿来，逐个验签、核对摘要 */
+  const bundleFiles = async () => {
+    const app = appDirOf(targetPath), files: { path: string; data: Uint8Array }[] = [];
+    if (app && !checked.asset.bundle) console.warn('[kuaw] 更新清单里没有 .app 的其他文件：更新后版本号不变，签名也会失效。签清单时把整个 .app 交给 kuaw update-sign');
+    for (const f of (app && checked.asset.bundle) || []) {
+      const rec = { appId: checked.appId, version: checked.latestVersion, platform: `${checked.platform}:${f.path}`, size: f.size, sha256: f.sha256 };
+      if (!verifyUpdatePlatformEntry(checked.publicKey, rec, f.signature)) throw new UpdaterError('SIGNATURE_INVALID', `${f.path} 的签名不对`);
+      const old = fs.readBytes(`${app}/${f.path}`);
+      if (old && new Sha256().update(old).digestHex() === f.sha256) continue;
+      const data = new Uint8Array(f.size);
+      let at = 0;
+      await pull(resolveAssetUrl(checked.manifestUrl, f.url), f.size, c => { data.set(c, at); at += c.byteLength; }, true);
+      if (new Sha256().update(data).digestHex() !== f.sha256) throw new UpdaterError('SHA256_MISMATCH', `${f.path} 下载坏了`);
+      files.push({ path: f.path, data });
+    }
+    return files;
   };
   const whole = () => stage(put => pull(checked.downloadUrl, checked.asset.size, put));
   const patched = (d: UpdateDelta, mine: Uint8Array) => stage(async put => {
@@ -422,6 +458,11 @@ export async function applyStagedUpdate(
   if (errCode) {
     fs.remove(staged.stagedPath);
     throw new UpdaterError('REPLACE_FAILED', `原子替换可执行文件失败（${errCode}）: ${staged.targetPath}`);
+  }
+  const app = appDirOf(staged.targetPath);
+  for (const f of staged.bundle ?? []) { // 程序已经换好了，这里就算写不进去也能用，只是签名对不上，所以不当成更新失败
+    const to = `${app}/${f.path}`, tmp = `${to}.kuaw-new`;
+    if (!fs.mkdir(dirname(to)) || !fs.writeBytes(tmp, f.data) || !fs.rename(tmp, to)) console.warn(`[kuaw] ${to} 没换成，.app 的签名会失效`);
   }
   if (!options.restart) {
     return { replaced: true, restarted: false, targetPath: staged.targetPath, version: staged.version };
