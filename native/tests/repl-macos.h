@@ -125,6 +125,14 @@ static NSDictionary *run(NSString *line) {
     mac_render();
     return OK;
   }
+  if ([c isEqual:@"mousedown"] || [c isEqual:@"mouseup"]) { // 分开发，中间才能截图、按 Esc
+    uint32_t id = 0;
+    bool nl = false, down = [c isEqual:@"mousedown"];
+    int act = down ? core_pointer_down(w[0].floatValue, w[1].floatValue, &id, &nl) : 0;
+    if (!down) core_pointer_up(w[0].floatValue, w[1].floatValue);
+    mac_render();
+    return @{@"ok" : @YES, @"act" : @(act), @"id" : @(id)};
+  }
   if ([c isEqual:@"drag"]) { // drag <x0> <y0> <x1> <y1> [steps]
     float x0 = w[0].floatValue, y0 = w[1].floatValue, x1 = w[2].floatValue, y1 = w[3].floatValue;
     int steps = w.count > 4 ? MAX(1, w[4].intValue) : 8;
