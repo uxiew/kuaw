@@ -25,7 +25,7 @@ const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
 const SRC = join(BUILD_DIR, 'src'), GEN = join(BUILD_DIR, 'gen');
 export const LOCK = {
-  quickjs: { repo: 'quickjs-ng/quickjs', commit: 'd7215b0ad3fc2c562e8317fd9bca058fd4863804' }, // v0.18.0
+  quickjs: { repo: 'quickjs-ng/quickjs', commit: '1be9d97be830a174ac53ff64fa3d819d264c62df' }, // v0.19.0；0.18.0 及更早有释放后使用和堆溢出（RUSTSEC-2026-0709），别往回退
   yoga: { repo: 'facebook/yoga', commit: '314274dac769a0be8ceea2251c80009823fecbd9' },
 };
 export const SQLITE_LOCK = {
