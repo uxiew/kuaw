@@ -340,7 +340,7 @@ const App = defineComponent({
         await ro.close();
 
         sqlOut.value = [
-          ver.startsWith('3.49.') ? 'VER_349' : ver,
+          ver.startsWith('3.55.') ? 'VER_355' : ver,
           jm[0]?.journal_mode?.toLowerCase() ?? 'no_jm',
           'BATCH:' + batchRes.changes,
           'CNT:' + rows.length,
@@ -439,7 +439,7 @@ createApp(App).mount();
   rmSync(capBundle, { force: true });
 
   check('ext-sqlite（ASan）：WAL 磁盘持久化、batch 批量事务、64位 BigInt 精度、BLOB 零拷贝视图、JSON1、FTS5 与回滚全通过',
-    txt.includes('VER_349|wal|BATCH:3|CNT:3|BIG_POS_OK|BIG_NEG_NULL_OK|生产|BLOB_VIEW_OK|微内核索引|TX_RO_OK') &&
+    txt.includes('VER_355|wal|BATCH:3|CNT:3|BIG_POS_OK|BIG_NEG_NULL_OK|生产|BLOB_VIEW_OK|微内核索引|TX_RO_OK') &&
     d.rejects === 0 && h.err === '',
     { txt, rejects: d.rejects, err: h.err });
 

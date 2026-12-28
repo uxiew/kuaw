@@ -83,7 +83,7 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m1
 | `KUAW_STUB_DIR` | `${KUAW_BUILD_DIR}/stub/<内核版本>` | 指向 CI 预编译好的 `kuaw-stub-*` 目录，供无编译器的机器直接运行 `kuaw pack`。默认目录按内核版本分开，升级后不会误用旧空壳；自己指定时要自己保证版本对得上 |
 | `KUAW_STUB_URL` | 未设置 | 首次 `kuaw pack` 时去哪拿预编译空壳（本地目录、`file:` 或网址）。不设时：npm 安装的 CLI 在没有编译器的机器上去 GitHub Release 拿同版本的；其余情况在本机编 |
 | `KUAW_STUB_SHA256` | 未设置 | 配合 `KUAW_STUB_URL` 对拉取的预编译基底执行严格 SHA-256 摘要校验（篡改立即拒收不落盘） |
-| `KUAW_SQLITE_ZIP` | 未设置 | 可选离线镜像路径，指向官方 `sqlite-amalgamation-3490100.zip`（内置 SHA-256 锁死校验） |
+| `KUAW_SQLITE_ZIP` | 未设置 | 可选离线镜像路径，指向官方 `sqlite-amalgamation-3550000.zip`（内置 SHA-256 锁死校验） |
 | `KUAW_KEYCHAIN_DIR` | 未设置 | 显式启用 `ext-keychain` 独立目录 `KVLT` v1（256-bit CSPRNG + HMAC-SHA256）认证加密凭据保险库 |
 | `ANDROID_NDK_HOME` | 未设置 | 执行 `kuaw build --target android` 时定位 Android NDK Clang 工具链 |
 | `KUAW_DATA_DIR` | 系统标准应用配置根目录 | 显式覆盖 `fs.dataDir(appName)` 根路径（便携绿色版或自动化跨重启测试隔离） |
@@ -668,7 +668,7 @@ import {
   onExtensionEvent, openDatabase, sqliteVersion,
 } from '@kuaw/vue';
 
-// 1. 官方可选 SQLite 3.49.1 引擎（WAL 文件持久化、FTS5、JSON1、BigInt 精度与 KSQL 零拷贝 Uint8Array BLOB 视图）
+// 1. 官方可选 SQLite 3.55.0 引擎（WAL 文件持久化、FTS5、JSON1、BigInt 精度与 KSQL 零拷贝 Uint8Array BLOB 视图）
 if (hasExtension('sqlite')) {
   console.log('SQLite Engine:', sqliteVersion());
   const db = await openDatabase('./local-cache.db', { wal: true });

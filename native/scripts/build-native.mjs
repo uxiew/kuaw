@@ -29,9 +29,9 @@ export const LOCK = {
   yoga: { repo: 'facebook/yoga', commit: '314274dac769a0be8ceea2251c80009823fecbd9' },
 };
 export const SQLITE_LOCK = {
-  version: '3490100',
-  year: '2025',
-  sha256: '6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3',
+  version: '3550000',
+  year: '2026',
+  sha256: 'c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782',
 };
 // zig 默认把缓存写进家目录，一次几百 MB。这里是唯一启动 zig 的地方，全都强制指到 BUILD_DIR
 const ENV = { ...process.env, ZIG_GLOBAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache'), ZIG_LOCAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache') };

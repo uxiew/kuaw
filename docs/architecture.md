@@ -131,7 +131,7 @@ kuaw/
 │   │   ├── http.c               # 零外部依赖整包与流式 HTTP/HTTPS 引擎（64 槽实时套接字中断、10 态逐字节 RFC 9112 chunked 解码、Base64 分帧）
 │   │   └── ext.c                # 按需编译（#ifdef KUAW_WITH_EXT）的双线程 QoS 分级后台工作池、KUAW_EXT_SERIAL FIFO 调度器与 LIFO 清理引擎
 │   ├── ext/                     # 官方可选社区引擎桥接与逃生舱插件（默认不编入 kuaw-stub-*，0 字节默认膨胀）
-│   │   ├── sqlite/ext_sqlite.c  # 官方 SQLite 3.49.1 Amalgamation 桥接（WAL、FTS5、JSON1、KSQLP 参数绑定与 KSQL 零拷贝结果帧）
+│   │   ├── sqlite/ext_sqlite.c  # 官方 SQLite 3.55.0 Amalgamation 桥接（WAL、FTS5、JSON1、KSQLP 参数绑定与 KSQL 零拷贝结果帧）
 │   │   ├── keychain/ext_keychain.c # 系统级凭据存储（Security.framework / Win32 DPAPI / libsecret dlopen + KVLT v1 HMAC-SHA256 保险库）
 │   │   ├── webview/             # WvBackendOps 多后端系统原生 WebView 逃生舱（webview_{internal,apple,win32,linux,android,headless}.h + ext_webview.c）
 │   │   └── pty/                 # 纯 C11 伪终端与多智能体控制引擎（{pty_internal,vt_utf8,vt_screen,vt_parser,pty_os,pty_ipc}.h + ext_pty.c）
@@ -336,7 +336,7 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
    - **UI 主线程零介入与 `KUAW_EXT_SERIAL` 插件级 FIFO 串行调度**：双线程可连接（joinable）C 工作池承载所有耗时 I/O 与计算；标记 `KUAW_EXT_SERIAL` 的插件方法（如同一 SQLite 连接上的并发事务与百万行查询）在后台工作池内严格按 FIFO 顺序串行执行，宿主退出时 `kuaw_ext_shutdown()` 先排空并 join 工作线程，再按注册逆序（LIFO）确定性执行每个插件的 `on_cleanup`。
    - **双向零拷贝 `ArrayBuffer` 直通与 `kuaw dev --ext` 双管道同构**：嵌入式 QuickJS 模式下，`ExtPin` 在后台 C Worker 执行期间通过 `JS_DupValue`（及 `transfer: true` 下的 `JS_SetImmutableArrayBuffer`）原地钉住入参 `ArrayBuffer` 内存，Worker 返回后按需 `JS_DetachArrayBuffer`；C 插件分配的输出缓冲区通过 `JS_NewArrayBuffer` 自定义 `qjs_ext_buf_realloc` 终结器直接移交 JS GC（**`0 memcpy`**）。`kuaw dev --ext`（`--child node`）开发态自动经 `#ifdef KUAW_WITH_EXT` 条件编译的 `CMD_EXT = 16`（`\x01B64\n` 二进制信封）跨进程路由，保持 HMR 与源码断点 100% 同构。
 2. **官方按需社区引擎桥接（`--ext sqlite,keychain` 或 `package.json` `kuaw.extensions`）**：
-   - **`ext-sqlite`（官方 SQLite 3.49.1 Amalgamation + SHA-256 锁死校验）**：支持 UTF-8 文件库（默认开启 WAL 并发模式）与 `:memory:` 内存库、FTS5 全文检索、JSON1、C 侧预编译事务批处理 `batch`、`KSQLP` 二进制强类型参数绑定（保留 64 位 `BigInt` 与原始 `BLOB`）及 `KSQL` 零拷贝结果集解码（`SqliteBinaryTable`，BLOB 列直接映射为底层 `ArrayBuffer` 的 `Uint8Array` 切片）。实测后台 C Worker 连续全表聚合扫描 **1,000,000 行**本地数据时，UI 主线程 120Hz 2 万行 `<VirtualTable>` 滚动平均帧耗时增量仅 **`0.0914 ms`**（远低于 `< 0.2 ms` 红线）且 **0 白屏**。
+   - **`ext-sqlite`（官方 SQLite 3.55.0 Amalgamation + SHA-256 锁死校验）**：支持 UTF-8 文件库（默认开启 WAL 并发模式）与 `:memory:` 内存库、FTS5 全文检索、JSON1、C 侧预编译事务批处理 `batch`、`KSQLP` 二进制强类型参数绑定（保留 64 位 `BigInt` 与原始 `BLOB`）及 `KSQL` 零拷贝结果集解码（`SqliteBinaryTable`，BLOB 列直接映射为底层 `ArrayBuffer` 的 `Uint8Array` 切片）。实测后台 C Worker 连续全表聚合扫描 **1,000,000 行**本地数据时，UI 主线程 120Hz 2 万行 `<VirtualTable>` 滚动平均帧耗时增量仅 **`0.0914 ms`**（远低于 `< 0.2 ms` 红线）且 **0 白屏**。
    - **`ext-keychain`（零新增动态库的系统级凭据加密存储）**：macOS / iOS 运行时 `dlopen` 系统 `Security.framework`（`SecItem*`），Windows 运行时 `LoadLibraryW("crypt32.dll")` 调用会话级 DPAPI（`CryptProtectData` / `CryptUnprotectData`），Linux 运行时 `dlopen("libsecret-1.so.0")` 对接 Secret Service，无桌面会话或指定 `KUAW_KEYCHAIN_DIR` 时启用内置 FIPS 180-4 SHA-256 + 256-bit CSPRNG 主密钥 + 128-bit 随机 Nonce + RFC 2104 HMAC-SHA256 认证加密保险库（`KVLT` v1），磁盘密文翻转单比特立即拒收；静态编入 `sqlite + keychain` 的三端单文件可执行程序（macOS `1.89 MB` / Windows `2.05 MB` / Linux `1.89 MB`）依然保持 **0 非系统动态库依赖**。
 
 ## 10. M9（v2.0）：编译期静态子树下沉、独立 npm 包与五端发布包

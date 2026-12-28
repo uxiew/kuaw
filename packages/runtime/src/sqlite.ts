@@ -209,7 +209,7 @@ export interface SqliteDatabase {
   close(): Promise<boolean>;
 }
 
-/** 同步读取已编入 SQLite 引擎版本号（如 "3.49.1"） */
+/** 同步读取已编入 SQLite 引擎版本号（如 "3.55.0"） */
 export function sqliteVersion(): string {
   return callExtensionSync('sqlite', 'version').text;
 }

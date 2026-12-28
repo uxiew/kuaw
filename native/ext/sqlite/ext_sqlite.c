@@ -1,4 +1,4 @@
-// 官方可选社区引擎桥接插件 ext-sqlite（基于官方 SQLite 3.49+ Amalgamation）：
+// 官方可选社区引擎桥接插件 ext-sqlite（基于官方 SQLite 3.55 Amalgamation）：
 // - 所有 SQL 编译、百万行批量写入与聚合扫描均在 kuaw_ext_v1 独立后台 C Worker 线程串行（KUAW_EXT_SERIAL）执行，UI 主线程 0 介入；
 // - 支持 UTF-8 文件库与 :memory: 内存库、WAL 高并发日志、FTS5 全文检索、JSON1 函数以及 KSQLP 二进制参数绑定（NULL/INT64/FLOAT64/TEXT/BLOB）；
 // - queryBinary 直接生成紧凑 KSQL 二进制结果帧并通过零拷贝 ArrayBuffer 移交 JS（0 memcpy，BLOB 列直接在 JS 侧映射为 Uint8Array 视图）。
@@ -633,7 +633,7 @@ static const KuawExtMethod SQLITE_METHODS[] = {
 static const KuawExtensionV1 SQLITE_EXT = {
   KUAW_EXT_ABI_V1,
   "sqlite",
-  "3.49.1",
+  "3.55.0",
   sqlite_ext_init,
   sqlite_ext_cleanup,
   SQLITE_METHODS,

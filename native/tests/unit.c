@@ -1325,11 +1325,11 @@ static void m8_ext_abi_and_plugins(void) {
   kuaw_ext_set_event_sink(NULL);
   ok("后台 C 工作池：KUAW_EXT_SERIAL 在双线程池下严格保序 FIFO，零拷贝二进制缓冲与 emit_event 投递无误", fifo_ok && xor_ok);
 
-  // 3. 官方可选插件 ext-sqlite：3.49.1 同步版本查询、FTS5 + JSON1 + KSQLP 参数批量事务与 KSQL 零拷贝二进制结果帧
+  // 3. 官方可选插件 ext-sqlite：3.55.0 同步版本查询、FTS5 + JSON1 + KSQLP 参数批量事务与 KSQL 零拷贝二进制结果帧
   bool sql_reg = kuaw_ext_register(kuaw_ext_sqlite());
   KuawExtResult vr = {0};
   bool ver_ok = sql_reg && kuaw_ext_call_sync("sqlite", "version", "", 0, NULL, 0, &vr) &&
-                vr.text && !strncmp(vr.text, "3.49.", 5);
+                vr.text && !strncmp(vr.text, "3.55.", 5);
   kuaw_ext_result_dispose(&vr);
 
   KuawExtResult open_r = {0};
@@ -1388,7 +1388,7 @@ static void m8_ext_abi_and_plugins(void) {
               qbin_r.output.data[e - 4] == 0x00u && qbin_r.output.data[e - 3] == 0xfeu && qbin_r.output.data[e - 2] == 0x88u;
   } else qbin_ok = false;
   kuaw_ext_result_dispose(&qbin_r);
-  ok("ext-sqlite C 插件：SQLite 3.49.1 绑定、FTS5 全文检索、JSON1 提取与 KSQL 零拷贝 BLOB 结果帧全准确",
+  ok("ext-sqlite C 插件：SQLite 3.55.0 绑定、FTS5 全文检索、JSON1 提取与 KSQL 零拷贝 BLOB 结果帧全准确",
      ver_ok && open_ok && ddl_ok && batch_ok && fts_json_ok && qbin_ok);
 
   // 4. 官方可选插件 ext-keychain：KVLT1 256-bit CSPRNG + HMAC-SHA256 认证加密存取与单比特篡改拒收
