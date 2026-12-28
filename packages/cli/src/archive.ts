@@ -80,15 +80,13 @@ export function zip(entries: Entry[]): Buffer {
     const body = stored ? data : deflated;
     let extra: Buffer = Buffer.alloc(0);
     if (stored && align > 1) {
-      const dataOff = at + 30 + n.length;
-      const padLen = (align - (dataOff % align)) % align;
-      if (padLen > 0) {
-        extra = Buffer.alloc(padLen, 0);
-        if (padLen >= 4) {
-          extra.writeUInt16LE(0xd935, 0); // Android AOSP zipalign ALIGNMENT_ZIP_EXTRA_DATA_FIELD_HEADER_ID
-          extra.writeUInt16LE(padLen - 4, 2);
-        }
-      }
+      // 安卓的对齐标记：编号 0xD935、后面有几个字节、按多少对齐，再用 0 填满。已经对齐了也要写。
+      // apksigner 签名时会挪动文件，靠“按多少对齐”重新对齐；漏写或写 0 它就不管了，.so 错开之后过不了谷歌商店的 16 KB 检查
+      const len = 6 + ((align - ((at + 30 + n.length + 6) % align)) % align);
+      extra = Buffer.alloc(len);
+      extra.writeUInt16LE(0xd935, 0);
+      extra.writeUInt16LE(len - 4, 2);
+      extra.writeUInt16LE(align, 4);
     }
     const h = Buffer.alloc(26);
     h.writeUInt16LE(20, 0); // 解压要求的版本 2.0

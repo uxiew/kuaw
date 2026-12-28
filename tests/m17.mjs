@@ -76,11 +76,20 @@ function readZipEntries(buf) {
     const start = lhoff + 30 + fnLen + exLen;
     const raw = buf.subarray(start, start + csize);
     if (!name.endsWith('/')) {
-      out.push({ name, data: method === 0 ? Buffer.from(raw) : inflateRawSync(raw), method, dataOffset: start });
+      out.push({ name, data: method === 0 ? Buffer.from(raw) : inflateRawSync(raw), method, dataOffset: start, extra: buf.subarray(lhoff + 30 + fnLen, start) });
     }
     p += 46 + nlen + elen + clen;
   }
   return out;
+}
+
+{ // 换 40 种文件名长度，让开头落在各种位置上（包括本来就对齐的）
+  const files = Array.from({ length: 40 }, (_, i) => ({ name: `${'x'.repeat(i + 1)}.so`, data: Buffer.alloc(100 + i, 7), store: true, align: i % 2 ? 4 : 16384 }));
+  const bad = readZipEntries(zip(files)).filter((e, i) => {
+    const { align, data } = files[i], x = e.extra;
+    return e.dataOffset % align || !e.data.equals(data) || x.length < 6 || x.readUInt16LE(0) !== 0xd935 || x.readUInt16LE(2) !== x.length - 4 || x.readUInt16LE(4) !== align;
+  });
+  check('打包时每个要对齐的文件都写了安卓认得的对齐标记（apksigner 靠它在签名后重新对齐）', bad.length === 0, bad.map(e => [e.name, e.dataOffset, e.extra.toString('hex', 0, 6)]));
 }
 
 function walkFiles(dir) {
