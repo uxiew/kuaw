@@ -86,8 +86,8 @@ const suite = (tag, bin) => Promise.all([
     await h.act('click 折叠', a => a[0]?.inert); await c('tick 50');
     const y4 = await h.y('面板下面');
     await c('tick 60');
-    await h.has('面板一', false);
-    check(`收起：下面的内容跟着上来，收完回到原位${tag}`, close(y4 - y0 - 2, full / 2, 3) && (await h.idle(d => d.text.includes('面板下面'))) && await h.y('面板下面') === y0, [y4, await h.y('面板下面')]);
+    let y5; for (let i = 0; i < 400 && (y5 = await h.y('面板下面')) !== y0; i++) await new Promise(r => setTimeout(r, 5)); // 播完之后业务还要把它藏起来，那道间距才收掉
+    check(`收起：下面的内容跟着上来，收完回到原位${tag}`, close(y4 - y0 - 2, full / 2, 3) && y5 === y0, [y0, y4, y5]);
     const [out] = await h.act('click 互换', a => a[0]?.inert); await c('tick 50');
     const both = await c('dump');
     await c('tick 60');

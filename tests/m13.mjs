@@ -214,19 +214,20 @@ async function macWindowSuite() {
 // 3. examples/inspector 生产工作台端到端联动：拖入抓包 .json 自动显示导入横幅并解析入表 + 右侧详情面板零控件直接划词 Mod+C 复制
 async function inspectorSuite() {
   const h = launch(hl, [inspJs, '--size', '1040x680']), c = h.cmd;
+  /** 等到界面上出现这段文字（最多 2 秒），返回那一刻的界面。固定等几十毫秒的话，机器忙时业务还没画出来 */
+  const shows = async t => { for (let i = 0; i < 400; i++) { const d = await c('dump'); if (d.text.some(x => x.includes(t))) return d; await new Promise(r => setTimeout(r, 5)); } return c('dump'); };
   await c('start');
   await c('wait 35');
 
   await c(`dropfiles over 420 260 ${dropA}`);
-  await c('wait 25');
-  const dOver = await c('dump');
+  const dOver = await shows('松开鼠标即可导入抓包 JSON 快照');
   await c(`dropfiles drop 420 260 ${dropA}\\n${dropB}`);
-  await c('wait 25');
-  const dDropped = await c('dump');
+  const dDropped = await shows('已导入 3 条抓包记录（2 个文件）');
 
   // 选中导入的第 1 条报文（#801 POST ingest_trace_v2），在右侧 <ScrollView selectable> 详情面板中双击选词并 Mod+C 复制；
   // Escape 清除静态文本选区后，再按 Mod+C 自动回落到工作台当前行的 cURL 快捷键复制
   await c('key ArrowDown');
+  await shows('X-Trace-Protocol:');
   const detailHdr = await c('spans X-Trace-Protocol:');
   const dy = detailHdr.by + detailHdr.h * 0.5;
   await c(`multiclick 2 ${detailHdr.bx + 4} ${dy}`);
@@ -235,8 +236,7 @@ async function inspectorSuite() {
   const clipDetail = await c('clip');
   await c('key Escape');
   await c('key Mod+C');
-  await c('wait 30');
-  const clipCurlFallback = await c('clip');
+  let clipCurlFallback; for (let i = 0; i < 400 && !(clipCurlFallback = await c('clip')).text.includes('ingest_trace_v2'); i++) await new Promise(r => setTimeout(r, 5));
 
   const dump = await c('dump');
   await h.quit();
@@ -246,7 +246,7 @@ async function inspectorSuite() {
     detailHdr.ok && sDetail.text === 'X' && clipDetail.text === 'X' &&
     clipCurlFallback.text.includes('ingest_trace_v2') &&
     !dump.rejects && !h.err,
-    { over: dOver.text.slice(0, 6), sDetail, clipDetail, clipCurlFallback });
+    { over: dOver.text.slice(0, 40), dropped: dDropped.text.slice(0, 40), sDetail, clipDetail, clipCurlFallback, rejects: dump.rejects, err: h.err });
 }
 
 // 4. Windows 高刷（120Hz/144Hz/165Hz）DwmFlush VSync 帧时钟与外部拖放提权静态契约审计
