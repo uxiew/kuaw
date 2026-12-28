@@ -2,7 +2,9 @@
 // 把它的回调归纳成窗格元数据（标题、目录、智能体状态、通知），记住提示符在哪几行，把屏幕转成前端要的 JSON。
 // 除非特别说明，下面的函数都要在持有 p->mu 时调用：libghostty-vt 自己不加锁，读线程和界面线程会同时进来。
 #pragma once
-#include "pty_internal.h"
+#include "pty_proc.h"
+#include "../sha256.h"
+#include <time.h>
 
 // vt_feed 的返回值：这一段输出里发生了什么，由调用方解锁后再通知前端
 enum {
@@ -11,7 +13,8 @@ enum {
   VT_EV_AGENT = 1 << 2,
   VT_EV_ALERT = 1 << 3,
   VT_EV_CLIP = 1 << 4,
-  VT_EV_BELL = 1 << 5
+  VT_EV_BELL = 1 << 5,
+  VT_EV_FG = 1 << 6 // 换了前台程序
 };
 
 // ---------- 字符串工具 ----------
@@ -40,25 +43,44 @@ static int vt_hex_digit(char c) {
   return (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
 }
 
-/** 解一段 Base64，返回字节数；含控制字符或不是 Base64 的返回 0，免得把脏数据显示到界面上 */
-static size_t vt_b64_text(const char *s, size_t n, char *out, size_t cap) {
-  size_t o = 0;
+/** 是不是合法的 UTF-8，并且不含控制字符（C0、DEL、C1） */
+static bool vt_clean_utf8(const uint8_t *s, size_t n) {
+  for (size_t i = 0; i < n;) {
+    uint32_t c = s[i++];
+    int more = c < 0x80 ? 0 : (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
+    if (more < 0 || i + (size_t)more > n) return false;
+    if (more) c &= 0x3Fu >> more;
+    for (int k = 0; k < more; k++) {
+      if ((s[i] & 0xC0) != 0x80) return false;
+      c = c << 6 | (s[i++] & 0x3Fu);
+    }
+    static const uint32_t least[] = {0, 0x80, 0x800, 0x10000};
+    if (c < least[more] || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) || c < 0x20 || (c >= 0x7F && c < 0xA0)) return false;
+  }
+  return true;
+}
+
+/** 解一段标准 Base64（结尾的 = 可以省，写了就得写对），返回字节数；格式不对、放不下、不是干净的 UTF-8 都返回 -1 */
+static int vt_b64_text(const char *s, size_t n, char *out, size_t cap) {
+  size_t pad = 0, o = 0;
+  while (pad < n && s[n - 1 - pad] == '=') pad++;
+  if (pad && n % 4) return -1;
+  n -= pad;
+  if (n % 4 == 1 || pad > 2 || (pad && pad != 4 - n % 4)) return -1;
   uint32_t acc = 0;
   int bits = 0;
-  for (size_t i = 0; i < n && s[i] != '='; i++) {
+  for (size_t i = 0; i < n; i++) {
     char c = s[i];
-    int v = (c >= 'A' && c <= 'Z') ? c - 'A' : (c >= 'a' && c <= 'z') ? c - 'a' + 26 : (c >= '0' && c <= '9') ? c - '0' + 52
-          : (c == '+' || c == '-') ? 62 : (c == '/' || c == '_') ? 63 : -1;
-    if (v < 0) return 0;
+    int v = (c >= 'A' && c <= 'Z') ? c - 'A' : (c >= 'a' && c <= 'z') ? c - 'a' + 26 : (c >= '0' && c <= '9') ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+    if (v < 0) return -1;
     acc = (acc << 6) | (uint32_t)v;
     if ((bits += 6) < 8) continue;
     bits -= 8;
-    uint8_t b = (uint8_t)(acc >> bits);
-    if (b < 0x20 || b == 0x7F || o + 1 >= cap) return 0;
-    out[o++] = (char)b;
+    if (o + 1 >= cap) return -1;
+    out[o++] = (char)(uint8_t)(acc >> bits);
   }
   out[o] = 0;
-  return o;
+  return vt_clean_utf8((const uint8_t *)out, o) ? (int)o : -1;
 }
 
 // ---------- 纯 C11 轻量 Git 分支检测（向上查找 .git/HEAD，零子进程 fork 开销） ----------
@@ -365,42 +387,113 @@ static void vt_on_prompt(GhosttyTerminal t, void *ud, const GhosttyTerminalSeman
   }
 }
 
-/** OSC 7577（恢复协议）库里没有，由"未识别序列"送过来：7577;pid=…:cwd=Base64:argv=Base64,Base64…，用来重启后接着跑 */
+/** 正整数，不许有前导零；不合格返回 0 */
+static uint64_t vt_uint(const char *s, size_t n) {
+  uint64_t v = 0;
+  if (!n || n > 15 || *s == '0') return 0;
+  for (size_t i = 0; i < n; i++) {
+    if (s[i] < '0' || s[i] > '9') return 0;
+    v = v * 10 + (uint64_t)(s[i] - '0');
+  }
+  return v;
+}
+
+/**
+ * OSC 7577：程序告诉终端"重启后用这条命令把我带回来"。规范：https://www.superlogical.com/rex/docs/build/program-resume
+ * 这条命令以后会自动执行，而终端里显示的任何文字都可能带着这种序列（cat 一个文件、ssh 到别人的机器）。
+ * 所以先验 mac：只有从环境变量里拿到令牌的程序才算得出来。验不过就当没看见，也不能动已有的记录。
+ */
 static void vt_on_unknown(GhosttyTerminal t, void *ud, const GhosttyTerminalUnknownSequence *u) {
+  enum { PID, TIME, ARGV, CWD, CLEAR, NEED, KEYS };
+  static const char *const names[KEYS] = {"pid", "time", "argv", "cwd", "clear", "need"};
+  struct { const char *v; size_t n; } k[KEYS] = {{0}};
   PtyPane *p = (PtyPane *)ud;
-  if (u->tag != GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE_OSC || u->value.osc.truncated) return;
-  const char *cur = (const char *)u->value.osc.content.ptr, *end = cur + u->value.osc.content.len;
-  if (end - cur < 5 || memcmp(cur, "7577;", 5)) return;
-  for (cur += 5; cur < end;) {
-    const char *sep = (const char *)memchr(cur, ':', (size_t)(end - cur)), *stop = sep ? sep : end;
-    if (stop - cur > 4 && !memcmp(cur, "cwd=", 4)) {
-      char dir[512];
-      if (vt_b64_text(cur + 4, (size_t)(stop - cur - 4), dir, sizeof dir)) vt_set_cwd(p, dir);
-    } else if (stop - cur > 5 && !memcmp(cur, "argv=", 5)) {
-      PtyBuf cmd;
-      pty_buf_init(&cmd, 128);
-      for (const char *a = cur + 5; a < stop;) {
-        const char *comma = (const char *)memchr(a, ',', (size_t)(stop - a)), *ae = comma ? comma : stop;
-        char arg[256];
-        if (vt_b64_text(a, (size_t)(ae - a), arg, sizeof arg)) {
-          bool quote = strpbrk(arg, " \t'\"\\$`;&|<>()*?") != NULL;
-          if (cmd.len) pty_buf_putc(&cmd, ' ');
-          if (quote) pty_buf_putc(&cmd, '\'');
-          for (const char *c = arg; *c; c++) {
-            if (quote && *c == '\'') pty_buf_puts(&cmd, "'\\''"); // 这条命令会被 shell 执行，单引号不转义就能夹带别的命令
-            else pty_buf_putc(&cmd, *c);
-          }
-          if (quote) pty_buf_putc(&cmd, '\'');
-        }
-        a = ae + 1;
-      }
-      if (cmd.len && cmd.len < sizeof p->resume_cmd) { // 截断的命令不能执行，宁可不要
-        memcpy(p->resume_cmd, cmd.data, cmd.len + 1);
-        p->ev |= VT_EV_AGENT;
-      }
-      pty_buf_free(&cmd);
+  if (u->tag != GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE_OSC || u->value.osc.truncated || !p->osc7577_token[0]) return;
+  const char *s = (const char *)u->value.osc.content.ptr;
+  size_t n = u->value.osc.content.len;
+  if (n <= 5 + 69 || memcmp(s, "7577;", 5) || memcmp(s + n - 69, ":mac=", 5)) return;
+  s += 5;
+  n -= 5 + 69;
+
+  static const char hx[] = "0123456789abcdef";
+  uint8_t dig[32], diff = 0;
+  ExtSha256 h;
+  ext_sha256_init(&h);
+  ext_sha256_update(&h, s, n);
+  ext_sha256_update(&h, ":", 1);
+  ext_sha256_update(&h, p->osc7577_token, strlen(p->osc7577_token));
+  ext_sha256_final(&h, dig);
+  for (int i = 0; i < 64; i++) diff |= (uint8_t)(s[n + 5 + (size_t)i] ^ hx[i & 1 ? dig[i / 2] & 15 : dig[i / 2] >> 4]);
+  if (diff) return;
+
+  bool ok = true;
+  for (const char *c = s, *end = s + n; c <= end;) {
+    const char *stop = (const char *)memchr(c, ':', (size_t)(end - c));
+    if (!stop) stop = end;
+    const char *eq = (const char *)memchr(c, '=', (size_t)(stop - c));
+    if (!eq || eq == c) ok = false;
+    for (const char *q = c; eq && q < eq; q++) ok = ok && *q >= 'a' && *q <= 'z';
+    for (int i = 0; eq && i < KEYS; i++) {
+      if (strlen(names[i]) != (size_t)(eq - c) || memcmp(names[i], c, (size_t)(eq - c))) continue;
+      ok = ok && !k[i].v;
+      k[i].v = eq + 1;
+      k[i].n = (size_t)(stop - eq - 1);
     }
-    cur = stop + 1;
+    c = stop + 1;
+  }
+  uint64_t at = k[TIME].v ? vt_uint(k[TIME].v, k[TIME].n) : 0, pid = k[PID].v ? vt_uint(k[PID].v, k[PID].n) : 0, now = (uint64_t)time(NULL);
+  if (!at || !pid || at + 60 < now || at > now + 60) return; // 超过一分钟的是录屏回放之类的旧报告
+  if (pid == p->resume_pid && at < p->resume_time) return;
+
+  // 到这里能确定是本窗格里的程序发的。下面任何一条不合格，它以前报的命令也要作废：说明命令变了，再用旧的就错了
+  for (size_t i = 0, from = 0; k[NEED].v && i <= k[NEED].n; i++) {
+    if (i < k[NEED].n && k[NEED].v[i] != ',') continue;
+    bool known = false;
+    for (int j = 0; j < KEYS; j++) known = known || (strlen(names[j]) == i - from && !memcmp(names[j], k[NEED].v + from, i - from));
+    ok = ok && known;
+    from = i + 1;
+  }
+  ok = ok && !k[ARGV].v != !k[CLEAR].v && (!k[CLEAR].v || (k[CLEAR].n == 1 && *k[CLEAR].v == '1'));
+#if defined(_WIN32)
+  ok = false; // 查不出前台是谁，没法核对
+  uint64_t start = 0;
+#else
+  PtyProc who = {0};
+  ok = ok && (pid_t)pid == p->fg_pid && pty_proc_info((pid_t)pid, &who) && geteuid() != 0; // root 不收：权限低的子进程也可能拿到令牌，等于替它提权
+  uint64_t start = who.start;
+#endif
+
+  char text[2048];
+  PtyBuf js;
+  pty_buf_init(&js, 256);
+  pty_buf_puts(&js, "{\"argv\":[");
+  for (size_t i = 0, from = 0; ok && k[ARGV].v && i <= k[ARGV].n; i++) {
+    if (i < k[ARGV].n && k[ARGV].v[i] != ',') continue;
+    int len = vt_b64_text(k[ARGV].v + from, i - from, text, sizeof text);
+    if (!from) ok = len > 0 && text[0] != '-' && (text[0] == '/' || !strchr(text, '/')); // 程序名：要么光是名字，要么绝对路径
+    ok = ok && len >= 0;
+    if (from) pty_buf_putc(&js, ',');
+    if (ok) pty_buf_json_str(&js, text);
+    from = i + 1;
+  }
+  pty_buf_putc(&js, ']');
+  if (ok && k[CWD].v) {
+    ok = vt_b64_text(k[CWD].v, k[CWD].n, text, sizeof text) > 0 && text[0] == '/';
+    pty_buf_puts(&js, ",\"cwd\":");
+    pty_buf_json_str(&js, text);
+  }
+  pty_buf_putc(&js, '}');
+  bool keep = ok && k[ARGV].v && !js.oom;
+  if (keep || pid == p->resume_pid) {
+    pty_buf_free(&p->resume);
+    if (keep) p->resume = js;
+    p->ev |= VT_EV_AGENT;
+  }
+  if (!keep) pty_buf_free(&js);
+  if (keep || pid == p->resume_pid) {
+    p->resume_pid = (uint32_t)pid;
+    p->resume_start = start;
+    p->resume_time = at;
   }
 }
 
@@ -426,6 +519,7 @@ static void vt_free(PtyPane *p) {
   p->term = NULL;
   pty_buf_free(&p->reply);
   pty_buf_free(&p->out);
+  pty_buf_free(&p->resume);
   free(p->clip);
   p->clip = NULL;
 }
@@ -636,7 +730,7 @@ static void vt_meta_json(PtyPane *p, int scroll, PtyBuf *out) {
     {"sessionId", p->session_id}, {"windowId", p->window_id}, {"title", p->title}, {"cwd", p->cwd}, {"gitBranch", p->git_branch},
     {"shell", p->shell_path}, {"agentName", p->agent_name}, {"agentState", p->agent_state[0] ? p->agent_state : "idle"},
     {"agentKind", p->agent_kind}, {"agentId", p->agent_id}, {"agentTitle", p->agent_title}, {"agentSummary", p->agent_summary},
-    {"resumeCmd", p->resume_cmd}, {"lastAlert", p->last_alert},
+    {"lastAlert", p->last_alert},
   };
   for (size_t i = 0; i < sizeof strs / sizeof *strs; i++) {
     pty_buf_json_str(out, strs[i].key);

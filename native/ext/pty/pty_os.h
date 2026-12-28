@@ -133,7 +133,29 @@ static void pty_surface_wake(uint32_t pane);
 #define PTY_WAKE_GAP_NS 8000000ull // 连续刷屏时每 8 毫秒最多叫一次界面：显示器也就刷这么快，叫多了只是互相抢锁
 #define PTY_HOLD_MAX_NS 1000000000ull // 程序说"正在画一帧"之后最多等这么久，免得它崩在半路，屏幕就一直冻着
 
-static void pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
+#define PTY_FG_STABLE_NS 300000000ull
+/**
+ * 看看前台换没换程序，持锁调用。换了要稳定 300 毫秒才通知前端：脚本里一条接一条的短命令，不值得每条都吵醒 JS 两次。
+ * 返回还要等多久再来看，0 表示不用等
+ */
+static uint64_t pty_track_fg(PtyPane *p, uint64_t now, int *ev) {
+#if !defined(_WIN32) && !KUAW_PTY_MOBILE
+  pid_t fg = p->master_fd >= 0 ? tcgetpgrp(p->master_fd) : 0;
+  if (fg > 0 && fg != p->fg_pid) {
+    p->fg_pid = fg;
+    p->fg_since = now;
+  }
+  if (p->fg_pid == p->fg_told) return 0;
+  if (now - p->fg_since < PTY_FG_STABLE_NS) return PTY_FG_STABLE_NS - (now - p->fg_since);
+  p->fg_told = p->fg_pid;
+  *ev |= VT_EV_FG;
+#endif
+  return 0;
+}
+
+
+/** 返回多久之后要去 pty_on_idle 看一次（纳秒） */
+static uint64_t pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
   const KuawExtHostApi *host = p->host;
   uint64_t now = host && host->now_ns ? host->now_ns() : 0;
   bool emit_dirty = false, wake = false;
@@ -141,7 +163,9 @@ static void pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
   char *clip = NULL;
 
   pty_mutex_lock(&p->mu);
-  int ev = vt_feed(p, buf, n);
+  int fg_ev = 0;
+  uint64_t again = pty_track_fg(p, now, &fg_ev); // 赶在解析之前：程序上报恢复命令时，要核对它是不是前台那个
+  int ev = vt_feed(p, buf, n) | fg_ev;
   PtyBuf reply = p->reply; // 应答要写 PTY，可能阻塞，所以把整块拿走，解锁后再写
   memset(&p->reply, 0, sizeof p->reply);
   p->last_output_ns = now;
@@ -172,11 +196,12 @@ static void pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
   pty_buf_free(&reply);
   if (wake) pty_surface_wake(id);
   if (emit_dirty) pty_emit_pane_event(host, "dirty", id, seq, 0, NULL, NULL);
-  if (ev & (VT_EV_TITLE | VT_EV_CWD | VT_EV_AGENT)) pty_emit_pane_event(host, "meta", id, seq, 0, state[0] ? "agentState" : NULL, state[0] ? state : NULL);
+  if (ev & (VT_EV_TITLE | VT_EV_CWD | VT_EV_AGENT | VT_EV_FG)) pty_emit_pane_event(host, "meta", id, seq, 0, state[0] ? "agentState" : NULL, state[0] ? state : NULL);
   if (ev & VT_EV_ALERT) pty_emit_pane_event(host, "alert", id, seq, 0, "message", alert);
   if (clip) pty_emit_pane_event(host, "clipboard", id, seq, 0, "text", clip);
   if (ev & VT_EV_BELL) pty_emit_pane_event(host, "bell", id, seq, 0, NULL, NULL);
   free(clip);
+  return again ? again : 1000000000ull;
 }
 
 #if !defined(_WIN32) && !KUAW_PTY_MOBILE
@@ -189,7 +214,6 @@ static int pty_on_idle(PtyPane *p) {
   if (p->held_since && now - p->held_since >= PTY_HOLD_MAX_NS) {
     p->held_since = 0;
     p->dirty_notified = thaw = true;
-    seq = p->seq;
   } else if (p->held_since) next = PTY_HOLD_MAX_NS - (now - p->held_since);
   if (p->shown && !p->held_since && (p->wake_owed || thaw)) {
     p->wake_owed = false;
@@ -205,7 +229,12 @@ static int pty_on_idle(PtyPane *p) {
     if (r != GHOSTTY_TERMINAL_COMPRESSION_RESULT_PENDING) p->packed = token;
     else next = 30000000ull; // 还没压完，分几次来，每次只占一小会儿锁
   }
+  int ev = 0;
+  uint64_t again = pty_track_fg(p, now, &ev); // 启动了却一声不吭的程序（tail -f、开发服务器）只有在这里才发现得了
+  if (again && again < next) next = again;
+  seq = p->seq;
   pty_mutex_unlock(&p->mu);
+  if (ev) pty_emit_pane_event(p->host, "meta", p->id, seq, 0, NULL, NULL);
   if (wake) pty_surface_wake(p->id);
   if (thaw) pty_emit_pane_event(p->host, "dirty", p->id, seq, 0, NULL, NULL);
   return (int)(next / 1000000ull) + 1;
@@ -294,8 +323,7 @@ static void *pty_posix_reader_entry(void *arg) {
 
     ssize_t rd = read(fd, buf, sizeof buf);
     if (rd > 0) {
-      pty_on_chunk_received(p, buf, (size_t)rd);
-      wait = 1000;
+      wait = (int)(pty_on_chunk_received(p, buf, (size_t)rd) / 1000000ull) + 1;
       continue;
     }
     if (rd < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -585,6 +613,7 @@ static bool pty_os_spawn(
     if (p->session_id[0]) setenv("KUAW_NEX_SESSION_ID", p->session_id, 1);
     if (srv_url_str[0]) setenv("REX_SERVER", srv_url_str, 1);
     if (p->osc7577_token[0]) setenv("OSC7577_TOKEN", p->osc7577_token, 1);
+    else unsetenv("OSC7577_TOKEN"); // 别把外层终端的令牌传进来
     if (nex_home && nex_home[0]) {
       setenv("KUAW_NEX_HOME", nex_home, 1);
       if (bin_dir_str[0]) setenv("REX_BIN_DIR", bin_dir_str, 1);
@@ -604,7 +633,7 @@ static bool pty_os_spawn(
   }
 
   p->master_fd = master_fd;
-  p->child_pid = pid;
+  p->child_pid = p->fg_pid = p->fg_told = pid;
   p->pid = (uint32_t)pid;
   p->alive = true;
   pty_waker_open(&p->waker); // 在 fork 之后才开，子进程不会带走它

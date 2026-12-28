@@ -44,6 +44,19 @@ export interface PtySnapshotLine {
   readonly spans: readonly PtySpanTuple[];
 }
 
+/** 窗格里正在前台跑的程序。没跑别的程序时，就是 shell 自己 */
+export interface PtyForeground {
+  readonly pid: number;
+  /** 启动参数，第一个是程序名 */
+  readonly argv: readonly string[];
+  /** 启动它的时候所在的目录 */
+  readonly cwd: string;
+  /** 它和窗格的 shell 之间夹着别的程序（沙箱、nix develop 之类）：只重跑它自己，就等于脱掉那一层 */
+  readonly wrapped: boolean;
+  /** 程序自己用 OSC 7577 报的"重启后这样把我带回来"，已经验过签名。没报过是 null */
+  readonly report: { readonly argv: readonly string[]; readonly cwd?: string } | null;
+}
+
 export interface PtyPaneMeta {
   readonly id: number;
   readonly seq: number;
@@ -74,13 +87,14 @@ export interface PtyPaneMeta {
   readonly agentId: string;
   readonly agentTitle: string;
   readonly agentSummary: string;
-  readonly resumeCmd: string;
   readonly progressState: number;
   readonly progressPct: number;
   readonly unreadAlerts: number;
   readonly lastAlert: string;
   readonly promptRows: readonly number[];
   readonly nexHome?: string;
+  /** 只有 pty.list() 会给。Windows 上、或者读不到时（比如 sudo 起的程序）是 null */
+  readonly foreground?: PtyForeground | null;
 }
 
 export interface PtySnapshot extends PtyPaneMeta {
@@ -125,6 +139,7 @@ export interface PtyAttachOptions {
 export interface PtyEventMap {
   /** 没显示在 <Terminal> 里的窗格有新输出。发一次后，要等你调过 pty.snapshot() 才会再发 */
   dirty: { readonly paneId: number; readonly seq: number };
+  /** 标题、目录、智能体状态或前台程序变了，用 pty.list() 取新的 */
   meta: { readonly paneId: number; readonly seq: number; readonly agentState?: AgentState };
   alert: { readonly paneId: number; readonly seq: number; readonly message: string };
   clipboard: { readonly paneId: number; readonly seq: number; readonly text: string };

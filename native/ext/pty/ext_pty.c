@@ -286,6 +286,8 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       pty_mutex_lock(&p->mu);
       pty_buf_putc(&out, '{');
       vt_meta_json(p, -1, &out);
+      pty_buf_puts(&out, ",\"foreground\":");
+      pty_foreground_json(p, &out);
       pty_buf_putc(&out, '}');
       pty_mutex_unlock(&p->mu);
     }
@@ -1197,6 +1199,8 @@ static void pty_m_list(KuawExtCall *call, KuawExtResult *res) {
     pty_mutex_lock(&p->mu);
     pty_buf_putc(&b, '{');
     vt_meta_json(p, -1, &b);
+    pty_buf_puts(&b, ",\"foreground\":");
+    pty_foreground_json(p, &b);
     pty_buf_putc(&b, '}');
     pty_mutex_unlock(&p->mu);
   }

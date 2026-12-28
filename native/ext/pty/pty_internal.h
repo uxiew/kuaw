@@ -225,7 +225,9 @@ typedef struct PtyPane {
   char agent_id[96];
   char agent_title[196];
   char agent_summary[256];
-  char resume_cmd[512];
+  PtyBuf resume;       // 程序用 OSC 7577 报的恢复命令，已经是 JSON：{"argv":[…],"cwd":"…"}；没有就是空
+  uint32_t resume_pid; // 它属于哪个进程
+  uint64_t resume_start, resume_time;
   char osc7577_token[65];
   char *clip; // 程序要写进剪贴板的文字（OSC 52）
   int progress_state;
@@ -253,6 +255,9 @@ typedef struct PtyPane {
 #elif !KUAW_PTY_MOBILE
   int master_fd;
   pid_t child_pid;
+  pid_t fg_pid;      // 前台程序的进程号，收到输出时更新
+  pid_t fg_told;     // 上次告诉前端的是哪个
+  uint64_t fg_since; // fg_pid 从什么时候起没再变
   pthread_t reader_thread;
   bool reader_started;
   PtyWaker waker; // 要关窗格、有积压的输入要写时叫醒读线程

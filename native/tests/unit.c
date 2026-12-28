@@ -2698,7 +2698,94 @@ static void vt_ut_snap(const char *what, int scroll, const char *want) {
   pty_buf_free(&b);
 }
 
+#ifndef _WIN32
+/** 按规范算出一条 OSC 7577 报告的 mac */
+static void ut_mac(const char *body, const char *token, char out[65]) {
+  uint8_t d[32];
+  ExtSha256 h;
+  ext_sha256_init(&h);
+  ext_sha256_update(&h, body, strlen(body));
+  ext_sha256_update(&h, ":", 1);
+  ext_sha256_update(&h, token, strlen(token));
+  ext_sha256_final(&h, d);
+  for (int i = 0; i < 32; i++) snprintf(out + i * 2, 3, "%02x", d[i]);
+}
+/** 报一条，看之后存着的恢复命令是不是 want（空串 = 没有）。body 里的 $P 换成本进程号，$T 换成现在 */
+static void ut_report(const char *what, const char *body, const char *want) {
+  char b[4096] = "", mac[65], seq[4300];
+  for (const char *s = body; *s; s++) {
+    size_t n = strlen(b);
+    if (*s != '$') { b[n] = *s; b[n + 1] = 0; continue; }
+    if (*++s == 'P') snprintf(b + n, sizeof b - n, "%d", (int)getpid());
+    else snprintf(b + n, sizeof b - n, "%lld", (long long)time(NULL));
+  }
+  ut_mac(b, g_vtp.osc7577_token, mac);
+  snprintf(seq, sizeof seq, "\x1b]7577;%s:mac=%s\x1b\\", b, mac);
+  vt_ut_feed(seq);
+  const char *got = g_vtp.resume.len ? g_vtp.resume.data : "";
+  if (!strcmp(got, want)) return;
+  printf("  %s：存着的是 %s\n", what, got);
+  g_vt_bad++;
+}
+static void vt_resume_unit(void) {
+#define UT_NVIM "{\"argv\":[\"nvim\"]}"
+  char mac[65];
+  g_vt_bad = 0;
+  // 规范里给的两条例子，令牌是 dummy-token-replace-me：先保证测试自己算得对
+  ut_mac("pid=74877:time=1795543200:clear=1", "dummy-token-replace-me", mac);
+  bool vec = !strcmp(mac, "c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93");
+  ut_mac("pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==", "dummy-token-replace-me", mac);
+  vec = vec && !strcmp(mac, "35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1");
+  vt_ut_open(20, 5);
+  snprintf(g_vtp.osc7577_token, sizeof g_vtp.osc7577_token, "dummy-token-replace-me");
+  g_vtp.fg_pid = getpid(); // 假装本进程就是前台程序
+  if (geteuid() == 0) { // Docker 里常是 root：规范要求一律不收
+    ut_report("root", "pid=$P:time=$T:argv=bnZpbQ==", "");
+    vt_free(&g_vtp);
+    ok("恢复协议：以 root 运行时不收", vec && g_vt_bad == 0);
+    return;
+  }
+
+  // 不是本窗格的程序发的：完全当没看见，已有的记录也不能动
+  char seq[400];
+  snprintf(seq, sizeof seq, "\x1b]7577;pid=%d:time=%lld:argv=bnZpbQ==\x07", (int)getpid(), (long long)time(NULL));
+  vt_ut_feed(seq);
+  bool forged = !g_vtp.resume.len;
+  ut_report("正常", "pid=$P:time=$T:argv=bnZpbQ==", UT_NVIM);
+  snprintf(seq, sizeof seq, "\x1b]7577;pid=%d:time=%lld:clear=1:mac=%064d\x07", (int)getpid(), (long long)time(NULL), 0);
+  vt_ut_feed(seq);
+  ut_report("一小时前录下来的", "pid=$P:time=1795543200:clear=1", UT_NVIM);
+  ut_report("别的进程想删", "pid=1:time=$T:clear=1", UT_NVIM);
+  ut_report("带 ? 的保留写法", "?", UT_NVIM);
+
+  // 自己发的但不合格：以前报的也作废，免得拿旧命令去恢复
+  static const char *const bad[][2] = {
+    {"参数不是 Base64", "argv=n*im"}, {"= 的个数不对", "argv=bnZpbQ="}, {"又报又清", "argv=bnZpbQ==:clear=1"}, {"什么都没有", "x=1"},
+    {"键重复", "argv=bnZpbQ==:argv=bnZpbQ=="}, {"需要没实现的键", "need=argv,env:argv=bnZpbQ=="}, {"程序名是空的", "argv=,LVM="},
+    {"程序名是选项", "argv=LXg="}, {"相对路径", "argv=Li9udmlt"}, {"参数里有换行", "argv=bnZpbQ==,YQpi"}, {"参数里有 C1 控制字符", "argv=bnZpbQ==,wps="},
+    {"参数不是 UTF-8", "argv=bnZpbQ==,/w=="}, {"目录是相对路径", "argv=bnZpbQ==:cwd=c3Jj"}, {"多一个冒号", "argv=bnZpbQ==:"},
+  };
+  for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+    char body[128];
+    ut_report("先放一条好的", "pid=$P:time=$T:argv=bnZpbQ==", UT_NVIM);
+    snprintf(body, sizeof body, "pid=$P:time=$T:%s", bad[i][1]);
+    ut_report(bad[i][0], body, "");
+  }
+
+  ut_report("空参数、引号、中文、目录、不认识的键", "time=$T:new=1:pid=$P:argv=bnZpbQ,,YSdiOyQoaWQp,5Lit:cwd=L3RtcC9hIGI=", "{\"argv\":[\"nvim\",\"\",\"a'b;$(id)\",\"中\"],\"cwd\":\"/tmp/a b\"}");
+  ut_report("清除", "pid=$P:time=$T:clear=1", "");
+  g_vtp.fg_pid = 1;
+  ut_report("不是前台程序", "pid=$P:time=$T:argv=bnZpbQ==", "");
+  if (!vec || !forged) printf("  官方例子 %d，没签名的 %d\n", vec, forged);
+  vt_free(&g_vtp);
+  ok("恢复协议：没令牌、过期、伪造的报告一律无效；不合格的报告会让旧命令作废", vec && forged && g_vt_bad == 0);
+}
+#endif
+
 static void vt_engine_unit(void) {
+#ifndef _WIN32
+  vt_resume_unit();
+#endif
   vt_ut_open(20, 5);
   static const char *const keys[][2] = {
     {"Ctrl+C", "\x03"}, {"C-d", "\x04"}, {"Enter", "\r"}, {"Esc", "\x1b"}, {"Tab", "\t"},
@@ -2748,11 +2835,8 @@ static void vt_engine_unit(void) {
   for (int i = 0; i < 5000 / 3; i++) { memcpy(osc + n, "YWJj", 4); n += 4; }
   osc[n++] = 7;
   bool clip = (vt_feed(&g_vtp, (const uint8_t *)osc, n) & VT_EV_CLIP) && g_vtp.clip && strlen(g_vtp.clip) == 5000 / 3 * 3 && !strncmp(g_vtp.clip, "abcabc", 6);
-  // 恢复命令会交给 shell 执行：参数是 echo 和 a'b;id，引号和分号都得包住。Base64：ZWNobw== / YSdiO2lk
-  vt_ut_feed("\x1b]7577;pid=9:argv=ZWNobw==,YSdiO2lk\x07");
-  bool resume = !strcmp(g_vtp.resume_cmd, "echo 'a'\\''b;id'");
-  if (!clip || !resume) printf("  剪贴板 %zu 字节，恢复命令 %s\n", g_vtp.clip ? strlen(g_vtp.clip) : 0, g_vtp.resume_cmd);
-  ok("终端引擎：大段剪贴板不截断，恢复命令里的引号和分号都转义", clip && resume);
+  if (!clip) printf("  剪贴板 %zu 字节\n", g_vtp.clip ? strlen(g_vtp.clip) : 0);
+  ok("终端引擎：大段剪贴板不截断", clip);
 
   // 子记录的状态：清掉上级才会连带清掉它，清别的不影响
   vt_ut_feed("\x1b]7501;state=working:id=build/test:app=ci:progress=30\x07");

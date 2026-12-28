@@ -4,7 +4,7 @@
 // 2. C11 VSync 动效引擎（KANIM_ROTATE + LOOP + PINGPONG + MotionProfile）与 @kuaw/ui 动效及桌面工作台组件（<Spinner> / <Skeleton> /
 //    <Badge pulse> / <WindowTitlebar> / <KeySequenceHud>）；
 // 3. --ext pty 深度协议对齐（REX_* 环境变量、OSC 7501 rev 0.4 冒号键值 + Base64 + 7501;? 握手应答、OSC 52 安全剪贴板、
-//    OSC 7577 恢复协议、OSC 133;A 提示符记录与原子括号粘贴 --submit）；
+//    OSC 133;A 提示符记录与原子括号粘贴 --submit）；
 // 4. 三级拓扑（Session -> Window Tab -> Block Pane）、rex CLI 全指令与重启后完整拓扑持久化恢复（ASan + UBSan）。
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -204,7 +204,7 @@ createApp(App).mount();
 }
 
 // ============================================================================
-// 2. --ext pty 深度协议对齐：REX_* 环境变量、7501;? 特性握手应答、OSC 52、OSC 7577 与原子括号粘贴 --submit
+// 2. --ext pty 深度协议对齐：REX_* 环境变量、7501;? 特性握手应答、OSC 52 与原子括号粘贴 --submit
 // ============================================================================
 {
   const nexHome = join(W, 'nex-home-proto');
@@ -261,13 +261,9 @@ const App = defineComponent({
           l.text.includes('7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth@'),
         );
 
-        // 测试 OSC 52 剪贴板事件、BEL 响铃事件与 OSC 7577 恢复命令解析（Base64("claude")="Y2xhdWRl", Base64("--resume")="LS1yZXN1bWU="）
-        await pty.feedSynthetic(
-          meta.id,
-          '\\x07\\x1b]52;c;T1NDNTJfQ0xJUF9PSw==\\x07\\x1b]7577;pid=99:argv=Y2xhdWRl,LS1yZXN1bWU=\\x07',
-        );
+        // 测试 OSC 52 剪贴板事件与 BEL 响铃事件
+        await pty.feedSynthetic(meta.id, '\\x07\\x1b]52;c;T1NDNTJfQ0xJUF9PSw==\\x07');
         await new Promise(r => setTimeout(r, 50));
-        const metaSnap = await pty.snapshot(meta.id);
 
         await pty.close(meta.id);
 
@@ -276,7 +272,6 @@ const App = defineComponent({
           replyOk ? 'OSC7501_QUERY_OK' : 'OSC7501_QUERY_BAD',
           clipSeen.value === 'OSC52_CLIP_OK' ? 'OSC52_OK' : ('OSC52_BAD:' + clipSeen.value),
           bellCount.value >= 1 ? 'BELL_OK' : 'BELL_BAD',
-          metaSnap.resumeCmd === 'claude --resume' ? 'OSC7577_OK' : ('OSC7577_BAD:' + metaSnap.resumeCmd),
         ].join('|');
       } catch (e: any) {
         res.value = 'ERR:' + (e?.message ?? String(e));
@@ -303,8 +298,8 @@ createApp(App).mount();
   const dump = await h.cmd('dump');
   await h.quit();
 
-  check('M24 --ext pty 终端协议：REX_BLOCK/REX_SERVER/OSC7577_TOKEN 注入、OSC 7501;? 特性握手回包、OSC 52 安全剪贴板、OSC 7577 恢复参数与 BEL 事件全准确',
-    line === 'REX_ENV_OK|OSC7501_QUERY_OK|OSC52_OK|BELL_OK|OSC7577_OK' && dump.rejects === 0 && h.err === '',
+  check('M24 --ext pty 终端协议：REX_BLOCK/REX_SERVER/OSC7577_TOKEN 注入、OSC 7501;? 特性握手回包、OSC 52 安全剪贴板与 BEL 事件全准确',
+    line === 'REX_ENV_OK|OSC7501_QUERY_OK|OSC52_OK|BELL_OK' && dump.rejects === 0 && h.err === '',
     { line, rejects: dump.rejects, err: h.err });
 }
 
