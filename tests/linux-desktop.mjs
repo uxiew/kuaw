@@ -202,7 +202,7 @@ const german = await start({ LANG: 'de_DE.UTF-8' });
 await sleep(300);
 ({ box } = await look());
 check('德语系统（小数点是逗号）：量出来的坐标照样对，JSON.parse 不会把 1.5 读成 1', german && String(now.json) === '1.5,-2.5' && now.h === 600 && now.term.width === 443 && now.term.height === 554 && now.input.width === 300, now);
-sh('xdotool search --onlyvisible --name "^Probe$" windowactivate --sync key alt+F4');
+key('alt+F4'); // 要真按键，窗口管理器才接得到
 sh('for i in $(seq 40); do pgrep -x app >/dev/null || break; sleep .05; done');
 check('应用要求“关窗时缩到托盘”，但系统没有托盘：点关闭就正常退出，不会藏起来找不回', !sh('pgrep -x app').trim(), log());
 sh('pkill -x app');
