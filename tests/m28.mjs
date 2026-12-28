@@ -1,4 +1,4 @@
-// M28 按 Kex 的需要补的组件：拖着换顺序（<Sortable>）。
+// M28 组件：拖着换顺序（<Sortable>）、日历和选日期（<Calendar>、<DatePicker>）。
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bundleApp } from '../packages/cli/src/compiler.ts';
@@ -53,8 +53,28 @@ useHotkey('F7', () => { log.value = []; });
 </template>
 `);
 writeFileSync(join(W, 'main.ts'), `import { createApp } from '@kuaw/vue';\nimport App from './App.vue';\ncreateApp(App).mount();\n`);
-const js = join(W, 'app.mjs');
-const [bin] = await Promise.all([host('headless'), bundleApp({ dir: W, name: 'm28', entry: join(W, 'main.ts') }, js)]);
+writeFileSync(join(W, 'Date.vue'), `<script setup lang="ts">
+import { ref } from 'vue';
+import { Text, useHotkey, View } from '@kuaw/vue';
+import { Calendar, DatePicker } from '@kuaw/ui';
+const a = ref('2024-01-31'), b = ref('2026-12-28'), bad = ref('2026-02-30'), n = ref(0);
+const weekend = (d: string) => [0, 6].includes(new Date(d + 'T00:00:00Z').getUTCDay());
+useHotkey('F2', () => { a.value = '1999-12-31'; });
+</script>
+<template>
+  <View class="col p-10 gap-8 grow">
+    <Text>{{ 'A=' + a + ' B=' + b + ' N=' + n }}</Text>
+    <DatePicker v-model="a" aria-label="开始" @change="n++" />
+    <DatePicker v-model="b" aria-label="结束" min="2026-12-10" max="2027-01-15" :disabled-date="weekend" :clearable="false" :format="d => d.replaceAll('-', '/')" />
+    <DatePicker v-model="bad" aria-label="坏的" />
+    <View class="row h-60"><DatePicker model-value="" placeholder="横排里" /></View>
+    <Calendar model-value="" :week-start="0" />
+  </View>
+</template>
+`);
+writeFileSync(join(W, 'date.ts'), `import { createApp } from '@kuaw/vue';\nimport App from './Date.vue';\ncreateApp(App).mount();\n`);
+const js = join(W, 'app.mjs'), js2 = join(W, 'date.mjs');
+const [bin] = await Promise.all([host('headless'), bundleApp({ dir: W, name: 'm28', entry: join(W, 'main.ts') }, js), bundleApp({ dir: W, name: 'm28d', entry: join(W, 'date.ts') }, js2)]);
 
 const h = launch(bin, ['--size', '600x400', js]);
 await h.cmd('start'); await h.cmd('wait 60');
@@ -141,4 +161,53 @@ await fresh();
   check('关掉动效也能用，松手直接到位', (await line('LOG ')) === 'move0>1' && Math.abs(end.a - at.b) <= 1 && d.rejects === 0 && h.err === '', { at, end, log: await line('LOG '), err: h.err });
 }
 await h.quit();
+
+// ---------- 选日期。换几个时区各跑一遍：值不能因为时区差一天，"今天"要跟着当地走 ----------
+await Promise.all(['Asia/Shanghai', 'America/Los_Angeles', 'Pacific/Kiritimati', 'America/Sao_Paulo'].map(async (zone, z) => {
+  const d = launch(bin, ['--size', '700x900', js2], { TZ: zone });
+  await d.cmd('start'); await d.cmd('wait 60');
+  const ax = async () => (await d.cmd('axtree')).items ?? [], find = async t => (await ax()).find(x => x.label === t), wait = () => d.cmd('wait 180');
+  const tap = async t => { const b = await find(t); if (!b) throw Error(`${zone}：找不到“${t}”`); await d.cmd(`multiclick 1 ${b.x + b.w / 2} ${b.y + b.h / 2}`); await wait(); };
+  const keys = async (...ks) => { for (const k of ks) await d.cmd(`key ${k}`); await wait(); }, val = async () => (await d.text()).find(x => x.startsWith('A='));
+  const local = new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date()), [ty, tm, td] = local.split('-').map(Number), zh = '日一二三四五六'[new Date(`${local}T00:00:00Z`).getUTCDay()];
+  await tap(`${ty} 年 ${tm} 月 ${td} 日 星期${zh}，今天`).catch(e => { throw Error(`"今天"不对：${e.message}`); }); // 铺在页面上的那个日历
+  const boxed = await find('横排里'), inline = (await val()) === 'A=2024-01-31 B=2026-12-28 N=0' && boxed.h === 30 && boxed.w === 150; // 曾经在横排里被拉成一根柱子
+
+  await tap('开始，2024-01-31');
+  const opened = !!(await find('2024 年 1 月 31 日 星期三，已选')) && !!(await find('2023 年 12 月 31 日 星期日')) === false && !!(await find('2024 年 1 月 1 日 星期一'));
+  await keys('PageDown', 'Enter');
+  const leap = await val(); // 闰年：1 月 31 日往后一个月是 2 月 29 日
+  await tap('开始，2024-02-29'); await keys('ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'Enter');
+  const arrows = await val();
+  await tap('开始，2024-03-01'); await keys('PageUp', 'PageUp', 'Escape');
+  const esc = await val();
+  check(`${zone}：点开看到选中的日子，方向键和翻月都对，闰年不出错，Esc 不改`, inline && opened && leap === 'A=2024-02-29 B=2026-12-28 N=1' && arrows === 'A=2024-03-01 B=2026-12-28 N=2' && esc === arrows, { inline, boxed, opened, leap, arrows, esc });
+
+  await tap('开始，2024-03-01'); await tap('2024 年 3 月'); await tap('2024 年'); await tap('2016 年').catch(() => {});
+  const label = (await ax()).filter(x => /年/.test(x.label)).map(x => x.label);
+  await tap('2016 年 2 月'); await tap('2016 年 2 月 29 日 星期一');
+  const jump = await val();
+  await tap('开始，2016-02-29'); await tap('清除');
+  const cleared = await val();
+  await tap('开始，选择日期'); await tap('今天');
+  check(`${zone}：先点年再点月，三下跳到 2016 年；能清空；“今天”是当地的今天`, jump === 'A=2016-02-29 B=2026-12-28 N=3' && cleared === 'A= B=2026-12-28 N=4' && (await val()) === `A=${local} B=2026-12-28 N=5`, { jump, label, cleared, today: await val(), local });
+
+  if (z === 0) {
+    await tap('结束，2026/12/28');
+    const all = await ax(), role = n => all.filter(x => x.label.startsWith(n)).at(-1)?.role, // 页面上平铺的那个也在 12 月，弹层里的排在后面
+      hasClear = all.some(x => x.label === '清除');
+    const roles = [role('2026 年 12 月 9 日'), role('2026 年 12 月 10 日'), role('2026 年 12 月 12 日'), role('2026 年 12 月 14 日')];
+    await keys('PageDown', 'PageDown', 'PageDown', 'Enter'); // 翻不过 1 月 15 日（星期五）
+    const max = await val();
+    await tap('结束，2027/01/15'); await keys('PageUp', 'PageUp', 'ArrowRight', 'ArrowRight', 'Enter'); // 停在 12 日，星期六，不让选
+    const off = await val(); await keys('Escape');
+    check('上下限和不让选的日子：点不了，翻月也翻不过去，回车不收；显示格式能换，不许清空就没有清除', roles.join() === 'text,button,text,button' && !hasClear && max.includes('B=2027-01-15') && off.includes('B=2027-01-15'), { roles, hasClear, max, off });
+    const bad = !!(await find('坏的，选择日期'));
+    await keys('F2'); await tap('开始，1999-12-31');
+    const sat = !!(await find('1999 年 12 月 31 日 星期五，已选')); await keys('ArrowRight', 'Enter');
+    const dump = await d.cmd('dump');
+    check('2026-02-30 这种假日期当成没选；外面改了值日历跟着走；跨年不出错', bad && sat && (await val()).startsWith('A=2000-01-01') && dump.rejects === 0 && d.err === '', { bad, sat, v: await val(), rejects: dump.rejects, err: d.err });
+  }
+  await d.quit();
+}));
 finish();

@@ -9,6 +9,7 @@ export const UI_ICONS = {
   minus: 'M5 12h14',
   plus: 'M12 5v14M5 12h14',
   close: 'M18 6L6 18M6 6l12 12',
+  calendar: 'M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z',
   chevronDown: 'M6 9l6 6 6-6',
   chevronUp: 'M18 15l-6-6-6 6',
   chevronLeft: 'M15 18l-6-6 6-6',

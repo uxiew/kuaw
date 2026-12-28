@@ -186,7 +186,7 @@ kuaw/
 ├── packages/
 │   ├── runtime/             # @kuaw/runtime：帧编码器、16 位可变/驻留样式表、系统服务/流式 HTTP/fs/os/shell/alert（desktop.ts）、移动端生命周期与系统分享（mobile.ts）、C 扩展桥与 SQLite/Keychain/WebView/PTY SDK、同构 SSE/NDJSON、Web 标准前奏（prelude/*）
 │   ├── vue/                 # @kuaw/vue：Vue 3 createRenderer、分层组件与纯引擎（primitives/icons/split/transition/overlay/*/virtual/*/webview）、托盘/热键（tray）、布局持久化（persist）、useViewport（含软键盘高度）/useAppLifecycle/useHotkey、HMR 与严格 jsx-runtime
-│   ├── ui/                  # @kuaw/ui：零默认膨胀（sideEffects:false）跨平台基础组件库（46 枚矢量图标 + 35+ 展示/表单/导航/弹层/树形无障碍组件）
+│   ├── ui/                  # @kuaw/ui：零默认膨胀（sideEffects:false）跨平台基础组件库（图标，展示、表单、日期、拖动排序、导航、弹层、树）
 │   ├── charts/              # @kuaw/charts：零 C 体积膨胀的 LTTB 保峰降采样矢量微图表包（Sparkline / BarChart）
 │   ├── updater/             # @kuaw/updater：单文件安全自更新包（RFC 8032 / ZIP-215 Ed25519 验签、SemVer 2.0.0 防降级、流式 FIPS 180-4 SHA-256、原子自替换与 useUpdater）
 │   ├── cli/                 # @kuaw/cli：脚手架（init）、开发服务（dev）、SFC/TSX 编译与静态下沉、封包（pack）、源码编译（build --ext）、安装包（release）、iOS/Android 上架壳工程策略导出（eject/{sdk,ios,android}）、自更新密钥/清单签名（update-keygen / update-sign）、npm 打包（npm-pack）与二进制审计

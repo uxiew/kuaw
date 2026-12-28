@@ -397,9 +397,9 @@ async function onMenu() {
 
 | 分组 | 组件和函数 |
 | --- | --- |
-| **主题和图标** | `registerUiThemes()`（启动时调一次，浅色深色两套颜色就都有了）、`<UiIcon name="…">`（46 个图标，名字见 `UI_ICONS`） |
+| **主题和图标** | `registerUiThemes()`（启动时调一次，浅色深色两套颜色就都有了）、`<UiIcon name="…">`（图标名字见 `UI_ICONS`） |
 | **展示** | `<Badge>`（`tone` 有 `neutral / accent / success / warning / danger / info`）、`<Avatar>`、`<Alert>`、`<Card>`（配 `<CardHeader>` `<CardTitle>` `<CardDescription>` `<CardContent>` `<CardFooter>`）、`<Empty>`、`<Kbd>`（快捷键，macOS 上显示成 `⌘⇧`）、`<Progress>`、`<Separator>`、`<Skeleton>`、`<Spinner>`、`<Accordion>`、`<Collapsible>` |
-| **表单** | `<UiButton>`（`variant` 有 `primary / secondary / outline / ghost / destructive`）、`<Checkbox>`、`<Switch>`、`<RadioGroup>`、`<Slider>`、`<NumberInput>`、`<Textarea>`、`<InputGroup>`（带前后缀、清除按钮、密码态的输入框）、`<Combobox>`、`<Field>`（标签、说明、报错）、`<Label>` |
+| **表单** | `<UiButton>`（`variant` 有 `primary / secondary / outline / ghost / destructive`）、`<Checkbox>`、`<Switch>`、`<RadioGroup>`、`<Slider>`、`<NumberInput>`、`<Textarea>`、`<InputGroup>`（带前后缀、清除按钮、密码态的输入框）、`<Combobox>`、`<DatePicker>`、`<Calendar>`（直接铺在页面上的日历）、`<Field>`（标签、说明、报错）、`<Label>` |
 | **导航** | `<Tabs>`（配 `<TabsList>` `<TabsTrigger>` `<TabsContent>`）、`<SegmentedControl>`、`<Toggle>`、`<ToggleGroup>`、`<Breadcrumb>` |
 | **弹层** | `<DropdownMenu>`、`<ContextMenu>`、`<CommandPalette>`、`<Sheet>`（从左、右、下滑出来的面板）、`<AlertDialog>`、`<ToastHost>` + `useToast()` |
 | **列表** | `<Tree>`、`<Sortable>`（拖着换顺序） |
@@ -428,6 +428,25 @@ const toast = useToast()
   </View>
 </template>
 ```
+
+**选日期**用 `<DatePicker>`。值是 `"2026-12-28"` 这样的字符串，没选是空串。不用 `Date` 对象，是因为它带时区，存一趟再读回来可能差一天：
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue'
+import { DatePicker } from '@kuaw/ui'
+
+const due = ref('')
+const holidays = ['2026-10-01', '2026-10-02'] // 这几天不让选
+</script>
+<template>
+  <DatePicker v-model="due" min="2026-01-01" :disabled-date="d => holidays.includes(d)" placeholder="截止日期" />
+</template>
+```
+
+- 键盘：方向键挪一天或一周，PageUp / PageDown 翻月，回车选中，Esc 关掉。点顶上的“2026 年 12 月”可以直接跳年、跳月。
+- 界面文字默认中文。引擎里没有 `Intl`，换语言要用 `labels` 自己给月份和星期；一周从星期日开始用 `:week-start="0"`。
+- **还不支持**：选时间、一次选一段日期、在框里直接打字。
 
 **拖着换顺序**（标签页、列表）用 `<Sortable>`：
 
