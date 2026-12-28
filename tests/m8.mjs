@@ -16,7 +16,7 @@ const cli = join(ROOT, 'packages/cli/bin/kuaw.mjs');
 // 1. 默认预编译空壳基底（kuaw-stub-*）零字节膨胀门禁 + 默认无扩展宿主隔离校验
 // ============================================================================
 // 改了内核代码后这几个数会变，重新量一遍填进来即可；要守住的是"扩展没有偷偷编进默认基底"。
-// Windows / Linux 用锁死版本的 zig 编，到哪都一字节不差；macOS 用系统的 clang，换个 Xcode 就差几 KB，版本对不上时只要求差在 16 KB 以内（最小的扩展 34 KB）
+// Windows / Linux 用锁死版本的 zig 编，只差几个字节：同是 0.17.0，官网下载的比 Homebrew 编的少 16 字节，所以放宽到 64。macOS 用系统的 clang，换个 Xcode 就差几 KB，版本对不上时只要求差在 16 KB 以内（最小的扩展 34 KB）
 const MAC_CLANG = 'Apple clang version 17.0.0 (clang-1700.3.19.1)';
 const clang = spawnSync('clang', ['--version'], { encoding: 'utf8' }).stdout.split('\n')[0];
 const STUB_BASELINES = [
@@ -32,8 +32,8 @@ for (const [target, arch, name, baselineBytes] of STUB_BASELINES) {
   const out = join(stubCheckDir, name);
   const r = await buildNative({ target, arch, kind: 'stub', out });
   const a = audit(out);
-  check(`无 --ext 构建 ${name} 严格保持 0 字节膨胀（${r.bytes} B === 基线 ${baselineBytes} B）且 0 非系统依赖`,
-    Math.abs(r.bytes - baselineBytes) <= (target === 'macos' && clang !== MAC_CLANG ? 16384 : 0) && a.bad.length === 0 && !a.leak,
+  check(`无 --ext 构建 ${name} 没混进扩展（${r.bytes} B，基线 ${baselineBytes} B）且 0 非系统依赖`,
+    Math.abs(r.bytes - baselineBytes) <= (target !== 'macos' ? 64 : clang !== MAC_CLANG ? 16384 : 0) && a.bad.length === 0 && !a.leak,
     { got: r.bytes, baselineBytes, diff: r.bytes - baselineBytes, bad: a.bad, leak: a.leak });
 }
 rmSync(stubCheckDir, { recursive: true, force: true });
