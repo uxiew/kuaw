@@ -145,7 +145,6 @@ static void pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
   uint64_t seq = p->seq;
   uint32_t id = p->id;
   bool held = p->held_since && now - p->held_since < PTY_HOLD_MAX_NS;
-  // 脏帧合并：距上次通知 >= 8ms 或前端已消费完上一轮 snapshot 时立即通知，避免百 MB 输出淹没事件队列
   if (p->shown) {
 #ifdef _WIN32
     bool soon = false; // 读线程阻塞在读上，没有空闲时机补发，所以每次都投递
@@ -157,9 +156,8 @@ static void pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
       p->wake_owed = soon;
       if (wake) p->last_wake_ns = now;
     }
-  } else if (!held && (!p->dirty_notified || (now > p->last_emit_ns && (now - p->last_emit_ns) >= 8000000ull))) {
+  } else if (!held && !p->dirty_notified) { // 通知一次就够，等前端来取过快照再通知下一次：没人看的后台窗格刷屏时，一次都不会多吵醒 JS
     p->dirty_notified = true;
-    p->last_emit_ns = now;
     emit_dirty = true;
   }
   if (ev & VT_EV_ALERT) snprintf(alert, sizeof alert, "%s", p->last_alert);
@@ -187,7 +185,6 @@ static void pty_on_idle(PtyPane *p) {
   if (p->held_since && now - p->held_since >= PTY_HOLD_MAX_NS) {
     p->held_since = 0;
     p->dirty_notified = thaw = true;
-    p->last_emit_ns = now;
     seq = p->seq;
   }
   if (p->shown && !p->held_since && (p->wake_owed || thaw)) {

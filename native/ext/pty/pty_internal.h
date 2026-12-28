@@ -209,7 +209,6 @@ typedef struct PtyPane {
   // 状态同步与速率节流
   uint64_t seq;
   uint64_t last_output_ns;
-  uint64_t last_emit_ns;
   bool dirty_notified;
 
   // 进程与操作系统句柄
