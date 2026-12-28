@@ -430,6 +430,10 @@ export async function buildNative(o) {
   else if (android) jobs.push(['android_jni', 'platform/android/android_jni.c', ['-std=gnu11', `-I${join(NATIVE, 'platform/android')}`, ...warn, ...defs], 1]);
   else jobs.push(['mac', 'platform/macos/mac.m', ['-fobjc-arc', ...warn, ...defs], 1], ['app', 'platform/macos/app.m', ['-fobjc-arc', ...warn, ...defs], 1]);
 
+  // 苹果 clang 的 -Os 比 zig 的 -Os 松一档，不常跑的文件单独压到最小，macOS 省约 10 KB。
+  // 别往里加 QuickJS（JS 会慢 50% 以上）和 Yoga（排版慢约 15%）
+  if (!win && !linux && !android && opt === '-Os') for (const j of jobs) if (/^(app|http|image|pack|svg|q_libunicode)$/.test(j[0])) j[2] = [...j[2], '-Oz'];
+
   const objTag = win ? 'windows-x64' : linux ? `linux-${arch}` : ios ? `ios-${arch}${o.simulator ? '-sim' : ''}` : android ? `android-${arch}` : sanitize ? 'macos-asan' : `macos-${arch}`;
   const dir = join(BUILD_DIR, 'obj', objTag), H = headers();
   mkdirSync(dir, { recursive: true });
