@@ -312,8 +312,8 @@ const RadioGroupImpl = /* @__PURE__ */ defineComponent({
 });
 
 export const RadioGroup = RadioGroupImpl as unknown as <T extends string | number = string>(
-  props: RadioGroupProps<T>,
-) => VNode;
+  props: RadioGroupProps<T> & { ref?: any },
+) => VNode & { __ctx?: { props: RadioGroupProps<T> & { ref?: any } } }; // __ctx 是给模板检查看的，没有它，v-model 会被当成 string | number
 
 export const Slider = /* @__PURE__ */ defineComponent({
   name: 'Slider',
@@ -762,5 +762,5 @@ const ComboboxImpl = /* @__PURE__ */ defineComponent({
 });
 
 export const Combobox = ComboboxImpl as unknown as <T extends string | number = string>(
-  props: ComboboxProps<T>,
-) => VNode;
+  props: ComboboxProps<T> & { ref?: any },
+) => VNode & { __ctx?: { props: ComboboxProps<T> & { ref?: any } } }; // __ctx 是给模板检查看的，没有它，v-model 会被当成 string | number

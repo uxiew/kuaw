@@ -234,8 +234,8 @@ const SegmentedControlImpl = /* @__PURE__ */ defineComponent({
 });
 
 export const SegmentedControl = SegmentedControlImpl as unknown as <T extends string | number = string>(
-  props: SegmentedControlProps<T>,
-) => VNode;
+  props: SegmentedControlProps<T> & { ref?: any },
+) => VNode & { __ctx?: { props: SegmentedControlProps<T> & { ref?: any } } }; // __ctx 是给模板检查看的，没有它，v-model 会被当成 string | number
 
 export const Toggle = /* @__PURE__ */ defineComponent({
   name: 'Toggle',
