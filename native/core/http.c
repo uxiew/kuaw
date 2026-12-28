@@ -540,6 +540,20 @@ wchar_t *net_wide(const char *u, int len) {
   return w;
 }
 
+bool net_win_header(NetAddHeaders add, void *req, const char *line, size_t n) {
+  while (n && (line[n - 1] == '\r' || line[n - 1] == '\n')) n--;
+  if (!n) return true;
+  const unsigned long how = 0x20000000u | 0x80000000u; // 没有就加，有就换
+  wchar_t *w = net_wide(line, (int)n);
+  bool ok = add(req, w, (unsigned long)-1, how);
+  free(w);
+  if (ok) return true;
+  w = calloc(n + 1, sizeof *w); // 带中文的它不收：把 UTF-8 的每个字节当成一个字符再试，发出去的字节和别的平台一样
+  for (size_t i = 0; i < n; i++) w[i] = (uint8_t)line[i];
+  ok = add(req, w, (unsigned long)-1, how);
+  free(w);
+  return ok;
+}
 static unsigned __stdcall http_worker_win(void *arg) {
   HttpJob *j = (HttpJob *)arg;
   ActiveSlot *sl = slot_acquire(j->req_id);
@@ -610,10 +624,16 @@ static unsigned __stdcall http_worker_win(void *arg) {
       emit_err_ex(j->req_id, j->stream, "ABORTED");
       goto out_clean;
     }
-    if (hdrs && hdrs[0] && pAddHdr) {
-      wchar_t *whdr = net_wide(hdrs, -1);
-      pAddHdr(hReq, whdr, (DWORD)-1, 0x20000000u | 0x80000000u);
-      free(whdr);
+    for (const char *p = hdrs, *nl; pAddHdr && p && *p; p = nl + (*nl != 0)) {
+      nl = p + strcspn(p, "\n");
+      if (net_win_header((NetAddHeaders)(void *)pAddHdr, hReq, p, (size_t)(nl - p))) continue;
+      char why[160]; // 少带一个头照样发出去的话，对方多半回 401，查半天也想不到是这里丢的
+      snprintf(why, sizeof why, "系统不接受这个请求头：%.*s", (int)strcspn(p, ":\n"), p);
+      HINTERNET_K hr = slot_take_win(sl);
+      if (hr) pClose(hr);
+      pClose(hConn); pClose(hSess);
+      emit_err_ex(j->req_id, j->stream, why);
+      goto out_clean;
     }
     BOOL ok = pSend(hReq, NULL, 0, (LPVOID)body, (DWORD)body_len, (DWORD)body_len, 0) && pRecv(hReq, NULL);
     if (!ok || (sl && sl->aborted)) {

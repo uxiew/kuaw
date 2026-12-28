@@ -13,9 +13,9 @@ export function makeCert(names = ['IP:127.0.0.1']) {
   return r.status ? { why: r.stderr || String(r.error) } : { crt, pem: { cert: readFileSync(crt), key: readFileSync(key) } };
 }
 /** host：应用从哪里看得到服务端；out：应用把结果写到哪（它自己眼里的路径）；bind：服务端听在哪 */
-export async function prepare(name, { out, pem, host = '127.0.0.1', bind = '127.0.0.1', idle = false }) {
+export async function prepare(name, { out, pem, host = '127.0.0.1', bind = '127.0.0.1', idle = false, system = false }) {
   const s = await serve(0, undefined, bind), t = pem ? await serve(0, pem, bind) : null, id = `ws-${process.pid}-${name}`, set = join(TMP, `${id}-set.ts`), src = join(TMP, `${id}.ts`);
-  writeFileSync(set, `(globalThis as any).__ws = ${JSON.stringify({ base: `ws://${host}:${s.port}`, tls: t ? `wss://${host}:${t.port}` : undefined, out, idle, bad: Object.keys(BAD) })};`);
+  writeFileSync(set, `(globalThis as any).__ws = ${JSON.stringify({ base: `ws://${host}:${s.port}`, tls: t ? `wss://${host}:${t.port}` : undefined, out, idle, system, bad: Object.keys(BAD) })};`);
   writeFileSync(src, `import ${JSON.stringify(set)};\nimport ${JSON.stringify(join(ROOT, 'tests/fixtures/ws/app.ts'))};`);
   return { js: (await bundleApp({ dir: ROOT, entry: src, name: id }, join(TMP, `${id}.mjs`))).outfile, src, log: s.log, close: () => { s.close(); t?.close(); } };
 }

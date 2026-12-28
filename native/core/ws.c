@@ -723,7 +723,7 @@ static unsigned __stdcall ws_writer(void *arg) { // 发送单独一个线程：�
         DWORD n = it->n > 123 ? 123 : (DWORD)it->n;
         H.Shutdown(c->ws, (USHORT)(it->op >> 16 ? it->op >> 16 : 1005), n ? it->b : NULL, n); // 1005：不带关闭码
       } else if (open && ws_unpack(it, &raw)) {
-        if (H.Send(c->ws, op == WS_TEXT ? 2 : 0, raw ? (void *)raw : it->b, (DWORD)it->n)) open = false;
+        if (H.Send(c->ws, op == WS_TEXT ? 2 : 0, it->n ? raw ? (void *)raw : it->b : NULL, (DWORD)it->n)) open = false; // 空消息的指针也得是空的，不然它报参数错误
         else ws_emit_sent(c->id, it->n);
         free(raw);
       }
@@ -783,19 +783,25 @@ static const char *dial(WsConn *c, HNET *sess, HNET *conn) { // 返回出错说�
   free(host), free(path), free(u.path);
   if (!req) return "连不上服务端";
   H.SetOption(req, 114 /* UPGRADE_TO_WEB_SOCKET */, NULL, 0);
-  HBuf add = {0};
-  if (o.protos_n) hbuf_add(&add, "Sec-WebSocket-Protocol: ", 24), hbuf_add(&add, o.protos, o.protos_n), hbuf_add(&add, "\r\n", 2);
-  for (const char *p = o.hdrs, *nl; p < o.end; p = nl + 1) {
+  bool took = true;
+  if (o.protos_n) {
+    HBuf l = {0};
+    hbuf_add(&l, "Sec-WebSocket-Protocol: ", 24), hbuf_add(&l, o.protos, o.protos_n);
+    took = net_win_header((NetAddHeaders)(void *)H.AddRequestHeaders, req, l.b, l.len);
+    if (!took) snprintf(c->err, sizeof c->err, "系统不接受这组子协议");
+    free(l.b);
+  }
+  for (const char *p = o.hdrs, *nl; took && p < o.end; p = nl + 1) {
     nl = memchr(p, '\n', (size_t)(o.end - p));
     if (!nl) nl = o.end;
-    if (nl > p && !ws_own_header(p, (size_t)(nl - p))) hbuf_add(&add, p, (size_t)(nl - p)), hbuf_add(&add, "\r\n", 2);
+    if (nl == p || ws_own_header(p, (size_t)(nl - p))) continue;
+    took = net_win_header((NetAddHeaders)(void *)H.AddRequestHeaders, req, p, (size_t)(nl - p));
+    if (!took) snprintf(c->err, sizeof c->err, "系统不接受这个请求头：%.*s", (int)strcspn(p, ":\n"), p);
   }
-  if (add.len) {
-    wchar_t *a = net_wide(add.b, -1);
-    H.AddRequestHeaders(req, a, (DWORD)-1, 0x20000000u | 0x80000000u);
-    free(a);
+  if (!took) {
+    H.CloseHandle(req);
+    return c->err;
   }
-  free(add.b);
   AcquireSRWLockExclusive(&ws_mu);
   bool quit = c->abort;
   if (!quit) c->req = req;

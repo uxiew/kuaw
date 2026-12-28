@@ -29,6 +29,8 @@ bool scan_http_headers(const char *raw, size_t raw_len, size_t *body_off_out, ui
 #ifdef _WIN32
 #include <wchar.h>
 wchar_t *net_wide(const char *u, int len); // UTF-8 转宽字符，用完要 free。len = -1：到结尾的 0 为止
+typedef int(__stdcall *NetAddHeaders)(void *req, const wchar_t *h, unsigned long len, unsigned long flags); // WinHttpAddRequestHeaders
+bool net_win_header(NetAddHeaders add, void *req, const char *line, size_t n); // 加一个请求头。要一个一个加：成批给的话，有一个系统不认，其余的会跟着全丢
 #else
 typedef struct {
   void *(*easy_init)(void);

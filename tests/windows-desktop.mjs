@@ -29,7 +29,7 @@ check('没有失败项，退出码是 0', rep?.failed === 0 && r.status === 0, {
   const app = join(TMP, 'windows-ws'), out = join(app, 'ws.json'), exe2 = join(app, 'ws.exe');
   rmSync(app, { recursive: true, force: true });
   mkdirSync(join(app, 'src'), { recursive: true });
-  const p = await prepare('win', { out: out.replaceAll('\\', '/'), idle: true });
+  const p = await prepare('win', { out: out.replaceAll('\\', '/'), idle: true, system: true });
   cpSync(p.src, join(app, 'src/main.ts'));
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'ws', version: '0.0.1', type: 'module', dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' } }));
   await build(app, 'windows', 'x64', exe2);

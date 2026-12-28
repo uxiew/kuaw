@@ -1,8 +1,8 @@
 // WebSocket 被测应用：把各种情况同时跑一遍，每种的经过写进一个 JSON 文件，由外面核对。
-// 外面要先设好 globalThis.__ws = { base: 'ws://127.0.0.1:端口', out: 结果文件, tls?: 'wss://…', bad: [坏帧的路径], idle?: 要不要测 65 秒没消息 }
+// 外面要先设好 globalThis.__ws = { base: 'ws://127.0.0.1:端口', out: 结果文件, tls?: 'wss://…', bad: [坏帧的路径], idle?: 要不要测 65 秒没消息, system?: 是不是系统自带的实现 }
 import { h, ref } from 'vue';
 import { createApp, fs, Text } from '@kuaw/vue';
-const { base, out, tls, bad, idle } = (globalThis as any).__ws as { base: string; out: string; tls?: string; bad: string[]; idle?: boolean };
+const { base, out, tls, bad, idle, system } = (globalThis as any).__ws as { base: string; out: string; tls?: string; bad: string[]; idle?: boolean; system?: boolean };
 type Step = string | [string, ...unknown[]];
 const res: Record<string, Step[]> = {}, wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 const show = (d: unknown) => (typeof d === 'string' ? d : `[${new Uint8Array(d as ArrayBuffer)}]`);
@@ -88,6 +88,9 @@ const jobs: Record<string, () => Promise<unknown>> = {
   },
 };
 for (const b of ['refuse', 'garbage', 'forged', 'odd', ...bad]) jobs[b] = () => talk(b, `${base}/${b}`);
+if (system) jobs.huge = () => talk('huge', `${base}/huge`); // 真发 33 MB：系统的实现不看帧头里报的长度，收到了才知道超没超
+else jobs.drip1 = () => talk('drip1', `${base}/drip1`, (w, t) => { if (t === 'msg') w.close(1000); });
+jobs.fetch = async () => { res.fetch = [['status', (await fetch(`${base.replace('ws', 'http')}/fetch`, { headers: { 'X-First': '一', Authorization: 'Bearer 令牌', 'X-Last': 'z' } })).status]]; };
 if (tls) jobs.tls = () => talk('tls', `${tls}/echo`, once('加密的'));
 
 if (idle) jobs.idle = () => talk('idle', `${base}/idle`, (w, t) => { if (t === 'msg') w.close(1000); }); // 系统自带的实现默认 30～60 秒没消息就断开

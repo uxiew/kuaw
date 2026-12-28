@@ -12,7 +12,7 @@ const cert = makeCert();
 if (cert.why) { check('用 openssl 签测试证书', false, cert.why); finish(); }
 
 async function suite(tag, bin, { env, each }) {
-  const name = tag.replace(/\W/g, '') || 'plain', out = join(TMP, `m26-${id}-${name}-${env ? 'ca' : ''}.json`), p = await prepare(`${name}${env ? 'ca' : ''}`, { out, pem: cert.pem });
+  const name = tag.replace(/\W/g, '') || 'plain', out = join(TMP, `m26-${id}-${name}-${env ? 'ca' : ''}.json`), p = await prepare(`${name}${env ? 'ca' : ''}`, { out, pem: cert.pem, system: bin === mac });
   const h = launch(bin, [p.js], env);
   await h.cmd('start');
   for (let i = 0; i < 1500 && !existsSync(out); i++) await h.cmd('wait 15'); // 无头宿主只在收到命令时才处理业务交来的东西，光等文件它不会动

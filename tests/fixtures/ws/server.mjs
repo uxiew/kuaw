@@ -24,7 +24,7 @@ export const BAD = {
 export async function serve(port = 0, tls, bind = '127.0.0.1') {
   const log = { closes: {}, headers: {}, pongs: [], bytes: 0 }; // closes：各路径收到的客户端关闭帧
   const http = tls ? createSecure(tls) : createServer();
-  http.on('request', (q, r) => { r.statusCode = 403; r.end('这里不给连'); });
+  http.on('request', (q, r) => { log.headers[new URL(q.url, 'http://x').pathname.slice(1)] = q.headers; r.statusCode = 403; r.end('这里不给连'); });
   http.on('upgrade', (q, sock) => {
     const url = new URL(q.url, 'http://x'), path = url.pathname.slice(1);
     log.headers[path] = q.headers;
@@ -68,8 +68,9 @@ export async function serve(port = 0, tls, bind = '127.0.0.1') {
       }
     });
     if (path === 'glued') sock.write(Buffer.concat([hello, frame(1, '和握手粘在一个包里')]));
-    else if (path === 'drip') { let i = 0; const all = Buffer.concat([hello, frame(1, '一个字节一个字节来 🌊')]), t = setInterval(() => { if (i < all.length) sock.write(all.subarray(i, ++i)); else clearInterval(t); }, 1); sock.setNoDelay(true); }
+    else if (path === 'drip' || path === 'drip1') { let i = path === 'drip' ? 16 : 0; const all = Buffer.concat([hello, frame(1, '一个字节一个字节来 🌊')]), t = setInterval(() => { if (i < all.length) sock.write(all.subarray(i, ++i)); else clearInterval(t); }, 1); sock.setNoDelay(true); sock.write(all.subarray(0, i)); }
     else sock.write(hello);
+    if (path === 'huge') sock.write(frame(2, Buffer.alloc(33 << 20)));
     if (path === 'idle') setTimeout(() => text('还在'), 65000).unref();
     if (BAD[path]) sock.write(BAD[path][1]());
   });
