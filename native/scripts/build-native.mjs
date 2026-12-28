@@ -433,7 +433,7 @@ export async function buildNative(o) {
   else if (android) jobs.push(['android_jni', 'platform/android/android_jni.c', ['-std=gnu11', `-I${join(NATIVE, 'platform/android')}`, ...warn, ...defs], 1]);
   else jobs.push(['mac', 'platform/macos/mac.m', ['-fobjc-arc', ...warn, ...defs], 1], ['app', 'platform/macos/app.m', ['-fobjc-arc', ...warn, ...defs], 1]);
 
-  // 苹果 clang 的 -Os 比 zig 的 -Os 松一档，不常跑的文件单独压到最小，macOS 省约 10 KB。
+  // 不常跑的文件压到最小体积，macOS 省约 10 KB。只对苹果 clang 做：zig 把 -Oz 当成 -Os，加了也没变化。
   // 别往里加 QuickJS（JS 会慢 50% 以上）和 Yoga（排版慢约 15%）
   if (!win && !linux && !android && opt === '-Os') for (const j of jobs) if (/^(app|http|image|inflate|pack|svg|q_libunicode)$/.test(j[0])) j[2] = [...j[2], '-Oz'];
 
