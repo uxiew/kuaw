@@ -318,7 +318,17 @@ createApp(defineComponent({ setup() {
 
   const dumpFinal = await h.cmd('dump');
   const serverGoneBeforeQuit = existsSync(metaPath);
+
+  // 更新后重启：新进程先起来，旧进程后退出。旧的不能把新的 server.json 删掉，不然新进程的 kex 命令全断
+  const token = () => { try { return JSON.parse(readFileSync(metaPath, 'utf8')).token; } catch { return ''; } }, oldToken = token();
+  const next = launch(ptyHlAsan, ['--size', '860x540', ptyBundle], { KUAW_NEX_HOME: nexHome2, KUAW_DATA_DIR: dataDir2 });
+  await next.cmd('start');
+  for (let i = 0; i < 100 && token() === oldToken; i++) await next.cmd('wait 40');
+  const newToken = token();
   await h.quit();
+  const lsNext = runKex(kexBin, ['ls']);
+  check('新旧两个进程交接：旧的退出后，kex 命令连的是新的那个', newToken.length === 64 && newToken !== oldToken && token() === newToken && lsNext.status === 0, [newToken === oldToken, token() === newToken, lsNext.stderr]);
+  await next.quit();
   const serverCleanedAfterQuit = !existsSync(metaPath);
 
   check('examples/pty-mini 全程运行（ASan + UBSan）：0 帧拒收、0 运行时错误，退出时自动清理 server.json 会话令牌文件',

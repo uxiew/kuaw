@@ -171,6 +171,29 @@ static bool pty_write_file_mode(const char *path, const char *content, size_t le
 #endif
 }
 
+// 退出时删掉 server.json，但只删自己写的：更新后重启，新进程先起来、旧进程后退出，照删的话新进程的 kex 命令就全断了
+static void pty_drop_server_json(const char *nex_home, const char *token) {
+  char path[1080], got[256] = {0};
+#ifdef _WIN32
+  wchar_t w[1080];
+  snprintf(path, sizeof path, "%s\\server.json", nex_home);
+  if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1080)) return;
+  FILE *f = _wfopen(w, L"rb");
+#else
+  snprintf(path, sizeof path, "%s/server.json", nex_home);
+  FILE *f = fopen(path, "rb");
+#endif
+  if (!f) return;
+  (void)!fread(got, 1, sizeof got - 1, f);
+  fclose(f);
+  if (!strstr(got, token)) return;
+#ifdef _WIN32
+  DeleteFileW(w);
+#else
+  (void)unlink(path);
+#endif
+}
+
 static const char *KEX_POSIX_SCRIPT =
   "#!/bin/sh\n"
   "set -eu\n"

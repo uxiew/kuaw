@@ -833,17 +833,7 @@ static void pty_ext_cleanup(const KuawExtHostApi *host, void *raw_state) {
     st->srv_thread = NULL;
   }
 #endif
-  if (st->nex_home[0]) {
-    char meta_path[1080];
-#ifdef _WIN32
-    snprintf(meta_path, sizeof meta_path, "%s\\server.json", st->nex_home);
-    wchar_t wm[1080];
-    if (MultiByteToWideChar(CP_UTF8, 0, meta_path, -1, wm, 1080)) DeleteFileW(wm);
-#else
-    snprintf(meta_path, sizeof meta_path, "%s/server.json", st->nex_home);
-    (void)unlink(meta_path);
-#endif
-  }
+  if (st->nex_home[0] && st->srv_token[0]) pty_drop_server_json(st->nex_home, st->srv_token);
 #endif
 
   for (int i = 0; i < KUAW_MAX_PTY_PANES; i++) {
