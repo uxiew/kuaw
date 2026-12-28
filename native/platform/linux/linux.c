@@ -438,10 +438,10 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
 #endif
 
 static void pen_box(void *cr, const KBox *b) { fill_box(cr, b->x, b->y, b->w, b->h, b->rad, b->bg, b->bw, b->line); }
-static void svg_path(void *cr, const Svg *sv, float ox, float oy, float k) {
+static void set_path(void *cr, const SvgCmd *cmd, uint32_t n, float ox, float oy, float k) {
   G.cairo_new_path(cr);
-  for (uint32_t i = 0; i < sv->ncmd; i++) {
-    const SvgCmd *m = &sv->cmds[i];
+  for (uint32_t i = 0; i < n; i++) {
+    const SvgCmd *m = &cmd[i];
     float p[6];
     for (int j = 0; j < 6; j++) p[j] = (j & 1 ? oy : ox) + m->p[j] * k;
     if (m->op == SVG_M) G.cairo_move_to(cr, p[4], p[5]);
@@ -450,17 +450,24 @@ static void svg_path(void *cr, const Svg *sv, float ox, float oy, float k) {
     else if (m->op == SVG_Z) G.cairo_close_path(cr);
   }
 }
+static void pen_path(void *cr, const SvgCmd *cmd, uint32_t n, uint32_t rgba) {
+  set_path(cr, cmd, n, 0, 0, 1);
+  set_rgba(cr, rgba);
+  G.cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD_K);
+  G.cairo_fill(cr);
+  G.cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING_K);
+}
 static void pen_svg(void *cr, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba) {
   const Svg *sv = g_nodes[id].svg;
   G.cairo_save(cr);
   set_rgba(cr, rgba);
   if (sv->mode & SVG_FILL) {
-    svg_path(cr, sv, ox, oy, k);
+    set_path(cr, sv->cmds, sv->ncmd, ox, oy, k);
     G.cairo_set_fill_rule(cr, (sv->mode & SVG_EVENODD) ? CAIRO_FILL_RULE_EVEN_ODD_K : CAIRO_FILL_RULE_WINDING_K);
     G.cairo_fill(cr);
   }
   if (sv->mode & SVG_STROKE) {
-    svg_path(cr, sv, ox, oy, k);
+    set_path(cr, sv->cmds, sv->ncmd, ox, oy, k);
     G.cairo_set_line_width(cr, lw);
     G.cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND_K);
     G.cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND_K);
@@ -535,7 +542,7 @@ static void pen_xform(void *cr, const float m[5], float rot) {
 static void pen_pop(void *cr) { G.cairo_restore(cr); }
 static void pen_unxform(void *cr, float rot) { (void)rot; G.cairo_restore(cr); }
 static void paint(void *cr, float x, float y, float w, float h) { // 要画的范围，布局坐标
-  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_clip, pen_pop, pen_xform, pen_unxform, false};
+  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_path, pen_clip, pen_pop, pen_xform, pen_unxform, false};
   core_paint(&ops, cr, (const float[4]){x, y, x + w, y + h}, g_field);
 }
 static bool ensure_back_cr(int width, int height) {

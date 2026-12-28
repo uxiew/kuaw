@@ -25,6 +25,15 @@ extern Blueprint *g_core_bps;
 
 static inline bool core_alive(uint32_t id) { return id && id < g_cap && g_nodes[id].used; }
 static inline uint32_t core_edge(uint32_t v, int i) { return (v >> (i * 8)) & 255u; }
+// i：左右上下
+static inline float pad_of(const Node *n, int i) { const KStyleMore *e = more_of(n); return e ? e->pad[i] : (float)core_edge(style_of(n)->pad, i); }
+static inline float margin_of(const Node *n, int i) { const KStyleMore *e = more_of(n); return e ? e->margin[i] : (float)core_edge(style_of(n)->margin, i); }
+static inline float bw_of(const Node *n, int i) { const KStyleMore *e = more_of(n); return e ? e->bw[i] : border_of(style_of(n)); }
+static inline bool has_border(const Node *n) { return bw_of(n, 0) + bw_of(n, 1) + bw_of(n, 2) + bw_of(n, 3) > 0.f; }
+static inline int32_t z_of(const Node *n) { const KStyleMore *e = more_of(n); return e ? e->z : 0; }
+extern uint32_t core_z_styles; // 有几个样式写了 z-index。0 的话画和点都不用排序
+uint32_t core_next_below(const Node *n, uint32_t at); // 子节点从最上面往下数：at 是上一个，0 = 从头
+void core_shadow_out(const Node *n, float out[4]);    // 阴影往左右上下各伸出去多少
 static inline bool core_has_scroll(const Node *n, float *s) {
   if (n->vl) {
     *s = n->vl->scroll;

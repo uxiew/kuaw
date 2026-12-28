@@ -85,12 +85,12 @@ void core_anim_sizes(uint32_t id) {
   if (a->mask & KANIM_H) {
     YGNodeStyleSetMinHeight(y, 0);
     YGNodeStyleSetHeight(y, a->cur[C_H].f);
-    float edge = border_of(s), all = (float)(core_edge(s->pad, 2) + core_edge(s->pad, 3)) + 2 * edge;
+    float all = pad_of(n, 2) + pad_of(n, 3) + bw_of(n, 2) + bw_of(n, 3);
     if (all > 0.f && !n->sc && id != 1) {
       float k = fminf(1.f, a->cur[C_H].f / all);
       for (int i = 0; i < 2; i++) {
-        YGNodeStyleSetPadding(y, V[i], (float)core_edge(s->pad, 2 + i) * k);
-        YGNodeStyleSetBorder(y, V[i], edge * k);
+        YGNodeStyleSetPadding(y, V[i], pad_of(n, 2 + i) * k);
+        YGNodeStyleSetBorder(y, V[i], bw_of(n, 2 + i) * k);
       }
     }
   }

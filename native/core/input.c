@@ -61,7 +61,7 @@ uint32_t core_mods(void) { return g_ptr_mods; }
 static bool node_captures_point(const Node *n) {
   const KStyle *s = style_of(n);
   return n->kind != K_BOX || (n->flags & (NF_CLICK | NF_HOVER | NF_CTX | NF_DRAG)) != 0 ||
-         s->bg != 0 || border_of(s) > 0.f;
+         s->bg != 0 || has_border(n);
 }
 
 static bool float_subtree_hits(uint32_t id, float x, float y, int depth) {
@@ -111,8 +111,8 @@ static uint32_t walk_at(float x, float y, uint32_t *click_out, uint32_t *scroll_
       scr = id;
       y += s;
     }
-    uint32_t k = n->last;
-    for (; k; k = g_nodes[k].prev) {
+    uint32_t k = core_next_below(n, 0);
+    for (; k; k = core_next_below(n, k)) {
       Node *c = &g_nodes[k];
       float cx = x, cy = y;
       if (node_gone(c) || !core_anim_unmap(c, &cx, &cy) || cx < c->x || cx >= c->x + c->w || cy < c->y || cy >= c->y + c->h) continue;
@@ -149,13 +149,14 @@ static uint32_t find_bar_at(float x, float y, uint32_t deep, bool *on_thumb, flo
     float all, vh, sc, th[4], box[4], clip[4];
     if (!core_bar_geom(id, &all, &vh, &sc, th, NULL) || !core_box(id, box, clip)) continue;
     if (!core_in_rect(x, y, clip) || !core_in_rect(x, y, box)) continue;
-    float bw = g_nodes[id].sc ? border_of(style_of(&g_nodes[id])) : 0;
-    if (x < box[0] + box[2] - bw - 11.f || x >= box[0] + box[2] - bw) continue;
+    bool in = g_nodes[id].sc != NULL;
+    float right = box[0] + box[2] - (in ? bw_of(&g_nodes[id], 1) : 0.f);
+    if (x < right - 11.f || x >= right) continue;
     float dy = box[1] - g_nodes[id].y, ty = th[1] + dy;
     if (on_thumb) *on_thumb = y >= ty && y <= ty + th[3];
     if (thumb_y) *thumb_y = ty;
     if (thumb_h) *thumb_h = th[3];
-    if (track_y) *track_y = box[1] + bw;
+    if (track_y) *track_y = box[1] + (in ? bw_of(&g_nodes[id], 2) : 0.f);
     if (track_h) *track_h = vh;
     return id;
   }

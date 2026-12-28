@@ -3,7 +3,7 @@ export const MAGIC = 0x5741554b, VERSION = 1;
 export const OP = {
   CREATE: 1, STYLE: 2, INSERT: 3, TEXT: 4, REMOVE: 5, DEFSTYLE: 6, DEFBP: 7, INST: 8,
   STAMP: 9, VLIST: 10, INDEX: 11, VDATA: 12, ROWS: 13, SCROLL: 14, HINT: 15, HOVER: 16, SPLIT: 17,
-  SVG: 18, CMD: 19, ARIA: 20, IMAGE: 21, ANIM: 22, SPANS: 23,
+  SVG: 18, CMD: 19, ARIA: 20, IMAGE: 21, ANIM: 22, SPANS: 23, STYLE_MORE: 24,
 } as const;
 export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4, SCROLL: 5, SPLIT: 6, SVG: 7, IMAGE: 8, SURFACE: 9 } as const;
 export const EV = {

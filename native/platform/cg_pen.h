@@ -178,21 +178,31 @@ static void pen_text(void *g, uint32_t id, const float in[4], const char *s_ptr,
   CGContextRestoreGState(c);
 }
 static void pen_box(void *g, const KBox *b) { fill(g, CGRectMake(b->x, b->y, b->w, b->h), b->rad, b->bg, b->bw, b->line); }
-static void pen_svg(void *g, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba) {
-  CGContextRef c = g;
-  const Svg *sv = g_nodes[id].svg;
+static CGPathRef cg_path(const SvgCmd *cmd, uint32_t n, float ox, float oy, float k) {
   CGMutablePathRef path = CGPathCreateMutable();
-  for (uint32_t i = 0; i < sv->ncmd; i++) {
-    const SvgCmd *m = &sv->cmds[i];
+  for (uint32_t i = 0; i < n; i++) {
     float p[6];
-    for (int j = 0; j < 6; j++) p[j] = (j & 1 ? oy : ox) + m->p[j] * k;
-    switch (m->op) {
+    for (int j = 0; j < 6; j++) p[j] = (j & 1 ? oy : ox) + cmd[i].p[j] * k;
+    switch (cmd[i].op) {
     case SVG_M: CGPathMoveToPoint(path, NULL, p[4], p[5]); break;
     case SVG_L: CGPathAddLineToPoint(path, NULL, p[4], p[5]); break;
     case SVG_C: CGPathAddCurveToPoint(path, NULL, p[0], p[1], p[2], p[3], p[4], p[5]); break;
     case SVG_Z: CGPathCloseSubpath(path); break;
     }
   }
+  return path;
+}
+static void pen_path(void *g, const SvgCmd *cmd, uint32_t n, uint32_t rgba) {
+  CGPathRef path = cg_path(cmd, n, 0, 0, 1);
+  CGContextSetFillColorWithColor(g, color(rgba));
+  CGContextAddPath(g, path);
+  CGContextEOFillPath(g);
+  CGPathRelease(path);
+}
+static void pen_svg(void *g, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba) {
+  CGContextRef c = g;
+  const Svg *sv = g_nodes[id].svg;
+  CGPathRef path = cg_path(sv->cmds, sv->ncmd, ox, oy, k);
   CGContextSaveGState(c);
   if (sv->mode & SVG_FILL) {
     CGContextSetFillColorWithColor(c, color(rgba));
@@ -281,6 +291,6 @@ static void pen_xform(void *g, const float m[5], float rot) {
 static void pen_pop(void *g) { CGContextRestoreGState(g); }
 static void pen_unxform(void *g, float rot) { (void)rot; CGContextRestoreGState(g); }
 static void paint(CGContextRef c, CGRect r) { // r：要画的范围，布局坐标
-  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_clip, pen_pop, pen_xform, pen_unxform, CG_PEN_TOUCH};
+  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_path, pen_clip, pen_pop, pen_xform, pen_unxform, CG_PEN_TOUCH};
   core_paint(&ops, c, (const float[4]){(float)CGRectGetMinX(r), (float)CGRectGetMinY(r), (float)CGRectGetMaxX(r), (float)CGRectGetMaxY(r)}, g_field);
 }

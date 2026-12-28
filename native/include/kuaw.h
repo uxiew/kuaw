@@ -52,6 +52,7 @@ enum {
   OP_IMAGE,      // id, fit_mode, fallback_w_f32, fallback_h_f32, off, len（系统原生解码位图：本地路径或 data:image/...;base64,...）
   OP_ANIM,       // id, seq（0 = 播完不用通知）, cfg（见 KANIM_*）, 延迟毫秒, 按通道从低位到高位各一对 {from, to}。同一节点再发一条就整个换掉上一段
   OP_SPANS,      // id, count, count×{start_byte, byte_len, sid | mask<<16}（内联富文本字节分段样式表；count=0 清空）
+  OP_STYLE_MORE, // sid, KX_* 掩码, 按位从低到高各自的字。紧跟在同一个 sid 的 DEFSTYLE 后面；重发 DEFSTYLE 会清掉它
   OP_MAX
 };
 enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG, K_IMAGE, K_SURFACE };
@@ -224,6 +225,28 @@ typedef struct {
   uint32_t gap_font;       // 间距 | 字号<<16
   uint32_t bg, fg, border; // RGBA，最低字节是不透明度
 } KStyle;
+// 不常用的样式放这里，用到才分配，KStyle 不用变大。没写的那几项从 KStyle 抄过来，所以有这一份时只看它就行
+enum {
+  KX_MAXH = 1 << 0,   // 1 个字：最大高度
+  KX_ASPECT = 1 << 1, // 1：宽高比
+  KX_Z = 1 << 2,      // 1：兄弟之间谁盖着谁，int32（-32768～32767）
+  KX_SHADOW = 1 << 3, // 4：右移、下移、模糊半径、颜色
+  KX_BORDER = 1 << 4, // 4：左右上下的边框粗细
+  KX_RADIUS = 1 << 5, // 4：左上、右上、右下、左下的圆角
+  KX_PAD = 1 << 6,    // 4：左右上下内边距，不受 255 限制
+  KX_MARGIN = 1 << 7, // 4：左右上下外边距，可以是负数
+  KX_POS = 1 << 8,    // 4：离左右上下多远，NaN = 没写
+  KX_ABS = 1 << 9,    // 0：脱离排版，按 KX_POS 摆在父节点里
+  KX_ALL = (1 << 10) - 1,
+};
+typedef struct {
+  uint32_t mask;
+  float max_h, aspect;
+  int32_t z;
+  float shadow[3];
+  uint32_t shadow_color;
+  float bw[4], rad[4], pad[4], margin[4], pos[4];
+} KStyleMore;
 enum {
   S_ROW = 1,
   S_WRAP = 2, // 盒子：放不下就换行排；文字：定宽时允许折行
@@ -353,6 +376,7 @@ typedef struct {
 // ---------- 内核 ----------
 extern Node *g_nodes; // 1 号节点是根，永远在
 extern KStyle *g_styles;
+extern KStyleMore **g_mores; // 和 g_styles 同下标，绝大多数是 NULL
 extern uint32_t g_cap, g_live, g_measured, g_nstyle, g_nbp, g_hot_leaf, g_down_node; // g_nstyle、g_nbp：样式、蓝图的最大编号 + 1
 uint64_t kuaw_now(void), kuaw_cpu(void);
 const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi); // 返回 NULL 表示成功，否则是拒收原因
@@ -404,6 +428,7 @@ typedef struct {
   void (*text)(void *g, uint32_t id, const float in[4], const char *s, uint32_t n, uint32_t fg, int align, float al); // al 只给富文本分段自己的颜色用
   void (*svg)(void *g, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba);                            // 图标坐标乘 k 再加 (ox, oy)；lw 是放大之后的线宽
   void (*image)(void *g, uint32_t id, const float in[4], float rad, float al);
+  void (*path)(void *g, const SvgCmd *c, uint32_t n, uint32_t rgba); // 按奇偶规则填色。阴影、单边边框、四角不同的圆角都由 paint.c 拆成路径
   void (*push_clip)(void *g, const float r[4], float scroll, bool scroller); // 裁到 r，再往上挪 scroll。scroller：这是滚动区，不是动画里收拢的面板
   void (*pop_clip)(void *g);
   void (*push_xform)(void *g, const float m[5], float rot); // m 同 core_anim_xform，rot 是顺时针弧度
@@ -478,6 +503,7 @@ static inline float alpha_of(const Node *n) { return n->anim && (n->anim->mask &
 static inline uint32_t bg_of(const Node *n) { return n->anim && (n->anim->mask & KANIM_BG) ? n->anim->cur[4].u : style_of(n)->bg; }
 static inline bool anim_clips(const Node *n) { return n->anim && (n->anim->mask & KANIM_GEO); } // 正在收拢的面板比内容小，子节点要裁掉，不然会画到下面的内容上
 static inline uint32_t fade(uint32_t c, float a) { return a >= 1.f ? c : (c & 0xffffff00u) | (uint32_t)((float)(c & 255u) * a + .5f); }
+static inline const KStyleMore *more_of(const Node *n) { return g_mores[active_sid(n)]; }
 static inline int text_align_of(const Node *n, const KStyle *s) {
   if (n->kind == K_INPUT) return KTA_LEFT;
   int a = (int)((s->flags >> S_TEXT_ALIGN) & 3u);

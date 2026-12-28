@@ -629,16 +629,20 @@ static void pen_text(void *g, uint32_t id, const float in[4], const char *s_ptr,
   }
   if (cnt && !d->oom) memcpy(d->b + at, &cnt, 4);
 }
-static void pen_svg(void *d, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba) {
-  const Svg *sv = g_nodes[id].svg;
+static void dl_path(DlBuf *d, float ox, float oy, float k, float lw, uint32_t rgba, uint32_t mode, const SvgCmd *cmd, uint32_t n) {
   dl_u32(d, KDL_SVG);
   dl_f32(d, ox); dl_f32(d, oy); dl_f32(d, k); dl_f32(d, lw);
-  dl_u32(d, rgba); dl_u32(d, sv->mode); dl_u32(d, sv->ncmd);
-  for (uint32_t i = 0; i < sv->ncmd; i++) {
-    dl_u32(d, sv->cmds[i].op);
-    for (int j = 0; j < 6; j++) dl_f32(d, sv->cmds[i].p[j]);
+  dl_u32(d, rgba); dl_u32(d, mode); dl_u32(d, n);
+  for (uint32_t i = 0; i < n; i++) {
+    dl_u32(d, cmd[i].op);
+    for (int j = 0; j < 6; j++) dl_f32(d, cmd[i].p[j]);
   }
 }
+static void pen_svg(void *d, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba) {
+  const Svg *sv = g_nodes[id].svg;
+  dl_path(d, ox, oy, k, lw, rgba, sv->mode, sv->cmds, sv->ncmd);
+}
+static void pen_path(void *d, const SvgCmd *cmd, uint32_t n, uint32_t rgba) { dl_path(d, 0.f, 0.f, 1.f, 1.f, rgba, SVG_FILL | SVG_EVENODD, cmd, n); }
 static void pen_image(void *g, uint32_t id, const float in[4], float rad, float al) {
   DlBuf *d = g;
   Node *n = &g_nodes[id];
@@ -687,7 +691,7 @@ size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap) {
   dl_u32(&d, KDL_VERSION);
   dl_u32(&d, KDL_CLEAR);
   dl_u32(&d, core_page_bg());
-  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_clip, pen_unclip, pen_xform, pen_unxform, true};
+  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_path, pen_clip, pen_unclip, pen_xform, pen_unxform, true};
   core_paint(&ops, &d, (const float[4]){0.f, 0.f, g_win_w, g_win_h}, g_field);
 
   dl_u32(&d, KDL_EDIT_SYNC);

@@ -124,14 +124,14 @@ void core_emit_scroll(uint32_t id) {
 bool core_bar_geom(uint32_t id, float *total_h, float *view_h, float *scroll_y, float thumb[4], bool *active) {
   if (!core_alive(id)) return false;
   Node *n = &g_nodes[id];
-  float bw = n->sc ? border_of(style_of(n)) : 0, all = 0, vh = 0, sc = 0, top = n->y + bw;
+  float bt = n->sc ? bw_of(n, 2) : 0, bb = n->sc ? bw_of(n, 3) : 0, br = n->sc ? bw_of(n, 1) : 0, all = 0, vh = 0, sc = 0, top = n->y + bt;
   if (n->vl) {
     all = n->vl->total * n->vl->rowh;
     vh = n->h;
     sc = n->vl->scroll;
   } else if (n->sc) {
-    all = fmaxf(0, n->sc->content_h - 2 * bw);
-    vh = fmaxf(0, n->h - 2 * bw);
+    all = fmaxf(0, n->sc->content_h - bt - bb);
+    vh = fmaxf(0, n->h - bt - bb);
     sc = n->sc->scroll;
   } else return false;
   if (vh <= 0 || all <= vh + 0.5f) return false;
@@ -145,7 +145,7 @@ bool core_bar_geom(uint32_t id, float *total_h, float *view_h, float *scroll_y, 
   if (scroll_y) *scroll_y = sc;
   if (active) *active = act;
   if (thumb) {
-    thumb[0] = n->x + n->w - bw - tw - (act ? 2.f : 3.f);
+    thumb[0] = n->x + n->w - br - tw - (act ? 2.f : 3.f);
     thumb[1] = ty;
     thumb[2] = tw;
     thumb[3] = th;

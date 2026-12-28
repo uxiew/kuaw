@@ -65,6 +65,14 @@ int main(int ac, char **av) {
       w[p++] = v(rnd(2) ? 0 : rnd(1 << 30)), w[p++] = v(rnd(2) ? 0 : rnd(1 << 30)), w[p++] = v(rnd(20) | rnd(40) << 16);
       for (int k = 0; k < 3; k++) w[p++] = v(rnd(1 << 30));
       break;
+    case OP_STYLE_MORE: {
+      uint32_t m = rnd(1 << 10);
+      w[p++] = v(sid()), w[p++] = v(m);
+      for (int k = 0; k < 9; k++)
+        if (m >> k & 1)
+          for (int j = 0; j < (k < 3 ? 1 : 4); j++) w[p++] = v(k == 2 ? rnd(9) - 4 : rnd(12) ? F((int)rnd(80) - (k >= 7 ? 40 : 0)) : 0x7fc00000u);
+      break;
+    }
     case OP_DEFBP: {
       uint32_t bk = rnd(16), c = 1 + rnd(5);
       w[p++] = v(new_bp(bk)), w[p++] = v(c);

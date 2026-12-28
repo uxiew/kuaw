@@ -241,9 +241,34 @@ async function macWindowSuite() {
   note(`macOS 真窗口（${sInit.pd.pw}×${sInit.pd.ph}）：16 个交互阶段持久增量重绘 vs 全新整窗重绘全部 0 像素差异；黄金指纹 Rich=${gRich.fnv1a} Svg=${gSvg.fnv1a} Img=${gImg.fnv1a}`);
 }
 
+// 3. 附加样式（阴影、单边边框、四角圆角、z-index、绝对定位……）：点它、换主题、改窗口，增量重画和整窗重画逐像素一致
+async function stylesSuite() {
+  const src = join(TMP, `m12-styles-${id}.ts`);
+  writeFileSync(src, `import { createApp } from '@kuaw/vue';\nimport A from ${JSON.stringify(join(FIX, 'Styles.vue'))};\ncreateApp(A).mount();`);
+  const h = launch(mac, [(await bundleApp({ dir: FIX, entry: src, name: 'm12-styles' }, join(TMP, `m12-styles-${id}.mjs`))).outfile, '--size', '960x640']), c = h.cmd;
+  await c('start'); await c('wait 60'); await c('pixdiff on');
+  const bad = [], step = async (act, want) => {
+    const r = await c(act); await c('wait 60');
+    const p = await c('pixdiff'), t = (await h.text()).join('|');
+    if (!r.ok || p.diffOver1 || (want && !t.includes(want))) bad.push([act, r.ok, p.diffOver1, t.slice(-60)]);
+  };
+  await step('hover 红 z-2');
+  await step('click 红 z-2', '点中：红 z-2');
+  await step('click 绿 z-1', '点中：绿 z-1');
+  const box = async () => { const b = await c('kindbox 2 0'), w = await c('kindbox 2 2'); return [b.x, b.y, w.x, w.y]; }, was = await box();
+  await step('click 切主题');
+  const now = await box();
+  await step('size 800 500'); await step('leave');
+  check('附加样式：叠着的按钮点中的是看得见的那个；悬停、点击、换主题、改窗口全程 0 像素残影', !bad.length, bad);
+  check('换主题之后，绝对定位、负边距这些还在原位', was.every(Number.isFinite) && was.join() === now.join(), [was, now]);
+  check('附加样式的写法都认得，0 拒收帧、0 报错', !(await c('dump')).rejects && !h.err, h.err);
+  await h.quit();
+}
+
 await Promise.all([
   headlessSuite('', hl),
   headlessSuite('（ASan + UBSan）', hlSan),
   macWindowSuite(),
+  stylesSuite(),
 ]);
 finish();

@@ -19,6 +19,8 @@
 
 Node *g_nodes;
 KStyle *g_styles;
+KStyleMore **g_mores;
+uint32_t core_z_styles;
 Blueprint *g_core_bps;
 uint32_t g_cap, g_live, g_measured, g_nstyle, g_nbp;
 static YGNodeRef *protos; // 每个样式编号留一个样板 Yoga 节点，建节点时整份拷样式
@@ -215,13 +217,13 @@ static bool fixed_text(const Node *n) {
 }
 void core_inner(const Node *n, float *x, float *y, float *w, float *h) {
   const KStyle *s = style_of(n);
-  float b = border_of(s);
   float side = n->kind == K_INPUT && !s->pad ? 8 : 0;
   float vpad = is_multi_input(n) && !s->pad ? 6 : 0;
-  *x = n->x + b + core_edge(s->pad, 0) + side;
-  *y = n->y + b + core_edge(s->pad, 2) + vpad;
-  *w = fmaxf(0, n->w - 2 * (b + side) - core_edge(s->pad, 0) - core_edge(s->pad, 1));
-  *h = fmaxf(0, n->h - 2 * (b + vpad) - core_edge(s->pad, 2) - core_edge(s->pad, 3));
+  float l = bw_of(n, 0) + pad_of(n, 0) + side, t = bw_of(n, 2) + pad_of(n, 2) + vpad;
+  *x = n->x + l;
+  *y = n->y + t;
+  *w = fmaxf(0, n->w - l - bw_of(n, 1) - pad_of(n, 1) - side);
+  *h = fmaxf(0, n->h - t - bw_of(n, 3) - pad_of(n, 3) - vpad);
 }
 
 // ---------- 样式 ----------
@@ -242,8 +244,8 @@ void core_restyle(uint32_t id) {
     YGNodeStyleSetPadding(y, YGEdgeLeft, safe_pad[3]);
   }
   if (leaf && !s->w) YGNodeStyleSetFlexShrink(y, 1);
-  if (fixed && !s->h) YGNodeStyleSetHeight(y, line_h(s) + button_pad(n, false) + core_edge(s->pad, 2) + core_edge(s->pad, 3) + 2 * border_of(s));
-  if (n->kind == K_INPUT && !s->h) YGNodeStyleSetHeight(y, (is_multi_input(n) ? line_h(s) * 3 + 12 : line_h(s) + 10) + 2 * border_of(s));
+  if (fixed && !s->h) YGNodeStyleSetHeight(y, line_h(s) + button_pad(n, false) + pad_of(n, 2) + pad_of(n, 3) + bw_of(n, 2) + bw_of(n, 3));
+  if (n->kind == K_INPUT && !s->h) YGNodeStyleSetHeight(y, (is_multi_input(n) ? line_h(s) * 3 + 12 : line_h(s) + 10) + bw_of(n, 2) + bw_of(n, 3));
   if (n->kind == K_SVG) {
     YGNodeStyleSetFlexShrink(y, 0);
     if (!s->w) YGNodeStyleSetWidth(y, 16);
@@ -285,6 +287,12 @@ void core_restyle(uint32_t id) {
     YGNodeStyleSetMinWidth(cy, YGUndefined);
     YGNodeStyleSetMinHeight(cy, YGUndefined);
     YGNodeStyleSetMaxWidth(cy, YGUndefined);
+    if (g_mores[asid]) { // 这几样只管外框，里面的内容该多高多高
+      YGNodeStyleSetMaxHeight(cy, YGUndefined);
+      YGNodeStyleSetAspectRatio(cy, YGUndefined);
+      YGNodeStyleSetPositionType(cy, YGPositionTypeRelative);
+      for (int i = 0; i < 4; i++) YGNodeStyleSetPosition(cy, E[i], YGUndefined);
+    }
     YGNodeStyleSetFlexGrow(cy, 0);
     YGNodeStyleSetFlexShrink(cy, 0);
     for (int i = 0; i < 4; i++) YGNodeStyleSetMargin(cy, E[i], 0);
@@ -306,10 +314,10 @@ void core_restyle(uint32_t id) {
   }
   if (n->flags & NF_FLOAT) {
     YGNodeStyleSetPositionType(y, YGPositionTypeAbsolute);
-    YGNodeStyleSetPosition(y, YGEdgeLeft, (float)core_edge(s->margin, 0));
-    YGNodeStyleSetPosition(y, YGEdgeTop, (float)core_edge(s->margin, 2));
-    if (core_edge(s->margin, 0)) YGNodeStyleSetMargin(y, YGEdgeLeft, 0);
-    if (core_edge(s->margin, 2)) YGNodeStyleSetMargin(y, YGEdgeTop, 0);
+    YGNodeStyleSetPosition(y, YGEdgeLeft, margin_of(n, 0));
+    YGNodeStyleSetPosition(y, YGEdgeTop, margin_of(n, 2));
+    if (margin_of(n, 0) != 0.f) YGNodeStyleSetMargin(y, YGEdgeLeft, 0);
+    if (margin_of(n, 2) != 0.f) YGNodeStyleSetMargin(y, YGEdgeTop, 0);
     if (!s->w) YGNodeStyleSetPosition(y, YGEdgeRight, 0);
     if (!s->h) YGNodeStyleSetPosition(y, YGEdgeBottom, 0);
   }
@@ -317,8 +325,9 @@ void core_restyle(uint32_t id) {
   if (YGNodeHasMeasureFunc(y) && n->tw < 0) YGNodeMarkDirty(y);
 }
 static bool same_font(const KStyle *a, const KStyle *b) { return font_of(a) == font_of(b) && !((a->flags ^ b->flags) & (S_BOLD | S_MONO)); }
-static bool same_layout(const KStyle *a, const KStyle *b) {
-  return !((a->flags ^ b->flags) & ~(3u << S_TEXT_ALIGN)) && !memcmp(&a->w, &b->w, KSTYLE_LAYOUT_BYTES - 4);
+static bool same_layout(uint32_t sa, uint32_t sb) {
+  const KStyle *a = &g_styles[sa], *b = &g_styles[sb];
+  return !g_mores[sa] && !g_mores[sb] && !((a->flags ^ b->flags) & ~(3u << S_TEXT_ALIGN)) && !memcmp(&a->w, &b->w, KSTYLE_LAYOUT_BYTES - 4);
 }
 void core_apply_visual_style(uint32_t id, uint16_t prev_asid) {
   Node *n = &g_nodes[id];
@@ -328,7 +337,7 @@ void core_apply_visual_style(uint32_t id, uint16_t prev_asid) {
     n->tw = -1;
     if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
   }
-  if (!same_layout(&g_styles[prev_asid], &g_styles[now_asid])) core_restyle(id);
+  if (!same_layout(prev_asid, now_asid)) core_restyle(id);
   core_notify_damage(id);
 }
 void core_set_style(uint32_t id, uint32_t sf) {
@@ -345,7 +354,7 @@ void core_set_style(uint32_t id, uint32_t sf) {
     n->tw = -1;
     if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
   }
-  bool layout = prev_asid != now_asid && !same_layout(&g_styles[prev_asid], &g_styles[now_asid]);
+  bool layout = prev_asid != now_asid && !same_layout(prev_asid, now_asid);
   if (layout || mode_diff) core_restyle(id);
   if ((was ^ n->flags) & (NF_MULTI | NF_PASS)) field_hint(id);
   if ((was ^ n->flags) & (NF_HIDE | NF_SELECT)) core_validate_selection();
@@ -360,9 +369,11 @@ static bool grow_styles(uint32_t sid) {
     uint32_t c = style_cap ? style_cap : 256;
     while (c <= sid) c *= 2;
     g_styles = realloc(g_styles, c * sizeof *g_styles);
+    g_mores = realloc(g_mores, c * sizeof *g_mores);
     protos = realloc(protos, c * sizeof *protos);
     redo = realloc(redo, c * sizeof *redo);
     memset(g_styles + style_cap, 0, (c - style_cap) * sizeof *g_styles);
+    memset(g_mores + style_cap, 0, (c - style_cap) * sizeof *g_mores);
     memset(protos + style_cap, 0, (c - style_cap) * sizeof *protos);
     memset(redo + style_cap, 0, (c - style_cap) * sizeof *redo);
     style_cap = c;
@@ -380,12 +391,70 @@ static void grow_bps(uint32_t id) {
   }
   if (id >= g_nbp) g_nbp = id + 1;
 }
+static void drop_more(uint32_t sid) {
+  if (!g_mores[sid]) return;
+  if (g_mores[sid]->z) core_z_styles--;
+  free(g_mores[sid]);
+  g_mores[sid] = NULL;
+}
+static uint32_t more_words(uint32_t mask) { // 掩码后面跟几个字
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < 9; i++)
+    if (mask >> i & 1) n += i < 3 ? 1 : 4;
+  return n;
+}
+// 刚定义好的样式再加上不常用的那些。返回错误说明，NULL = 没问题
+static const char *define_more(uint32_t sid, uint32_t mask, const uint32_t *w) {
+  static const YGEdge E[4] = {YGEdgeLeft, YGEdgeRight, YGEdgeTop, YGEdgeBottom};
+  const KStyle *s = &g_styles[sid];
+  KStyleMore e = {.mask = mask};
+  float v[4];
+  for (int i = 0; i < 4; i++) {
+    e.bw[i] = border_of(s);
+    e.rad[i] = radius_of(s);
+    e.pad[i] = (float)core_edge(s->pad, i);
+    e.margin[i] = (float)core_edge(s->margin, i);
+    e.pos[i] = NAN;
+  }
+  for (uint32_t b = 0; b < 9; b++) {
+    if (!(mask >> b & 1)) continue;
+    uint32_t bit = 1u << b, n = b < 3 ? 1 : 4;
+    memcpy(v, w, n * 4);
+    for (uint32_t i = 0; i < n; i++) {
+      if (bit == KX_Z || (bit == KX_SHADOW && i == 3) || (bit == KX_POS && isnan(v[i]))) continue;
+      if (!(fabsf(v[i]) <= 1e6f) || (v[i] < 0.f && bit != KX_MARGIN && bit != KX_POS && !(bit == KX_SHADOW && i < 2))) return "附加样式的数值不合法";
+    }
+    if (bit == KX_MAXH) e.max_h = v[0];
+    else if (bit == KX_ASPECT) e.aspect = v[0];
+    else if (bit == KX_Z) memcpy(&e.z, w, 4);
+    else if (bit == KX_SHADOW) memcpy(e.shadow, v, 12), e.shadow_color = w[3];
+    else memcpy(bit == KX_BORDER ? e.bw : bit == KX_RADIUS ? e.rad : bit == KX_PAD ? e.pad : bit == KX_MARGIN ? e.margin : e.pos, v, 16);
+    w += n;
+  }
+  if (e.z < -32768 || e.z > 32767 || e.shadow[2] > 256.f) return "附加样式的数值不合法";
+  drop_more(sid);
+  g_mores[sid] = malloc(sizeof e);
+  *g_mores[sid] = e;
+  if (e.z) core_z_styles++;
+  YGNodeRef y = protos[sid];
+  if (mask & KX_MAXH) YGNodeStyleSetMaxHeight(y, e.max_h);
+  if (mask & KX_ASPECT && e.aspect > 0.f) YGNodeStyleSetAspectRatio(y, e.aspect);
+  if (mask & KX_ABS) YGNodeStyleSetPositionType(y, YGPositionTypeAbsolute);
+  for (int i = 0; i < 4; i++) {
+    if (mask & KX_BORDER) YGNodeStyleSetBorder(y, E[i], e.bw[i]);
+    if (mask & KX_PAD) YGNodeStyleSetPadding(y, E[i], e.pad[i]);
+    if (mask & KX_MARGIN) YGNodeStyleSetMargin(y, E[i], e.margin[i]);
+    if (mask & KX_POS && !isnan(e.pos[i])) YGNodeStyleSetPosition(y, E[i], e.pos[i]);
+  }
+  return NULL;
+}
 static void define_style(uint32_t sid, const uint32_t *words) {
   static const YGJustify J[8] = {YGJustifyFlexStart, YGJustifyCenter, YGJustifyFlexEnd, YGJustifySpaceBetween, YGJustifySpaceAround, YGJustifySpaceEvenly};
   static const YGAlign A[8] = {YGAlignStretch, YGAlignFlexStart, YGAlignCenter, YGAlignFlexEnd};
   static const YGEdge E[4] = {YGEdgeLeft, YGEdgeRight, YGEdgeTop, YGEdgeBottom};
   KStyle *s = &g_styles[sid];
   memcpy(s, words, sizeof *s);
+  drop_more(sid);
   YGNodeRef y = YGNodeNewWithConfig(cfg);
   uint32_t j = s->flags >> S_JUSTIFY & 7, a = s->flags >> S_ALIGN & 7;
   YGNodeStyleSetFlexDirection(y, s->flags & S_ROW ? YGFlexDirectionRow : YGFlexDirectionColumn);
@@ -612,6 +681,7 @@ void core_reset(void) {
   for (uint32_t i = 0; i < style_cap; i++) {
     if (protos[i]) YGNodeFree(protos[i]);
     protos[i] = NULL;
+    drop_more(i);
     redo[i] = false;
     g_styles[i] = (KStyle){0};
   }
@@ -746,7 +816,7 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
   for (uint32_t i = 0; i < ops; i++) {
     NEED(1);
     uint32_t op = *p++;
-    if (op != OP_DEFSTYLE) flush_redo();
+    if (op != OP_DEFSTYLE && op != OP_STYLE_MORE) flush_redo(); // 附加样式紧跟在 DEFSTYLE 后面，中间刷新的话节点拿到的是半份样式
     switch (op) {
     case OP_CREATE:
       NEED(3);
@@ -785,6 +855,16 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       define_style(p[0], p + 1);
       p += 1 + KSTYLE_WORDS;
       break;
+    case OP_STYLE_MORE: {
+      NEED(2);
+      if (!defined(p[0]) || p[1] & ~(uint32_t)KX_ALL) return "附加样式：编号没定义过，或有不认识的项";
+      uint32_t nw = more_words(p[1]);
+      NEED(2 + nw);
+      const char *bad = define_more(p[0], p[1], p + 2);
+      if (bad) return bad;
+      p += 2 + nw;
+      break;
+    }
     case OP_DEFBP: {
       NEED(2);
       uint32_t id = p[0], c = p[1], tot = 0;
@@ -1179,7 +1259,8 @@ bool core_node_draws_or_clips(const Node *n) {
   if (n->kind != K_BOX && n->kind != K_SPLIT) return true;
   if (n->vl || n->sc || n->anim || n->hsid) return true;
   const KStyle *s = style_of(n);
-  return (s->bg & 0xffu) != 0 || (border_of(s) > 0.f && (s->border & 0xffu) != 0);
+  const KStyleMore *e = more_of(n);
+  return (s->bg & 0xffu) != 0 || (has_border(n) && (s->border & 0xffu) != 0) || (e && e->mask & KX_SHADOW);
 }
 static void place(uint32_t id, float ox, float oy, bool moved) {
   Node *n = &g_nodes[id];
@@ -1205,9 +1286,8 @@ static void place(uint32_t id, float ox, float oy, bool moved) {
 static float split_avail(const Node *n) {
   const KStyle *s = style_of(n);
   bool row = (s->flags & S_ROW) != 0;
-  float bw = border_of(s);
-  float pad = row ? (float)(core_edge(s->pad, 0) + core_edge(s->pad, 1)) : (float)(core_edge(s->pad, 2) + core_edge(s->pad, 3));
-  float inner = fmaxf(0.f, (row ? n->w : n->h) - 2 * bw - pad);
+  int a = row ? 0 : 2;
+  float inner = fmaxf(0.f, (row ? n->w : n->h) - bw_of(n, a) - bw_of(n, a + 1) - pad_of(n, a) - pad_of(n, a + 1));
   uint32_t c1 = n->first, bar = c1 ? g_nodes[c1].next : 0, c2 = bar ? g_nodes[bar].next : 0;
   float bar_sz = bar && !(g_nodes[bar].flags & NF_HIDE) ? (row ? g_nodes[bar].w : g_nodes[bar].h) : 0.f;
   float gap = (float)(s->gap_font & 0xffff);
@@ -1396,13 +1476,13 @@ static bool climb(uint32_t id, float r[4], float c[4], bool anim) {
     float s = 0;
     bool scr = core_has_scroll(p, &s);
     if (!scr && !anim_clips(p)) continue;
-    float bw = p->sc ? border_of(style_of(p)) : 0;
+    bool in = p->sc != NULL; // 滚动区裁到边框里面
     r[1] -= s;
     r[3] -= s;
-    c[0] = fmaxf(c[0], p->x + bw);
-    c[2] = fminf(c[2], p->x + p->w - bw);
-    c[1] = fmaxf(c[1] - s, p->y + bw);
-    c[3] = fminf(c[3] - s, p->y + p->h - bw);
+    c[0] = fmaxf(c[0], p->x + (in ? bw_of(p, 0) : 0.f));
+    c[2] = fminf(c[2], p->x + p->w - (in ? bw_of(p, 1) : 0.f));
+    c[1] = fmaxf(c[1] - s, p->y + (in ? bw_of(p, 2) : 0.f));
+    c[3] = fminf(c[3] - s, p->y + p->h - (in ? bw_of(p, 3) : 0.f));
   }
 }
 static bool boxed(uint32_t id, float r[4], float box[4], float clip[4], bool anim) {
@@ -1428,10 +1508,12 @@ bool core_rest_box(uint32_t id, float box[4], float clip[4]) {
 }
 static void spread(uint32_t id, float r[4]) {
   const Node *n = &g_nodes[id];
-  r[0] = fminf(r[0], n->x);
-  r[1] = fminf(r[1], n->y);
-  r[2] = fmaxf(r[2], n->x + n->w);
-  r[3] = fmaxf(r[3], n->y + n->h);
+  float o[4];
+  core_shadow_out(n, o);
+  r[0] = fminf(r[0], n->x - o[0]);
+  r[1] = fminf(r[1], n->y - o[2]);
+  r[2] = fmaxf(r[2], n->x + n->w + o[1]);
+  r[3] = fmaxf(r[3], n->y + n->h + o[3]);
   if (n->vl || n->sc || anim_clips(n)) return; // 裁掉了，里面的伸不出来
   for (uint32_t k = n->first; k; k = g_nodes[k].next) {
     if (g_nodes[k].flags & NF_HIDE) continue;

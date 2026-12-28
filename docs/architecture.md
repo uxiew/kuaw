@@ -115,7 +115,7 @@ kuaw/
 │   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用、M0–M15 演进与后续储备
 ├── native/                      # 原生微内核与跨平台宿主（零 Rust，C11 + C++20）
 │   ├── include/
-│   │   ├── kuaw.h               # 跨平台微内核公共 ABI、KUAW v1 二进制协议（23 条指令）、17 类系统/扩展命令与封包契约
+│   │   ├── kuaw.h               # 跨平台微内核公共 ABI、KUAW v1 二进制协议（24 条指令）、17 类系统/扩展命令与封包契约
 │   │   └── kuaw_ext.h           # 宿主无关原生 C/C++ 扩展插件稳定 ABI（KUAW_EXT_ABI_V1 = 1，零 QuickJS/GUI 耦合）
 │   ├── core/                    # 正交解耦的纯 C11 微内核子系统（按文件独立增量编译 .o，单一职责物理隔离）
 │   │   ├── internal.h           # 微内核内部私有契约（仅限 native/core/*.c 包含，不向平台宿主暴露）
@@ -154,7 +154,7 @@ kuaw/
 │   │   └── android/             # jni_abi.h + android_jni.c + KuawView.kt + CMakeLists.txt（单 DirectByteBuffer JNI + StaticLayout + BitmapFactory LRU + 16KB 页对齐 + TalkBack）
 │   ├── tests/
 │   │   ├── unit.c               # 微内核与原生扩展 ABI 全子系统单元测试（231 项）
-│   │   ├── fuzz.c               # 协议畸形帧模糊测试器（40 万帧 ASan+UBSan 覆盖全部 23 条指令、18 类命令、选区/拖放、触屏、键盘与无障碍树）
+│   │   ├── fuzz.c               # 协议畸形帧模糊测试器（40 万帧 ASan+UBSan 覆盖全部 24 条指令、18 类命令、选区/拖放、触屏、键盘与无障碍树）
 │   │   ├── m5_linux_smoke.c     # Linux GTK4 + PangoCairo + Wayland IME + Portal ASan+UBSan 全路径自检
 │   │   ├── m5_ios_smoke.m       # iOS UIKit + 真 CoreGraphics/CoreText 光栅化 + 120Hz 惯性 + VoiceOver ASan+UBSan 自检
 │   │   ├── m5_android_smoke.c   # Android 单缓冲绘制流 + 512 槽测量缓存 + TalkBack JNI ASan+UBSan 自检
@@ -211,6 +211,7 @@ kuaw/
 ### 3.2 样式系统：16 位动态驻留表 + 原子类/对象双写法
 
 - **C 端 16 位动态扩容样式表**：`sid` 为 `uint16_t`（`0..65535`，`0` 号为默认空样式）。C 端维护按需翻倍扩容的 `g_styles` 与 Yoga 原型数组，初始容量 256，上限 65,535。
+- **不常用的样式另放一份 `KStyleMore`**（阴影、单边边框、单角圆角、层级、绝对定位、负边距……）：紧跟在 `OP_DEFSTYLE` 后面用 `OP_STYLE_MORE = 24` 发，写了才分配，没写的样式一个字节都不多。阴影和不规则边框由 `paint.c` 拆成路径，所以五个平台长得一样。重发 `OP_DEFSTYLE`（换主题）会清掉它，要跟着重发。
 - **固定 48 字节 `KStyle`（12 个 32 位字，缓存行友好）**：
   - 覆盖桌面 UI 高频布局与视觉属性：`flags`（`row/column`、`wrap`、`grow`、主轴 `justifyContent`、交叉轴 `alignItems`、文字粗细 `bold`、单行省略 `ellipsis`、以及复用 `11..12` 号空闲位的水平文本对齐 `S_TEXT_ALIGN`：`KTA_AUTO / KTA_CENTER / KTA_RIGHT / KTA_LEFT`，纯对齐变化经 `same_layout` 掩码跳过 Yoga 重排仅触发重绘）、`w / h / minW / minH / maxW`、四边 `padding`、四边 `margin`、`gap`、`fontSize`、`bg`、`fg`、`borderColor`、`borderWidth`、`radius`。
 - **JS 端内容寻址去重（Style Interning）+ 零成本主题热切**：

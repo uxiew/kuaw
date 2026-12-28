@@ -249,21 +249,17 @@ uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
   uint32_t u16 = htm.textPosition + (trailing ? htm.length : 0);
   return core_u16_to_u8(n->text, n->len, u16);
 }
-static ID2D1PathGeometry *svg_geom(Node *n) {
-  Svg *sv = n->svg;
-  if (!sv || !sv->ncmd) return nullptr;
-  if (!n->view) n->view = calloc(1, sizeof(Cache));
-  Cache *c = (Cache *)n->view;
-  if (c->g) return c->g;
+static ID2D1PathGeometry *path_geom(const SvgCmd *cmd, uint32_t n, bool evenodd) { // 用完要 drop
+  ID2D1PathGeometry *g = nullptr;
   ID2D1GeometrySink *sk = nullptr;
-  if (FAILED(g_d2d->CreatePathGeometry(&c->g)) || FAILED(c->g->Open(&sk))) {
-    drop(c->g);
+  if (FAILED(g_d2d->CreatePathGeometry(&g)) || FAILED(g->Open(&sk))) {
+    drop(g);
     return nullptr;
   }
-  sk->SetFillMode((sv->mode & SVG_EVENODD) ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
+  sk->SetFillMode(evenodd ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
   bool in_fig = false;
-  for (uint32_t i = 0; i < sv->ncmd; i++) {
-    const SvgCmd *m = &sv->cmds[i];
+  for (uint32_t i = 0; i < n; i++) {
+    const SvgCmd *m = &cmd[i];
     switch (m->op) {
     case SVG_M:
       if (in_fig) sk->EndFigure(D2D1_FIGURE_END_OPEN);
@@ -295,7 +291,15 @@ static ID2D1PathGeometry *svg_geom(Node *n) {
   if (in_fig) sk->EndFigure(D2D1_FIGURE_END_OPEN);
   HRESULT hr = sk->Close();
   drop(sk);
-  if (FAILED(hr)) drop(c->g);
+  if (FAILED(hr)) drop(g);
+  return g;
+}
+static ID2D1PathGeometry *svg_geom(Node *n) { // 图标不常变，按节点存着
+  Svg *sv = n->svg;
+  if (!sv || !sv->ncmd) return nullptr;
+  if (!n->view) n->view = calloc(1, sizeof(Cache));
+  Cache *c = (Cache *)n->view;
+  if (!c->g) c->g = path_geom(sv->cmds, sv->ncmd, (sv->mode & SVG_EVENODD) != 0);
   return c->g;
 }
 static IWICImagingFactory *ensure_wic() {
@@ -917,6 +921,12 @@ static void pen_svg(void *g, uint32_t id, float ox, float oy, float k, float lw,
   if (n->svg->mode & SVG_STROKE) p->rt->DrawGeometry(geo, ink(p->b, rgba), lw / k, g_svg_stroke); // 线宽也会跟着放大，先除回去
   p->rt->SetTransform(&p->was[--p->top]);
 }
+static void pen_path(void *g, const SvgCmd *cmd, uint32_t n, uint32_t rgba) {
+  Pen *p = (Pen *)g;
+  ID2D1PathGeometry *geo = path_geom(cmd, n, true);
+  if (geo) p->rt->FillGeometry(geo, ink(p->b, rgba));
+  drop(geo);
+}
 static void pen_image(void *g, uint32_t id, const float in[4], float rad, float al) {
   ID2D1RenderTarget *rt = ((Pen *)g)->rt;
   Node *n = &g_nodes[id];
@@ -973,7 +983,7 @@ static void paint_region(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, float o
   rt->Clear(&back);
   D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Translation(-ox, -oy - sc);
   rt->SetTransform(&m);
-  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_clip, pen_unclip, pen_xform, pen_unxform, false};
+  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_path, pen_clip, pen_unclip, pen_xform, pen_unxform, false};
   const float seen[4] = {rx0, ry0 + sc, rx1, ry1 + sc};
   Pen pen;
   pen.rt = rt, pen.b = b, pen.top = 0;

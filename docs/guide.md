@@ -437,11 +437,22 @@ const toast = useToast()
 | **排向与弹性** | `row`、`col` / `column`、`wrap`、`grow` | `flexDirection`、`flexWrap`、`flexGrow` |
 | **主轴对齐** | `justify-start`、`justify-center`、`justify-end`、`justify-between`、`justify-around`、`justify-evenly` | `justifyContent` |
 | **交叉轴对齐** | `items-stretch`、`items-start`、`items-center`、`items-end` | `alignItems` |
-| **尺寸约束** | `w-<n>`、`h-<n>`、`min-w-<n>`、`min-h-<n>`、`max-w-<n>`、`gap-<n>` | `width`、`height`、`minWidth`、`minHeight`、`maxWidth`、`gap` |
-| **内外边距** | `p-<n>`、`px-<n>`、`py-<n>`、`pl/pr/pt/pb-<n>`；`m-<n>`、`mx-<n>`、`my-<n>`、`ml/mr/mt/mb-<n>`（`0..255`） | `padding*`、`margin*` |
+| **尺寸约束** | `w-<n>`、`h-<n>`、`min-w-<n>`、`min-h-<n>`、`max-w-<n>`、`max-h-<n>`、`aspect-<比>`（`aspect-1.5` 或 `aspect-16/9`）、`gap-<n>` | `width`、`height`、`minWidth`、`minHeight`、`maxWidth`、`maxHeight`、`aspectRatio`、`gap` |
+| **内外边距** | `p-<n>`、`px-<n>`、`py-<n>`、`pl/pr/pt/pb-<n>`；`m-<n>`、`mx-<n>`、`my-<n>`、`ml/mr/mt/mb-<n>`。外边距可以是负数，减号写最前面：`-mt-8` | `padding*`、`margin*` |
 | **文字排版** | `text-<1..126>`（字号，默认 `13`）、`bold` / `font-normal`、`font-mono` / `mono`、`font-sans`、`ellipsis` / `truncate`、`text-left`、`text-center`、`text-right` | `fontSize`、`fontWeight`、`fontFamily`（`'sans'` / `'mono'`）、`textOverflow`、`textAlign` |
 | **颜色与边框** | `bg-<color>`、`text-<color>`、`border`、`border-<0..255>`、`border-<color>`、`rounded-<0..255>` | `backgroundColor`、`color`、`borderWidth`、`borderColor`、`borderRadius` |
+| **单边边框、单角圆角** | `border-<l/r/t/b/x/y>`（1 像素）、`border-b-2`；`rounded-t-8`（上面两角）、`rounded-tl-8`（左上角） | `borderBottomWidth` 等、`borderTopLeftRadius` 等 |
+| **阴影** | `shadow-sm`、`shadow`、`shadow-md`、`shadow-lg`、`shadow-xl`、`shadow-2xl`、`shadow-none` | `boxShadow: { x, y, blur, color }` |
+| **定位与层级** | `absolute`、`left/right/top/bottom-<n>`、`inset-<n>`，可以是负数：`-top-8`；`z-<n>`、`-z-1` | `position`、`left` 等、`zIndex` |
 | **零延迟悬停** | `hover-class="..."` / `hover-style="{...}"` | 由 C 主线程在鼠标进出时直接切换预驻留 `hsid`，零跨线程延迟 |
+
+容易踩的地方：
+
+- 写在后面的盖掉前面的：`border-1 border-b-3` 是底边 3 像素、其余 1 像素；反过来写就四边都是 1 像素。
+- `absolute` 的子节点不占位置，按父节点的边来摆，父节点不用另外写什么。伸到父节点外面的部分照样显示，但**点不到**（点击先看落在哪个父节点里）。
+- `z-<n>` 只在同一个父节点的子节点之间比。弹窗、下拉菜单用 `<Dialog>`、`<Select>`，它们本来就在最上层。
+- 阴影画在框外面，父节点如果是 `<ScrollView>` 会被裁掉，给它留点内边距。底色半透明的框，阴影会从底下透出来。
+- `<Image>` 的圆角要四个角一样；只圆其中几个角时按直角裁。
 
 ### 4.2 语义主题 Token 与零重建热切换
 

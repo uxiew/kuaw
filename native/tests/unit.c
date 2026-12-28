@@ -3234,12 +3234,13 @@ static void pl_box(void *g, const KBox *b) { (void)g; pl_add("框%g,%g,%g,%g#%08
 static void pl_text(void *g, uint32_t id, const float in[4], const char *t, uint32_t n, uint32_t fg, int al, float a) { (void)g; (void)in; (void)al; (void)a; pl_add("字%u:%.*s#%08x ", id, (int)n, t, fg); }
 static void pl_svg(void *g, uint32_t id, float x, float y, float k, float w, uint32_t c) { (void)g; (void)x; (void)y; (void)w; (void)c; pl_add("图标%u*%g ", id, k); }
 static void pl_image(void *g, uint32_t id, const float in[4], float r, float a) { (void)g; (void)in; (void)r; (void)a; pl_add("图片%u ", id); }
+static void pl_path(void *g, const SvgCmd *c, uint32_t n, uint32_t rgba) { (void)g; pl_add("路径%u@%g,%g#%08x ", n, c[0].p[4], c[0].p[5], rgba); }
 static void pl_clip(void *g, const float r[4], float sc, bool sr) { (void)g; pl_push(); pl_add("裁%g,%g,%g,%g%s%g( ", r[0], r[1], r[2], r[3], sr ? "滚" : "", sc); }
 static void pl_unclip(void *g) { (void)g; pl_top--; pl_add(") "); }
 static void pl_xform(void *g, const float m[5], float rot) { (void)g; pl_push(); pl_add("变%g转%.1f[ ", m[4], rot); }
 static void pl_unxform(void *g, float rot) { (void)g; (void)rot; pl_top--; pl_add("] "); }
 static const char *paint_log(bool touch, float x0, float y0, float x1, float y1, uint32_t editing) {
-  KPaintOps o = {pl_box, pl_text, pl_svg, pl_image, pl_clip, pl_unclip, pl_xform, pl_unxform, touch};
+  KPaintOps o = {pl_box, pl_text, pl_svg, pl_image, pl_path, pl_clip, pl_unclip, pl_xform, pl_unxform, touch};
   pl_n = pl_deep = pl_top = 0;
   pl[0] = 0;
   core_paint(&o, NULL, (const float[4]){x0, y0, x1, y1}, editing);
@@ -3304,6 +3305,112 @@ static void paint_walk(void) {
   core_layout(400, 300);
   paint_log(false, 0, 0, 400, 300, 0);
   ok("套 600 层滚动区：画笔最多进 256 层，不会写越界", !e && !pl_top && pl_deep > 100 && pl_deep <= KPAINT_MAX_PUSH);
+  core_reset();
+}
+
+// 附加样式（OP_STYLE_MORE）：12 个字放不下的那些
+static uint32_t count_of(const char *s, const char *what) {
+  uint32_t n = 0;
+  for (const char *p = s; (p = strstr(p, what)); p += strlen(what)) n++;
+  return n;
+}
+extern uint32_t core_z_styles; // internal.h 里的，测试不引它
+void core_notify_damage(uint32_t id);
+static void more_styles(void) {
+  core_reset();
+  core_scale(1);
+  Fb f = {0};
+  sc_style(&f, 1, 1u << S_ALIGN, 0, 0, 0, 0, 0, SC_INK);              // 不拉伸的父框
+  sc_style(&f, 2, 0, 100, 300, 0, 0, 0xffffffffu, SC_INK);            // max-h-80
+  FB_OP(&f, OP_STYLE_MORE, 2, KX_MAXH, sc_f(80));
+  sc_style(&f, 3, 0, 90, 0, 0, 0, 0xffffffffu, SC_INK);               // aspect-1.5
+  FB_OP(&f, OP_STYLE_MORE, 3, KX_ASPECT, sc_f(1.5f));
+  sc_style(&f, 4, 0, 50, 20, 0, 0, 0xffffffffu, SC_INK);              // -mt-10，底边 3 像素
+  FB_OP(&f, OP_STYLE_MORE, 4, KX_BORDER | KX_MARGIN, 0, 0, 0, sc_f(3), 0, 0, sc_f(-10), 0);
+  sc_style(&f, 5, 0, 400, 0, 0, 0, 0, SC_INK);                        // pt-300
+  FB_OP(&f, OP_STYLE_MORE, 5, KX_PAD, 0, 0, sc_f(300), 0);
+  sc_style(&f, 6, 0, 30, 30, 0, 0, 0xff0000ffu, SC_INK);              // absolute right-5 bottom-7
+  FB_OP(&f, OP_STYLE_MORE, 6, KX_POS | KX_ABS, sc_f(NAN), sc_f(5), sc_f(NAN), sc_f(7));
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  sc_node(&f, 12, K_BOX, 2, 10, NULL);
+  sc_node(&f, 13, K_BOX, 3, 10, NULL);
+  sc_node(&f, 14, K_BOX, 4, 10, NULL);
+  sc_node(&f, 15, K_BOX, 5, 10, NULL);
+  sc_node(&f, 16, K_BOX, 6, 15, NULL);
+  const char *e = fb_apply(&f);
+  if (e) printf("  %s\n", e);
+  core_layout(500, 900);
+  const Node *N = g_nodes;
+  ok("附加样式：最大高度、宽高比、负外边距、超过 255 的内边距都生效",
+     !e && N[12].h == 80 && N[13].h == 60 && N[14].y == N[13].y + 60 - 10 && N[15].h == 300);
+  ok("附加样式：绝对定位按父框的右下角摆，不占位置", N[16].x == N[15].x + 400 - 5 - 30 && N[16].y == N[15].y + 300 - 7 - 30 && N[16].w == 30);
+  float x, y, w, h;
+  core_inner(&N[14], &x, &y, &w, &h);
+  ok("附加样式：内容区只让出有边框的那一边", w == 50 && h == 17 && y == N[14].y);
+  char want[96];
+  snprintf(want, sizeof want, "框%g,%g,50,3#ccccccff", N[14].x, N[14].y + 17);
+  ok("单边边框：直接画一条，不走路径", strstr(paint_log(false, 0, 0, 500, 900, 0), want) && !strstr(pl, "路径"));
+
+  Fb t = {0}; // 换主题就是对在用的编号重发一遍
+  sc_style(&t, 4, 0, 50, 20, 0, 0, 0x111111ffu, SC_INK);
+  FB_OP(&t, OP_STYLE_MORE, 4, KX_BORDER | KX_MARGIN, 0, 0, 0, sc_f(3), 0, 0, sc_f(-10), 0);
+  sc_style(&t, 6, 0, 30, 30, 0, 0, 0x222222ffu, SC_INK);
+  FB_OP(&t, OP_STYLE_MORE, 6, KX_POS | KX_ABS, sc_f(NAN), sc_f(5), sc_f(NAN), sc_f(7));
+  bool again = !fb_apply(&t);
+  core_layout(500, 900);
+  ok("换主题之后，附加样式里管排版的那些还在", again && N[14].y == N[13].y + 60 - 10 && N[16].x == N[15].x + 400 - 5 - 30);
+
+  Fb g = {0};
+  sc_style(&g, 2, 1u << S_BORDER, 100, 60, 0, 0, 0xffffffffu, SC_INK); // 四角不同 + 阴影
+  FB_OP(&g, OP_STYLE_MORE, 2, KX_SHADOW | KX_RADIUS, 0, sc_f(4), sc_f(12), 0x00000080u, sc_f(20), sc_f(0), sc_f(6), sc_f(0));
+  bool shot = !fb_apply(&g);
+  core_layout(500, 900);
+  KDamage d;
+  core_take_damage(500, 900, &d);
+  paint_log(false, 0, 0, 500, 900, 0);
+  uint32_t layers = count_of(pl, "#000000");
+  if (layers < 6 || layers > 64 || !strstr(pl, "路径9@")) printf("  %s\n", pl);
+  ok("阴影分层叠出来，四角圆角的底色和边框各一条路径", shot && layers >= 6 && layers <= 64 && strstr(pl, "路径9@") && strstr(pl, "#ffffffff") && strstr(pl, "#ccccccff"));
+  ok("只重画阴影那一圈时也会画到它", count_of(paint_log(false, 0, N[12].y + 60 + 10, 500, N[12].y + 60 + 12, 0), "#000000") >= 1);
+  core_notify_damage(12);
+  bool some = core_take_damage(500, 900, &d) && !d.full;
+  ok("脏区包住阴影：框下面多出 模糊 + 下移", some && d.bounds[1] + d.bounds[3] >= N[12].y + 60 + 12 + 4);
+
+  core_reset(); // 三个叠在一起的方块，z 分别是 5、无、-1
+  Fb z = {0};
+  sc_style(&z, 1, 0, 100, 100, 0, 0, 0, SC_INK);
+  static const uint32_t col[3] = {0xff0000ffu, 0x00ff00ffu, 0x0000ffffu};
+  for (uint32_t i = 0; i < 3; i++) {
+    sc_style(&z, 10 + i, 0, 50, 50, 0, 0, col[i], SC_INK);
+    if (i == 1) FB_OP(&z, OP_STYLE_MORE, 11, KX_POS | KX_ABS, 0, sc_f(NAN), 0, sc_f(NAN));
+    else FB_OP(&z, OP_STYLE_MORE, 10 + i, KX_Z | KX_POS | KX_ABS, (uint32_t)(i ? -1 : 5), 0, sc_f(NAN), 0, sc_f(NAN));
+  }
+  sc_node(&z, 20, K_BOX, 1, 1, NULL);
+  for (uint32_t i = 0; i < 3; i++) {
+    FB_OP(&z, OP_CREATE, 21 + i, K_BOX, (10 + i) | (NF_CLICK << 16));
+    FB_OP(&z, OP_INSERT, 20, 21 + i, 0);
+  }
+  e = fb_apply(&z);
+  if (e) printf("  %s\n", e);
+  core_layout(200, 200);
+  const char *q = paint_log(false, 0, 0, 200, 200, 0), *r1 = strstr(q, "#0000ffff"), *r2 = strstr(q, "#00ff00ff"), *r3 = strstr(q, "#ff0000ff");
+  ok("z-index：小的先画，大的后画盖在上面", !e && r1 && r2 && r3 && r1 < r2 && r2 < r3);
+  ok("z-index：点下去命中的是看得见的那个", core_hit(10, 10, NULL) == 21);
+  Fb z2 = {0};
+  sc_style(&z2, 10, 0, 50, 50, 0, 0, col[0], SC_INK); // 重发 DEFSTYLE，附加的那份要跟着清掉
+  fb_apply(&z2);
+  ok("重新定义样式会清掉附加的那一份", !g_mores[10] && core_z_styles == 1);
+
+  static const uint32_t bad[][7] = {
+    {3, 12, 1u << 20, 0}, {3, 999, KX_MAXH, 0}, {4, 12, KX_MAXH, 0xbf800000u}, {4, 12, KX_ASPECT, 0x7fc00000u}, {4, 12, KX_Z, 40000}, {3, 12, KX_BORDER}, {7, 12, KX_SHADOW, 0, 0, 0x44000000u, 0},
+  };
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+    Fb b = {0};
+    fb_op(&b, OP_STYLE_MORE, (int)bad[i][0] - 1, bad[i] + 1);
+    if (!fb_apply(&b)) { kept++; printf("  第 %u 个坏样式没被拒收\n", i); }
+  }
+  ok("附加样式：不认识的位、没定义的编号、负数、NaN、缺字段都拒收", !kept);
   core_reset();
 }
 
@@ -3381,6 +3488,7 @@ int main(void) {
   m11_rich_spans();
   m12_damage_rects();
   paint_walk();
+  more_styles();
   m13_selection_and_drop();
   m16_webview_ext();
   m17_mobile_keyboard_lifecycle_share();

@@ -132,7 +132,9 @@ void core_dmg_node(uint32_t id, uint8_t mode) {
     return;
   }
   float box[4], clip[4];
-  if ((g_nodes[id].anim ? core_paint_box : core_box)(id, box, clip)) core_dmg_add_clipped(box, clip);
+  const KStyleMore *e = more_of(&g_nodes[id]);
+  bool wide = g_nodes[id].anim || (e && e->mask & (KX_SHADOW | KX_Z)); // 阴影在框外面；换层级时伸出去的子元素也要重画
+  if ((wide ? core_paint_box : core_box)(id, box, clip)) core_dmg_add_clipped(box, clip);
 }
 
 void core_dmg_before(uint32_t id, uint8_t mode) {
