@@ -220,7 +220,8 @@ export function buildSignedUpdateManifest(opts: SignUpdateOptions): {
     if (bytes.length < 64) throw Error(`二进制文件过小（< 64 字节）：${file}`);
     const tag = platKeys.filter(k => filesByPlatform[k] === file).length > 1 ? 'macos' : platform; // 通用二进制两种芯片共用一份，别传两遍
     const name = app ? `${basename(file)}-${tag}` : basename(file); // .app 里的程序单独拷一份出来，好上传
-    platforms[platform] = { url: app ? place(name, bytes) : urlOf(name), ...signed(platform, bytes), ...delta(name, bytes), ...(app ? { bundle: bundleOf(app, file, platform, tag) } : {}) };
+    const here = !siteDir || (!app && dirname(file) === siteDir); // 已经在清单旁边的不用再拷
+    platforms[platform] = { url: here ? urlOf(name) : place(name, bytes), ...signed(platform, bytes), ...delta(name, bytes), ...(app ? { bundle: bundleOf(app, file, platform, tag) } : {}) };
   }
 
   const manifest: SignedUpdateManifest = {

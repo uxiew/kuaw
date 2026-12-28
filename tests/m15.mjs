@@ -203,7 +203,7 @@ check(
   writeFileSync(join(thinDir, 'probe-arm'), macArmBin);
   writeFileSync(join(thinDir, 'probe-intel'), fakeX64);
   const tr = await kuawCli(['update-sign', '--update-version', '2.2.0', '--key', privKeyPath, '--out', thinOut, thinDir]), tp = existsSync(thinOut) ? JSON.parse(readFileSync(thinOut, 'utf8')).platforms : {};
-  check('kuaw update-sign 认得出只含一种芯片的 macOS 程序', tr.code === 0 && Object.keys(tp).sort().join() === 'macos-arm64,macos-x64' && tp['macos-x64'].url.includes('probe-intel'), [tr.out, tp]);
+  check('kuaw update-sign 认得出只含一种芯片的 macOS 程序', tr.code === 0 && Object.keys(tp).sort().join() === 'macos-arm64,macos-x64' && tp['macos-x64'].url === 'probe-intel' && existsSync(join(W, 'probe-intel')), [tr.out, tp]); // 要上传的都放到清单旁边
 }
 
 // ============================================================================
