@@ -5,17 +5,22 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { audit } from './binary-audit.ts';
+import { nativeSpan } from './packer.ts';
 
 // RFC 8410 Ed25519 PKCS#8 DER 固定前缀（16 字节，后接 32 字节原始私钥种子）
 const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 const UPDATE_DOMAIN = 'kuaw-update-v1';
 const SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
 
+/** keep：新文件里 [from, to) 这一段用户手上已经有了，别的字节都在 url 那个小文件里 */
+export interface UpdateDelta { readonly url: string; readonly size: number; readonly keep: readonly [from: number, to: number] }
 export interface SignedPlatformAsset {
   readonly url: string;
   readonly size: number;
   readonly sha256: string;
   readonly signature: string;
+  /** 见 @kuaw/updater 的 UpdateDelta */
+  readonly delta?: UpdateDelta;
 }
 
 export interface SignedUpdateManifest {
@@ -162,7 +167,7 @@ export function buildSignedUpdateManifest(opts: SignUpdateOptions): {
     const p = resolve(raw);
     if (!existsSync(p)) throw Error(`找不到输入路径：${p}`);
     const candidates = statSync(p).isDirectory()
-      ? readdirSync(p).map(n => join(p, n)).filter(f => statSync(f).isFile() && !/\.(json|txt|dmg|zip|gz|deb|aar)$/i.test(f)).sort()
+      ? readdirSync(p).map(n => join(p, n)).filter(f => statSync(f).isFile() && !/\.(json|txt|dmg|zip|gz|deb|aar|delta)$/i.test(f)).sort()
       : [p];
     for (const f of candidates) {
       const plats = detectBinaryPlatforms(f);
@@ -178,7 +183,16 @@ export function buildSignedUpdateManifest(opts: SignUpdateOptions): {
     throw Error('未找到任何可签名的桌面单文件可执行程序');
   }
 
-  const platforms: Record<string, SignedPlatformAsset> = {};
+  const platforms: Record<string, SignedPlatformAsset> = {}, deltaDir = opts.outFile ? dirname(resolve(opts.outFile)) : '';
+  /** 增量包：去掉原生那一段之后剩下的字节。不用签名：客户端拼完要和上面签过名的整包摘要对上，对不上就改下整包 */
+  const delta = (file: string, bytes: Buffer): { delta?: UpdateDelta } => {
+    const keep = deltaDir ? nativeSpan(bytes) : null;
+    if (!keep || keep[1] - keep[0] < bytes.length * 0.3) return {};
+    const name = `${basename(file)}.delta`, rest = Buffer.concat([bytes.subarray(0, keep[0]), bytes.subarray(keep[1])]);
+    mkdirSync(deltaDir, { recursive: true });
+    writeFileSync(join(deltaDir, name), rest);
+    return { delta: { url: baseUrl ? `${baseUrl}/${encodeURIComponent(name)}` : name, size: rest.length, keep } };
+  };
   for (const platform of platKeys) {
     const file = filesByPlatform[platform]!;
     const bytes = readFileSync(file);
@@ -192,7 +206,7 @@ export function buildSignedUpdateManifest(opts: SignUpdateOptions): {
     }
     const fileName = basename(file);
     const url = baseUrl ? `${baseUrl}/${encodeURIComponent(fileName)}` : fileName;
-    platforms[platform] = { url, size, sha256, signature: sigBuf.toString('base64') };
+    platforms[platform] = { url, size, sha256, signature: sigBuf.toString('base64'), ...delta(file, bytes) };
   }
 
   const manifest: SignedUpdateManifest = {

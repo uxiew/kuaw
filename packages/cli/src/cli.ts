@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { build } from './build.ts';
 import { explain } from './compiler.ts';
@@ -128,6 +128,8 @@ export async function main(argv: string[]) {
       outFile,
     });
     console.log(`已签名生成 ${outFile}（版本 ${res.manifest.version}，公钥 ${res.publicKeyHex.slice(0, 16)}…，覆盖平台：${Object.keys(res.manifest.platforms).join(', ')}）`);
+    const small = Object.entries(res.manifest.platforms).filter(([, a]) => a.delta).map(([p, a]) => `${p} ${(a.delta!.size / 1024).toFixed(0)} KB（整包 ${(a.size / 1024).toFixed(0)} KB）`);
+    if (small.length) console.log(`增量包在 ${dirname(resolve(outFile))}，后缀 .delta，和程序一起传上去。没传也能更新，只是要下整包：${small.join('，')}`);
     return;
   }
   if ((cmd === 'test' || cmd === 'npm-pack') && !IN_REPO) throw Error(`kuaw ${cmd} 只能在 kuaw 仓库里用`);

@@ -13,7 +13,6 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { buildNative } from '../../../native/scripts/build-native.mjs';
 import { ar, tgz, zip, type Entry } from './archive.ts';
 import { auditElf } from './binary-audit.ts';
-import { build } from './build.ts';
 import { bundleApp, checkAppId, readApp, type AppConfig } from './compiler.ts';
 import { icns, icoImages, loadIcon, type IconSet } from './icon.ts';
 import { ensureStub, packApp, resolveArch, type TargetArch } from './packer.ts';
@@ -82,9 +81,16 @@ const entriesOf = (d: string): Entry[] => filesIn(d).map(f => ({ name: relative(
 /** 出一个单文件程序。没有 C 扩展时不需要编译器。stub 给定制过的空壳（Windows 先写好资源的那个） */
 async function program(m: Meta, target: 'macos' | 'windows' | 'linux', arch: TargetArch, tmp: string, stub?: string): Promise<Buffer> {
   const out = join(tmp, `${m.bin}-${target}-${arch}${target === 'windows' ? '.exe' : ''}`); // zig 见到没有后缀的 Windows 产物会自己加 .exe
-  if (m.exts.length) await build(m.app.dir, target, arch, out, m.exts);
-  else await packApp({ dir: m.app.dir, target, arch, out, stub, quiet: true });
+  await packApp({ dir: m.app.dir, target, arch, out, stub: stub ?? await shellOf(m, target, arch, tmp), exts: m.exts, quiet: true });
   return readFileSync(out);
+}
+/** 带扩展的应用先编一个带扩展的空壳，再和普通应用一样把 JS 封在末尾。不把 JS 编进代码里：
+ *  那样只改一行业务代码，整个程序的字节就全变了，自更新没法只下变了的部分 */
+async function shellOf(m: Meta, target: 'macos' | 'windows' | 'linux', arch: TargetArch, tmp: string): Promise<string | undefined> {
+  if (!m.exts.length) return undefined;
+  const out = join(tmp, `shell-${target}-${arch}${target === 'windows' ? '.exe' : ''}`);
+  await buildNative({ target, arch, kind: 'stub', exts: m.exts, extBaseDir: m.app.dir, out });
+  return out;
 }
 
 /** 编进应用的第三方代码的许可证，每种包里都要带一份 */
@@ -165,12 +171,9 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
 async function windows(m: Meta, out: string, tmp: string): Promise<string[]> {
   const [a = 0, b = 0, c = 0] = core(m.version).split('.').map(Number), stem = `${m.bin}-${m.version}-windows-x64`, exe = join(out, `${stem}.exe`);
   const res = { icons: icoImages(m.icon), version: [a, b, c, 0] as [number, number, number, number], strings: { FileDescription: m.title, ProductName: m.title, FileVersion: m.version, ProductVersion: m.version, LegalCopyright: m.copyright, OriginalFilename: `${m.bin}.exe` } };
-  if (m.exts.length) writeFileSync(exe, injectPeResources(await program(m, 'windows', 'x64', tmp), res)); // JS 编在程序里，没有末尾载荷，写完就行
-  else { // 先给空壳写资源，再封 JS，顺序不能反（见 pe-resource.ts）
-    const shell = join(tmp, 'shell.exe');
-    writeFileSync(shell, injectPeResources(readFileSync(await ensureStub('windows')), res));
-    writeFileSync(exe, await program(m, 'windows', 'x64', tmp, shell));
-  }
+  const shell = join(tmp, 'shell.exe'); // 先给空壳写资源，再封 JS，顺序不能反（见 pe-resource.ts）
+  writeFileSync(shell, injectPeResources(readFileSync(await shellOf(m, 'windows', 'x64', tmp) ?? await ensureStub('windows')), res));
+  writeFileSync(exe, await program(m, 'windows', 'x64', tmp, shell));
   const sign = process.env.KUAW_WIN_SIGN_CMD?.trim();
   if (sign) {
     const q = process.platform === 'win32' ? `"${exe}"` : `'${exe.replaceAll("'", "'\\''")}'`, cmd = sign.includes('{file}') ? sign.replaceAll('{file}', () => q) : `${sign} ${q}`;

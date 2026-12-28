@@ -12,7 +12,9 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { audit, buildNative } from '../native/scripts/build-native.mjs';
 import { bundleApp } from '../packages/cli/src/compiler.ts';
+import { icoImages, loadIcon } from '../packages/cli/src/icon.ts';
 import { ensureStub, packElfBuffer, packMachoBuffer, packPeBuffer } from '../packages/cli/src/packer.ts';
+import { injectPeResources } from '../packages/cli/src/pe-resource.ts';
 import { fatMacho } from '../packages/cli/src/release.ts';
 import { buildSignedUpdateManifest } from '../packages/cli/src/update-sign.ts';
 import { CLI_VERSION, modulesDir } from '../packages/cli/src/workspace.ts';
@@ -205,6 +207,9 @@ let serverState = {
   mode: 'normal', // 'normal' | 'oversize' | 'corrupt' | 'slow'
   manifestHits: 0,
   binaryHits: 0,
+  delta: null, // 增量包的内容；null = 404
+  deltaMode: 'normal', // 'normal' | 'corrupt' | 'oversize' | 'slow'
+  deltaHits: 0,
 };
 
 const httpSrv = createServer((req, res) => {
@@ -213,6 +218,18 @@ const httpSrv = createServer((req, res) => {
     serverState.manifestHits++;
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(serverState.manifestJson);
+    return;
+  }
+  if (u.endsWith('.delta')) {
+    serverState.deltaHits++;
+    const d = serverState.delta, mode = serverState.deltaMode;
+    if (!d) { res.writeHead(404); res.end('没有'); return; }
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+    if (mode === 'slow') { res.write(d.subarray(0, d.length >> 1)); const t = setTimeout(() => { if (!res.destroyed) res.end(d.subarray(d.length >> 1)); }, 1500); req.on('close', () => clearTimeout(t)); return; }
+    const b = Buffer.from(d);
+    if (mode === 'corrupt') b[b.length >> 1] ^= 1;
+    for (let i = 0; i < b.length; i += 7001) res.write(b.subarray(i, i + 7001)); // 切得零碎，本机那一段会插在某一块的中间
+    res.end(mode === 'oversize' ? Buffer.alloc(5000) : undefined);
     return;
   }
   serverState.binaryHits++;
@@ -426,6 +443,69 @@ async function buildVersionedBinary({ version, stubPath, outPath, proofPath, aut
 }
 
 // ============================================================================
+// 3b. 增量更新：原生部分用本机的，只下剩下的。拼出来必须和发布的文件一个字节都不差
+// ============================================================================
+{
+  const dir = join(W, 'delta'), pub = join(dir, 'pub'), here = join(dir, 'here'); mkdirSync(pub, { recursive: true }); mkdirSync(here);
+  const js = v => Buffer.concat([Buffer.from(`globalThis.v=${JSON.stringify(v)};\n`), readFileSync(join(ROOT, 'packages/vue/src/renderer.ts')), randomBytes(v === '1.1.0' ? 40000 : 31000)]); // 长短也不一样
+  const win = { title: '增量', width: 640, height: 420 }, mac = v => packMachoBuffer(readFileSync(macStub), js(v), win), icon = loadIcon();
+  const peMeta = (v, i) => ({ icons: icoImages(i), version: [...v.split('.').map(Number), 0], strings: { FileDescription: '增量', ProductName: '增量', FileVersion: v, ProductVersion: v, LegalCopyright: '', OriginalFilename: 'a.exe' } }); // 资源段里有版本号，每版都不一样
+  const signed = v => { const f = join(dir, `signed-${v}`); writeFileSync(f, mac(v), { mode: 0o755 }); if (process.platform === 'darwin') spawnSync('codesign', ['-f', '-s', '-', '--options', 'runtime', f]); return readFileSync(f); }; // 换成 codesign 自己签的，正式证书也是这个形状
+  const make = {
+    'macos-arm64': mac, 'macos-x64': v => fatMacho([mac(v), mac(v)]), 'macos-signed': signed,
+    'windows-x64': v => packPeBuffer(injectPeResources(readFileSync(winStub), peMeta(v, icon)), js(v), win), 'linux-x64': v => packElfBuffer(readFileSync(linX64Stub), js(v), win), 'linux-arm64': v => packElfBuffer(readFileSync(linArmStub), js(v), win),
+  };
+  const got = {};
+  const update = async (plat, old, opts = {}) => {
+    const c = await checkUpdate({ manifestUrl, currentVersion: '1.0.0', publicKey: pubKeyHex, platform: plat });
+    serverState.binaryHits = serverState.deltaHits = 0;
+    return downloadUpdate(c, { targetPath: old, ...opts });
+  };
+  for (const [plat, fn] of Object.entries(make)) {
+    const next = fn('1.1.0'), old = join(here, plat), file = join(pub, plat);
+    writeFileSync(old, fn('1.0.0')); writeFileSync(file, next);
+    const m = buildSignedUpdateManifest({ version: '1.1.0', privateKey: privKeyPath, inputs: [`${plat}=${file}`], baseUrl, pubDate: '2026-12-26', outFile: join(pub, 'latest.json') }).manifest;
+    serverState.manifestJson = JSON.stringify(m); serverState.binaryBuf = next; serverState.delta = existsSync(`${file}.delta`) ? readFileSync(`${file}.delta`) : null;
+    const seen = [], st = await update(plat, old, { onProgress: p => seen.push(p) }), same = readFileSync(st.stagedPath).equals(next);
+    got[plat] = { same, kb: Math.round(st.downloaded / 1024), of: Math.round(next.length / 1024), hits: [serverState.deltaHits, serverState.binaryHits], bar: seen.at(-1)?.percent === 100 && seen.at(-1).totalBytes === st.downloaded, ok: plat !== 'macos-signed' || process.platform !== 'darwin' || spawnSync('codesign', ['--verify', '--strict', st.stagedPath]).status === 0 };
+    rmSync(st.stagedPath);
+  }
+  note(`增量下载：${Object.entries(got).map(([k, g]) => `${k} ${g.kb} KB（整包 ${g.of} KB）`).join('，')}`);
+  check('六种产物的增量更新：只请求增量包，拼出来和发布的文件逐字节相同，签名照样有效，进度走到 100%', Object.entries(got).every(([k, g]) => g.same && g.ok && g.bar && g.hits.join() === '1,0' && g.kb < g.of * (k === 'macos-x64' ? 0.65 : 0.25)), got);
+
+  // 坏情况。留着最后一种（linux-arm64）的清单，每次换一个毛病
+  const plat = 'linux-arm64', next = serverState.binaryBuf, good = serverState.delta, m = JSON.parse(serverState.manifestJson), old = join(here, plat), clean = () => readdirSync(here).length === Object.keys(make).length;
+  const fall = async () => { const st = await update(plat, old), r = readFileSync(st.stagedPath).equals(next) && st.downloaded === next.length && serverState.binaryHits === 1; rmSync(st.stagedPath); return r; };
+  const quiet = console.warn, said = []; console.warn = x => said.push(x);
+  const bad = {};
+  serverState.delta = null; bad['增量包没传上去'] = await fall();
+  serverState.delta = good; serverState.deltaMode = 'corrupt'; bad['增量包坏了一个字节'] = await fall();
+  serverState.deltaMode = 'oversize'; bad['增量包比说好的长'] = await fall();
+  serverState.deltaMode = 'normal';
+  const orig = readFileSync(old), other = Buffer.from(orig); other[200000] ^= 1; writeFileSync(old, other); bad['本机的原生部分不一样（换了 kuaw 版本）'] = await fall();
+  writeFileSync(old, orig.subarray(0, 100000)); bad['本机的程序比要取的那段还短'] = await fall() && serverState.deltaHits === 0;
+  writeFileSync(old, orig);
+  const d0 = m.platforms[plat].delta;
+  for (const [i, d] of [{ ...d0, keep: [0, 1e15] }, { ...d0, keep: [-5, d0.keep[1]] }, { ...d0, keep: ['0', d0.keep[1]] }, { ...d0, keep: [500, 400] }, { ...d0, size: d0.size + 1 }, { ...d0, url: '' }, { ...d0, keep: null }, 'x', 7].entries()) {
+    serverState.manifestJson = JSON.stringify({ ...m, platforms: { [plat]: { ...m.platforms[plat], delta: d } } });
+    if (!(await fall()) || serverState.deltaHits) bad[`清单里的增量信息写坏了 ${i}`] = false;
+  }
+  // 清单被人改了：指去拼一个别的文件。签名管着最终的摘要，拼出来对不上，照样退回整包
+  serverState.manifestJson = JSON.stringify({ ...m, platforms: { [plat]: { ...m.platforms[plat], delta: { ...d0, keep: [16, d0.keep[1] + 16] } } } }); bad['增量信息被人篡改'] = await fall();
+  serverState.manifestJson = JSON.stringify(m);
+  console.warn = quiet;
+  check('增量走不通就自动改下整包，结果一样对：没上传、损坏、超长、本机原生部分不同、清单写坏、被篡改', Object.values(bad).every(Boolean) && clean() && said.length >= 5, { bad, 残留: readdirSync(here), said: said.length });
+
+  serverState.deltaMode = 'corrupt'; serverState.mode = 'corrupt'; console.warn = () => {};
+  const code = async fn => { try { await fn(); return '没报错'; } catch (e) { return e.code; } };
+  const both = await code(() => update(plat, old)); serverState.mode = 'normal'; console.warn = quiet;
+  serverState.deltaMode = 'slow'; const ac = new AbortController(); setTimeout(() => ac.abort(), 60);
+  const stop = await code(() => update(plat, old, { signal: ac.signal })), after = [serverState.deltaHits, serverState.binaryHits]; serverState.deltaMode = 'normal';
+  check('增量和整包都坏了就拒收；增量下到一半取消，不会偷偷改下整包；都不留临时文件，原程序没动', both === 'SHA256_MISMATCH' && stop === 'DOWNLOAD_ABORTED' && after.join() === '1,0' && clean() && readFileSync(old).equals(orig), { both, stop, after, 残留: readdirSync(here) });
+  serverState.delta = null;
+}
+
+// ============================================================================
 // 4. 真实封包单文件自更新与自动重启闭环（无头 + ASan+UBSan + 真 macOS GUI 单文件）
 // ============================================================================
 for (const [label, stub] of [['无头单文件', hlBin], ['无头单文件（ASan + UBSan）', hlSan]]) {
@@ -445,10 +525,14 @@ for (const [label, stub] of [['无头单文件', hlBin], ['无头单文件（ASa
     appId: 'dev.kuaw.selfupdate',
     notes: '零停机平滑热更新',
     pubDate: '2026-12-26',
+    outFile: join(dir, 'pub', 'latest.json'),
   }).manifest;
   serverState.manifestJson = JSON.stringify(mf);
   serverState.binaryBuf = nextBuf;
   serverState.mode = 'normal';
+  const byDelta = stub === hlBin; // 两条路都在真程序里走一遍：普通版走增量，ASan 版下整包
+  serverState.delta = byDelta ? readFileSync(join(dir, 'pub', 'app-v110.delta')) : null;
+  serverState.binaryHits = serverState.deltaHits = 0;
 
   const h = launch(liveExe);
   await h.cmd('start');
@@ -466,6 +550,7 @@ for (const [label, stub] of [['无头单文件', hlBin], ['无头单文件（ASa
   const afterDl = await h.text();
   check(`${label} 流式分块下载、进度回调 100% 与 SHA-256 校验落盘完成`, afterDl.some(t => t.includes('进度 100%')) && afterDl.some(t => t.includes('已就绪 1.1.0')), afterDl);
 
+  const hits = [serverState.deltaHits, serverState.binaryHits]; // 普通版只下了增量包；ASan 版先试增量，404 之后下整包
   // 无头宿主由 stdin REPL 驱动：先原子替换运行中的自身二进制，退出后再直接启动同一路径验证已升级为 v1.1.0（GUI 自动重启在 4.2 实测）
   rmSync(proof, { force: true });
   await h.cmd('click 替换不重启');
@@ -483,8 +568,9 @@ for (const [label, stub] of [['无头单文件', hlBin], ['无头单文件（ASa
   const expectNextSha = createHash('sha256').update(nextBuf).digest('hex');
   check(
     `${label} 原子替换运行中自身可执行文件后重启同一路径即升级为 v1.1.0（磁盘哈希一致、无报错）`,
-    p1.version === '1.1.0' && upgradedTexts.some(t => t.includes('应用版本 1.1.0')) && diskSha === expectNextSha && !h.err && !h2.err,
-    { p1, upgradedTexts, diskSha, expectNextSha, err: [h.err, h2.err] },
+    p1.version === '1.1.0' && upgradedTexts.some(t => t.includes('应用版本 1.1.0')) && diskSha === expectNextSha && !h2.err &&
+      (byDelta ? !h.err && hits.join() === '1,0' : /^\[kuaw\] 增量更新没成，改下整包：[^\n]*404[^\n]*\n$/.test(h.err) && hits.join() === '1,1'),
+    { p1, upgradedTexts, diskSha, expectNextSha, hits, err: [h.err, h2.err] },
   );
 }
 
@@ -503,9 +589,12 @@ if (process.platform === 'darwin') {
     appId: 'dev.kuaw.selfupdate',
     notes: 'macOS 真 GUI 自更新',
     pubDate: '2026-12-26',
+    outFile: join(guiDir, 'pub', 'latest.json'),
   }).manifest;
   serverState.manifestJson = JSON.stringify(mf);
   serverState.binaryBuf = guiNextBuf;
+  serverState.delta = readFileSync(join(guiDir, 'pub', 'kuaw-gui-v110.delta'));
+  serverState.binaryHits = serverState.deltaHits = 0;
   serverState.mode = 'normal';
 
   const child = spawn(guiExe, [], { env: { ...process.env, KUAW_HIDDEN: '1' }, stdio: 'ignore' });
@@ -526,8 +615,8 @@ if (process.platform === 'darwin') {
   const a = audit(guiExe);
   note(`真实 macOS GUI 单文件热升级完成：${(a.bytes / 1048576).toFixed(2)} MB，codesign 退出码 ${cs.status}`);
   check(
-    '真实 macOS AppKit 单文件运行中自我替换并平滑重启至 v1.1.0，替换后通过 /usr/bin/codesign --strict 与 < 1.2 MB 审计',
-    upgraded?.version === '1.1.0' && cs.status === 0 && a.bytes < 1.2 * 1048576 && !a.bad.length && !existsSync(`${guiExe}.old`),
+    '真实 macOS AppKit 单文件只下增量包、运行中自我替换并平滑重启至 v1.1.0，替换后通过 /usr/bin/codesign --strict 与 < 1.2 MB 审计',
+    upgraded?.version === '1.1.0' && [serverState.deltaHits, serverState.binaryHits].join() === '1,0' && cs.status === 0 && a.bytes < 1.2 * 1048576 && !a.bad.length && !existsSync(`${guiExe}.old`),
     { upgraded, codesign: cs.status, bytes: a.bytes },
   );
 }

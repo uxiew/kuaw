@@ -349,9 +349,9 @@ async function winPart() {
   check('对封过包、签过名的 .exe 再写资源：旧载荷和旧证书先切掉，重复写不会越写越大', once.equals(again) && !once.includes('KUAWPACK') && !peResources(once).cert && Object.keys(peResources(once).res[3]).length === 1, [once.length, again.length]);
   const s = checkSums(out); check('Windows SHA256SUMS.txt 摘要对得上', s.ok && s.names.length === 2, s.names);
 }
-async function extPart() { // --ext 走从源码编译的路，JS 编在程序里，同样要写进资源
+async function extPart() { // --ext 先从源码编一个带扩展的空壳，之后和普通应用一样：写资源，再把 JS 封在末尾
   const out = join(REL, 'win-ext'), r = await kuaw(['release', proof, '--target', 'windows', '--ext', 'keychain', '--out', out]), f = join(out, 'proof-app-1.2.3-windows-x64.exe'), b = existsSync(f) ? readFileSync(f) : null, p = b && peResources(b);
-  check('带 C 扩展的 Windows 发布包：从源码编译的 .exe 也写入图标和版本信息', r.code === 0 && !!b && !auditPe(f).bad.length && !footerAt(b, b.length - 128) && jsIn(b).includes('发布载荷标记') && p.imageOk && Object.keys(p.res[3]).length === 6, r.out.slice(-600));
+  check('带 C 扩展的 Windows 发布包：从源码编译的 .exe 也写入图标和版本信息，JS 完好地封在末尾', r.code === 0 && !!b && !auditPe(f).bad.length && payloadOk(b, footerAt(b, b.length - 128)) && p.imageOk && Object.keys(p.res[3]).length === 6, r.out.slice(-600));
 }
 async function linuxPart() {
   const out = join(REL, 'linux'), r = [await kuaw(['release', proof, '--target', 'linux', '--arch', 'arm64', '--out', out]), await kuaw(['release', proof, '--target', 'linux', '--arch', 'x64', '--out', out])], ok = [];

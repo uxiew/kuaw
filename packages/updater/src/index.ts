@@ -8,7 +8,7 @@ export { compareSemver, isNewerVersion, parseSemver, type ParsedSemver } from '.
 export {
   applyStagedUpdate, checkUpdate, downloadAndInstall, downloadUpdate, UpdaterError,
   type ApplyUpdateOptions, type CheckUpdateOptions, type DownloadAndInstallOptions, type DownloadUpdateOptions,
-  type StagedUpdate, type UpdateCheckResult, type UpdateManifest, type UpdatePlatformAsset,
+  type StagedUpdate, type UpdateCheckResult, type UpdateDelta, type UpdateManifest, type UpdatePlatformAsset,
   type UpdateProgress, type UpdaterErrorCode,
 } from './updater.ts';
 export { useUpdater, type UpdaterState, type UpdaterStatus, type UseUpdaterOptions } from './vue.ts';

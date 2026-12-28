@@ -4,10 +4,11 @@
 // 3. ext-sqlite 百万行压测门禁：WAL 文件持久化、FTS5、JSON1、BigInt/BLOB 零拷贝往返，以及后台 C Worker 扫描 1,000,000 行本地数据时 UI 主线程 120Hz 虚拟表滚动帧耗时增量 < 0.2 ms、0 白屏；
 // 4. ext-keychain 加密凭据与跨端构建门禁：UTF-8/二进制密钥存取、磁盘密文单比特篡改拒收、--child node 开发态双管道同构、三端 kuaw build --ext 二进制审计与 kuaw pack 零膨胀护栏。
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { audit, buildNative } from '../native/scripts/build-native.mjs';
 import { aliasPlugin, baseOptions, bundleApp, esbuild, vuePlugin } from '../packages/cli/src/compiler.ts';
+import { nativeSpan } from '../packages/cli/src/packer.ts';
 import { APP, BUILD_DIR, check, finish, launch, note, ROOT, TMP } from './lib.mjs';
 
 const cli = join(ROOT, 'packages/cli/bin/kuaw.mjs');
@@ -731,6 +732,20 @@ createApp(App).mount();
       bWin: bWin.status === 0 ? aWin : `${bWin.stdout}${bWin.stderr}`,
       bLin: bLin.status === 0 ? aLin : `${bLin.stdout}${bLin.stderr}`,
     });
+
+  { // 带扩展的应用发布时也是空壳 + 末尾载荷：改了业务代码，原生那一段一个字节都不能变，自更新才能只下变了的部分
+    const main = join(extAppDir, 'src/main.ts'), was = readFileSync(main, 'utf8'), pack = tag => {
+      const out = join(TMP, `m8-rel-${tag}-${process.pid}`), rs = ['windows', 'linux'].map(t => spawnSync(process.execPath, [cli, 'release', extAppDir, '--target', t, ...(t === 'linux' ? ['--arch', 'x64'] : []), '--out', out], { cwd: ROOT, encoding: 'utf8' }));
+      const files = () => (existsSync(out) ? readdirSync(out) : []).map(f => join(out, f)), tgz = files().find(f => f.endsWith('.tar.gz')), exe = files().find(f => f.endsWith('.exe'));
+      if (tgz) spawnSync('tar', ['xzf', tgz, '--strip-components', '1', '-C', out]);
+      const elf = files().find(f => statSync(f).size > 5e5 && readFileSync(f).readUInt32BE(0) === 0x7f454c46), r = { log: rs.map(x => x.status || `${x.stdout}${x.stderr}`.slice(-200)), pe: exe && readFileSync(exe), elf: elf && readFileSync(elf) };
+      rmSync(out, { recursive: true, force: true });
+      return r;
+    };
+    const a = pack('a'); writeFileSync(main, `${was}\n(globalThis as any).__rev = '改了一行';\n`); const b = pack('b');
+    const same = k => { const s = a[k] && b[k] && nativeSpan(b[k]); return !!s && a[k].subarray(...s).equals(b[k].subarray(...s)) && !a[k].equals(b[k]) && s[1] - s[0] > b[k].length * 0.8; };
+    check('kuaw release 带扩展的应用：改一行业务代码，原生那一段逐字节不变（自更新只用下剩下的）', same('pe') && same('elf'), [a.log, b.log]);
+  }
 
   rmSync(extAppDir, { recursive: true, force: true });
   for (const f of [outMac, outWin, outLin]) rmSync(f, { force: true });

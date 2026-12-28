@@ -108,6 +108,26 @@ function stubNativeBytes(target: PackTarget, stub: Buffer): number {
   return target === 'macos' ? machoBaseEnd(stub) : overlayStart(stub);
 }
 
+/** 封过包的程序里，哪一段是不随业务代码变的原生部分。同一版 kuaw 打出来的两个版本，这一段位置和内容都一样，自更新就不用再下它。
+ *  文件头不算：里面记着载荷大小、签名位置。没封过包（kuaw build 把 JS 编进了代码段）返回 null */
+export function nativeSpan(b: Buffer): [from: number, to: number] | null {
+  if (b.length < 1024) return null;
+  if (b.readUInt32BE(0) === 0xcafebabe) { // 通用二进制只管第一片：后面几片的位置会被前一片的 JS 撑着走
+    const at = b.readUInt32BE(16), span = nativeSpan(b.subarray(at, at + b.readUInt32BE(20)));
+    return span && [at + span[0], at + span[1]];
+  }
+  if (b.readUInt32LE(0) === 0xfeedfacf) {
+    const to = machoBaseEnd(b);
+    return b.indexOf('KUAWPACK', to, 'latin1') < 0 ? null : [Math.ceil((32 + b.readUInt32LE(20)) / 4096) * 4096, to];
+  }
+  if (b.readUInt32BE(0) === 0x7f454c46) { const to = overlayStart(b); return to === b.length ? null : [0, to]; }
+  if (b.toString('latin1', 0, 2) !== 'MZ') return null;
+  const pe = b.readUInt32LE(0x3c), opt = pe + 24, cert = b.readUInt32LE(opt + 144), body = cert ? b.subarray(0, cert) : b, end = overlayStart(body);
+  if (end === body.length) return null;
+  const last = opt + b.readUInt16LE(pe + 20) + (b.readUInt16LE(pe + 6) - 1) * 40; // 资源段在最后，里面有版本号
+  return [b.readUInt32LE(opt + 60), b.toString('latin1', last, last + 6) === '.rsrc\0' ? b.readUInt32LE(last + 20) : end];
+}
+
 export function packMachoBuffer(stub: Buffer, source: Buffer, win: PackWindow, ident = 'kuaw-app'): Buffer {
   const js = packJs(source), body = withMeta(js, win);
   if (stub.length < 32 || stub.readUInt32LE(0) !== 0xfeedfacf) throw Error('基底文件不是 64 位 Mach-O 可执行文件');

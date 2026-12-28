@@ -848,6 +848,7 @@ void exts; void res.buffer;
      --out /tmp/kuaw-build/dist/latest.json \
      /tmp/kuaw-build/dist/
    ```
+   清单旁边还会多出几个 `.delta` 文件，那是**增量包**，和程序一起传上去：用户只下变了的部分。改一行业务代码，实测 Kex 的 macOS 版从 2155 KB 降到 140 KB，Windows 从 2913 KB 降到 150 KB。
 3. **在应用中接入响应式 `useUpdater()`（或命令式 `checkUpdate` / `downloadAndInstall`）**：
    ```vue
    <script setup lang="ts">
@@ -874,6 +875,13 @@ void exts; void res.buffer;
      </View>
    </template>
    ```
+
+增量包不用写代码，也不用管它成不成：
+
+- **什么时候能用上**：新旧两版是同一版 kuaw 打出来的。换了 kuaw 版本、加了扩展，原生部分就变了，会自动改下整包，控制台有一行说明。
+- **没传、传错、下坏了都不影响更新**，同样自动改下整包。拼出来的文件要和签过名的整包摘要一字不差才会用。
+- 用 `kuaw pack` 或 `kuaw release` 出的程序才有。`kuaw build` 把业务代码编进了程序内部，没有能复用的部分。macOS 通用二进制（两种芯片合一）只能省一半左右，想省得多就按芯片分开发。
+- 想知道这次有没有用上，看 `downloadUpdate()` 返回的 `downloaded`，比 `size` 小就是用上了。
 
 安全边界与宿主替换行为：
 

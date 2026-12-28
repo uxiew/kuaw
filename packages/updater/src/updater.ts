@@ -41,6 +41,16 @@ export interface UpdatePlatformAsset {
   readonly sha256: string;
   /** 对 kuaw-update-v1 规范化记录的 64 字节 Ed25519 签名（Hex 或 Base64） */
   readonly signature: string;
+  /** 有的话先试它，不成再下整包 */
+  readonly delta?: UpdateDelta;
+}
+/** 增量包：同一版 kuaw 打出来的程序，原生那一大段每次都一样，只下别的部分。
+ *  这几项没有签名，也不用信：拼出来的整个文件照样要和签过名的 size、sha256 对上 */
+export interface UpdateDelta {
+  readonly url: string;
+  readonly size: number;
+  /** 新文件里 [from, to) 这一段从本机现在这个程序的同一位置取 */
+  readonly keep: readonly [from: number, to: number];
 }
 
 export interface UpdateManifest {
@@ -107,6 +117,8 @@ export interface StagedUpdate {
   readonly targetPath: string;
   readonly size: number;
   readonly sha256: string;
+  /** 实际下载了多少字节。比 size 小就是增量更新生效了 */
+  readonly downloaded: number;
 }
 
 export interface ApplyUpdateOptions {
@@ -144,7 +156,15 @@ function validateAssetShape(raw: unknown, platform: string): UpdatePlatformAsset
   if (!url || !Number.isSafeInteger(size) || size < 64 || !/^[0-9a-f]{64}$/.test(sha256) || !signature) {
     throw new UpdaterError('MANIFEST_INVALID', `更新清单平台项 "${platform}" 缺少合法的 url / size(>=64) / sha256 / signature`);
   }
-  return { url, size, sha256, signature };
+  const delta = readDelta(r.delta, size);
+  return { url, size, sha256, signature, ...(delta ? { delta } : {}) };
+}
+/** 写得不对就当没有，照样能下整包 */
+function readDelta(raw: unknown, full: number): UpdateDelta | null {
+  const d = raw as Partial<UpdateDelta> | null | undefined, [from, to] = Array.isArray(d?.keep) ? d.keep as unknown[] : [];
+  if (typeof d?.url !== 'string' || !d.url.trim() || !Number.isSafeInteger(from) || !Number.isSafeInteger(to)) return null;
+  const a = from as number, b = to as number;
+  return a >= 0 && a < b && b <= full && d.size === full - (b - a) && d.size > 0 ? { url: d.url.trim(), size: d.size, keep: [a, b] } : null;
 }
 
 /** 检查远端 latest.json 是否有经过 Ed25519 合法签名的新版本（在下载二进制前即完成验签与防降级校验） */
@@ -306,87 +326,83 @@ export async function downloadUpdate(
     extSignal.addEventListener('abort', onExtAbort, { once: true });
   }
 
-  const hasher = new Sha256();
-  let transferredBytes = 0;
-  const totalBytes = checked.asset.size;
-
-  try {
-    let resp: Response;
+  /** 下载 url，每来一块交给 sink。超过 limit 立刻掐断。返回一共收了多少 */
+  const pull = async (url: string, limit: number, sink: (chunk: Uint8Array) => void | Promise<void>): Promise<number> => {
+    let resp: Response, got = 0;
     try {
-      resp = await fetch(checked.downloadUrl, {
-        method: 'GET',
-        headers: options.headers,
-        signal: ac.signal,
-      });
+      resp = await fetch(url, { method: 'GET', headers: options.headers, signal: ac.signal });
     } catch (e) {
-      if (ac.signal.aborted || (e as { name?: string })?.name === 'AbortError') {
-        throw new UpdaterError('DOWNLOAD_ABORTED', '更新包下载已取消');
-      }
+      if (ac.signal.aborted || (e as { name?: string })?.name === 'AbortError') throw new UpdaterError('DOWNLOAD_ABORTED', '更新包下载已取消');
       throw new UpdaterError('DOWNLOAD_FAILED', `下载更新包失败: ${(e as Error)?.message ?? String(e)}`);
     }
-    if (!resp.ok) {
-      throw new UpdaterError('DOWNLOAD_FAILED', `下载更新包失败（HTTP ${resp.status}）`);
-    }
-
-    const pushChunk = (chunk: Uint8Array) => {
+    if (!resp.ok) throw new UpdaterError('DOWNLOAD_FAILED', `下载更新包失败（HTTP ${resp.status}）`);
+    const take = async (chunk: Uint8Array) => {
       if (!chunk.byteLength) return;
-      transferredBytes += chunk.byteLength;
-      if (transferredBytes > totalBytes) {
-        ac.abort();
-        throw new UpdaterError('SIZE_MISMATCH', `更新包实际字节流超出签名声明上限（>${totalBytes} 字节），已立即掐断`);
-      }
-      hasher.update(chunk);
-      if (!fs.writeBytes(stagedPath, chunk, { append: true })) {
-        ac.abort();
-        throw new UpdaterError('STAGE_WRITE_FAILED', '写入更新临时文件失败（磁盘空间不足或写入中断）');
-      }
-      options.onProgress?.({
-        transferredBytes,
-        totalBytes,
-        percent: Math.min(100, Math.round((transferredBytes / totalBytes) * 1000) / 10),
-      });
+      got += chunk.byteLength;
+      if (got > limit) throw new UpdaterError('SIZE_MISMATCH', `更新包实际字节流超出签名声明上限（>${limit} 字节），已立即掐断`);
+      await sink(chunk);
+      options.onProgress?.({ transferredBytes: got, totalBytes: limit, percent: Math.min(100, Math.round((got / limit) * 1000) / 10) });
     };
-
     if (resp.body) {
       const reader = resp.body.getReader();
       try {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          if (value) pushChunk(value);
+          if (value) await take(value);
         }
+      } catch (e) {
+        void reader.cancel().catch(() => {}); // 不要后面的了，别让服务器接着发
+        throw e;
       } finally {
         try { reader.releaseLock(); } catch {}
       }
-    } else {
-      pushChunk(new Uint8Array(await resp.arrayBuffer()));
-    }
-
-    if (ac.signal.aborted) {
-      throw new UpdaterError('DOWNLOAD_ABORTED', '更新包下载已取消');
-    }
-    if (transferredBytes !== totalBytes) {
-      throw new UpdaterError('SIZE_MISMATCH', `更新包字节数不完整：期望 ${totalBytes} 字节，实际接收 ${transferredBytes} 字节`);
-    }
-    const gotSha = hasher.digestHex();
-    if (!constantTimeEqualHex(gotSha, checked.asset.sha256)) {
-      throw new UpdaterError('SHA256_MISMATCH', `更新包 SHA-256 摘要校验失败：期望 ${checked.asset.sha256}，实际 ${gotSha}`);
-    }
-
-    return {
-      version: checked.latestVersion,
-      platform: checked.platform,
-      stagedPath,
-      targetPath,
-      size: totalBytes,
-      sha256: gotSha,
+    } else await take(new Uint8Array(await resp.arrayBuffer()));
+    if (ac.signal.aborted) throw new UpdaterError('DOWNLOAD_ABORTED', '更新包下载已取消');
+    if (got !== limit) throw new UpdaterError('SIZE_MISMATCH', `更新包字节数不完整：期望 ${limit} 字节，实际接收 ${got} 字节`);
+    return got;
+  };
+  /** 从头写一遍临时文件，写完核对签过名的摘要。整包和增量都走这里，没有第二条放行的路 */
+  const stage = async (fill: (put: (b: Uint8Array) => void) => Promise<number>): Promise<StagedUpdate> => {
+    const hasher = new Sha256();
+    if (!fs.writeBytes(stagedPath, new Uint8Array(0), { append: false })) throw new UpdaterError('STAGE_WRITE_FAILED', `无法写入更新临时文件: ${stagedPath}`);
+    const downloaded = await fill(b => {
+      hasher.update(b);
+      if (!fs.writeBytes(stagedPath, b, { append: true })) throw new UpdaterError('STAGE_WRITE_FAILED', '写入更新临时文件失败（磁盘空间不足或写入中断）');
+    });
+    const sha = hasher.digestHex();
+    if (!constantTimeEqualHex(sha, checked.asset.sha256)) throw new UpdaterError('SHA256_MISMATCH', `更新包 SHA-256 摘要校验失败：期望 ${checked.asset.sha256}，实际 ${sha}`);
+    return { version: checked.latestVersion, platform: checked.platform, stagedPath, targetPath, size: checked.asset.size, sha256: sha, downloaded };
+  };
+  const whole = () => stage(put => pull(checked.downloadUrl, checked.asset.size, put));
+  const patched = (d: UpdateDelta, mine: Uint8Array) => stage(async put => {
+    const [from, to] = d.keep;
+    let at = 0;
+    const local = async () => { // 分小块算摘要，中间让一让：一口气算几 MB，界面要卡上几百毫秒
+      for (let i = from; i < to; i += 65536) { put(mine.subarray(i, Math.min(to, i + 65536))); await new Promise(r => setTimeout(r)); }
     };
+    if (!from) await local();
+    return pull(resolveAssetUrl(checked.manifestUrl, d.url), d.size, async c => {
+      const head = Math.min(c.byteLength, Math.max(0, from - at));
+      if (head) { put(c.subarray(0, head)); if ((at += head) === from) await local(); }
+      if (head < c.byteLength) put(c.subarray(head));
+    });
+  });
+
+  try {
+    const d = checked.asset.delta, mine = d ? fs.readBytes(targetPath) : null;
+    if (d && mine && mine.byteLength >= d.keep[1]) {
+      try { return await patched(d, mine); } catch (e) {
+        if (ac.signal.aborted || (e as { code?: string })?.code === 'STAGE_WRITE_FAILED') throw e;
+        console.warn(`[kuaw] 增量更新没成，改下整包：${(e as Error)?.message ?? e}`); // 多半是换了 kuaw 版本，原生部分变了
+      }
+    }
+    return await whole();
   } catch (e) {
+    ac.abort();
     fs.remove(stagedPath);
     if (e instanceof UpdaterError) throw e;
-    if (ac.signal.aborted || (e as { name?: string })?.name === 'AbortError') {
-      throw new UpdaterError('DOWNLOAD_ABORTED', '更新包下载已取消');
-    }
+    if (extSignal?.aborted || (e as { name?: string })?.name === 'AbortError') throw new UpdaterError('DOWNLOAD_ABORTED', '更新包下载已取消');
     throw new UpdaterError('DOWNLOAD_FAILED', (e as Error)?.message ?? String(e));
   } finally {
     extSignal?.removeEventListener('abort', onExtAbort);
