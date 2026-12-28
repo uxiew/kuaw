@@ -336,6 +336,7 @@ static int ws_frame(KuawWs *w) { // 拆一帧。1 = 拆了一帧，0 = 还没收
 }
 bool kuaw_ws_feed(KuawWs *w, const void *b, size_t n) {
   if (w->fail || w->bye) return false;
+  if (!n) return true;
   hbuf_add_cap(&w->in, b, n, SIZE_MAX);
   if (w->st == ST_HELLO && !ws_hello(w)) return false;
   int r = w->st == ST_HELLO ? 0 : 1;
@@ -358,7 +359,7 @@ void kuaw_ws_put(KuawWs *w, uint32_t op, const char *b, size_t n) {
 }
 const char *kuaw_ws_out(KuawWs *w, size_t *n) {
   *n = w->out.len - w->out_off;
-  return w->out.b + w->out_off;
+  return *n ? w->out.b + w->out_off : ""; // 发完大消息会把缓冲区还掉，空指针连加 0 都不行
 }
 void kuaw_ws_sent(KuawWs *w, size_t n) {
   w->out_off += n;

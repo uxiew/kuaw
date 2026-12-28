@@ -42,6 +42,14 @@ static void fuzz_ws(int n) {
   for (int k = 0; k < n; k++) {
     KuawWs *w = kuaw_ws_new(7, "ws://a:1/x\nv1\nk: v\n", 20);
     if (rnd(8)) kuaw_ws_test_open(w); // 剩下的直接喂给握手
+    if (!rnd(200)) { // 大消息发完、收完，缓冲区会还掉，之后要还能接着用
+      size_t big = 2u << 20, out;
+      char *m = calloc(1, big);
+      kuaw_ws_put(w, WS_BIN, m, 0), kuaw_ws_put(w, WS_TEXT, m, big);
+      kuaw_ws_out(w, &out), kuaw_ws_sent(w, out), kuaw_ws_out(w, &out);
+      kuaw_ws_feed(w, m, 0);
+      free(m);
+    }
     uint8_t b[4096];
     size_t len = 0, at = 0;
     while (len < sizeof b - 400 && rnd(12)) {
