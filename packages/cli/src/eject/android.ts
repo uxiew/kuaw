@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 import { CORE_SOURCES, LOCK, resolveExtensions, SQLITE_LOCK } from '../../../../native/scripts/build-native.mjs';
 import { bundleApp } from '../compiler.ts';
+import { packJs } from '../payload.ts';
 import { NoToolchain, resolveAndroidSo, type ReleaseMeta } from '../release.ts';
 import { ROOT } from '../workspace.ts';
 import {
@@ -54,8 +55,8 @@ export function stageAndroidCppSources(m: ReleaseMeta, cppDir: string, jsBytes: 
     putFile(cppDir, 'kuaw_ext_init.c', `#include "kuaw_ext.h"\n${decls}\nvoid kuaw_ext_register_compiled(void) {\n${regs}\n}\n`);
   }
 
-  const cArray = [...jsBytes, 0].join(',').replace(/((?:\d+,){40})/g, '$1\n');
-  putFile(cppDir, 'kuaw_bundle.h', `static const size_t app_js_len = ${jsBytes.length};\nstatic const unsigned char app_js[] = {\n${cArray}\n};\n`);
+  const packed = packJs(jsBytes), cArray = [...packed, 0].join(',').replace(/((?:\d+,){40})/g, '$1\n');
+  putFile(cppDir, 'kuaw_bundle.h', `static const size_t app_js_len = ${packed.length};\nstatic const unsigned char app_js[] = {\n${cArray}\n};\n`);
   putFile(
     cppDir,
     'kuaw_config.h',

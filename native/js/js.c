@@ -1199,6 +1199,13 @@ static bool boot(const char *path) {
     return false;
   }
   const char *src = own ? own : pk ? pk->js : (const char *)app_js;
+  if (!own && src[0] == 1) { // 压缩存放的。JS 源码不会以它开头
+    src = own = kuaw_unpack_js((const uint8_t *)src, n, &n);
+    if (!own) {
+      fprintf(stderr, "程序里的 JS 解不开，文件可能没下载完整\n");
+      return false;
+    }
+  }
   const char *mod = path ? path : pk ? "packed.mjs" : "app.mjs";
   JSValue p = JS_Eval(ctx, src, n, mod, JS_EVAL_TYPE_MODULE);
   free(own);

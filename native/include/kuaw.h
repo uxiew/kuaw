@@ -457,6 +457,8 @@ bool core_in_modal_scope(uint32_t id);             // 节点是否处于当前�
 uint32_t core_ax_collect(AxItem **out);            // 按可见树序生成统一读屏节点数组（调用方 core_ax_free）
 void core_ax_free(AxItem *items, uint32_t n);      // 释放读屏节点数组
 bool core_ax_press(uint32_t id);                   // 执行无障碍默认动作（按钮点击 / 输入框获焦）
+bool kuaw_inflate(const uint8_t *src, size_t n, uint8_t *dst, size_t want); // 解 deflate，正好解出 want 字节才算成功
+char *kuaw_unpack_js(const uint8_t *b, size_t n, size_t *len);              // 解开程序里压缩存放的 JS（调用方 free）；坏了返回 NULL
 const PackInfo *pack_load(void);                   // O(1) 读取 kuaw pack 注入到可执行文件内的 JS 包与窗口元数据；无则返回 NULL
 void kuaw_http_chunk_init(KuawChunkDecoder *d);    // 初始化 RFC 9112 增量流式 chunked 状态机
 bool kuaw_http_chunk_feed(KuawChunkDecoder *d, const char *src, size_t len, KuawChunkCb cb, void *ud); // 增量喂入字节流并实时回调解码块

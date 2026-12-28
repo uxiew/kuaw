@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { inflateRawSync } from 'node:zlib';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUILD_DIR, ensureDeps } from '../packages/cli/src/workspace.ts';
@@ -55,6 +56,15 @@ export function copyApp(name) {
   rmSync(dir, { recursive: true, force: true });
   cpSync(APP, dir, { recursive: true });
   return { dir, read: f => readFileSync(join(dir, f), 'utf8'), write: (f, s) => writeFileSync(join(dir, f), s), edit(f, a, b) { const s = this.read(f); if (!s.includes(a)) throw Error(`${f} 里找不到 ${a}`); this.write(f, s.replace(a, b)); } };
+}
+/** 程序文件里压缩存放的那份应用 JS（packages/cli/src/payload.ts 的格式），没有就是空串 */
+export function jsIn(b) {
+  for (let i = b.indexOf(1); i >= 0 && i + 6 < b.length; i = b.indexOf(1, i + 1)) {
+    const n = b.readUInt32LE(i + 1);
+    if (n < 1000 || n > 1 << 26) continue;
+    try { const s = inflateRawSync(b.subarray(i + 5), { maxOutputLength: n }); if (s.length === n) return s.toString('utf8'); } catch { /* 碰巧像，不是 */ }
+  }
+  return '';
 }
 export const med = a => [...a].sort((x, y) => x - y)[a.length >> 1];
 let bad = 0, n = 0;

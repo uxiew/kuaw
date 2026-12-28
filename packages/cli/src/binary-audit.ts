@@ -153,13 +153,14 @@ export function auditElf(file: string): Omit<BinaryAuditResult, 'leak'> {
   };
 }
 
-export function audit(file: string): BinaryAuditResult {
+/** js：放进去之前的 JS。程序里那份是压缩过的，直接搜程序文件查不出它带没带本机路径 */
+export function audit(file: string, js?: Buffer): BinaryAuditResult {
   const raw = readFileSync(file);
   const r = raw.length >= 4 && raw.readUInt32BE(0) === 0x7f454c46
     ? auditElf(file)
     : raw.toString('latin1', 0, 2) === 'MZ'
       ? auditPe(file)
       : auditMacho(file);
-  const leak = raw.includes(Buffer.from(process.env.HOME || process.env.USERPROFILE || '\0\0none'));
+  const home = Buffer.from(process.env.HOME || process.env.USERPROFILE || '\0\0none'), leak = raw.includes(home) || !!js?.includes(home);
   return { ...r, leak };
 }

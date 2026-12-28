@@ -16,10 +16,11 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 import { audit, auditElf, auditMacho, auditPe } from '../../packages/cli/src/binary-audit.ts';
+import { packJs } from '../../packages/cli/src/payload.ts';
 import { ensureGhosttyVt } from './ghostty.mjs';
 
 export { audit, auditElf, auditMacho, auditPe };
-export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/paint.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/pack.c', 'core/http.c', 'core/num.c'];
+export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/paint.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/inflate.c', 'core/pack.c', 'core/http.c', 'core/num.c'];
 
 const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
@@ -344,7 +345,7 @@ export async function buildNative(o) {
   const defs = [...((test || headless) ? ['-DKUAW_TEST'] : []), ...mobDefs, ...extDefs];
 
   if (withJs) {
-    const js = o.bundle ? readFileSync(o.bundle) : Buffer.from('export {};\n');
+    const js = packJs(o.bundle ? readFileSync(o.bundle) : Buffer.from('export {};\n'));
     const w = o.window ?? { title: 'kuaw', width: (ios || android) ? 390 : 960, height: (ios || android) ? 844 : 640 };
     const id = sha(Buffer.concat([js, Buffer.from(JSON.stringify(w))]));
     mkdirSync(GEN, { recursive: true });
@@ -367,6 +368,7 @@ export async function buildNative(o) {
     ['anim', 'core/anim.c', ['-std=c11', ...warn], 1],
     ['svg', 'core/svg.c', ['-std=c11', ...warn], 1],
     ['image', 'core/image.c', ['-std=c11', ...warn], 1],
+    ['inflate', 'core/inflate.c', ['-std=c11', ...warn], 1],
     ['pack', 'core/pack.c', ['-std=c11', ...warn], 1],
     ['http', 'core/http.c', ['-std=gnu11', ...warn], 1],
     ['num', 'core/num.c', ['-std=gnu11', ...warn], 1],
@@ -433,7 +435,7 @@ export async function buildNative(o) {
 
   // 苹果 clang 的 -Os 比 zig 的 -Os 松一档，不常跑的文件单独压到最小，macOS 省约 10 KB。
   // 别往里加 QuickJS（JS 会慢 50% 以上）和 Yoga（排版慢约 15%）
-  if (!win && !linux && !android && opt === '-Os') for (const j of jobs) if (/^(app|http|image|pack|svg|q_libunicode)$/.test(j[0])) j[2] = [...j[2], '-Oz'];
+  if (!win && !linux && !android && opt === '-Os') for (const j of jobs) if (/^(app|http|image|inflate|pack|svg|q_libunicode)$/.test(j[0])) j[2] = [...j[2], '-Oz'];
 
   const objTag = win ? 'windows-x64' : linux ? `linux-${arch}` : ios ? `ios-${arch}${o.simulator ? '-sim' : ''}` : android ? `android-${arch}` : sanitize ? 'macos-asan' : `macos-${arch}`;
   const dir = join(BUILD_DIR, 'obj', objTag), H = headers();

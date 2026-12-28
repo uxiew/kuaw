@@ -13,7 +13,7 @@ import { loadIcon } from '../packages/cli/src/icon.ts';
 import { ensureStub } from '../packages/cli/src/packer.ts';
 import { injectPeResources } from '../packages/cli/src/pe-resource.ts';
 import { CLI_VERSION, modulesDir } from '../packages/cli/src/workspace.ts';
-import { APP, BUILD_DIR, check, drive, finish, launch, med, note, ROOT, TMP } from './lib.mjs';
+import { APP, BUILD_DIR, check, drive, finish, jsIn, launch, med, note, ROOT, TMP } from './lib.mjs';
 
 const W = join(TMP, `m9-${process.pid}`), cli = join(ROOT, 'packages/cli/bin/kuaw.mjs'), FIX = join(ROOT, 'tests/fixtures/m9');
 rmSync(W, { recursive: true, force: true });
@@ -247,7 +247,7 @@ writeFileSync(join(proof, 'icon.png'), loadIcon().png(512));
 writeFileSync(join(proof, 'package.json'), JSON.stringify({ name: 'proof-app', version: '1.2.3', type: 'module', author: 'Demo <demo@example.com>', description: '发布自检', kuaw: { title: '发布 & 自检', appId: 'com.example.proof', icon: 'icon.png', copyright: '版权所有 (c) 示例', width: 520, height: 360 } }));
 writeFileSync(join(proof, 'src/main.ts'), `import { h, onMounted } from 'vue';\nimport { createApp, fs, Text, View } from '@kuaw/vue';\ncreateApp({ setup() { onMounted(() => { setTimeout(() => fs.writeText(${JSON.stringify(proofFile)}, 'js-ok'), 20); }); return () => h(View, null, () => [h(Text, null, () => '发布载荷标记')]); } }).mount();`);
 const footerAt = (b, at) => (at >= 0 && b.toString('latin1', at, at + 8) === 'KUAWPACK' ? { js: b.readUInt32LE(at + 8), len: b.readUInt32LE(at + 12), w: b.readUInt32LE(at + 16), title: b.toString('utf8', at + 24, b.indexOf(0, at + 24)) } : null);
-const payloadOk = (b, f) => !!f && f.w === 520 && f.title === '发布 & 自检' && b[f.js + f.len] === 0 && b.toString('utf8', f.js, f.js + f.len).includes('发布载荷标记');
+const payloadOk = (b, f) => !!f && f.w === 520 && f.title === '发布 & 自检' && b[f.js + f.len] === 0 && jsIn(b.subarray(f.js, f.js + f.len + 1)).includes('发布载荷标记');
 const checkSums = d => { const l = readFileSync(join(d, 'SHA256SUMS.txt'), 'utf8').trimEnd().split('\n').map(s => [s.slice(0, 64), s.slice(66)]); return { ok: l.length > 0 && l.every(([h, f]) => sha(readFileSync(join(d, f))) === h), names: l.map(x => x[1]) }; };
 
 async function macPart() {
@@ -316,7 +316,7 @@ async function winPart() {
 }
 async function extPart() { // --ext 走从源码编译的路，JS 编在程序里，同样要写进资源
   const out = join(REL, 'win-ext'), r = await kuaw(['release', proof, '--target', 'windows', '--ext', 'keychain', '--out', out]), f = join(out, 'proof-app-1.2.3-windows-x64.exe'), b = existsSync(f) ? readFileSync(f) : null, p = b && peResources(b);
-  check('带 C 扩展的 Windows 发布包：从源码编译的 .exe 也写入图标和版本信息', r.code === 0 && !!b && !auditPe(f).bad.length && !footerAt(b, b.length - 128) && b.includes('发布载荷标记') && p.imageOk && Object.keys(p.res[3]).length === 6, r.out.slice(-600));
+  check('带 C 扩展的 Windows 发布包：从源码编译的 .exe 也写入图标和版本信息', r.code === 0 && !!b && !auditPe(f).bad.length && !footerAt(b, b.length - 128) && jsIn(b).includes('发布载荷标记') && p.imageOk && Object.keys(p.res[3]).length === 6, r.out.slice(-600));
 }
 async function linuxPart() {
   const out = join(REL, 'linux'), r = [await kuaw(['release', proof, '--target', 'linux', '--arch', 'arm64', '--out', out]), await kuaw(['release', proof, '--target', 'linux', '--arch', 'x64', '--out', out])], ok = [];

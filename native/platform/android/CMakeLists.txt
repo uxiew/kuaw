@@ -31,6 +31,7 @@ add_library(kuaw SHARED
   "${KUAW_NATIVE_ROOT}/core/anim.c"
   "${KUAW_NATIVE_ROOT}/core/svg.c"
   "${KUAW_NATIVE_ROOT}/core/image.c"
+  "${KUAW_NATIVE_ROOT}/core/inflate.c"
   "${KUAW_NATIVE_ROOT}/core/pack.c"
   "${KUAW_NATIVE_ROOT}/core/http.c"
   "${KUAW_NATIVE_ROOT}/core/num.c"

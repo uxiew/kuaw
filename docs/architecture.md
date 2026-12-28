@@ -130,6 +130,7 @@ kuaw/
 │   │   ├── surface.c            # 自绘表面 K_SURFACE：一块由原生扩展自己画、自己收键盘/鼠标/输入法的区域（<Terminal> 就是它）。只有编进扩展时才有，否则头文件里全是空实现
 │   │   ├── svg.c                # 零依赖 C11 W3C SVG Path / <svg> 三次贝塞尔编译器
 │   │   ├── image.c              # 零解码库膨胀的 PNG/JPEG/GIF/WebP/BMP/ICO 头部尺寸嗅探、RFC 4648 Base64/data:URI 解码与 object-fit 几何计算器
+│   │   ├── inflate.c            # 解压程序里那份 JS。打包时压过（packages/cli/src/payload.ts），每个应用省 110 KB 左右，启动多 2 毫秒
 │   │   ├── pack.c               # O(1) 跨平台单文件封包自解压加载器（Mach-O __LINKEDIT / PE / ELF64 Overlay）
 │   │   ├── http.c               # 零外部依赖整包与流式 HTTP/HTTPS 引擎（64 槽实时套接字中断、10 态逐字节 RFC 9112 chunked 解码、Base64 分帧）
 │   │   ├── num.c                # 不受系统区域影响的数字收发。德语系统的 printf 会把 1.5 写成 1,5，坐标和 JSON 都会乱
@@ -289,7 +290,7 @@ M4 在保持 `KUAW_VERSION = 1` 不变的前提下追加第 20 号指令 `OP_ARI
    - 完整链接 `core.c + field.c + svg.c + pack.c + Yoga + QuickJS-NG`（并支持 `--child node` 双管道子进程模式），**零 `AppKit` / `CoreText` / `Direct2D` / `user32` 依赖**，内置确定性 UTF-8 中英文折行度量器、完整输入法预编辑 `mark` 状态机与隔离剪贴板/菜单/对话框桩。
    - 在无显示服务器的 Linux/macOS/Windows CI、SSH 终端或受限沙箱中以 **`~7.8 ms`** 中位首帧冷启动运行全量 JSON-line REPL 自动化断言，`stderr` 零系统窗口服务噪音。
 3. **无 C 编译器环境的秒级单文件封包（`kuaw pack` / `packages/cli/src/packer.ts` + `native/core/pack.c`）**：
-   - **Windows PE64 Overlay 封包**：以 16 字节对齐将 `[js_utf8, 0x00, KuawPackFooter(128B)]` 追加至预编译 `kuaw-stub-windows-x64.exe` 末尾（已封包产物可自动回退至原 `js_off` 幂等重封包），不破坏 PE 节表与导入表。
+   - **Windows PE64 Overlay 封包**：以 16 字节对齐将 `[压缩过的 JS, 0x00, KuawPackFooter(128B)]` 追加至预编译 `kuaw-stub-windows-x64.exe` 末尾（已封包产物可自动回退至原 `js_off` 幂等重封包），不破坏 PE 节表与导入表。
    - **macOS Mach-O 64 纯 JS `__LINKEDIT` 注入与 SHA-256 重签**：Apple Silicon 内核强制校验 Mach-O 全文件 4KB 页哈希，直接向文件尾追加字节会立即被 `amfid` `SIGKILL`。`packer.ts` 用 100% 纯 Node.js（`Buffer` + `node:crypto`）将 JS 包与 `KuawPackFooter` 注入 `__LINKEDIT` 段，同步更新 `__LINKEDIT` 段大小（16KB 页对齐）与 `LC_CODE_SIGNATURE` 偏移，并按大端序生成完整 `CS_SuperBlob` + `CS_CodeDirectory v0x20400`（`CS_ADHOC`、`CS_EXECSEG_MAIN_BINARY`、全文件 4KB SHA-256 页摘要），配合纯 JS Mach-O `LC_LOAD_*_DYLIB` 依赖审计器，**全程无需 `clang`、`zig`、`ld`、`codesign` 或 `otool`**，`< 0.3 秒` 生成通过 `/usr/bin/codesign -vvv --strict` 严格校验的独立可执行文件。
    - **运行时 `O(1)` 自解压（`pack_load()`）**：启动时在 macOS 定位于 `LC_CODE_SIGNATURE.dataoff - 128`、在 Windows/Linux 定位于 `EOF - 128`，以拆分魔数校验（避免 `.rodata` 自身出现连续魔数字面量导致误匹配）直接提取业务 JS 包与窗口标题/宽高。
 

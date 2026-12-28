@@ -13,6 +13,7 @@ import { buildNative, resolveExtensions } from '../../../native/scripts/build-na
 import { audit } from './binary-audit.ts';
 import { extBudgetMb } from './build.ts';
 import { bundleApp, loweredNote, readApp } from './compiler.ts';
+import { packJs } from './payload.ts';
 import { BUILD_DIR, CLI_VERSION, DIST, IN_REPO, ROOT } from './workspace.ts';
 
 const MAGIC0 = 0x5741554b; // 'KUAW'
@@ -53,7 +54,8 @@ export function overlayStart(exe: Buffer): number {
   }
   return exe.length;
 }
-function packOverlayBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
+function packOverlayBuffer(stub: Buffer, source: Buffer, win: PackWindow): Buffer {
+  const js = packJs(source);
   const baseEnd = overlayStart(stub), jsOff = (baseEnd + 15) & ~15;
   // js 后面补 0：至少一个（QuickJS 要求源码以 0 结尾），再补到 footer 落在 16 的倍数上。
   // signtool 追加证书前会把文件补齐到 8 字节，长度不齐的话 footer 和证书之间就多出几个字节，签名后找不到载荷
@@ -101,7 +103,8 @@ function stubNativeBytes(target: PackTarget, stub: Buffer): number {
   return target === 'macos' ? machoBaseEnd(stub) : overlayStart(stub);
 }
 
-export function packMachoBuffer(stub: Buffer, js: Buffer, win: PackWindow, ident = 'kuaw-app'): Buffer {
+export function packMachoBuffer(stub: Buffer, source: Buffer, win: PackWindow, ident = 'kuaw-app'): Buffer {
+  const js = packJs(source);
   if (stub.length < 32 || stub.readUInt32LE(0) !== 0xfeedfacf) throw Error('基底文件不是 64 位 Mach-O 可执行文件');
   const ncmds = stub.readUInt32LE(16), sizeofcmds = stub.readUInt32LE(20);
   if (32 + sizeofcmds > stub.length) throw Error('Mach-O 加载命令头越界');
@@ -329,7 +332,7 @@ export async function packApp(opts: PackOptions) {
   log(`JS 包 ${jsRes.bytes} 字节（${Math.round(tBundle - t0)} ms）${loweredNote(jsRes.lowered)}，纯 JS 注入${target === 'macos' ? '与重签' : ''} ${injectMs} ms，总计 ${packMs} ms`);
   let auditRes: ReturnType<typeof audit> | undefined;
   if (!opts.skipAudit) {
-    auditRes = audit(out);
+    auditRes = audit(out, jsBytes);
     let extraMb = 0;
     if (opts.stub) {
       const declaredMb = mergedExts.length ? extBudgetMb(resolveExtensions(mergedExts, app.dir), target) : 0;

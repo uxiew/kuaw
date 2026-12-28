@@ -1,5 +1,5 @@
 // kuaw build：从 C 源码全量编译，JS 包直接编进程序里。要静态编入 C 扩展时只能走这条路，其余情况用 kuaw pack 更快。
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { buildNative, resolveExtensions } from '../../../native/scripts/build-native.mjs';
 import { audit } from './binary-audit.ts';
@@ -36,7 +36,7 @@ export async function build(dir: string, target: BuildTarget, archOpt?: TargetAr
     return out;
   }
   const limitMb = +(LIMIT[target] + extBudgetMb(resolvedExts, target)).toFixed(2);
-  const a = audit(out), max = limitMb * 1024 * 1024;
+  const a = audit(out, readFileSync(js.outfile)), max = limitMb * 1024 * 1024;
   const bad = [
     a.bad.length && `依赖了非系统库 ${a.bad.join('、')}`,
     a.leak && '混进了本机家目录路径',

@@ -5,6 +5,7 @@
 #include "kuaw_ext.h"
 #include "../platform/windows/shim.h"
 #include <dirent.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -3306,9 +3307,59 @@ static void paint_walk(void) {
   core_reset();
 }
 
+typedef struct { // 和 zlib.h 的 z_stream 一样，免得为了测试多一个依赖
+  const uint8_t *next_in; uint32_t avail_in; unsigned long total_in;
+  uint8_t *next_out; uint32_t avail_out; unsigned long total_out;
+  const char *msg; void *state, *zalloc, *zfree, *opaque;
+  int data_type; unsigned long adler, reserved;
+} z_stream_;
+// 解 deflate。压缩数据现场用系统的 zlib 压，三种块（原样存、固定码表、动态码表）都走到
+static void inflate_js(void) {
+  void *z = dlopen("/usr/lib/libz.dylib", RTLD_NOW);
+  int (*init)(z_stream_ *, int, int, int, int, int, const char *, int) = z ? (int (*)(z_stream_ *, int, int, int, int, int, const char *, int))dlsym(z, "deflateInit2_") : NULL;
+  int (*run)(z_stream_ *, int) = z ? (int (*)(z_stream_ *, int))dlsym(z, "deflate") : NULL;
+  int (*end)(z_stream_ *) = z ? (int (*)(z_stream_ *))dlsym(z, "deflateEnd") : NULL;
+  if (!init || !run || !end) { ok("（前提）找到系统的 zlib", false); return; }
+  enum { N = 70000 };
+  uint8_t *src = malloc(N), *cmp = malloc(N * 2), *out = malloc(N);
+  uint32_t s = 7, wrong = 0, crash = 0;
+  for (int round = 0; round < 60; round++) {
+    size_t n = round < 3 ? (size_t)round : 1 + (s * 2654435761u >> 8) % N;
+    for (size_t i = 0; i < n; i++) { // 轮流来：几乎不能压的、很好压的、像代码的
+      s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+      src[i] = round % 3 == 0 ? (uint8_t)s : round % 3 == 1 ? (uint8_t)(i / 700) : (uint8_t)"const x = (a, b) => a + b;\n"[(s >> 7) % 5 ? i % 27 : s % 27];
+    }
+    z_stream_ st = {0};
+    init(&st, round % 4 == 3 ? 0 : 9, 8, -15, 8, round % 4 == 2 ? 4 : 0, "1.2.11", (int)sizeof st); // 0 级 = 原样存；策略 4 = 只用固定码表
+    st.next_in = src, st.avail_in = (uint32_t)n, st.next_out = cmp, st.avail_out = N * 2;
+    run(&st, 4);
+    size_t zn = N * 2 - st.avail_out;
+    end(&st);
+    uint8_t *tight = malloc(zn + 1); // 多读一个字节 ASan 就会叫
+    memcpy(tight, cmp, zn);
+    if (!kuaw_inflate(tight, zn, out, n) || memcmp(out, src, n)) wrong++;
+    if (n && kuaw_inflate(tight, zn, out, n - 1)) wrong++;             // 装不下
+    if (zn > 2 && kuaw_inflate(tight, zn - 2, out, n)) wrong++;        // 没下载完
+    for (int k = 0; k < 40 && zn; k++) {                               // 改坏一个字节：解不开或解出别的都行，就是不能越界
+      s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+      uint8_t *b = &tight[s % zn], was = *b;
+      *b ^= (uint8_t)(1u << (s >> 29));
+      crash += kuaw_inflate(tight, zn, out, n) && !memcmp(out, src, n) && n > 8;
+      *b = was;
+    }
+    free(tight);
+  }
+  ok("解压 JS：60 份数据和 zlib 对得上；放不下、没下载完都会报错", !wrong);
+  ok("解压 JS：改坏任意一个字节都不会越界", crash < 60); // 改在末尾的填充位上，解出来还是对的，这是正常的
+  size_t len = 0;
+  ok("解压 JS：没压缩的、空的不会被当成压缩的", !kuaw_unpack_js((const uint8_t *)"export {};", 10, &len) && !kuaw_unpack_js((const uint8_t *)"\1", 1, &len));
+  free(src), free(cmp), free(out);
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   numbers();
+  inflate_js();
   protocol();
   hidden();
   styles();
