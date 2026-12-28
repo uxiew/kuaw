@@ -395,38 +395,64 @@ async function onMenu() {
 
 `@kuaw/ui`（`packages/ui/`）在 `@kuaw/vue` 原语之上提供一套开箱即用、键盘可导航、读屏友好且**默认零体积膨胀**（`"sideEffects": false` + 全量 `/* @__PURE__ */` 标记，实测仅引入 `<Badge>` 时打包增量仅 **`+1,987 B`**，未引用组件 100% 摇树剥离）的跨端基础组件库：
 
-| 模块分组 | 导出的组件与组合式工具 |
+| 分组 | 组件和函数 |
 | --- | --- |
-| **语义 Token 与矢量图标** | `ensureUiSemanticTheme()`、`resolveToneStyle()`、`UI_ICON_PATHS`（46 枚 24×24 矢量图标）、`<UiIcon name="..." :size="16" />` |
-| **按钮与展示组件** | `<UiButton>`（`primary / secondary / ghost / danger / outline`，支持 `size` / `icon` / `loading` / `disabled`）、`<IconButton>`（含 Tooltip）、`<ButtonGroup>`、`<Badge>`（`neutral / accent / success / warning / danger / info`，支持 `dot` 与零定时器 VSync 呼吸 `pulse`）、`<Spinner>`（C11 VSync 连续旋转）、`<Kbd>`（自动按 macOS `⌘⌥⇧⌃` 与 Win/Linux `Ctrl+Alt+Shift` 格式化快捷键）、`<Card>`、`<Alert>`、`<Progress>`、`<Skeleton>`（VSync 往返呼吸）、`<Empty>`、`<Avatar>`、`<Separator>` |
-| **表单与输入组件** | `<Switch>`、`<Checkbox>`（支持 `indeterminate`）、`<RadioGroup>`、`<Slider>`（支持轨道点击、手柄拖拽与键盘步进）、`<NumberInput>`、`<SearchInput>`（带一键清除与快捷键角标）、`<Textarea>`、`<FormField>`（标签、必填项、说明文案与错误校验态） |
-| **导航与布局切换** | `<Tabs>`（`line / pill / card` 三种样式与键盘左右切页）、`<SegmentedControl>`、`<Breadcrumb>`、`<Pagination>` |
-| **浮层、命令面板与轻提示** | `<ActionSheet>`（移动端底部动作面板 / 桌面居中卡片自适应）、`<Drawer>`（左/右/底侧滑抽屉）、`<CommandPalette>`（模糊检索 + 分组 + `↑/↓/Enter/Escape` 全键盘驱动）、`<ContextMenu>`、`<ToastHost>` + `useToast()`（非阻塞队列通知） |
-| **层次树、折叠面板与沉浸式窗口顶栏** | `<Tree>`（可展开层级节点、图标、角标、右键与键盘上下左右导航）、`<Accordion>` / `<Collapsible>`（内置 `collapse` 高度过渡）、`<WindowTitlebar>`（自动留出 macOS 非全屏 `hiddenInset` `74px` 红绿灯安全区并在 Win/Linux 无边框模式下渲染窗口控制组）、`<WindowDragRegion>`（移动 `>= 2px` 接管原生窗口拖拽、双击最大化/还原）、`<KeySequenceHud>`（`which-key` 前缀键序列与模态提示胶囊） |
+| **主题和图标** | `registerUiThemes()`（启动时调一次，浅色深色两套颜色就都有了）、`<UiIcon name="…">`（46 个图标，名字见 `UI_ICONS`） |
+| **展示** | `<Badge>`（`tone` 有 `neutral / accent / success / warning / danger / info`）、`<Avatar>`、`<Alert>`、`<Card>`（配 `<CardHeader>` `<CardTitle>` `<CardDescription>` `<CardContent>` `<CardFooter>`）、`<Empty>`、`<Kbd>`（快捷键，macOS 上显示成 `⌘⇧`）、`<Progress>`、`<Separator>`、`<Skeleton>`、`<Spinner>`、`<Accordion>`、`<Collapsible>` |
+| **表单** | `<UiButton>`（`variant` 有 `primary / secondary / outline / ghost / destructive`）、`<Checkbox>`、`<Switch>`、`<RadioGroup>`、`<Slider>`、`<NumberInput>`、`<Textarea>`、`<InputGroup>`（带前后缀、清除按钮、密码态的输入框）、`<Combobox>`、`<Field>`（标签、说明、报错）、`<Label>` |
+| **导航** | `<Tabs>`（配 `<TabsList>` `<TabsTrigger>` `<TabsContent>`）、`<SegmentedControl>`、`<Toggle>`、`<ToggleGroup>`、`<Breadcrumb>` |
+| **弹层** | `<DropdownMenu>`、`<ContextMenu>`、`<CommandPalette>`、`<Sheet>`（从左、右、下滑出来的面板）、`<AlertDialog>`、`<ToastHost>` + `useToast()` |
+| **列表** | `<Tree>`、`<Sortable>`（拖着换顺序） |
+| **窗口** | `<WindowTitlebar>`、`<WindowDragRegion>`、`<KeySequenceHud>`（按了前缀键之后，提示还能按什么） |
 
 ```vue
 <script setup lang="ts">
 import { ref } from 'vue'
 import { View } from '@kuaw/vue'
-import { Badge, CommandPalette, ensureUiSemanticTheme, SegmentedControl, Switch, ToastHost, UiButton, useToast } from '@kuaw/ui'
+import { Badge, CommandPalette, registerUiThemes, SegmentedControl, Switch, ToastHost, UiButton, useToast } from '@kuaw/ui'
 
-ensureUiSemanticTheme()
-const mode = ref<'split' | 'focus'>('split')
+registerUiThemes()
+const mode = ref('split')
 const followAgent = ref(true)
 const paletteOpen = ref(false)
 const toast = useToast()
 </script>
 <template>
   <View class="row items-center gap-8 p-10 bg-panel">
-    <Badge tone="success" dot>Agent Ready</Badge>
+    <Badge tone="success">Agent Ready</Badge>
     <SegmentedControl v-model="mode" :options="[{ value: 'split', label: '分屏视图' }, { value: 'focus', label: '专注视图' }]" />
     <Switch v-model="followAgent" label="自动跟随告警窗格" />
-    <UiButton variant="primary" icon="terminal" @click="toast.success('已同步工作区配置')">保存</UiButton>
+    <UiButton variant="primary" icon="terminal" label="保存" @click="toast.success('已同步工作区配置')" />
     <CommandPalette v-model:open="paletteOpen" :items="[{ id: 'new-pane', label: '向右新建分屏', shortcut: 'Mod+D' }]" />
     <ToastHost />
   </View>
 </template>
 ```
+
+**拖着换顺序**（标签页、列表）用 `<Sortable>`：
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue'
+import { Text, View } from '@kuaw/vue'
+import { moveItem, Sortable } from '@kuaw/ui'
+
+const tabs = ref([{ id: 1, name: 'main.ts' }, { id: 2, name: 'App.vue' }, { id: 3, name: 'store.ts' }])
+const open = (id: number) => console.log('打开', id)
+</script>
+<template>
+  <Sortable direction="row" class="gap-4" :items="tabs" :item-key="t => t.id" @move="(from, to) => { tabs = moveItem(tabs, from, to) }">
+    <template #default="{ item, dragging }">
+      <View :class="`px-10 h-26 rounded-6 ${dragging ? 'bg-control' : ''}`" @click="open(item.id)"><Text>{{ item.name }}</Text></View>
+    </template>
+  </Sortable>
+</template>
+```
+
+- 按住移过 5 像素才算拖，所以里面的点击、右键、关闭按钮都照常用。按 Esc 取消。拖的时候可以滚滚轮。
+- `@move` 只在松手、顺序真的变了时来一次。你不改 `items`，它就自己回到原位。
+- `item-key` 不能用下标：换了顺序下标就变，会认错东西。
+- **还不支持**：触屏上拖（手指按住仍是滚动）；拖到边上自动滚；从一个列表拖到另一个。只用键盘的人拖不了，记得另给个办法，比如右键菜单里放“左移、右移”。
 
 ## 4. 原子样式类、`StyleProps` 与零重建主题系统
 
@@ -838,7 +864,7 @@ import { ref } from 'vue'
 import { Button, Split, Text, View, WebView, type WebViewHandle } from '@kuaw/vue'
 
 const wvRef = ref<WebViewHandle | null>(null)
-const authUrl = ref(OAUTH_AUTHORIZE_URL)
+const authUrl = ref('https://example.com/oauth/authorize') // 换成你的授权地址
 const pageTitle = ref('等待授权…')
 
 async function onPageMessage(raw: string) {

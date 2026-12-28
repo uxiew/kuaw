@@ -14,7 +14,17 @@ function run(name, include, from = ROOT) {
   const r = spawnSync(process.execPath, [join(N, 'vue-tsc/bin/vue-tsc.js'), '-p', dir, '--noEmit', '--pretty', 'false'], { encoding: 'utf8', cwd: ROOT }); rmSync(dir, { recursive: true, force: true });
   return { ok: r.status === 0, out: `${r.stdout}${r.stderr}`.trim(), errors: `${r.stdout}`.split('\n').filter(l => /error TS\d+/.test(l)) };
 }
+// 文档里能直接抄走的完整示例，每次都真的检查一遍：写错一个组件名，读者抄过去就跑不起来
+const samples = join(TMP, `types-docs-${process.pid}`); mkdirSync(samples, { recursive: true });
+const blocks = [...readFileSync(join(ROOT, 'docs/guide.md'), 'utf8').matchAll(/^```vue\n([\s\S]*?)^```/gm)].map(m => m[1]).filter(b => b.includes('<script setup'));
+blocks.forEach((b, i) => writeFileSync(join(samples, `Sample${i}.vue`), b));
+{
+  const g = readFileSync(join(ROOT, 'docs/guide.md'), 'utf8'), sec = g.slice(g.indexOf('### 3.6 '), g.indexOf('\n## ', g.indexOf('### 3.6 '))), has = readFileSync(join(ROOT, 'packages/ui/src/index.ts'), 'utf8');
+  const named = [...sec.split('\n').filter(l => l.startsWith('| **')).join('\n').matchAll(/`<(\w+)|`(\w+)\(\)`/g)].map(m => m[1] ?? m[2]), lost = named.filter(n => !new RegExp(`\\b${n}\\b`).test(has));
+  check(`docs/guide.md 组件表里的 ${named.length} 个名字都真的有`, named.length > 30 && !lost.length, lost);
+}
 const good = run('all', [
+  samples,
   `${ROOT}/packages/*/src`,
   `${ROOT}/examples/*/src`,
   `${ROOT}/tests/fixtures/m10`,
@@ -27,8 +37,11 @@ const good = run('all', [
   `${ROOT}/tests/fixtures/m17`,
   `${ROOT}/tests/fixtures/m25`,
 ]);
+good.ok ||= good.errors.length > 0 && good.errors.every(l => l.includes('types-docs-')); // 文档的错单独报，别连累下面每一条
 const errsIn = tag => good.errors.filter(l => l.includes(tag));
-const coreErrs = good.errors.filter(l => !l.includes('tests/fixtures/'));
+const docErrs = errsIn('types-docs-'), coreErrs = good.errors.filter(l => !l.includes('tests/fixtures/') && !l.includes('types-docs-'));
+rmSync(samples, { recursive: true, force: true });
+check(`docs/guide.md 里 ${blocks.length} 段完整的 .vue 示例：0 错误`, blocks.length >= 2 && docErrs.length === 0, docErrs.map(l => l.slice(l.indexOf('Sample'))));
 check('vue-tsc 严格检查 packages/* 和 examples/*：0 错误', good.ok && coreErrs.length === 0, `${coreErrs.length} 个错误\n${good.out.slice(0, 6000)}`);
 for (const [tag, title] of [
   ['fixtures/m10/', '<Transition> / <KuawTransition>、useAnimate、setWindowBackdrop 的正常写法：0 错误'],
@@ -106,6 +119,7 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['alertDialog 的 level 级别枚举值写错', 'App.vue', "} from '@kuaw/vue'", "alertDialog } from '@kuaw/vue'; void alertDialog('hi', { level: 'fatal' })"],
     ['@kuaw/ui Badge 的 tone 语义枚举值写错', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { Badge } from '@kuaw/ui'"],
     ['@kuaw/ui UiButton 的 variant 枚举值写错', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { UiButton } from '@kuaw/ui'"],
+    ['@kuaw/ui Sortable 插槽里 item 的字段名写错', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { Sortable } from '@kuaw/ui'"],
     ['pty.spawn 的 cols 列数数值类型写错', 'App.vue', "} from '@kuaw/vue'", "pty } from '@kuaw/vue'; void pty.spawn({ cols: '80' })"],
     ['setWindowTitlebar 的标题栏样式枚举值写错', 'App.vue', "} from '@kuaw/vue'", "setWindowTitlebar } from '@kuaw/vue'; void setWindowTitlebar('acrylic')"],
     ['setMotionProfile 的全局动效档位枚举值写错', 'App.vue', "} from '@kuaw/vue'", "setMotionProfile } from '@kuaw/vue'; setMotionProfile('turbo')"],
@@ -120,6 +134,8 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
       s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<WebView :url="123" /><View class="col grow rounded-6 border-1 border-line bg-panel">');
     } else if (n === '@kuaw/ui Badge 的 tone 语义枚举值写错') {
       s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<Badge tone="purple" label="x" /><View class="col grow rounded-6 border-1 border-line bg-panel">');
+    } else if (n === '@kuaw/ui Sortable 插槽里 item 的字段名写错') {
+      s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<Sortable :items="[{ id: 1 }]" :item-key="t => t.id"><template #default="{ item }"><Text>{{ item.idd }}</Text></template></Sortable><View class="col grow rounded-6 border-1 border-line bg-panel">');
     } else if (n === '@kuaw/ui UiButton 的 variant 枚举值写错') {
       s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<UiButton variant="neon" label="x" /><View class="col grow rounded-6 border-1 border-line bg-panel">');
     }
