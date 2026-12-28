@@ -20,6 +20,7 @@ export function stageAndroidCppSources(m: ReleaseMeta, cppDir: string, jsBytes: 
     'include/kuaw.h',
     'include/kuaw_ext.h',
     'core/internal.h',
+    'core/net.h',
     ...CORE_SOURCES,
     'js/js.c',
     'platform/android/android_jni.c',

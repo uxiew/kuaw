@@ -95,12 +95,16 @@ enum {
   EV_APP_MENU,    // 系统顶部原生菜单栏点击事件：payload 为菜单项 id
   EV_SURFACE,     // 自绘表面的键盘焦点变了：node 为表面 ID，seq 1=拿到，0=失去
   EV_WINDOW,      // 窗口：node 为 K_WINDOW 编号（主窗口是 1），seq 见 WINEV_*
+  EV_WS,          // WebSocket：node 为连接编号，seq 见 WSEV_*
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
 };
 enum { DROP_OVER = 1, DROP_LEAVE = 2, DROP_DROP = 3 };
 enum { WINEV_CLOSE = 1, WINEV_FOCUS = 2, WINEV_BLUR = 3 }; // CLOSE 是用户点了关闭，窗口还开着，业务把节点删了才真关
+// OPEN 带服务端选中的子协议；TEXT 是原文，BIN 是 Base64；SENT 是又有多少字节交给了系统（十进制）；
+// CLOSE 只来一次，之后这个编号不再有事件："关闭码\t是不是正常关的(1/0)\t原因"。没正常关时，原因是给人看的出错说明
+enum { WSEV_OPEN = 1, WSEV_TEXT = 2, WSEV_BIN = 3, WSEV_SENT = 4, WSEV_CLOSE = 5 };
 enum { LIFE_ACTIVE = 1, LIFE_INACTIVE = 2, LIFE_BACKGROUND = 3, LIFE_MEMORY_WARNING = 4 };
 enum {
   KMOD_CTRL = 1,
@@ -139,8 +143,12 @@ enum {
   CMD_SHELL = 19,       // 系统安全外链/本地文件/目录打开与高亮定位：arg_a 为 SHELL_OP_*，payload 为 URL 或 UTF-8 路径
   CMD_ALERT = 20,       // 系统原生模态警告/确认框与桌面通知：arg_a 为 ALERT_OP_*，arg_b 为级别，payload 按行分段
   CMD_APP = 21,         // 系统应用级原生能力（Dock 角标/注意弹跳/动态图标/内存与本地音效/顶部菜单栏）：arg_a 为 APP_OP_*
+  CMD_WS = 22,          // WebSocket：arg_a 为连接编号，arg_b 低 8 位为 WS_*。不回 EV_REPLY，结果都从 EV_WS 来
   CMD_MAX
 };
+// OPEN 的 payload：第一行网址，第二行子协议（逗号分开），之后每行一个请求头。TEXT 是原文，BIN 是 Base64。
+// CLOSE：arg_b 高 16 位是关闭码（0 = 不带），payload 是原因
+enum { WS_OPEN = 0, WS_TEXT = 1, WS_BIN = 2, WS_CLOSE = 3, WS_OP_MAX };
 enum { SHELL_OPEN_URL = 0, SHELL_OPEN_PATH = 1, SHELL_REVEAL_PATH = 2 };
 enum { ALERT_MODAL = 0, ALERT_NOTIFY = 1 };
 enum { ALERT_INFO = 0, ALERT_WARN = 1, ALERT_ERROR = 2 };
@@ -532,6 +540,20 @@ bool kuaw_http_decode_chunked(const char *src, size_t len, char **out, size_t *o
 bool kuaw_http_parse_wire(const char *raw, size_t raw_len, uint32_t *status_out, char **env_out, size_t *env_len_out); // HTTP/1.1 原始响应流解析
 void kuaw_http_async(uint32_t req_id, uint32_t timeout_ms, const char *s, uint32_t len);  // 后台线程异步执行 CMD_HTTP 并回调 EV_REPLY
 void kuaw_http_stream(uint32_t req_id, uint32_t timeout_ms, const char *s, uint32_t len); // 后台线程流式执行 CMD_HTTP_STREAM 并实时回调 EV_HTTP_STREAM
+// 一条 WebSocket 连接的协议部分（RFC 6455），不碰网络：收到的字节喂进来，要发的字节从 out 里取。事件直接用 host_emit 发
+typedef struct KuawWs KuawWs;
+KuawWs *kuaw_ws_new(uint32_t id, const char *open, uint32_t len); // open 就是 WS_OPEN 的 payload；网址不对返回 NULL
+bool kuaw_ws_feed(KuawWs *w, const void *b, size_t n);            // false = 该断开了（out 里剩的先发完）
+void kuaw_ws_put(KuawWs *w, uint32_t op, const char *b, size_t n); // op 是 WS_TEXT / WS_BIN（这里是原始字节，不是 Base64）/ WS_CLOSE | 关闭码 << 16
+const char *kuaw_ws_out(KuawWs *w, size_t *n);                    // 还没发出去的字节
+void kuaw_ws_sent(KuawWs *w, size_t n);                           // 其中前 n 个发出去了
+void kuaw_ws_test_open(KuawWs *w);                                // 测试用：跳过握手
+void kuaw_ws_end(KuawWs *w, const char *why);                     // 连接断了：发 CLOSE 事件并释放。why 只在没正常关时用
+#ifdef __ANDROID__
+// 安卓没有公开的 C 语言加密库：让 Java 的 SSLSocket 去连，再和 fd（一对本地套接字的一头）互相转发。连好了返回 NULL，否则是出错说明（调用方 free）。fd 归它关
+char *plat_tls_open(const char *host, int port, int fd);
+#endif
+void kuaw_ws_cmd(uint32_t id, uint32_t arg, const char *s, uint32_t len); // 执行 CMD_WS。只在主线程上调，马上返回
 bool kuaw_http_abort(uint32_t target_req_id);      // 立即关闭/中断指定 req_id 的底层 HTTP/HTTPS 套接字或会话句柄
 
 static inline uint16_t active_sid(const Node *n) { return n->hot && n->hsid ? n->hsid : n->sid; }

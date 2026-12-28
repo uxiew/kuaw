@@ -1284,6 +1284,10 @@ static int exec_cmd_idle(void *ud) {
 }
 
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  if (cmd == CMD_WS) {
+    kuaw_ws_cmd(a, b, s, len);
+    return;
+  }
   if (cmd == CMD_HTTP) {
     kuaw_http_async(req_id, a, s, len);
     return;

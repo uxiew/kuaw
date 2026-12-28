@@ -623,6 +623,10 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     host_emit(EV_REPLY, req_id, ok, "", 0);
     return;
   }
+  if (cmd == CMD_WS) {
+    kuaw_ws_cmd(a, b, s, len);
+    return;
+  }
   if (cmd == CMD_HTTP_ABORT) {
     bool ok = false;
     if (a && g_mock_hang_req == a) {

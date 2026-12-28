@@ -20,10 +20,10 @@ const cli = join(ROOT, 'packages/cli/bin/kuaw.mjs');
 const MAC_CLANG = 'Apple clang version 17.0.0 (clang-1700.3.19.1)';
 const clang = spawnSync('clang', ['--version'], { encoding: 'utf8' }).stdout.split('\n')[0];
 const STUB_BASELINES = [
-  ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1081072],
-  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1255424],
-  ['linux', 'x64', 'kuaw-stub-linux-x64', 1084320],
-  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 1026424],
+  ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1082096],
+  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1261568],
+  ['linux', 'x64', 'kuaw-stub-linux-x64', 1095840],
+  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 1037264],
 ];
 
 const stubCheckDir = join(TMP, `m8-stub-check-${process.pid}`);

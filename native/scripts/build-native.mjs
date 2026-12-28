@@ -20,7 +20,7 @@ import { packJs } from '../../packages/cli/src/payload.ts';
 import { ensureGhosttyVt } from './ghostty.mjs';
 
 export { audit, auditElf, auditMacho, auditPe };
-export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/paint.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/inflate.c', 'core/pack.c', 'core/http.c', 'core/num.c'];
+export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/paint.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/inflate.c', 'core/pack.c', 'core/http.c', 'core/ws.c', 'core/num.c'];
 
 const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
@@ -342,6 +342,7 @@ export async function buildNative(o) {
   const warn = ['-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-misleading-indentation', '-Wno-unused-function', '-Werror'];
   const extDefs = withExt ? ['-DKUAW_WITH_EXT', ...(resolvedExts.length > 0 ? ['-DKUAW_HAS_COMPILED_EXTS'] : [])] : [];
   const mobDefs = (ios || android || headless || lib || test) ? ['-DKUAW_MOBILE_HOST'] : [];
+  const wsDefs = [...(ios || (!win && !linux && !android && !headless && !lib) ? ['-DKUAW_WS_APPLE'] : []), ...(test || headless || lib ? ['-DKUAW_TEST'] : [])]; // 苹果的图形程序用系统自带的 WebSocket
   const defs = [...((test || headless) ? ['-DKUAW_TEST'] : []), ...mobDefs, ...extDefs];
 
   if (withJs) {
@@ -371,6 +372,7 @@ export async function buildNative(o) {
     ['inflate', 'core/inflate.c', ['-std=c11', ...warn], 1],
     ['pack', 'core/pack.c', ['-std=c11', ...warn], 1],
     ['http', 'core/http.c', ['-std=gnu11', ...warn], 1],
+    ['ws', 'core/ws.c', ['-std=gnu11', ...warn, ...wsDefs], 1],
     ['num', 'core/num.c', ['-std=gnu11', ...warn], 1],
   ];
   if (withExt) {

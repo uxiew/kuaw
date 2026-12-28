@@ -12,10 +12,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static JavaVM *g_jvm;
 static JNIEnv *g_ui_env;
 static jobject g_view_ref;
+static jmethodID g_mid_tls;
 static jmethodID g_mid_measure, g_mid_frame, g_mid_sched_main, g_mid_wv_op;
 static pthread_t g_ui_tid;
 static atomic_bool g_ui_tid_set;
@@ -463,7 +465,25 @@ void host_emit(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32
   js_event(kind, node, seq, s, n);
 }
 
+char *plat_tls_open(const char *host, int port, int fd) {
+  JNIEnv *env = NULL;
+  if (!g_jvm || !g_view_ref || !g_mid_tls || (*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) != JNI_OK) {
+    close(fd);
+    return strdup("界面还没准备好");
+  }
+  jstring h = (*env)->NewStringUTF(env, host);
+  jstring e = (jstring)(*env)->CallObjectMethod(env, g_view_ref, g_mid_tls, h, (jint)port, (jint)fd);
+  const char *u = e ? (*env)->GetStringUTFChars(env, e, NULL) : NULL;
+  char *r = u ? strdup(u) : NULL;
+  if (u) (*env)->ReleaseStringUTFChars(env, e, u);
+  (*g_jvm)->DetachCurrentThread(g_jvm); // 这是网络线程，用完就退出；不摘下来系统会直接让应用崩溃
+  return r;
+}
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  if (cmd == CMD_WS) { // 收发都在 C 里，不用经过 Java
+    kuaw_ws_cmd(a, b, s, len);
+    return;
+  }
   if (cmd == CMD_TRAY || cmd == CMD_GLOBAL_KEY) {
     host_emit(EV_REPLY, req_id, 0, "", 0);
     return;
@@ -765,6 +785,7 @@ static void bind_view(JNIEnv *env, jobject thiz) {
       jclass cls = (*env)->GetObjectClass(env, thiz);
       g_mid_measure = cls ? (*env)->GetMethodID(env, cls, "measureText", "(Ljava/lang/String;FZZF[I[F)V") : NULL;
       g_mid_frame = cls ? (*env)->GetMethodID(env, cls, "requestFrame", "()V") : NULL;
+      g_mid_tls = cls ? (*env)->GetMethodID(env, cls, "tlsOpen", "(Ljava/lang/String;II)Ljava/lang/String;") : NULL;
       g_mid_sched_main = cls ? (*env)->GetMethodID(env, cls, "scheduleMainTasks", "()V") : NULL;
       g_mid_wv_op = cls ? (*env)->GetMethodID(env, cls, "webViewOp", "(IIILjava/lang/String;Ljava/lang/String;[F)Ljava/lang/String;") : NULL;
       if (cls) (*env)->DeleteLocalRef(env, cls);

@@ -35,6 +35,46 @@ static uint32_t sid(void) { return rnd(4) ? rnd(8) : far_sid[rnd(16)]; }
 static uint32_t new_sid(void) { return rnd(4) ? rnd(8) : (far_sid[rnd(16)] = rnd(rnd(8) ? 3000 : 65536)); }
 static uint32_t bp_id[16], bp_n[16]; // 记住 16 个蓝图：编号大多很小，四分之一落在 256 以上，偶尔到 65535
 static uint32_t new_bp(uint32_t k) { return bp_id[k] = rnd(4) ? k : rnd(rnd(8) ? 3000 : 65536); }
+/** WebSocket 拆帧：一半是乱字节，一半是像样但随手改坏的帧，切成随机大小的碎片喂进去。坏了要断开，不能越界、不能卡住 */
+static void fuzz_ws(int n) {
+  static const uint8_t ops[] = {0x81, 0x82, 0x01, 0x02, 0x00, 0x80, 0x88, 0x89, 0x8a, 0x91, 0x83};
+  int cut = 0;
+  for (int k = 0; k < n; k++) {
+    KuawWs *w = kuaw_ws_new(7, "ws://a:1/x\nv1\nk: v\n", 20);
+    if (rnd(8)) kuaw_ws_test_open(w); // 剩下的直接喂给握手
+    uint8_t b[4096];
+    size_t len = 0, at = 0;
+    while (len < sizeof b - 400 && rnd(12)) {
+      if (!rnd(6)) {
+        for (int i = (int)rnd(40); i > 0; i--) b[len++] = (uint8_t)rnd(256);
+        continue;
+      }
+      uint32_t m = rnd(3) ? rnd(126) : 126 + rnd(200);
+      b[len++] = ops[rnd(sizeof ops)];
+      b[len++] = (uint8_t)(m < 126 ? m : 126);
+      if (m >= 126) b[len++] = (uint8_t)(m >> 8), b[len++] = (uint8_t)m;
+      for (uint32_t i = 0; i < m; i++) b[len++] = rnd(30) ? 'a' : (uint8_t)rnd(256);
+      if (!rnd(9)) b[rnd((uint32_t)len)] ^= (uint8_t)(1u << rnd(8));
+    }
+    bool on = true;
+    while (on && at < len) {
+      size_t step = 1 + rnd(rnd(2) ? 4 : 600);
+      if (step > len - at) step = len - at;
+      uint8_t *p = malloc(step); // 单独一块，读过头 ASan 看得见
+      memcpy(p, b + at, step);
+      on = kuaw_ws_feed(w, p, step);
+      free(p);
+      at += step;
+      if (!rnd(5)) kuaw_ws_put(w, rnd(4) ? WS_TEXT : WS_CLOSE | (1000 + rnd(9)) << 16, (char *)b, rnd(300));
+      size_t left;
+      kuaw_ws_out(w, &left);
+      if (left && rnd(2)) kuaw_ws_sent(w, 1 + rnd((uint32_t)left));
+    }
+    cut += !on;
+    kuaw_ws_end(w, NULL);
+  }
+  printf("WebSocket 拆帧喂了 %d 条连接，%d 条因为内容不对断开\n", n, cut);
+}
 int main(int ac, char **av) {
   int N = ac > 1 ? atoi(av[1]) : 100000, yes = 0, no = 0, resets = 0;
   long hit[OP_MAX + 2] = {0};
@@ -238,6 +278,7 @@ int main(int ac, char **av) {
       }
     }
   }
+  fuzz_ws(N / 4);
   core_reset();
 #ifdef KUAW_WITH_EXT
   kuaw_ext_shutdown();

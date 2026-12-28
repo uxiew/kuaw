@@ -9,9 +9,11 @@ export const KIND = { BOX: 0, TEXT: 1, BUTTON: 2, INPUT: 3, VLIST: 4, SCROLL: 5,
 export const EV = {
   PRESS: 1, INPUT: 2, RANGE: 3, ROW: 4, ENTER: 5, LEAVE: 6, CONTEXT: 7, SPLIT: 8, SCROLL: 9, ROW_CTX: 10,
   REPLY: 11, VIEWPORT: 12, KEY: 13, DRAG: 14, HTTP_STREAM: 15, TRAY: 16, GLOBAL_KEY: 17, EXT: 18, ANIM_DONE: 19,
-  DROP: 20, LIFECYCLE: 21, APP_MENU: 22, SURFACE: 23, WINDOW: 24,
+  DROP: 20, LIFECYCLE: 21, APP_MENU: 22, SURFACE: 23, WINDOW: 24, WS: 25,
   BLOCK: 91, MEM: 92, TEST: 93,
 } as const;
+export const WS_OP = { OPEN: 0, TEXT: 1, BIN: 2, CLOSE: 3 } as const;
+export const WS_EV = { OPEN: 1, TEXT: 2, BIN: 3, SENT: 4, CLOSE: 5 } as const;
 export const WIN_EV = { CLOSE: 1, FOCUS: 2, BLUR: 3 } as const;
 export const DROP_PHASE = { OVER: 1, LEAVE: 2, DROP: 3 } as const;
 export const LIFE_STATE = { ACTIVE: 1, INACTIVE: 2, BACKGROUND: 3, MEMORY_WARNING: 4 } as const;
@@ -26,7 +28,7 @@ export const CMD = {
   CLIP_GET: 1, CLIP_SET: 2, MENU: 3, OPEN_FILE: 4, SAVE_FILE: 5, HTTP: 6,
   FOCUS: 7, TITLE: 8, RECT: 9, HTTP_STREAM: 10, HTTP_ABORT: 11, MODAL: 12,
   TRAY: 13, GLOBAL_KEY: 14, WINDOW: 15, EXT: 16, SEL_GET: 17, SHARE: 18,
-  SHELL: 19, ALERT: 20, APP: 21,
+  SHELL: 19, ALERT: 20, APP: 21, WS: 22,
 } as const;
 export const SHELL_OP = { OPEN_URL: 0, OPEN_PATH: 1, REVEAL_PATH: 2 } as const;
 export const ALERT_OP = { MODAL: 0, NOTIFY: 1 } as const;

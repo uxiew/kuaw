@@ -119,7 +119,10 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
   put('Contents/Info.plist', plist(`<dict>\n${Object.entries(text).map(([k, v]) => `  <key>${k}</key><string>${xml(v)}</string>`).join('\n')}
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleAllowMixedLocalizations</key><true/>
-</dict>`)); // 最后一项：没有它，打开文件、右键菜单这些系统界面不管系统是什么语言都显示英文
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+</dict>`));
+  // CFBundleAllowMixedLocalizations：没有它，打开文件、右键菜单这些系统界面不管系统是什么语言都显示英文。
+  // NSAppTransportSecurity：没有它，打成 .app 之后系统会拦下连域名的 ws:// 和 <WebView> 里的 http:// 网页；开发时不拦，所以只有用户那边才坏
   put('Contents/PkgInfo', 'APPL????');
   put(`Contents/MacOS/${m.bin}`, exe);
   chmodSync(join(app, 'Contents/MacOS', m.bin), 0o755);

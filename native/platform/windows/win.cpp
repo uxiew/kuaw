@@ -2671,6 +2671,11 @@ static void exec_async_cmd(CmdMsg *cm) {
 }
 static char *g_win_clip;
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
+  if (cmd == CMD_WS) {
+    if (st_spy) host_emit(EV_WS, a, WSEV_CLOSE, "1006\t0\t", 7);
+    else kuaw_ws_cmd(a, b, s, len);
+    return;
+  }
   if (cmd == CMD_HTTP) {
     if (st_spy) host_emit(EV_REPLY, req_id, 0, "", 0);
     else kuaw_http_async(req_id, a, s, len);

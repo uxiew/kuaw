@@ -442,6 +442,37 @@ class KuawView(
   @Suppress("unused")
   fun requestFrame() = postInvalidateOnAnimation()
 
+  /** wss:// 用：连上对方，再和 fd 那头的 C 代码互相转发。连好了返回 null，否则返回出错说明。由 C 侧的网络线程调，可以慢慢等 */
+  @Suppress("unused")
+  fun tlsOpen(host: String, port: Int, fd: Int): String? {
+    val local = ParcelFileDescriptor.adoptFd(fd)
+    val tls = try {
+      val raw = java.net.Socket().apply { connect(java.net.InetSocketAddress(host, port), 30_000); tcpNoDelay = true; soTimeout = 30_000 }
+      (javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory).createSocket(raw, host, port, true).let { it as javax.net.ssl.SSLSocket }.apply {
+        sslParameters = sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" } // 默认只验证书真假，不验是不是这个网站的
+        startHandshake()
+        soTimeout = 0
+      }
+    } catch (e: Exception) {
+      local.close()
+      return e.message ?: e.javaClass.simpleName
+    }
+    val left = java.util.concurrent.atomic.AtomicInteger(2)
+    fun pump(from: java.io.InputStream, to: java.io.OutputStream) = Thread {
+      try {
+        val buf = ByteArray(65536)
+        while (true) { val n = from.read(buf); if (n < 0) break; to.write(buf, 0, n); to.flush() }
+      } catch (_: Exception) {}
+      // 一头断了，另一头也要断。只 close 叫不醒正在等的那个线程，要 shutdown
+      try { android.system.Os.shutdown(local.fileDescriptor, android.system.OsConstants.SHUT_RDWR) } catch (_: Exception) {}
+      try { tls.close() } catch (_: Exception) {}
+      if (left.decrementAndGet() == 0) local.close()
+    }.start()
+    pump(java.io.FileInputStream(local.fileDescriptor), tls.outputStream)
+    pump(tls.inputStream, java.io.FileOutputStream(local.fileDescriptor))
+    return null
+  }
+
   /** 扩展后台工作线程投递主线程 UI 任务时由 C 侧调用，确保即使当前未处于动画重绘循环也立即在 UI Looper 执行 */
   @Suppress("unused")
   fun scheduleMainTasks() {

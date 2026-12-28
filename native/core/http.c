@@ -7,23 +7,18 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
-#include "kuaw.h"
+#include "net.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define KUAW_HTTP_MAX_BODY (32u << 20)
-#define KUAW_HTTP_MAX_HDR  (64u << 10)
+#define KUAW_HTTP_MAX_BODY KUAW_NET_MAX_BODY
+#define KUAW_HTTP_MAX_HDR  KUAW_NET_MAX_HDR
 #define KUAW_HTTP_SLOTS    64
 #define KUAW_PREABORT_CAP  32
 
-typedef struct {
-  char *b;
-  size_t len, cap;
-} HBuf;
-
-static bool hbuf_add_cap(HBuf *h, const void *p, size_t n, size_t limit) {
+bool hbuf_add_cap(HBuf *h, const void *p, size_t n, size_t limit) {
   if (!n) return true;
   if (h->len + n + 1 > limit) return false;
   if (h->len + n + 1 > h->cap) {
@@ -40,11 +35,11 @@ static bool hbuf_add_cap(HBuf *h, const void *p, size_t n, size_t limit) {
   return true;
 }
 
-static bool hbuf_add(HBuf *h, const void *p, size_t n) {
+bool hbuf_add(HBuf *h, const void *p, size_t n) {
   return hbuf_add_cap(h, p, n, KUAW_HTTP_MAX_BODY);
 }
 
-static bool ci_prefix(const char *s, size_t slen, const char *pfx) {
+bool ci_prefix(const char *s, size_t slen, const char *pfx) {
   size_t pl = strlen(pfx);
   if (slen < pl) return false;
   for (size_t i = 0; i < pl; i++)
@@ -52,7 +47,7 @@ static bool ci_prefix(const char *s, size_t slen, const char *pfx) {
   return true;
 }
 
-static bool ci_contains_token(const char *s, size_t slen, const char *tok) {
+bool ci_contains_token(const char *s, size_t slen, const char *tok) {
   size_t tl = strlen(tok);
   if (slen < tl) return false;
   for (size_t i = 0; i + tl <= slen; i++)
@@ -212,7 +207,7 @@ bool kuaw_http_decode_chunked(const char *src, size_t len, char **out, size_t *o
   return true;
 }
 
-static bool scan_http_headers(const char *raw, size_t raw_len, size_t *body_off_out, uint32_t *status_out,
+bool scan_http_headers(const char *raw, size_t raw_len, size_t *body_off_out, uint32_t *status_out,
                               bool *chunked_out, bool *has_cl_out, size_t *cl_out, HBuf *out_hdr) {
   size_t h_end = 0, body_off = 0;
   for (size_t i = 0; i + 1 < raw_len; i++) {
@@ -301,15 +296,7 @@ bool kuaw_http_parse_wire(const char *raw, size_t raw_len, uint32_t *status_out,
   return true;
 }
 
-typedef struct {
-  bool https;
-  char host[256];
-  char host_hdr[272];
-  int port;
-  char *path;
-} ParsedUrl;
-
-static bool parse_url(const char *u, ParsedUrl *out) {
+bool parse_url(const char *u, ParsedUrl *out) {
   memset(out, 0, sizeof *out);
   size_t off = 0;
   if (ci_prefix(u, strlen(u), "https:") && u[6] == '/' && u[7] == '/') {
@@ -545,7 +532,7 @@ bool kuaw_http_abort(uint32_t target_req_id) {
   return true;
 }
 
-static wchar_t *to_wide(const char *u, int len) {
+wchar_t *net_wide(const char *u, int len) {
   int n = MultiByteToWideChar(CP_UTF8, 0, u, len, NULL, 0);
   wchar_t *w = malloc(((size_t)(n > 0 ? n : 0) + 1) * sizeof(wchar_t));
   if (n > 0) MultiByteToWideChar(CP_UTF8, 0, u, len, w, n);
@@ -608,7 +595,7 @@ static unsigned __stdcall http_worker_win(void *arg) {
     if (!hSess) { emit_err_ex(j->req_id, j->stream, "WinHttpOpen 失败"); goto out_clean; }
     if (pTimeouts) pTimeouts(hSess, tms, tms, tms, tms);
 
-    wchar_t *whost = to_wide(pu.host, -1), *wmeth = to_wide(method, -1), *wpath = to_wide(pu.path, -1);
+    wchar_t *whost = net_wide(pu.host, -1), *wmeth = net_wide(method, -1), *wpath = net_wide(pu.path, -1);
     HINTERNET_K hConn = pConnect(hSess, whost, (WORD)pu.port, 0);
     HINTERNET_K hReq = hConn ? pOpenReq(hConn, wmeth, wpath, NULL, NULL, NULL, pu.https ? 0x00800000u : 0u) : NULL;
     free(whost); free(wmeth); free(wpath);
@@ -624,7 +611,7 @@ static unsigned __stdcall http_worker_win(void *arg) {
       goto out_clean;
     }
     if (hdrs && hdrs[0] && pAddHdr) {
-      wchar_t *whdr = to_wide(hdrs, -1);
+      wchar_t *whdr = net_wide(hdrs, -1);
       pAddHdr(hReq, whdr, (DWORD)-1, 0x20000000u | 0x80000000u);
       free(whdr);
     }
@@ -826,17 +813,6 @@ bool kuaw_http_abort(uint32_t target_req_id) {
 }
 
 // ---------- libcurl 动态绑定（仅 HTTPS 按需 dlopen，完整支持整包与实时流式分块 + XFERINFO 即时中止）----------
-typedef struct {
-  void *(*easy_init)(void);
-  int (*easy_setopt)(void *, int, ...);
-  int (*easy_perform)(void *);
-  int (*easy_getinfo)(void *, int, ...);
-  void (*easy_cleanup)(void *);
-  const char *(*easy_strerror)(int);
-  void *(*slist_append)(void *, const char *);
-  void (*slist_free_all)(void *);
-} CurlApi;
-
 static CurlApi g_curl;
 static pthread_once_t g_curl_once = PTHREAD_ONCE_INIT;
 static bool g_curl_ok;
@@ -860,8 +836,14 @@ static void load_curl_once(void) {
   g_curl.easy_strerror = (const char *(*)(int))dlsym(h, "curl_easy_strerror");
   g_curl.slist_append = (void *(*)(void *, const char *))dlsym(h, "curl_slist_append");
   g_curl.slist_free_all = (void (*)(void *))dlsym(h, "curl_slist_free_all");
+  g_curl.easy_recv = (int (*)(void *, void *, size_t, size_t *))dlsym(h, "curl_easy_recv");
+  g_curl.easy_send = (int (*)(void *, const void *, size_t, size_t *))dlsym(h, "curl_easy_send");
   g_curl_ok = g_curl.easy_init && g_curl.easy_setopt && g_curl.easy_perform &&
               g_curl.easy_getinfo && g_curl.easy_cleanup && g_curl.slist_append && g_curl.slist_free_all;
+}
+const CurlApi *net_curl(void) {
+  pthread_once(&g_curl_once, load_curl_once);
+  return g_curl_ok ? &g_curl : NULL;
 }
 
 typedef struct {
@@ -929,8 +911,7 @@ static size_t curl_write_body(char *ptr, size_t sz, size_t nm, void *ud) {
 
 static bool run_via_curl(const HttpJob *j, ActiveSlot *sl, const char *method, const char *url,
                          const char *hdrs, const char *body, size_t body_len) {
-  pthread_once(&g_curl_once, load_curl_once);
-  if (!g_curl_ok) return false;
+  if (!net_curl()) return false;
   void *ez = g_curl.easy_init();
   if (!ez) return false;
 

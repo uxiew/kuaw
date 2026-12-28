@@ -1,0 +1,105 @@
+// WebSocket 被测应用：把各种情况同时跑一遍，每种的经过写进一个 JSON 文件，由外面核对。
+// 外面要先设好 globalThis.__ws = { base: 'ws://127.0.0.1:端口', out: 结果文件, tls?: 'wss://…', bad: [坏帧的路径], idle?: 要不要测 65 秒没消息 }
+import { h, ref } from 'vue';
+import { createApp, fs, Text } from '@kuaw/vue';
+const { base, out, tls, bad, idle } = (globalThis as any).__ws as { base: string; out: string; tls?: string; bad: string[]; idle?: boolean };
+type Step = string | [string, ...unknown[]];
+const res: Record<string, Step[]> = {}, wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+const show = (d: unknown) => (typeof d === 'string' ? d : `[${new Uint8Array(d as ArrayBuffer)}]`);
+
+/** 开一条连接，记下全过程，直到关闭。act 每收到一个事件调一次 */
+function talk(name: string, url: string, act: (w: WebSocket, type: string, data?: any) => void = () => {}, arg?: any) {
+  const log: Step[] = (res[name] = []), t0 = Date.now();
+  return new Promise<void>(done => {
+    const w = arg === undefined ? new WebSocket(url) : new WebSocket(url, arg);
+    w.binaryType = 'arraybuffer';
+    w.onopen = () => { log.push(['open', w.protocol]); act(w, 'open'); };
+    w.onmessage = e => { log.push(['msg', show(e.data).slice(0, 80)]); act(w, 'msg', e.data); };
+    w.onerror = e => { log.push(['error', (e as any).message]); };
+    w.onclose = e => { log.push(['close', e.code, e.reason, e.wasClean, w.readyState, Date.now() - t0]); done(); };
+    act(w, 'new');
+  });
+}
+/** 只在打开时说一句，之后收到什么都关 */
+const once = (say: string) => (w: WebSocket, t: string) => { if (t === 'open') w.send(say); else if (t === 'msg') w.close(1000); };
+const err = (fn: () => unknown) => { try { fn(); return '没报错'; } catch (e) { return (e as Error).name; } };
+const same = (a: any, b: any) => (typeof a === 'string' ? a === b : new Uint8Array(a).every((x, i) => x === new Uint8Array(b)[i]) && a.byteLength === b.byteLength);
+
+const jobs: Record<string, () => Promise<unknown>> = {
+  // 各种长度的边界：125 / 126 / 65535 / 65536 换用不同的长度写法，3 MB 要分很多次才发得完
+  async echo() {
+    const big = '长消息🌊'.repeat(180000), bytes = (n: number) => Uint8Array.from({ length: n }, (_, i) => i * 7 & 255).buffer;
+    const all: any[] = ['', '你好 🌊\u0000 end', 'a'.repeat(125), 'b'.repeat(126), 'c'.repeat(65535), 'd'.repeat(65536), big, bytes(0), bytes(3), bytes(126), bytes(65536), bytes(3000000)], bad: number[] = [];
+    let at = 0;
+    await talk('echo', `${base}/echo`, (w, t, d) => {
+      if (t === 'open') for (const m of all) w.send(m);
+      if (t !== 'msg') return;
+      if (!same(all[at]!, d)) bad.push(at);
+      if (++at === all.length) w.close(3001, '测完了');
+    });
+    res.echo = [res.echo!.at(-1)!, ['got', at, bad]];
+  },
+  proto: () => talk('proto', `${base}/proto`, (w, t) => { if (t === 'open') w.close(); }, { protocols: ['v1', 'v2'], headers: { Authorization: 'Bearer 测试', Host: 'evil', 'X-Two': 'a\r\nX-Inject: 1' } }),
+  glued: () => talk('glued', `${base}/glued`, (w, t) => { if (t === 'msg') w.close(1000); }),
+  multi: () => talk('multi', `${base}/multi`, once('嗨')),
+  drip: () => talk('drip', `${base}/drip`, (w, t) => { if (t === 'msg') w.close(1000); }),
+  pong: () => talk('pong', `${base}/pong`, once('!ping')),
+  bye: () => talk('bye', `${base}/bye`, once('!bye')),
+  bare: () => talk('bare', `${base}/bare`, once('!bare')),
+  drop: () => talk('drop', `${base}/drop`, once('!drop')),
+  half: () => talk('half', `${base}/half`, once('坏\ud83c')),
+  deaf: () => talk('deaf', `${base}/deaf`, (w, t) => { if (t === 'open') w.close(1000); }),
+  quit: () => talk('quit', `${base}/silent`, (w, t) => { if (t === 'new') setTimeout(() => w.close(), 80); }),
+  nobody: () => talk('nobody', 'ws://127.0.0.1:9'),
+  nohost: () => talk('nohost', 'ws://nobody.invalid/'),
+  async order() { // 收的时候业务卡住 300 毫秒：一条不少，顺序不乱
+    let n = 0, wrong = 0;
+    await talk('order', `${base}/order`, (w, t, d) => {
+      if (t === 'open') { w.send('!flood 5000'); for (const end = Date.now() + 300; Date.now() < end;); }
+      if (t === 'msg') { if (d !== `第 ${n++} 条`) wrong++; if (n === 5000) w.close(1000); }
+    });
+    res.order = [['got', n, wrong], res.order!.at(-1)!];
+  },
+  async many() { // 40 条同时开
+    await Promise.all(Array.from({ length: 40 }, (_, i) => talk(`many${i}`, `${base}/many`, (w, t, d) => { if (t === 'open') w.send(`我是 ${i}`); if (t === 'msg' && d === `我是 ${i}`) w.close(1000); })));
+    res.many = [['ok', Array.from({ length: 40 }, (_, i) => res[`many${i}`]!).filter(l => (l.at(-1) as any)[1] === 1000 && l.length === 3).length]];
+    for (let i = 0; i < 40; i++) delete res[`many${i}`];
+  },
+  async buffered() {
+    const seen: number[] = [];
+    await talk('buffered', `${base}/sink`, (w, t) => {
+      if (t !== 'open') return;
+      w.send('中文'); w.send(new Uint8Array(8 << 20)); seen.push(w.bufferedAmount);
+      const timer = setInterval(() => { if (!w.bufferedAmount) { clearInterval(timer); seen.push(0); w.close(1000); w.send('关了还发'); seen.push(w.bufferedAmount); } }, 10);
+    });
+    res.buffered!.push(['seen', ...seen]);
+  },
+  async rules() { // 参数不对时要当场报错，错误名和浏览器一致
+    const w = new WebSocket(`${base}/rules`), log: Step[] = (res.rules = []), order: string[] = [];
+    log.push(['bad url', err(() => new WebSocket('nope')), err(() => new WebSocket('ftp://a/')), err(() => new WebSocket('ws://a/#x')), err(() => new WebSocket('ws://a/', ['x', 'x'])), err(() => new WebSocket('ws://a/', 'a b'))]);
+    log.push(['early send', err(() => w.send('x')), w.readyState, WebSocket.OPEN, w.url === `${base}/rules`]);
+    log.push(['bad close', err(() => w.close(1001)), err(() => w.close(1000, '长'.repeat(42)))]);
+    w.addEventListener('open', () => { throw Error('故意的，不该影响后面'); }, { once: true });
+    w.addEventListener('open', { handleEvent() { order.push('对象'); } } as any);
+    w.onopen = () => { order.push('属性'); w.close(1000, '好'); };
+    const no = () => order.push('不该来'); w.addEventListener('close', no); w.removeEventListener('close', no);
+    await new Promise<void>(r => w.addEventListener('close', () => r()));
+    log.push(['order', order.join()]);
+  },
+};
+for (const b of ['refuse', 'garbage', 'forged', 'odd', ...bad]) jobs[b] = () => talk(b, `${base}/${b}`);
+if (tls) jobs.tls = () => talk('tls', `${tls}/echo`, once('加密的'));
+
+if (idle) jobs.idle = () => talk('idle', `${base}/idle`, (w, t) => { if (t === 'msg') w.close(1000); }); // 系统自带的实现默认 30～60 秒没消息就断开
+
+const state = ref('跑着');
+createApp({ setup: () => () => h(Text, null, () => state.value) }).mount();
+void (async () => {
+  const left = new Set(Object.keys(jobs));
+  await Promise.race([wait(idle ? 75000 : 15000), Promise.all(Object.entries(jobs).map(([k, fn]) => fn().catch(e => { res[k] = [['崩了', String(e)]]; }).then(() => left.delete(k))))]); // 有卡住的也要写出来，才知道卡在哪
+  for (const k of left) (res[k] ??= []).push(['卡住了']);
+  await wait(50);
+  fs.writeText(`${out}.tmp`, JSON.stringify(res));
+  fs.rename(`${out}.tmp`, out); // 外面一看到文件就读，不能让它读到写了一半的
+  state.value = '跑完了';
+})();

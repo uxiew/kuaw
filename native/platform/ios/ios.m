@@ -42,6 +42,7 @@ static UIColor *ios_uicolor(uint32_t c) {
 }
 #define CG_PEN_TOUCH true
 #include "../cg_pen.h"
+#include "../apple_ws.h"
 
 // ---------- 三态原生输入与 UIAccessibility ----------
 @interface KIOSAxElement : UIAccessibilityElement
@@ -640,6 +641,10 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       return;
     }
     host_emit(EV_REPLY, req_id, 0, "", 0);
+    return;
+  }
+  if (cmd == CMD_WS) {
+    kuaw_ws_cmd(a, b, s, len);
     return;
   }
   if (cmd == CMD_HTTP_ABORT) {

@@ -145,6 +145,7 @@ static void jni_call_void(JNIEnv *e, jobject obj, jmethodID mid, ...) {
 static JNIEnv *g_mock_env;
 static jint jvm_get_env(JavaVM *vm, void **env, jint ver) { (void)vm; (void)env; (void)ver; return -2; } // 业务线程还没挂到虚拟机上
 static jint jvm_attach(JavaVM *vm, JNIEnv **env, void *args) { (void)vm; (void)args; *env = g_mock_env; return JNI_OK; }
+static jint jvm_detach(JavaVM *vm) { (void)vm; return JNI_OK; }
 static void *jni_buf_addr(JNIEnv *e, jobject b) { (void)e; return ((MockDirectBuf *)b)->data; }
 static jlong jni_buf_cap(JNIEnv *e, jobject b) { (void)e; return ((MockDirectBuf *)b)->cap; }
 
@@ -354,7 +355,7 @@ int main(void) {
   JNIEnv env = &tbl;
   int dummy_view = 1;
   g_mock_env = &env;
-  const struct JNIInvokeInterface vm_tbl = {jvm_get_env, jvm_attach};
+  const struct JNIInvokeInterface vm_tbl = {jvm_get_env, jvm_attach, jvm_detach};
   JavaVM vm = &vm_tbl;
   if (JNI_OnLoad(&vm, NULL) != JNI_VERSION_1_6) return 1;
 

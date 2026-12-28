@@ -12,3 +12,5 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 RUN mkdir -p /root/.config/fcitx5 \
     && printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n[Groups/0/Items/1]\nName=pinyin\nLayout=\n[GroupOrder]\n0=Default\n' > /root/.config/fcitx5/profile \
     && printf 'PS1="$ "\n' > /root/.bashrc
+# wss:// 和 https:// 用系统的 libcurl
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcurl4t64 && rm -rf /var/lib/apt/lists/*

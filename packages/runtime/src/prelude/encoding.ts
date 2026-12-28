@@ -48,6 +48,7 @@ export function utf8Decode(bytes: Uint8Array): string {
 
 /** O(N) 查表将 Base64 ASCII 解码为原始 Uint8Array（供流式 HTTP 分块零拷贝还原） */
 export function base64ToBytes(encoded: string): Uint8Array {
+  try { const u = (Uint8Array as any).fromBase64?.(encoded); if (u) return u; } catch { /* 内容不合法：走下面，报和以前一样的错 */ }
   let end = encoded.length;
   while (end > 0 && encoded.charCodeAt(end - 1) <= 32) end--;
   if (!end) return new Uint8Array(0);
@@ -72,6 +73,8 @@ export function base64ToBytes(encoded: string): Uint8Array {
 
 /** O(N) 将原始二进制字节编码为标准 RFC 4648 Base64 ASCII 字符串（供 <Image :src="bytes"> 内联传输） */
 export function bytesToBase64(bytes: Uint8Array): string {
+  const fast = (bytes as any).toBase64?.(); // 引擎自带的，比下面逐字节拼快得多
+  if (fast !== undefined) return fast;
   let out = '';
   const n = bytes.length;
   let i = 0;

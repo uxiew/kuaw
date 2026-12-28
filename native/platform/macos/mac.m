@@ -37,6 +37,7 @@ static CTFontRef font(float size, bool bold, bool mono) {
 }
 #define CG_PEN_TOUCH false
 #include "../cg_pen.h"
+#include "../apple_ws.h"
 
 // ---------- 自绘表面的画笔 ----------
 static CTFontRef surface_font(float size, uint32_t flags) {
@@ -1293,6 +1294,11 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       const char *u = out.UTF8String ?: "";
       host_emit(EV_REPLY, req_id, out.length > 0, u, (uint32_t)strlen(u));
     });
+    return;
+  }
+  if (cmd == CMD_WS) {
+    if (st_spy) host_emit(EV_WS, a, WSEV_CLOSE, "1006\t0\t", 7);
+    else kuaw_ws_cmd(a, b, s, len);
     return;
   }
   if (cmd == CMD_HTTP_STREAM) {

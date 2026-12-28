@@ -24,6 +24,11 @@ function allocReqId(): number {
   return id;
 }
 
+let wsHook: ((id: number, seq: number, text: string) => void) | null = null;
+/** 嵌入式引擎里的 WebSocket（prelude/websocket.ts）用它收事件；开发时用 Node 自带的，不走这里 */
+export function bindWsDispatcher(fn: (id: number, seq: number, text: string) => void) { wsHook = fn; ensureFallbackEventHook(); }
+export function dispatchWsFromNative(id: number, seq: number, text: string) { wsHook?.(id, seq, text); }
+
 let extEventHook: ((raw: string) => void) | null = null;
 export function bindExtEventDispatcher(fn: (raw: string) => void) { extEventHook = fn; }
 export function dispatchExtEventFromNative(raw: string) { extEventHook?.(raw); }
@@ -41,6 +46,7 @@ function ensureFallbackEventHook() {
     kuaw.onevent = (kind, id, seq, text) => {
       if (kind === EV.REPLY) resolveCmdReply(id, seq, text);
       else if (kind === EV.HTTP_STREAM) dispatchHttpStream(id, seq, text);
+      else if (kind === EV.WS) wsHook?.(id, seq, text);
       else if (kind === EV.TRAY) dispatchTrayEvent(seq, text);
       else if (kind === EV.GLOBAL_KEY) dispatchSystemGlobalKey(id, seq, text);
       else if (kind === EV.EXT) extEventHook?.(text);

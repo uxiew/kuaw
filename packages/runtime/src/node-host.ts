@@ -13,6 +13,11 @@ const write = (b: Uint8Array) => {
     try { o += writeSync(3, b, o); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EAGAIN') throw e; }
   }
 };
+// 二进制消息默认给 ArrayBuffer，和发布后一样：那边的引擎没有 Blob。不改的话，开发时拿到的是 Blob，打包后又变了
+const NodeWebSocket = globalThis.WebSocket;
+if (NodeWebSocket) globalThis.WebSocket = class WebSocket extends NodeWebSocket {
+  constructor(url: string | URL, arg?: ConstructorParameters<typeof NodeWebSocket>[1]) { super(url, arg); this.binaryType = 'arraybuffer'; }
+} as typeof NodeWebSocket;
 globalThis.kuaw = {
   now: () => Number(process.hrtime.bigint()),
   cpu: () => process.cpuUsage().user * 1e3,

@@ -6,7 +6,10 @@ import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { build } from '../packages/cli/src/build.ts';
-import { check, finish, note, ROOT, TMP } from './lib.mjs';
+import { buildNative } from '../native/scripts/build-native.mjs';
+import { makeCert, prepare } from './fixtures/ws/run.mjs';
+import { verify } from './fixtures/ws/verify.mjs';
+import { check, finish, launch, note, ROOT, TMP } from './lib.mjs';
 
 const HERE = join(ROOT, 'tests/linux-desktop'), NAME = `kuaw-linux-desktop-${process.pid}`;
 const IMAGE = `kuaw-linux-desktop:${createHash('sha256').update(readFileSync(join(HERE, 'Dockerfile'))).digest('hex').slice(0, 12)}`;
@@ -270,5 +273,19 @@ if (way && box) {
   const { box: b2 } = await look2();
   if (b2) { click2(now.input2); await sleep(150); type('sea'); }
   check('Wayland：第二个窗口内容区正好 400×300，能打字', opened && b2?.w === 400 && b2.h === 300 && await until(s => s.typed2 === 'sea'), { opened, b2, got: [now.w2, now.h2, now.typed2], log: log() });
+}
+
+// ---------- 8. WebSocket：真 Linux、真 libcurl ----------
+{ // 服务端在外面的 Node 里，所以单开一个能联网的容器
+  const host = 'host.docker.internal', cert = makeCert([`DNS:${host}`]), hl = join(dir, 'hl'), p = await prepare('linux', { out: '/tmp/ws.json', pem: cert.pem, host, bind: '0.0.0.0' });
+  await buildNative({ target: 'linux', arch: arch === 'amd64' ? 'x64' : 'arm64', kind: 'headless', out: hl });
+  const args = env => ['run', '-i', '--rm', '--init', `--add-host=${host}:host-gateway`, '-v', `${dir}:/w:ro`, '-v', `${p.js}:/app.mjs:ro`, '-v', `${cert.crt}:/ca.crt:ro`, ...env, IMAGE, '/w/hl', '/app.mjs'];
+  const h = launch('docker', args(['-e', 'KUAW_TEST_CA=/ca.crt', '--name', `${NAME}-ws`]), { PATH: process.env.PATH, HOME: process.env.HOME });
+  await h.cmd('start');
+  let got = '';
+  for (let i = 0; i < 1500 && !got; i++) { await h.cmd('wait 15'); if (i % 10 === 9) got = docker(['exec', `${NAME}-ws`, 'cat', '/tmp/ws.json']).stdout ?? ''; }
+  verify('Linux', got ? JSON.parse(got) : {}, p.log, { tls: true });
+  await h.quit();
+  p.close();
 }
 finish();

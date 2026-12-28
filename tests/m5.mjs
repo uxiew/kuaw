@@ -121,7 +121,7 @@ if (rLinuxAsan.ok) note(rLinuxAsan.out);
 check('Linux GTK4 + PangoCairo + Wayland IME + Portal 宿主通过 ASan + UBSan 全路径检验', rLinuxAsan.ok, rLinuxAsan.out);
 
 const rIosAsan = buildAndRunAsanHost('ios-uikit', [
-  '-fobjc-arc',
+  '-fobjc-arc', '-DKUAW_WS_APPLE',
   '-DKUAW_IOS_STUB_HEADER="../tests/ios_uikit_stub.h"',
   `-I${join(ROOT, 'native/platform/ios')}`,
   '-framework', 'Foundation', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'QuartzCore',

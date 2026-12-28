@@ -52,6 +52,7 @@ struct JNINativeInterface {
 struct JNIInvokeInterface {
   jint (*GetEnv)(JavaVM *vm, void **env, jint version);
   jint (*AttachCurrentThread)(JavaVM *vm, JNIEnv **env, void *args);
+  jint (*DetachCurrentThread)(JavaVM *vm);
 };
 #endif
 
