@@ -221,15 +221,14 @@ static bool has_attr(char kind, uint32_t st, uint32_t ed, uint32_t a, uint32_t b
     if (g_attrs[i].kind == kind && g_attrs[i].h.start_index == st && g_attrs[i].h.end_index == ed && g_attrs[i].v[0] == a && g_attrs[i].v[1] == b && g_attrs[i].v[2] == c) return true;
   return false;
 }
-static char g_css[128];
+static char g_css[512];
 static int g_css_provs;
-static void *g_mono_ed; // 正挂着等宽类名的输入控件
+static int g_styled_eds; // 挂了我们样式类名的输入控件
 static void *m_display(void) { return &g_css; }
 static void *m_css_new(void) { return track_obj(17); }
 static void m_css_load(void *p, const char *d, ptrdiff_t n) { (void)p; (void)n; snprintf(g_css, sizeof g_css, "%s", d); }
 static void m_css_use(void *d, void *p, unsigned int pr) { (void)d; (void)p; (void)pr; g_css_provs++; }
-static void m_css_add(void *w, const char *c) { if (!strcmp(c, "kuaw-mono")) g_mono_ed = w; }
-static void m_css_del(void *w, const char *c) { if (!strcmp(c, "kuaw-mono") && g_mono_ed == w) g_mono_ed = NULL; }
+static void m_css_add(void *w, const char *c) { (void)w; if (!strcmp(c, "kuaw-ed")) g_styled_eds++; }
 static void m_lay_px(void *l, int *w, int *h) {
   MockObj *o = (MockObj *)l;
   int fs = o->h > 0 ? o->h : 13;
@@ -367,7 +366,7 @@ int main(void) {
   api.pango_attr_foreground_new = m_at_fg; api.pango_attr_foreground_alpha_new = m_at_fga; api.pango_attr_background_new = m_at_bg;
   api.pango_attr_background_alpha_new = m_at_bga; api.pango_attr_weight_new = m_at_wt; api.pango_attr_family_new = m_at_fam;
   api.gdk_display_get_default = m_display; api.gtk_css_provider_new = m_css_new; api.gtk_css_provider_load_from_data = m_css_load;
-  api.gtk_style_context_add_provider_for_display = m_css_use; api.gtk_widget_add_css_class = m_css_add; api.gtk_widget_remove_css_class = m_css_del;
+  api.gtk_style_context_add_provider_for_display = m_css_use; api.gtk_widget_add_css_class = m_css_add;
   api.gtk_init_check = m_gtk_init; api.g_main_context_default = m_main_ctx; api.g_main_context_iteration = m_main_iter;
   api.gtk_window_new = m_win_new; api.gtk_window_set_title = m_win_title; api.gtk_window_set_default_size = m_win_sz;
   api.gtk_window_set_child = m_win_child; api.gtk_window_present = m_win_noop; api.gtk_window_destroy = m_win_noop;
@@ -582,9 +581,11 @@ int main(void) {
     return 32;
   }
   field_enter(23);
-  void *mono_ed = g_mono_ed;
+  bool mono = strstr(g_css, "font:600 13px monospace") != NULL;
   field_enter(24);
-  if (!mono_ed || g_mono_ed || g_css_provs != 1 || !strstr(g_css, "monospace")) return 33; // 点进等宽框换字体，换到普通框要换回来
+  char ink[64];
+  snprintf(ink, sizeof ink, "{font:400 13px Sans;color:#%08x;", SC_INK);
+  if (!mono || !strstr(g_css, ink) || g_css_provs != 1 || g_styled_eds != 3) return 33; // 点进哪个框，编辑控件就穿哪个框的字体和颜色；样式表只装一份
   field_leave(true);
   if (g_attr_live) return 34; // 属性或列表没释放
 

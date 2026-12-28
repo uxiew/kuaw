@@ -205,7 +205,7 @@ static bool load_gtk4(void) {
   REQ(gtk_popover_set_has_arrow); REQ(gtk_popover_popup);
 
   BIND(gdk_display_get_default); BIND(gtk_css_provider_new); BIND(gtk_css_provider_load_from_data);
-  BIND(gtk_style_context_add_provider_for_display); BIND(gtk_widget_add_css_class); BIND(gtk_widget_remove_css_class);
+  BIND(gtk_style_context_add_provider_for_display); BIND(gtk_widget_add_css_class);
   BIND(gtk_file_dialog_new); BIND(gtk_file_dialog_set_title); BIND(gtk_file_dialog_set_initial_name);
   BIND(gtk_file_dialog_open); BIND(gtk_file_dialog_open_finish);
   BIND(gtk_file_dialog_open_multiple); BIND(gtk_file_dialog_open_multiple_finish);
@@ -758,23 +758,26 @@ void plat_edit_set(const char *s, uint32_t n) {
   else G.gtk_editable_set_text(g_active_ed, tmp);
   free(tmp);
 }
-static void edit_mono(bool on) { // GTK4 的输入控件只能用 CSS 换字体。样式表整个进程装一份，之后只加减类名
-  static bool ready;
-  static void *worn; // 正穿着等宽类名的控件
-  if (!on && !worn) return;
-  if (!G.gdk_display_get_default || !G.gtk_css_provider_new || !G.gtk_css_provider_load_from_data || !G.gtk_style_context_add_provider_for_display || !G.gtk_widget_add_css_class || !G.gtk_widget_remove_css_class) return;
-  if (!ready) {
-    void *p = G.gtk_css_provider_new();
-    G.gtk_css_provider_load_from_data(p, ".kuaw-mono{font-family:" MONO_FAMILY ";}", -1);
-    G.gtk_style_context_add_provider_for_display(G.gdk_display_get_default(), p, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION_K);
-    G.g_object_unref(p);
-    ready = true;
+// GTK4 的输入控件只认 CSS。不按节点的样式设一遍，它就用系统主题的黑字和默认字号：深色主题的应用里，正在打的字几乎看不见
+static void edit_style(const KStyle *s) {
+  static void *prov;
+  static char was[512];
+  char css[512];
+  if (!G.gdk_display_get_default || !G.gtk_css_provider_new || !G.gtk_css_provider_load_from_data || !G.gtk_style_context_add_provider_for_display || !G.gtk_widget_add_css_class) return;
+  uint32_t c = s->fg, h = hint_color_of(s);
+  snprintf(css, sizeof css,
+           ".kuaw-ed,.kuaw-ed text{font:%s %dpx %s;color:#%08x;caret-color:#%08x;background:none;min-height:0;padding:0;}"
+           ".kuaw-ed placeholder{color:#%08x;opacity:1;}",
+           (s->flags & S_BOLD) ? "600" : "400", (int)font_of(s), (s->flags & S_MONO) ? MONO_FAMILY : SANS_FAMILY, c, c, h);
+  if (!strcmp(css, was)) return;
+  memcpy(was, css, sizeof was);
+  if (!prov) {
+    prov = G.gtk_css_provider_new();
+    G.gtk_style_context_add_provider_for_display(G.gdk_display_get_default(), prov, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION_K);
+    void *eds[3] = {g_ed_single, g_ed_pass, g_ed_multi};
+    for (int k = 0; k < 3; k++) G.gtk_widget_add_css_class(eds[k], "kuaw-ed");
   }
-  void *want = on ? g_active_ed : NULL;
-  if (worn == want) return;
-  if (worn) G.gtk_widget_remove_css_class(worn, "kuaw-mono");
-  if (want) G.gtk_widget_add_css_class(want, "kuaw-mono");
-  worn = want;
+  G.gtk_css_provider_load_from_data(prov, css, -1);
 }
 bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle) {
   (void)restyle;
@@ -789,7 +792,7 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
     if (g_active_ed) G.gtk_widget_set_visible(g_active_ed, 0);
     g_active_ed = want;
   }
-  edit_mono((style_of(n)->flags & S_MONO) != 0);
+  edit_style(style_of(n));
   if (g_active_ed != g_ed_multi) G.gtk_text_set_placeholder_text(g_active_ed, n->hlen ? n->hint : "");
   float ix, iy, iw, ih;
   core_inner(n, &ix, &iy, &iw, &ih);

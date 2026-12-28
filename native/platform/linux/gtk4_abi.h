@@ -221,7 +221,6 @@ typedef struct Gtk4Api {
   void (*gtk_css_provider_load_from_data)(void *provider, const char *data, ptrdiff_t len);
   void (*gtk_style_context_add_provider_for_display)(void *display, void *provider, unsigned int priority);
   void (*gtk_widget_add_css_class)(void *w, const char *cls);
-  void (*gtk_widget_remove_css_class)(void *w, const char *cls);
   void *(*gtk_widget_get_clipboard)(void *w);
   void (*gdk_clipboard_set_text)(void *clip, const char *text);
   void (*gdk_clipboard_read_text_async)(void *clip, void *cancellable, GAsyncReadyCallback cb, void *data);
