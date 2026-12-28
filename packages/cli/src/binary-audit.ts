@@ -56,6 +56,7 @@ export function auditPe(file: string): Omit<BinaryAuditResult, 'leak'> {
 export function auditMacho(file: string): Omit<BinaryAuditResult, 'leak'> {
   const b = readFileSync(file);
   if (b.length < 32 || b.readUInt32LE(0) !== 0xfeedfacf) throw Error('不是 64 位 Mach-O 文件');
+  const cpu = b.readUInt32LE(4);
   const ncmds = b.readUInt32LE(16);
   const sizeofcmds = b.readUInt32LE(20);
   const libs: string[] = [];
@@ -80,6 +81,7 @@ export function auditMacho(file: string): Omit<BinaryAuditResult, 'leak'> {
     bytes: b.length,
     libs,
     bad: libs.filter(l => !/^(\/usr\/lib\/|\/System\/Library\/)/.test(l)),
+    arch: cpu === 0x0100000c ? 'arm64' : cpu === 0x01000007 ? 'x64' : `cpu-${cpu}`,
   };
 }
 

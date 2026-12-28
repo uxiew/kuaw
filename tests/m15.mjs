@@ -196,6 +196,14 @@ check(
     sr.code === 0 && mf.schema === 1 && mf.pubDate === '2026-12-26' && expectedPlats.every(p => Boolean(mf.platforms[p])) && allVerified,
     [sr.out, Object.keys(mf.platforms)],
   );
+
+  // 默认打出来的 macOS 程序只含一种芯片。曾经认不出来：给目录时悄悄跳过，清单里就没有 macOS，用户永远收不到更新
+  const thinDir = join(W, 'thin-bins'), thinOut = join(W, 'thin-latest.json');
+  mkdirSync(thinDir, { recursive: true });
+  writeFileSync(join(thinDir, 'probe-arm'), macArmBin);
+  writeFileSync(join(thinDir, 'probe-intel'), fakeX64);
+  const tr = await kuawCli(['update-sign', '--update-version', '2.2.0', '--key', privKeyPath, '--out', thinOut, thinDir]), tp = existsSync(thinOut) ? JSON.parse(readFileSync(thinOut, 'utf8')).platforms : {};
+  check('kuaw update-sign 认得出只含一种芯片的 macOS 程序', tr.code === 0 && Object.keys(tp).sort().join() === 'macos-arm64,macos-x64' && tp['macos-x64'].url.includes('probe-intel'), [tr.out, tp]);
 }
 
 // ============================================================================
