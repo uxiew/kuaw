@@ -2,7 +2,7 @@
 import { defineComponent, h } from 'vue';
 import { autoLaunch, createApp, fs, getWindowState, onLaunch, os, Text, windowControl } from '@kuaw/vue';
 
-const out = os.env('PROBE_OUT') ?? (os.platform() === 'windows' ? `${os.env('TEMP')}/kuaw-launch.json` : '/tmp/kuaw-launch.json'), log: unknown[] = [];
+const out = os.env('PROBE_OUT') ?? (os.platform() === 'windows' ? `${os.env('TEMP')}/kuaw-launch.json` : '/tmp/kuaw-launch.json'), log: unknown[] = JSON.parse(fs.readText(out) || '[]'); // 接着写：重启测试里新旧两个进程用同一个文件，从空的开始会把旧进程那条盖掉
 let queue = Promise.resolve();
 const save = async () => {
   await fs.writeText(`${out}.tmp`, JSON.stringify(log));
