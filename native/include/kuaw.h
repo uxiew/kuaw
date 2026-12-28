@@ -547,6 +547,7 @@ const PackInfo *pack_load(void);                   // O(1) 读取 kuaw pack 注�
 bool launch_begin(const char *meta, int ac, char **av, void (*front)(const char *token));
 void launch_ready(bool login);                     // 业务起来之后调一次，发第一个 EV_LAUNCH
 void launch_release(void);                         // 主动重启或退出前放开单实例锁与收信口，免得拉起的新进程把参数交回正在退出的旧进程后自退
+extern void (*g_before_relaunch)(void);            // 重启自己之前调一下，单实例的应用指向上面那个。js.c 不能直接调 launch_release：那会把 launch.c 链进无头宿主，Windows 上多依赖一个 USER32.dll
 void launch_say(const char *s, size_t n);          // 发一个 EV_LAUNCH，s 就是 payload
 void launch_links(void);                           // 登记自定义链接（只有 Windows 要自己登记）
 int launch_auto(int op, char *why, size_t cap);    // 开机自启。op 是 AUTO_*，返回 AUTO_FAIL / AUTO_IS_*

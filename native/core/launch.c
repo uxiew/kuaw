@@ -336,7 +336,10 @@ bool launch_begin(const char *meta, int ac, char **av, void (*front)(const char 
     else if (plain || strncmp(av[i], "-psn_", 5)) put(av[i]); // -psn_：老版本 macOS 的访达会塞一个
   }
   to_front = front;
-  if (single && app_id[0] && !first_one()) return false;
+  if (single && app_id[0]) {
+    if (!first_one()) return false;
+    g_before_relaunch = launch_release;
+  }
   launch_links();
   return true;
 }

@@ -68,6 +68,7 @@ uint64_t kuaw_cpu(void) {
 static KWin main_win = {.root = 1, .scale = 2.f, .w = -1.f, .h = -1.f, .vp = {-1.f, -1.f, -1.f}, .dmg_bg = 0xffffffffu, .dmg_full = true};
 KWin *g_kw = &main_win;
 uint32_t g_win_n = 1;
+void (*g_before_relaunch)(void);
 static KWin *wins[KWIN_MAX] = {&main_win};
 static bool wins_dirty; // 这一帧里有窗口要开、改、关
 
