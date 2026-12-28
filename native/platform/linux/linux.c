@@ -1506,10 +1506,15 @@ static const char *gdk_key_name(unsigned int kv, char buf[16]) {
 static void *g_im;           // GtkIMContext
 static uint32_t g_im_for;    // 输入法现在服务哪个表面
 static bool g_surf_composing;
+static char g_im_text[256]; // 这一次按键里输入法上屏的字，等 surface_key 决定怎么发
+static bool g_im_in_key;
 static void on_im_commit(void *im, const char *s, void *ud) {
   (void)im; (void)ud;
   g_surf_composing = false;
-  if (s) core_surface_text(s, (uint32_t)strlen(s));
+  if (!s) return;
+  size_t had = strlen(g_im_text), n = strlen(s);
+  if (g_im_in_key && had + n < sizeof g_im_text) memcpy(g_im_text + had, s, n + 1);
+  else core_surface_text(s, (uint32_t)n);
 }
 static void on_im_preedit(void *im, void *ud) {
   (void)ud;
@@ -1539,9 +1544,8 @@ static bool im_filter(void *ctrl) {
   void *ev = g_im && G.gtk_event_controller_get_current_event ? G.gtk_event_controller_get_current_event(ctrl) : NULL;
   return ev && G.gtk_im_context_filter_keypress(g_im, ev);
 }
-static void surface_key(void *ctrl, unsigned int keyval, const char *name, uint32_t mods) {
+static void surface_key(void *ctrl, unsigned int keyval, const char *name, uint32_t mods, bool up) {
   im_follow();
-  if (g_surf_composing && im_filter(ctrl)) return; // 正在组词时所有按键先归输入法
   unsigned int cp = G.gdk_keyval_to_unicode ? G.gdk_keyval_to_unicode(keyval) : 0;
   char text[8] = {0};
   if (cp >= 0x20 && cp != 0x7f) {
@@ -1550,23 +1554,38 @@ static void surface_key(void *ctrl, unsigned int keyval, const char *name, uint3
     else if (cp < 0x10000) { text[0] = (char)(0xE0 | cp >> 12); text[1] = (char)(0x80 | (cp >> 6 & 63)); text[2] = (char)(0x80 | (cp & 63)); }
     else { text[0] = (char)(0xF0 | cp >> 18); text[1] = (char)(0x80 | (cp >> 12 & 63)); text[2] = (char)(0x80 | (cp >> 6 & 63)); text[3] = (char)(0x80 | (cp & 63)); }
   }
-  if (!name && !text[0]) { (void)im_filter(ctrl); return; } // 死键之类，只有输入法认得
-  KKey k = {.name = name ? name : "", .text = text, .mods = mods};
-  if (core_surface_key(&k) == SURF_KEY_TEXT && !im_filter(ctrl)) core_surface_text(text, (uint32_t)strlen(text));
+  // 每个键都先给输入法，带 Ctrl 的也一样：fcitx 默认用 Ctrl+空格切换中英文，不给它就永远切不过来
+  bool composing = g_surf_composing;
+  g_im_text[0] = 0;
+  g_im_in_key = true;
+  bool ate = im_filter(ctrl);
+  g_im_in_key = false;
+  if (ate && (up || composing || strcmp(g_im_text, text) || !text[0])) {
+    if (g_im_text[0]) core_surface_text(g_im_text, (uint32_t)strlen(g_im_text));
+    return;
+  }
+  // 走到这里要么它不管，要么它只是把普通字母原样还回来：仍按“按键”发，vim、htop 这类程序才收得到完整的键
+  if (!name && !text[0]) return;
+  KKey k = {.name = name ? name : "", .text = text, .mods = mods, .up = up};
+  if (core_surface_key(&k) == SURF_KEY_TEXT) core_surface_text(text, (uint32_t)strlen(text));
 }
 #endif
-static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int state, void *ud) {
-  (void)keycode; (void)ud;
+static uint32_t key_mods(unsigned int keyval, int state) {
   uint32_t mods = 0;
   if (state & GDK_CONTROL_MASK_K) mods |= KMOD_CTRL | KMOD_PRIMARY;
   if (state & (GDK_SUPER_MASK_K | GDK_META_MASK_K)) mods |= KMOD_META;
   if (state & GDK_ALT_MASK_K) mods |= KMOD_ALT;
   if ((state & GDK_SHIFT_MASK_K) || keyval == GDK_KEY_ISO_Left_Tab_K) mods |= KMOD_SHIFT;
+  return mods;
+}
+static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int state, void *ud) {
+  (void)ctrl; (void)keycode; (void)ud;
+  uint32_t mods = key_mods(keyval, state);
   char buf[16];
   const char *kn = gdk_key_name(keyval, buf);
 #ifdef KUAW_WITH_EXT
   if (g_surface) {
-    surface_key(ctrl, keyval, kn, mods);
+    surface_key(ctrl, keyval, kn, mods, false);
     lx_relayout();
     return 1;
   }
@@ -1577,6 +1596,14 @@ static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int sta
   }
   return 0;
 }
+#ifdef KUAW_WITH_EXT
+// 松开也要告诉输入法：fcitx 靠“单按一下 Shift”切中英文，没有松开就判断不出来
+static void on_key_up(void *ctrl, unsigned int keyval, unsigned int keycode, int state, void *ud) {
+  (void)keycode; (void)ud;
+  char buf[16];
+  if (g_surface) surface_key(ctrl, keyval, gdk_key_name(keyval, buf), key_mods(keyval, state), true);
+}
+#endif
 static void on_preedit(void *ed, const char *preedit, void *ud) {
   (void)ed; (void)ud;
   g_im_composing = preedit && preedit[0] != 0;
@@ -1716,6 +1743,9 @@ bool kuaw_linux_open(const char *title, int w, int h) {
 
   void *key = G.gtk_event_controller_key_new();
   G.g_signal_connect_data(key, "key-pressed", (GCallback)on_key, NULL, NULL, 0);
+#ifdef KUAW_WITH_EXT
+  G.g_signal_connect_data(key, "key-released", (GCallback)on_key_up, NULL, NULL, 0);
+#endif
   G.gtk_widget_add_controller(g_win, key);
 #ifdef KUAW_WITH_EXT
   if (G.gtk_im_multicontext_new && G.gtk_im_context_set_client_widget && G.gtk_im_context_focus_in && G.gtk_im_context_focus_out && G.gtk_im_context_reset &&
