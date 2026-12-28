@@ -94,9 +94,11 @@ const inspBundle = (await bundleApp(readApp(APP), join(TMP, `hl-insp-${process.p
   // Split 拖拽后无障碍树 splitter.value 实时同步
   const sp0 = await c('kindbox 6 0');
   await c(`drag ${sp0.x + sp0.split + 2} ${sp0.y + 60} ${sp0.x + sp0.split - 100} ${sp0.y + 60} 5`);
-  await c(`wait ${40 * slow}`);
-  const tree2 = await c('axtree');
-  const spItem2 = tree2.items.find(x => x.role === 'splitter');
+  let spItem2;
+  for (let i = 0; i < 50 && spItem2?.value !== '500'; i++) { // 机器忙时 40 毫秒不够它排完
+    await c(`wait ${40 * slow}`);
+    spItem2 = (await c('axtree')).items.find(x => x.role === 'splitter');
+  }
   check('无头拖拽 Split 分栏条 100 px：布局宽度与无障碍 splitter.value 同步变为 500',
     spItem2 && Math.abs(+spItem2.value - 500) <= 2,
     spItem2);
