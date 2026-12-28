@@ -224,6 +224,12 @@ static bool load_gtk4(void) {
   BIND(gtk_window_set_decorated); BIND(gtk_window_fullscreen); BIND(gtk_window_unfullscreen); BIND(gdk_display_beep);
   BIND(pango_layout_xy_to_index); BIND(gdk_file_list_get_type); BIND(gdk_file_list_get_files);
   BIND(g_slist_free); BIND(gtk_drop_target_new); BIND(g_value_get_boxed); BIND(gtk_window_is_active);
+  BIND(g_dbus_address_get_for_bus_sync); BIND(g_dbus_connection_new_for_address_sync); BIND(g_dbus_connection_close_sync); BIND(g_dbus_node_info_new_for_xml);
+  BIND(g_dbus_node_info_lookup_interface); BIND(g_dbus_connection_register_object); BIND(g_dbus_connection_call); BIND(g_dbus_connection_call_finish);
+  BIND(g_dbus_connection_emit_signal); BIND(g_dbus_connection_get_unique_name); BIND(g_dbus_method_invocation_return_value); BIND(g_bus_watch_name_on_connection);
+  BIND(g_bus_unwatch_name); BIND(g_variant_parse); BIND(g_variant_unref); BIND(g_variant_get_child_value);
+  BIND(g_variant_n_children); BIND(g_variant_get_int32); BIND(g_variant_get_string); BIND(g_error_free);
+  BIND(cairo_image_surface_get_data); BIND(cairo_image_surface_get_stride); BIND(cairo_surface_flush);
 #undef REQ
 #undef BIND
   g_gtk_loaded = true;
@@ -1005,6 +1011,7 @@ static void on_legacy_portal_resp(void *dlg, int resp, void *ud) {
   free(c);
 }
 
+#include "tray.h"
 typedef struct { uint32_t req, cmd, a, b, len, win; char s[]; } MainCmd; // win：给哪个窗口的。排队期间当前窗口可能已经换了
 static int exec_cmd_idle(void *ud) {
   MainCmd *mc = (MainCmd *)ud;
@@ -1129,7 +1136,7 @@ static int exec_cmd_idle(void *ud) {
       host_emit(EV_REPLY, mc->req, 0, "", 0);
     }
   } else if (mc->cmd == CMD_TRAY) {
-    host_emit(EV_REPLY, mc->req, (mc->a & TRAY_ENABLE) ? 0u : 1u, "", 0); // 托盘还没接。要如实说没有：应用以为有托盘，关窗就只藏不退，用户再也找不回窗口
+    tray_set(mc->req, mc->a, mc->s, mc->len); // 桌面没有托盘要如实说没有：应用以为有，关窗就只藏不退，用户再也找不回窗口
   } else if (mc->cmd == CMD_GLOBAL_KEY) {
     host_emit(EV_REPLY, mc->req, (mc->a && (mc->b & GKEY_REG_BIT)) ? 0u : 1u, "", 0); // 全局热键还没接：注册失败，注销照常成功
   } else if (mc->cmd == CMD_WINDOW) {
@@ -1573,6 +1580,12 @@ static int on_close_req(void *win, void *ud) {
   (void)win;
   if (ud) { // 子窗口不自己关：告诉业务，业务把节点删了才真关
     if (here(ud)) host_emit(EV_WINDOW, g_kw->root, WINEV_CLOSE, "", 0);
+    return 1;
+  }
+  if (tray.up && (tray.flags & TRAY_CLOSE_HIDE)) {
+    g_main_lw.visible = false;
+    G.gtk_widget_set_visible(g_main_lw.win, 0);
+    host_emit(EV_TRAY, 0, TRAY_EV_CLOSE_HIDE, "", 0);
     return 1;
   }
   g_quit = true;

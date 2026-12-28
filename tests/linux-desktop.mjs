@@ -32,8 +32,8 @@ writeFileSync(join(dir, 'package.json'), JSON.stringify({
 }));
 cpSync(join(ROOT, 'tests/fixtures/linux/main.ts'), join(dir, 'src/main.ts'));
 await build(dir, 'linux', arch === 'amd64' ? 'x64' : 'arm64', bin);
-// --init 收尸；sleep 300：测试进程就算被强杀，容器也会自己退出
-const up = docker(['run', '-d', '--rm', '--init', '--network=none', '--name', NAME, IMAGE, 'sleep', '300']);
+// --init 收尸；sleep 400：测试进程就算被强杀，容器也会自己退出
+const up = docker(['run', '-d', '--rm', '--init', '--network=none', '--name', NAME, IMAGE, 'sleep', '400']);
 if (up.status) { check('起测试容器', false, up.stderr); finish(); }
 process.on('exit', () => { docker(['rm', '-f', NAME]); rmSync(dir, { recursive: true, force: true }); });
 docker(['cp', bin, `${NAME}:/root/app`]);
@@ -83,7 +83,7 @@ const log = () => sh('cat /tmp/app.log; pgrep -x app >/dev/null || echo 进程�
   sh('cat > /tmp/a.c', HDR);
   const real = sh('cd /tmp && gcc -w -fsyntax-only -aux-info /tmp/aux.txt /tmp/a.c $(pkg-config --cflags gtk4) && grep -hoE "extern .*\\);" /tmp/aux.txt');
   const split = a => { const out = ['']; let d = 0; for (const c of a) { if (c === '(') d++; if (c === ')') d--; if (c === ',' && !d) out.push(''); else out[out.length - 1] += c; } return out.map(s => s.trim()).filter(s => s && s !== 'void'); };
-  const CALLBACK = /^(GCallback|GAsyncReadyCallback|GtkTickCallback|GtkDrawingAreaDrawFunc|GSourceFunc|GDestroyNotify|GClosureNotify|g(const)?pointer)$/;
+  const CALLBACK = /^(GCallback|GAsyncReadyCallback|GtkTickCallback|GtkDrawingAreaDrawFunc|GSourceFunc|GDestroyNotify|GClosureNotify|GBusName(Appeared|Vanished)Callback|g(const)?pointer)$/;
   /** 只比会影响传参的部分：指针、浮点、64 位、其余（枚举、int、bool） */
   const kind = raw => {
     let s = raw.replace(/\b(const|struct|enum|volatile)\b/g, '').trim();
@@ -255,7 +255,62 @@ sh('for i in $(seq 40); do pgrep -x app >/dev/null || break; sleep .05; done');
 check('应用要求“关窗时缩到托盘”，但系统没有托盘：点关闭就正常退出，不会藏起来找不回', !sh('pgrep -x app').trim(), log());
 sh('pkill -x app');
 
-// ---------- 7. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
+// ---------- 7. 托盘：用真的 Xfce 面板去点 ----------
+{
+  const tray = join(dir, 'tray'), panelXml = '/root/.config/xfce4/xfconf/xfce-perchannel-xml';
+  mkdirSync(join(tray, 'src'), { recursive: true });
+  writeFileSync(join(tray, 'package.json'), JSON.stringify({ name: 'tray-probe', version: '0.0.1', type: 'module', kuaw: { title: 'TrayProbe', width: 400, height: 300 }, dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' } }));
+  cpSync(join(ROOT, 'tests/fixtures/linux/tray.ts'), join(tray, 'src/main.ts'));
+  await build(tray, 'linux', arch === 'amd64' ? 'x64' : 'arm64', join(tray, 'app'));
+  docker(['cp', join(tray, 'app'), `${NAME}:/root/tray-app`]);
+  sh(`mkdir -p ${panelXml}`); docker(['cp', join(HERE, 'xfce4-panel.xml'), `${NAME}:${panelXml}/xfce4-panel.xml`]);
+
+  const got = () => { try { return JSON.parse(sh('cat /tmp/tray.json')); } catch { return { log: [], ok: [] }; } };
+  const wait = async (ok, ms = 8000) => { for (const end = Date.now() + ms; ;) { const v = await ok(); if (v || Date.now() > end) return v; await sleep(80); } };
+  const icon = () => bbox(shot(), (r, g, b) => r === 0x25 && g === 0x63 && b === 0xeb, [0, 860, W, H]); // 我们自己画的蓝底图标。面板上还有输入法的，靠颜色认
+  const press = async btn => { const i = await wait(icon); if (i) sh(`xdotool mousemove ${i.x + (i.w >> 1)} ${i.y + (i.h >> 1)} click ${btn}`); await sleep(btn === 3 ? 700 : 100); };
+  const shown = () => sh('xdotool search --onlyvisible --name "^TrayProbe$"').trim();
+  const shut = async () => { sh('xdotool windowfocus $(xdotool search --onlyvisible --name "^TrayProbe$" | tail -1); sleep .2; xdotool key alt+F4'); return wait(() => !shown(), 3000); };
+  const panel = () => daemon('xfce4-panel --disable-wm-check >/tmp/panel.log 2>&1');
+  const ask = (path, iface, call) => sh(`gdbus call --session -d $(gdbus call --session -d org.kde.StatusNotifierWatcher -o /StatusNotifierWatcher -m org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems | grep -o "[^']*/StatusNotifierItem" | while read i; do n=\${i%%/*}; gdbus call --session -d $n -o /StatusNotifierItem -m org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierItem Id | grep -q tray-app && echo $n; done | head -1) -o ${path} -m ${iface}.${call}`);
+
+  daemon('/root/tray-app >/tmp/app.log 2>&1');
+  check('托盘：桌面还没有托盘时如实回答没有', await wait(() => got().ok.length === 1) && got().ok[0] === false, got());
+  panel();
+  check('托盘：面板比应用晚起来，图标照样出现', !!await wait(icon, 15000), sh('tail -5 /tmp/panel.log /tmp/app.log'));
+
+  await press(1);
+  const left = await wait(() => got().log.join() === 'activate');
+  await press(3); key('Down', 'Down', 'Return');
+  check('托盘：左键点图标、右键菜单里选一项，应用都收得到', left && await wait(() => got().log.join() === 'activate,menu:mute' && got().ok.join() === 'false,true'), got());
+  const layout = ask('/MenuBar', 'com.canonical.dbusmenu', 'GetLayout 0 -- -1 "[]"'), tip = ask('/StatusNotifierItem', 'org.freedesktop.DBus.Properties', 'Get org.kde.StatusNotifierItem ToolTip');
+  check('托盘：菜单更新成勾上的；下划线、引号、反斜杠原样显示；灰掉的和分隔线都在', /'label': <'静音'>[^}]*'toggle-state': <1>/.test(layout) && layout.includes('显示 my__file') && layout.includes("<'separator'>") && /'label': <'不能点'>, 'enabled': <false>|'enabled': <false>, 'label': <'不能点'>/.test(layout) && tip.includes(`带 'quote' 和 \\\\ 的提示`), { layout, tip });
+  for (const id of [4, 3, 0, 9, -1]) ask('/MenuBar', 'com.canonical.dbusmenu', `Event -- ${id} clicked "<0>" 0`); // 面板自己不会让人点灰的，直接发。编号依次是灰的、分隔线、根、没有的
+  await sleep(200);
+  check('托盘：灰掉的、分隔线和不存在的菜单项发来点击，应用收不到', got().log.join() === 'activate,menu:mute' && ask('/MenuBar', 'com.canonical.dbusmenu', 'AboutToShow 0').includes('false'), got());
+
+  const hid = await shut(), alive = !!sh('pgrep -x tray-app').trim();
+  await press(1);
+  check('托盘：关窗只是藏起来，点图标又回来', hid && alive && got().log.includes('close-hidden') && !!await wait(shown), { hid, alive, got: got() });
+  await shut();
+  sh('pkill -x xfce4-panel; pkill -f panel/wrapper');
+  check('托盘：窗口藏着的时候面板崩了，窗口自己出来，不会再也找不回', !!await wait(shown), got());
+  panel();
+  check('托盘：面板重启后图标自己回来', !!await wait(icon, 15000), sh('tail -5 /tmp/panel.log /tmp/app.log'));
+
+  sh('xdotool windowfocus $(xdotool search --onlyvisible --name "^TrayProbe$" | tail -1)'); await sleep(200);
+  key('F8');
+  const twice = await wait(() => got().ok.length === 3 && got().ok[2]);
+  key('F9');
+  const gone = await wait(() => !icon());
+  await shut();
+  check('托盘：连着改两次不乱；移除后图标消失，这时关窗就真的退出', twice && gone && await wait(() => !sh('pgrep -x tray-app').trim(), 3000), { twice, gone, got: got() });
+  const trayLog = sh('cat /tmp/app.log');
+  check('托盘：全程没有 GTK 报错', !/CRITICAL|WARNING|拼错/.test(trayLog), trayLog);
+  sh('pkill -x tray-app; pkill -x xfce4-panel; pkill -f panel/wrapper');
+}
+
+// ---------- 8. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
 daemon('weston --backend=x11 --width=1300 --height=820 --socket=wl-k --idle-time=0 >/tmp/weston.log 2>&1');
 sh('for i in $(seq 60); do [ -S /tmp/xdg/wl-k ] && break; sleep .1; done; sleep .5');
 const way = await start({ GDK_BACKEND: 'wayland', WAYLAND_DISPLAY: 'wl-k' });
@@ -275,7 +330,7 @@ if (way && box) {
   check('Wayland：第二个窗口内容区正好 400×300，能打字', opened && b2?.w === 400 && b2.h === 300 && await until(s => s.typed2 === 'sea'), { opened, b2, got: [now.w2, now.h2, now.typed2], log: log() });
 }
 
-// ---------- 8. WebSocket：真 Linux、真 libcurl ----------
+// ---------- 9. WebSocket：真 Linux、真 libcurl ----------
 { // 服务端在外面的 Node 里，所以单开一个能联网的容器
   const host = 'host.docker.internal', cert = makeCert([`DNS:${host}`]), hl = join(dir, 'hl'), p = await prepare('linux', { out: '/tmp/ws.json', pem: cert.pem, host, bind: '0.0.0.0' });
   await buildNative({ target: 'linux', arch: arch === 'amd64' ? 'x64' : 'arm64', kind: 'headless', out: hl });

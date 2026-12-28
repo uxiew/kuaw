@@ -14,3 +14,5 @@ RUN mkdir -p /root/.config/fcitx5 \
     && printf 'PS1="$ "\n' > /root/.bashrc
 # wss:// 和 https:// 用系统的 libcurl
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcurl4t64 && rm -rf /var/lib/apt/lists/*
+# 真的托盘：Xfce 的面板，自己带 StatusNotifier 宿主；gdbus 用来直接问我们登记的图标和菜单
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xfce4-panel libglib2.0-bin && rm -rf /var/lib/apt/lists/*

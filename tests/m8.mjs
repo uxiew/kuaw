@@ -22,8 +22,8 @@ const clang = spawnSync('clang', ['--version'], { encoding: 'utf8' }).stdout.spl
 const STUB_BASELINES = [
   ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1082096],
   ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1261568],
-  ['linux', 'x64', 'kuaw-stub-linux-x64', 1095840],
-  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 1037264],
+  ['linux', 'x64', 'kuaw-stub-linux-x64', 1107312],
+  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 1048744],
 ];
 
 const stubCheckDir = join(TMP, `m8-stub-check-${process.pid}`);

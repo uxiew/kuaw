@@ -262,6 +262,31 @@ typedef struct Gtk4Api {
   void *(*gtk_drop_target_new)(size_t type, int actions);
   const void *(*g_value_get_boxed)(const void *value);
   int (*gtk_window_is_active)(void *win);
+
+  // 托盘（tray.h）：GIO 的 D-Bus。全是可选的，缺一个就当没有托盘
+  char *(*g_dbus_address_get_for_bus_sync)(int bus, void *cancel, void **err);
+  void *(*g_dbus_connection_new_for_address_sync)(const char *addr, int flags, void *observer, void *cancel, void **err);
+  int (*g_dbus_connection_close_sync)(void *conn, void *cancel, void **err);
+  void *(*g_dbus_node_info_new_for_xml)(const char *xml, void **err);
+  void *(*g_dbus_node_info_lookup_interface)(void *info, const char *name);
+  unsigned int (*g_dbus_connection_register_object)(void *conn, const char *path, void *iface, const void *vtable, void *data, void *destroy, void **err);
+  void (*g_dbus_connection_call)(void *conn, const char *bus, const char *path, const char *iface, const char *method, void *args, const void *reply_type, int flags, int timeout_ms, void *cancel, GAsyncReadyCallback cb, void *data);
+  void *(*g_dbus_connection_call_finish)(void *conn, void *res, void **err);
+  int (*g_dbus_connection_emit_signal)(void *conn, const char *dest, const char *path, const char *iface, const char *name, void *args, void **err);
+  const char *(*g_dbus_connection_get_unique_name)(void *conn);
+  void (*g_dbus_method_invocation_return_value)(void *inv, void *args);
+  unsigned int (*g_bus_watch_name_on_connection)(void *conn, const char *name, int flags, void *appeared, void *vanished, void *data, void *destroy);
+  void (*g_bus_unwatch_name)(unsigned int id);
+  void *(*g_variant_parse)(const void *type, const char *text, const char *limit, const char **end, void **err);
+  void (*g_variant_unref)(void *v);
+  void *(*g_variant_get_child_value)(void *v, size_t i);
+  size_t (*g_variant_n_children)(void *v);
+  int (*g_variant_get_int32)(void *v);
+  const char *(*g_variant_get_string)(void *v, size_t *len);
+  void (*g_error_free)(void *err);
+  unsigned char *(*cairo_image_surface_get_data)(void *surf);
+  int (*cairo_image_surface_get_stride)(void *surf);
+  void (*cairo_surface_flush)(void *surf);
 } Gtk4Api;
 
 #ifdef KUAW_TEST

@@ -691,7 +691,8 @@ void info; void entries; void sysInfo;
 
 ### 6.3 系统状态栏托盘常驻、全局唤醒热键与跨重启窗口/`<Split>` 布局持久化
 
-> **Linux 上托盘和全局热键还没接上**：`setTray()` 和热键的 `ready` 都返回 `false`。`closeToTray` 不用按平台关掉，没有托盘时点关闭就是正常退出。
+> **Linux 的托盘要看桌面有没有**：KDE、Xfce、Cinnamon、Ubuntu 自带；原版 GNOME（Debian、Fedora 默认）没有，要用户自己装 AppIndicator 扩展。没有时 `setTray()` 返回 `false`，点关闭就是正常退出，`closeToTray` 不用按平台关掉。返回 `false` 之后托盘才出现的（比如开机时应用比面板先启动），图标会自己补上。用 `.deb` 装的显示应用图标，直接运行的单文件显示标题第一个字。
+> **Linux 上全局热键还没接上**：`ready` 返回 `false`。
 
 ```ts
 import {
