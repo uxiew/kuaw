@@ -77,6 +77,7 @@ static void ax_walk(uint32_t id, AxVec *out) {
     else if (n->kind == K_TEXT) role = AX_TEXT;
     else if ((n->kind == K_SVG || n->kind == K_IMAGE) && n->alen > 0) role = AX_IMAGE;
     else if (n->kind == K_SPLIT) role = AX_SPLITTER;
+    else if (is_surface(n) && n->alen > 0) role = AX_INPUT; // 能打字的自绘区域（终端）按多行文本框报；没写 ariaLabel 的不报，读屏念不出它是什么
   }
   bool skip_children = false;
   if (role >= AX_TEXT) {
@@ -135,9 +136,9 @@ static void ax_walk(uint32_t id, AxVec *out) {
           out->v[out->n++] = (AxItem){
             .id = id,
             .role = role,
-            .focused = id == g_field,
+            .focused = id == g_field || (is_surface(n) && id == g_surface),
             .pass = is_pass_input(n),
-            .multi = is_multi_input(n),
+            .multi = is_multi_input(n) || is_surface(n),
             .x = ix0,
             .y = iy0,
             .w = ix1 - ix0,
@@ -198,6 +199,7 @@ bool core_ax_press(uint32_t id) {
   float ix1 = fminf(b[0] + b[2], c[0] + c[2]), iy1 = fminf(b[1] + b[3], c[1] + c[3]);
   if (ix1 <= ix0 || iy1 <= iy0) return false;
   if (g_nodes[id].kind == K_INPUT) field_enter(id);
+  else if (core_is_surface(id)) core_surface_focus(id);
   else core_press(id);
   return true;
 }

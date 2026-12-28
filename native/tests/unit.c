@@ -254,6 +254,22 @@ static void surface(void) {
   core_surface_focus(SURF);
   ok("自绘表面：键盘只有一个主人，和输入框互相让出", to_field && !g_field && g_surface == SURF && !ed_visible && l.focus == 2);
 
+  AxItem *ax = NULL;
+  uint32_t axn = core_ax_collect(&ax);
+  bool silent = axn == 1 && ax[0].id == FIELD;
+  core_ax_free(ax, axn);
+  FB_OP(&f, OP_ARIA, SURF, AX_AUTO);
+  fb_s(&f, "终端 1");
+  e = fb_apply(&f);
+  axn = core_ax_collect(&ax);
+  bool named = !e && axn == 2 && ax[0].id == SURF && ax[0].role == AX_INPUT && ax[0].focused && ax[0].multi && !strcmp(ax[0].label, "终端 1");
+  core_ax_free(ax, axn);
+  field_enter(FIELD);
+  bool press = core_ax_press(SURF) && g_surface == SURF && !g_field;
+  l.focus = 2;
+  l.blur = 1;
+  ok("自绘表面：有标签才报给读屏，角色是多行文本框；读屏激活它就拿到键盘", silent && named && press);
+
   KDamage d;
   core_take_damage(500, 300, &d);
   core_surface_damage(SURF, (float[4]){0, 0, 8, 16});
