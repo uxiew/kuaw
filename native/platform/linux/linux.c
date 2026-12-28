@@ -347,11 +347,10 @@ static void fill_box(void *cr, double x, double y, double w, double h, double ra
     G.cairo_stroke(cr);
   }
 }
-static void draw_str_cairo(void *cr, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align, float al) { // fg 已经乘过 al，al 只给分段的颜色用
+static void pen_text(void *cr, uint32_t id, const float in[4], const char *s_ptr, uint32_t s_len, uint32_t fg, int align, float al) {
+  Node *n = &g_nodes[id];
   const KStyle *s = style_of(n);
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
+  float x = in[0], y = in[1], w = in[2], h = in[3];
   bool single = core_single(n);
   bool ellip = (s->flags & S_ELLIPSIS) != 0;
   void *lay = build_pango(cr, s_ptr, s_len, font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0, w, !single, ellip, align);
@@ -438,41 +437,31 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
 }
 #endif
 
-static void draw_svg_cairo(void *cr, Node *n, float al) {
-  Svg *sv = n->svg;
-  const KStyle *s = style_of(n);
-  if (!sv || !sv->ncmd || sv->vw <= 0 || sv->vh <= 0 || !(s->fg & 255)) return;
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (w <= 0 || h <= 0) return;
-  float sc = fminf(w / sv->vw, h / sv->vh);
-  float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc;
-  float oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
+static void pen_box(void *cr, const KBox *b) { fill_box(cr, b->x, b->y, b->w, b->h, b->rad, b->bg, b->bw, b->line); }
+static void svg_path(void *cr, const Svg *sv, float ox, float oy, float k) {
+  G.cairo_new_path(cr);
+  for (uint32_t i = 0; i < sv->ncmd; i++) {
+    const SvgCmd *m = &sv->cmds[i];
+    float p[6];
+    for (int j = 0; j < 6; j++) p[j] = (j & 1 ? oy : ox) + m->p[j] * k;
+    if (m->op == SVG_M) G.cairo_move_to(cr, p[4], p[5]);
+    else if (m->op == SVG_L) G.cairo_line_to(cr, p[4], p[5]);
+    else if (m->op == SVG_C) G.cairo_curve_to(cr, p[0], p[1], p[2], p[3], p[4], p[5]);
+    else if (m->op == SVG_Z) G.cairo_close_path(cr);
+  }
+}
+static void pen_svg(void *cr, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba) {
+  const Svg *sv = g_nodes[id].svg;
   G.cairo_save(cr);
+  set_rgba(cr, rgba);
   if (sv->mode & SVG_FILL) {
-    G.cairo_new_path(cr);
-    for (uint32_t i = 0; i < sv->ncmd; i++) {
-      const SvgCmd *m = &sv->cmds[i];
-      if (m->op == SVG_M) G.cairo_move_to(cr, ox + m->p[4] * sc, oy + m->p[5] * sc);
-      else if (m->op == SVG_L) G.cairo_line_to(cr, ox + m->p[4] * sc, oy + m->p[5] * sc);
-      else if (m->op == SVG_C) G.cairo_curve_to(cr, ox + m->p[0] * sc, oy + m->p[1] * sc, ox + m->p[2] * sc, oy + m->p[3] * sc, ox + m->p[4] * sc, oy + m->p[5] * sc);
-      else if (m->op == SVG_Z) G.cairo_close_path(cr);
-    }
+    svg_path(cr, sv, ox, oy, k);
     G.cairo_set_fill_rule(cr, (sv->mode & SVG_EVENODD) ? CAIRO_FILL_RULE_EVEN_ODD_K : CAIRO_FILL_RULE_WINDING_K);
-    set_rgba(cr, fade(s->fg, al));
     G.cairo_fill(cr);
   }
   if (sv->mode & SVG_STROKE) {
-    G.cairo_new_path(cr);
-    for (uint32_t i = 0; i < sv->ncmd; i++) {
-      const SvgCmd *m = &sv->cmds[i];
-      if (m->op == SVG_M) G.cairo_move_to(cr, ox + m->p[4] * sc, oy + m->p[5] * sc);
-      else if (m->op == SVG_L) G.cairo_line_to(cr, ox + m->p[4] * sc, oy + m->p[5] * sc);
-      else if (m->op == SVG_C) G.cairo_curve_to(cr, ox + m->p[0] * sc, oy + m->p[1] * sc, ox + m->p[2] * sc, oy + m->p[3] * sc, ox + m->p[4] * sc, oy + m->p[5] * sc);
-      else if (m->op == SVG_Z) G.cairo_close_path(cr);
-    }
-    set_rgba(cr, fade(s->fg, al));
-    G.cairo_set_line_width(cr, fmax(0.75, (double)(sv->sw * sc)));
+    svg_path(cr, sv, ox, oy, k);
+    G.cairo_set_line_width(cr, lw);
     G.cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND_K);
     G.cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND_K);
     G.cairo_stroke(cr);
@@ -510,124 +499,44 @@ static LinuxImgCache *linux_decode_image(Node *n) {
   c->h = G.gdk_pixbuf_get_height(px);
   return (c->w > 0 && c->h > 0) ? c : NULL;
 }
-static void draw_image_cairo(void *cr, Node *n, float rad, float al) {
+static void pen_image(void *cr, uint32_t id, const float in[4], float rad, float al) {
+  Node *n = &g_nodes[id];
   LinuxImgCache *c = linux_decode_image(n);
   if (!c || !c->pix) return;
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (w <= 0.f || h <= 0.f) return;
-  float bw = border_of(style_of(n)), ir = fmaxf(0.f, rad - bw), dst[4];
-  core_image_fit_rect(n->img->fit, w, h, (float)c->w, (float)c->h, dst);
+  float dst[4];
+  core_image_fit_rect(n->img->fit, in[2], in[3], (float)c->w, (float)c->h, dst);
   if (dst[2] <= 0.f || dst[3] <= 0.f) return;
   G.cairo_save(cr);
-  if (ir > 0.f || n->img->fit == IMG_FIT_COVER) {
-    rounded_path(cr, x, y, w, h, ir);
+  if (rad > 0.f || n->img->fit == IMG_FIT_COVER) {
+    rounded_path(cr, in[0], in[1], in[2], in[3], rad);
     G.cairo_clip(cr);
   }
-  G.cairo_translate(cr, x + dst[0], y + dst[1]);
+  G.cairo_translate(cr, in[0] + dst[0], in[1] + dst[1]);
   G.cairo_scale(cr, (double)dst[2] / (double)c->w, (double)dst[3] / (double)c->h);
   G.gdk_cairo_set_source_pixbuf(cr, c->pix, 0.0, 0.0);
   if (al < 1.f && G.cairo_paint_with_alpha) G.cairo_paint_with_alpha(cr, al);
   else G.cairo_paint(cr);
   G.cairo_restore(cr);
 }
-static void paint_in(void *cr, uint32_t id, float left, float top, float right, float bot, float al);
-// al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不用 cairo_push_group 开离屏图层
-static void paint_node(void *cr, uint32_t id, float left, float top, float right, float bot, float al) {
-  Node *n = &g_nodes[id];
-  if ((n->flags & NF_HIDE) || (al *= alpha_of(n)) < .002f) return;
-  float m[5];
-  if (!core_anim_xform(n, m) || !G.cairo_scale) {
-    paint_in(cr, id, left, top, right, bot, al);
-    return;
-  }
-  if (m[4] < 1e-3f) return;
-  float rot = core_anim_rot(n);
+static void pen_clip(void *cr, const float r[4], float scroll, bool scroller) {
+  (void)scroller;
+  G.cairo_save(cr);
+  G.cairo_rectangle(cr, r[0], r[1], r[2], r[3]);
+  G.cairo_clip(cr);
+  if (scroll != 0.f) G.cairo_translate(cr, 0, -scroll);
+}
+static void pen_xform(void *cr, const float m[5], float rot) {
   G.cairo_save(cr);
   G.cairo_translate(cr, m[0] + m[2], m[1] + m[3]);
-  G.cairo_scale(cr, m[4], m[4]);
+  if (G.cairo_scale) G.cairo_scale(cr, m[4], m[4]);
   if (rot != 0.f && G.cairo_rotate) G.cairo_rotate(cr, rot);
   G.cairo_translate(cr, -m[0], -m[1]);
-  paint_in(cr, id,
-           rot != 0.f ? -1e6f : m[0] + (left - m[0] - m[2]) / m[4],
-           rot != 0.f ? -1e6f : m[1] + (top - m[1] - m[3]) / m[4],
-           rot != 0.f ? 1e6f : m[0] + (right - m[0] - m[2]) / m[4],
-           rot != 0.f ? 1e6f : m[1] + (bot - m[1] - m[3]) / m[4], al);
-  G.cairo_restore(cr);
 }
-static void paint_in(void *cr, uint32_t id, float left, float top, float right, float bot, float al) {
-  Node *n = &g_nodes[id];
-  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
-  bool self_vis = n->x < right + 2.f && n->x + n->w > left - 2.f && n->y < bot + 2.f && n->y + n->h > top - 2.f;
-  if (!self_vis && (scrollable || clip || !n->first)) return;
-  const KStyle *s = style_of(n);
-  float bw = border_of(s), rad = radius_of(s);
-  if (self_vis) {
-    fill_box(cr, n->x, n->y, n->w, n->h, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == g_field ? 0x0067c0ffu : s->border, al));
-    if (n->kind == K_BUTTON && n->hot) {
-      fill_box(cr, n->x, n->y, n->w, n->h, rad, fade(id == g_down_node ? 0x00000024u : (!n->hsid ? 0x00000010u : 0u), al), 0, 0);
-    }
-  }
-  if (clip) {
-    G.cairo_save(cr);
-    G.cairo_rectangle(cr, n->x, n->y, n->w, n->h);
-    G.cairo_clip(cr);
-  }
-  if (self_vis) {
-    if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-      draw_str_cairo(cr, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s), al);
-    } else if (n->kind == K_INPUT && !field_native(id)) {
-      if (n->len > 0) {
-        if (is_pass_input(n)) {
-          uint32_t ml = 0;
-          char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-          draw_str_cairo(cr, n, m, ml, fade(s->fg, al), KTA_LEFT, al);
-          free(m);
-        } else draw_str_cairo(cr, n, n->text, n->len, fade(s->fg, al), KTA_LEFT, al);
-      } else if (n->hlen > 0) {
-        draw_str_cairo(cr, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT, al);
-      }
-    }
-    if (n->kind == K_SVG) draw_svg_cairo(cr, n, al);
-    if (is_surface(n)) {
-      float x, y, w, h;
-      core_inner(n, &x, &y, &w, &h);
-      G.cairo_save(cr);
-      G.cairo_rectangle(cr, x, y, w, h);
-      G.cairo_clip(cr);
-      core_surface_paint(id, cr, (float[4]){left, top, right - left, bot - top}, al);
-      G.cairo_restore(cr);
-    }
-    if (n->kind == K_IMAGE) draw_image_cairo(cr, n, rad, al);
-  }
-  if (!scrollable) {
-    for (uint32_t c = n->first; c; c = g_nodes[c].next) paint_node(cr, c, left, top, right, bot, al);
-    if (clip) G.cairo_restore(cr);
-    return;
-  }
-  float sc = n->vl ? n->vl->scroll : n->sc->scroll;
-  float inset = n->sc ? bw : 0.f;
-  float cl = fmaxf(left, n->x + inset), cr_r = fminf(right, n->x + n->w - inset);
-  float ct = fmaxf(top, n->y + inset), cb = fminf(bot, n->y + n->h - inset);
-  if (cr_r > cl && cb > ct) {
-    G.cairo_save(cr);
-    G.cairo_rectangle(cr, n->x + inset, n->y + inset, fmaxf(0.f, n->w - 2 * inset), fmaxf(0.f, n->h - 2 * inset));
-    G.cairo_clip(cr);
-    G.cairo_translate(cr, 0, -sc);
-    for (uint32_t c = n->first; c; c = g_nodes[c].next) paint_node(cr, c, cl, ct + sc, cr_r, cb + sc, al);
-    G.cairo_restore(cr);
-  }
-  float th[4];
-  bool act = false;
-  if (self_vis && core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
-    fill_box(cr, th[0], th[1], th[2], th[3], th[2] * 0.5, fade(act ? 0x808080c8u : 0x80808080u, al), 0, 0);
-  }
-}
-static uint32_t page_bg(void) {
-  uint32_t c = bg_of(&g_nodes[1]);
-  for (uint32_t k = g_nodes[1].first; k && !(c & 255); k = g_nodes[k].next)
-    if (!(g_nodes[k].flags & NF_HIDE)) c = bg_of(&g_nodes[k]);
-  return (c & 255) ? (c | 255u) : 0xffffffffu;
+static void pen_pop(void *cr) { G.cairo_restore(cr); }
+static void pen_unxform(void *cr, float rot) { (void)rot; G.cairo_restore(cr); }
+static void paint(void *cr, float x, float y, float w, float h) { // 要画的范围，布局坐标
+  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_clip, pen_pop, pen_xform, pen_unxform, false};
+  core_paint(&ops, cr, (const float[4]){x, y, x + w, y + h}, g_field);
 }
 static bool ensure_back_cr(int width, int height) {
   float sc = (g_scale > 1.f && G.cairo_surface_set_device_scale) ? g_scale : 1.f;
@@ -649,13 +558,13 @@ static void on_draw(void *area, void *cr, int width, int height, void *ud) {
   uint64_t t = kuaw_now();
   KDamage dmg;
   bool has_dmg = core_take_damage((float)width, (float)height, &dmg);
-  uint32_t bg = page_bg();
+  uint32_t bg = core_page_bg();
   if (G.cairo_set_source_surface && G.cairo_paint) {
     bool fresh = ensure_back_cr(width, height);
     if (fresh || (has_dmg && dmg.full)) {
       G.cairo_save(g_back_cr);
       fill_box(g_back_cr, 0, 0, width, height, 0, bg, 0, 0);
-      paint_node(g_back_cr, 1, 0.f, 0.f, (float)width, (float)height, 1.f);
+      paint(g_back_cr, 0.f, 0.f, (float)width, (float)height);
       G.cairo_restore(g_back_cr);
     } else if (has_dmg) {
       for (uint32_t i = 0; i < dmg.count; i++) {
@@ -664,7 +573,7 @@ static void on_draw(void *area, void *cr, int width, int height, void *ud) {
         G.cairo_rectangle(g_back_cr, rx, ry, rw, rh);
         G.cairo_clip(g_back_cr);
         fill_box(g_back_cr, rx, ry, rw, rh, 0, bg, 0, 0);
-        paint_node(g_back_cr, 1, rx, ry, rx + rw, ry + rh, 1.f);
+        paint(g_back_cr, rx, ry, rw, rh);
         G.cairo_restore(g_back_cr);
       }
     }
@@ -674,7 +583,7 @@ static void on_draw(void *area, void *cr, int width, int height, void *ud) {
     G.cairo_restore(cr);
   } else {
     fill_box(cr, 0, 0, width, height, 0, bg, 0, 0);
-    paint_node(cr, 1, 0.f, 0.f, (float)width, (float)height, 1.f);
+    paint(cr, 0.f, 0.f, (float)width, (float)height);
   }
   g_fi.draw_ms = (double)(kuaw_now() - t) / 1e6;
   g_draws++;

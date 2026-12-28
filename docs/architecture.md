@@ -44,6 +44,8 @@ Vue 靠重跑渲染函数再对比来找差异，比 NSH 那种“哪个值变�
 | iOS | 一个 `UIView` 的 `drawRect` | CoreGraphics + CoreText | CPU | `UITextField` / `UITextView` |
 | Android | 一个自定义 `View` 的 `onDraw` | 系统 `Canvas` + `StaticLayout` | 显卡（系统的硬件加速） | `EditText` |
 
+画**什么**只有一份代码：`native/core/paint.c` 从根往下走，决定哪些看得见、什么颜色、裁到哪。平台只提供“画笔”（`KPaintOps`：画框、画字、画图标、画图片、裁剪、变形），不许自己判断该不该画。要加新样式，先改 `paint.c`，再给四支画笔各补一笔（macOS 和 iOS 共用 `platform/cg_pen.h`）。Android 的画笔不落笔，而是编成指令交给 Kotlin 画；系统的硬件画布每次都要一张完整清单，所以那边不裁脏区，裁了反而会丢内容。
+
 多数平台用 CPU 画也够快，靠的是只重画变了的那几块。代价是整屏一直在变的界面（比如全屏动画）不如用显卡的框架，也没有自定义着色器。
 
 **两个例外**：`<WebView>` 是真的系统视图，盖在画布上面；`<Terminal>` 由扩展自己画，但画在同一块画布上。
@@ -119,6 +121,7 @@ kuaw/
 │   │   ├── internal.h           # 微内核内部私有契约（仅限 native/core/*.c 包含，不向平台宿主暴露）
 │   │   ├── core.c               # 场景节点树、16 位动态样式驻留表、KUAW v1 帧解码校验、Yoga 增量布局（含位图固有纵横比推导）与模态作用域
 │   │   ├── damage.c             # 零 Yoga 耦合的 4 槽两两不相交脏矩形代数（KDamage）与惰性脏节点包围盒队列
+│   │   ├── paint.c              # 界面怎么画，五个平台共用：从根往下走，算出哪些看得见、什么颜色、裁到哪，再叫平台的画笔（KPaintOps）落笔
 │   │   ├── vlist.c              # C 主线程零白屏虚拟列表槽位池（VList）、行蓝图实例化绑定与滚动条几何引擎
 │   │   ├── anim.c               # 主线程属性插值动画引擎（OP_ANIM 合成与几何通道分离、静止态 0 唤醒）
 │   │   ├── input.c              # 命中检测、指针修饰键透传、LCA 悬停链、分栏/列宽/滚动条拖拽、8-DIP 触屏防误触、120Hz 指数惯性与模态隔离键盘焦点环
@@ -141,7 +144,8 @@ kuaw/
 │   ├── js/
 │   │   └── js.c                 # QuickJS-NG 嵌入式工作线程、ExtPin 零拷贝 ArrayBuffer 扩展直通桥、定时器泵与 UTF-8 文件系统绑定
 │   ├── platform/
-│   │   ├── ct_rich.h            # macOS 和 iOS 共用的富文本 CoreText 部分：分段属性串、按行铺底色
+│   │   ├── cg_pen.h             # macOS 和 iOS 共用的文字测量和画笔（CoreText + CoreGraphics）
+│   │   ├── ct_rich.h            # 上面那支画笔里富文本的部分：分段属性串、按行铺底色
 │   │   ├── macos/               # mac.h + mac.m + app.m（AppKit + CoreGraphics/CoreText/ImageIO + NSAccessibility + NSURLSessionDataDelegate 流式）
 │   │   ├── windows/             # win.cpp + shim.h + selftest.h（Win32 + Direct2D/DirectWrite + WIC COM 位图 + COM IAccessible/UIA + RichEdit + WinHTTP 流式）
 │   │   ├── linux/               # gtk4_abi.h + linux.c（零 sysroot dlopen Wayland/X11 GTK4 + PangoCairo + GdkPixbuf + xdg-desktop-portal）

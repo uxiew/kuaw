@@ -577,20 +577,18 @@ static void dl_bytes(DlBuf *d, const char *s, uint32_t n) {
   }
 }
 
-static void dl_emit_rrect(DlBuf *d, float x, float y, float w, float h, float rad, float bw, uint32_t bg, uint32_t border) {
-  if (w <= 0.f || h <= 0.f || (!(bg & 255u) && !(bw > 0.f && (border & 255u)))) return;
-  dl_u32(d, KDL_RRECT);
-  dl_f32(d, x); dl_f32(d, y); dl_f32(d, w); dl_f32(d, h); dl_f32(d, rad); dl_f32(d, bw);
-  dl_u32(d, bg); dl_u32(d, border);
+// 画笔：不直接落笔，编成指令交给 Kotlin 那边画（KuawView.kt）。一帧一整张清单，系统的硬件画布自己会算哪里变了，所以不裁脏区
+static void pen_box(void *g, const KBox *b) {
+  dl_u32(g, KDL_RRECT);
+  dl_f32(g, b->x); dl_f32(g, b->y); dl_f32(g, b->w); dl_f32(g, b->h); dl_f32(g, b->rad); dl_f32(g, b->bw);
+  dl_u32(g, b->bg); dl_u32(g, b->line);
 }
-static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align, float al) { // fg 已经乘过 al，al 只给分段的颜色用
+static void pen_text(void *g, uint32_t id, const float in[4], const char *s_ptr, uint32_t s_len, uint32_t fg, int align, float al) {
+  DlBuf *d = g;
+  Node *n = &g_nodes[id];
   uint32_t sel_lo = 0, sel_hi = 0;
-  bool has_sel = n->kind == K_TEXT && core_selection_range((uint32_t)(n - g_nodes), &sel_lo, &sel_hi);
-  if (!s_ptr || !s_len || (!(fg & 255u) && !n->nspan && !has_sel)) return;
+  bool has_sel = n->kind == K_TEXT && core_selection_range(id, &sel_lo, &sel_hi);
   const KStyle *s = style_of(n);
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (w <= 0.f || h <= 0.f) return;
   uint32_t flags = ((s->flags & S_BOLD) ? 1u : 0u)
                  | (core_single(n) ? 2u : 0u)
                  | ((s->flags & S_ELLIPSIS) ? 4u : 0u)
@@ -599,7 +597,8 @@ static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, ui
                  | ((align == KTA_RIGHT) ? 32u : 0u)
                  | ((s->flags & S_MONO) ? 64u : 0u);
   dl_u32(d, KDL_TEXT);
-  dl_f32(d, x); dl_f32(d, y); dl_f32(d, w); dl_f32(d, h); dl_f32(d, font_of(s));
+  for (int i = 0; i < 4; i++) dl_f32(d, in[i]);
+  dl_f32(d, font_of(s));
   dl_u32(d, fg); dl_u32(d, flags);
   dl_bytes(d, s_ptr, s_len);
   size_t at = d->len; // 有几段要走完才知道，先占个位
@@ -630,121 +629,55 @@ static void dl_emit_str(DlBuf *d, Node *n, const char *s_ptr, uint32_t s_len, ui
   }
   if (cnt && !d->oom) memcpy(d->b + at, &cnt, 4);
 }
-static void dl_emit_svg(DlBuf *d, Node *n, float al) {
-  Svg *sv = n->svg;
-  const KStyle *s = style_of(n);
-  if (!sv || !sv->ncmd || sv->vw <= 0.f || sv->vh <= 0.f || !(s->fg & 255u)) return;
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (w <= 0.f || h <= 0.f) return;
-  float sc = fminf(w / sv->vw, h / sv->vh);
-  float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc;
-  float oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
+static void pen_svg(void *d, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba) {
+  const Svg *sv = g_nodes[id].svg;
   dl_u32(d, KDL_SVG);
-  dl_f32(d, ox); dl_f32(d, oy); dl_f32(d, sc); dl_f32(d, fmaxf(0.75f, sv->sw * sc));
-  dl_u32(d, fade(s->fg, al)); dl_u32(d, sv->mode); dl_u32(d, sv->ncmd);
+  dl_f32(d, ox); dl_f32(d, oy); dl_f32(d, k); dl_f32(d, lw);
+  dl_u32(d, rgba); dl_u32(d, sv->mode); dl_u32(d, sv->ncmd);
   for (uint32_t i = 0; i < sv->ncmd; i++) {
-    const SvgCmd *m = &sv->cmds[i];
-    dl_u32(d, m->op);
-    for (int k = 0; k < 6; k++) dl_f32(d, m->p[k]);
+    dl_u32(d, sv->cmds[i].op);
+    for (int j = 0; j < 6; j++) dl_f32(d, sv->cmds[i].p[j]);
   }
 }
-static void dl_walk_in(DlBuf *d, uint32_t id, float top, float bot, float al);
-static void dl_walk(DlBuf *d, uint32_t id, float top, float bot, float al) {
+static void pen_image(void *g, uint32_t id, const float in[4], float rad, float al) {
+  DlBuf *d = g;
   Node *n = &g_nodes[id];
-  if ((n->flags & NF_HIDE) || (al *= alpha_of(n)) < .002f) return;
-  float m[5];
-  if (!core_anim_xform(n, m)) {
-    dl_walk_in(d, id, top, bot, al);
-    return;
+  Img *im = n->img;
+  float dst[4];
+  core_image_fit_rect(im->fit, in[2], in[3], (float)im->nat_w, (float)im->nat_h, dst);
+  bool need_payload = (uintptr_t)n->view != (uintptr_t)im->rev; // 图片内容只送一次，之后只送编号
+  dl_u32(d, KDL_IMAGE);
+  dl_u32(d, id);
+  dl_u32(d, im->rev);
+  for (int i = 0; i < 4; i++) dl_f32(d, in[i]);
+  dl_f32(d, rad);
+  dl_f32(d, in[0] + dst[0]); dl_f32(d, in[1] + dst[1]); dl_f32(d, dst[2]); dl_f32(d, dst[3]);
+  dl_f32(d, al);
+  dl_u32(d, need_payload ? 1u : 0u);
+  if (!need_payload) return;
+  dl_bytes(d, (const char *)im->data, im->size);
+  if (d->sent_n < 256) {
+    d->sent_id[d->sent_n] = id;
+    d->sent_rev[d->sent_n++] = im->rev;
   }
-  if (m[4] < 1e-3f) return;
-  float rot_deg = core_anim_rot(n) * 57.2957795f;
+}
+static void pen_clip(void *d, const float r[4], float scroll, bool scroller) {
+  (void)scroller;
+  dl_u32(d, KDL_CLIP_PUSH);
+  for (int i = 0; i < 4; i++) dl_f32(d, r[i]);
+  dl_f32(d, scroll);
+}
+static void pen_unclip(void *d) { dl_u32(d, KDL_CLIP_POP); }
+static void pen_xform(void *d, const float m[5], float rot) {
   dl_u32(d, KDL_XFORM_PUSH);
   for (int i = 0; i < 5; i++) dl_f32(d, m[i]);
-  if (rot_deg != 0.f) {
-    dl_u32(d, KDL_ROTATE_PUSH);
-    dl_f32(d, m[0]); dl_f32(d, m[1]); dl_f32(d, rot_deg);
-  }
-  dl_walk_in(d, id, rot_deg != 0.f ? -1e6f : m[1] + (top - m[1] - m[3]) / m[4], rot_deg != 0.f ? 1e6f : m[1] + (bot - m[1] - m[3]) / m[4], al); // 可见范围换到变形前的坐标，里面照常比
-  if (rot_deg != 0.f) dl_u32(d, KDL_XFORM_POP);
-  dl_u32(d, KDL_XFORM_POP);
+  if (rot == 0.f) return;
+  dl_u32(d, KDL_ROTATE_PUSH);
+  dl_f32(d, m[0]); dl_f32(d, m[1]); dl_f32(d, rot * 57.2957795f);
 }
-static void dl_walk_in(DlBuf *d, uint32_t id, float top, float bot, float al) {
-  Node *n = &g_nodes[id];
-  if (n->y >= bot || n->y + n->h <= top) return;
-  const KStyle *s = style_of(n);
-  float bw = border_of(s), rad = radius_of(s);
-  dl_emit_rrect(d, n->x, n->y, n->w, n->h, rad, bw, fade(bg_of(n), al), fade((n->kind == K_INPUT && id == g_field) ? 0x0067c0ffu : s->border, al));
-  if (n->kind == K_BUTTON && id == g_down_node) {
-    dl_emit_rrect(d, n->x, n->y, n->w, n->h, rad, 0.f, fade(0x00000022u, al), 0u);
-  }
-  bool clip = !n->vl && !n->sc && anim_clips(n);
-  if (clip) {
-    dl_u32(d, KDL_CLIP_PUSH);
-    dl_f32(d, n->x); dl_f32(d, n->y); dl_f32(d, n->w); dl_f32(d, n->h); dl_f32(d, 0.f);
-  }
-  if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    dl_emit_str(d, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s), al);
-  } else if (n->kind == K_INPUT && !field_native(id)) {
-    if (n->len > 0) {
-      if (is_pass_input(n)) {
-        uint32_t ml = 0;
-        char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-        dl_emit_str(d, n, m, ml, fade(s->fg, al), KTA_LEFT, al);
-        free(m);
-      } else dl_emit_str(d, n, n->text, n->len, fade(s->fg, al), KTA_LEFT, al);
-    } else if (n->hlen > 0) {
-      dl_emit_str(d, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT, al);
-    }
-  }
-  if (n->kind == K_SVG) dl_emit_svg(d, n, al);
-  if (n->kind == K_IMAGE && n->img && n->img->data && n->img->size) {
-    Img *im = n->img;
-    float ix, iy, iw, ih;
-    core_inner(n, &ix, &iy, &iw, &ih);
-    if (iw > 0.f && ih > 0.f) {
-      float dst[4], ir = fmaxf(0.f, rad - bw);
-      core_image_fit_rect(im->fit, iw, ih, (float)im->nat_w, (float)im->nat_h, dst);
-      bool need_payload = ((uintptr_t)n->view != (uintptr_t)im->rev);
-      dl_u32(d, KDL_IMAGE);
-      dl_u32(d, id);
-      dl_u32(d, im->rev);
-      dl_f32(d, ix); dl_f32(d, iy); dl_f32(d, iw); dl_f32(d, ih); dl_f32(d, fminf(ir, fminf(iw, ih) * 0.5f));
-      dl_f32(d, ix + dst[0]); dl_f32(d, iy + dst[1]); dl_f32(d, dst[2]); dl_f32(d, dst[3]);
-      dl_f32(d, al);
-      dl_u32(d, need_payload ? 1u : 0u);
-      if (need_payload) {
-        dl_bytes(d, (const char *)im->data, im->size);
-        if (d->sent_n < 256) {
-          d->sent_id[d->sent_n] = id;
-          d->sent_rev[d->sent_n] = im->rev;
-          d->sent_n++;
-        }
-      }
-    }
-  }
-  if (!n->vl && !n->sc) {
-    for (uint32_t c = n->first; c; c = g_nodes[c].next) dl_walk(d, c, top, bot, al);
-    if (clip) dl_u32(d, KDL_CLIP_POP);
-    return;
-  }
-  float sc = n->vl ? n->vl->scroll : n->sc->scroll;
-  float inset = n->sc ? bw : 0.f;
-  dl_u32(d, KDL_CLIP_PUSH);
-  dl_f32(d, n->x + inset);
-  dl_f32(d, n->y + inset);
-  dl_f32(d, fmaxf(0.f, n->w - 2.f * inset));
-  dl_f32(d, fmaxf(0.f, n->h - 2.f * inset));
-  dl_f32(d, sc);
-  float ctop = fmaxf(top, n->y + inset) + sc, cbot = fminf(bot, n->y + n->h - inset) + sc;
-  for (uint32_t c = n->first; c; c = g_nodes[c].next) dl_walk(d, c, ctop, cbot, al);
-  dl_u32(d, KDL_CLIP_POP);
-  float th[4];
-  bool act = false;
-  if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
-    dl_emit_rrect(d, th[0], th[1], th[2], th[3], th[2] * 0.5f, 0.f, fade(act ? 0x808080c8u : 0x80808088u, al), 0u);
-  }
+static void pen_unxform(void *d, float rot) {
+  if (rot != 0.f) dl_u32(d, KDL_XFORM_POP);
+  dl_u32(d, KDL_XFORM_POP);
 }
 
 size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap) {
@@ -752,11 +685,10 @@ size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap) {
   DlBuf d = {.b = buf, .len = 0, .cap = cap, .oom = false, .sent_n = 0};
   dl_u32(&d, KDL_MAGIC);
   dl_u32(&d, KDL_VERSION);
-  uint32_t bg = 0;
-  for (uint32_t k = g_nodes[1].first; k && !(bg & 255u); k = g_nodes[k].next) bg = style_of(&g_nodes[k])->bg;
   dl_u32(&d, KDL_CLEAR);
-  dl_u32(&d, (bg & 255u) ? (bg | 255u) : 0xffffffffu);
-  dl_walk(&d, 1, 0.f, g_win_h, 1.f);
+  dl_u32(&d, core_page_bg());
+  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_clip, pen_unclip, pen_xform, pen_unxform, true};
+  core_paint(&ops, &d, (const float[4]){0.f, 0.f, g_win_w, g_win_h}, g_field);
 
   dl_u32(&d, KDL_EDIT_SYNC);
   dl_u32(&d, g_ed_shown ? 1u : 0u);

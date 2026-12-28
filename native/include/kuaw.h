@@ -394,6 +394,25 @@ bool core_rest_box(uint32_t id, float box[4], float clip[4]);                 //
 bool core_paint_box(uint32_t id, float box[4], float clip[4]);                // 同 core_box，再包上伸到节点外面的子节点。重画区域要用它，否则会留下残影
 void core_damage_all(void);                                                   // 标记整窗脏区（首次布局、视口缩放、页面底色切换）
 void core_damage_node(uint32_t id);                                           // 记录节点变更前后的裁剪包围盒到细粒度脏区累加器
+typedef struct {
+  float x, y, w, h, rad, bw; // 圆角、边框粗细
+  uint32_t bg, line;         // 底色、边框色，已经乘过不透明度
+} KBox;
+// 平台的画笔。g 原样传回；坐标都是当前坐标系的；颜色都已经乘过不透明度。成对的 push / pop 一定配平
+typedef struct {
+  void (*box)(void *g, const KBox *b);
+  void (*text)(void *g, uint32_t id, const float in[4], const char *s, uint32_t n, uint32_t fg, int align, float al); // al 只给富文本分段自己的颜色用
+  void (*svg)(void *g, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba);                            // 图标坐标乘 k 再加 (ox, oy)；lw 是放大之后的线宽
+  void (*image)(void *g, uint32_t id, const float in[4], float rad, float al);
+  void (*push_clip)(void *g, const float r[4], float scroll, bool scroller); // 裁到 r，再往上挪 scroll。scroller：这是滚动区，不是动画里收拢的面板
+  void (*pop_clip)(void *g);
+  void (*push_xform)(void *g, const float m[5], float rot); // m 同 core_anim_xform，rot 是顺时针弧度
+  void (*pop_xform)(void *g, float rot);
+  bool touch; // 触屏：没有悬停，按下就变色
+} KPaintOps;
+enum { KPAINT_MAX_PUSH = 256 }; // push 同时套着的层数不会超过它，画笔可以拿它当数组长度
+void core_paint(const KPaintOps *o, void *g, const float seen[4], uint32_t editing); // 从根画起。seen：要画的范围 {左, 上, 右, 下}；editing：文字正由系统输入框显示的节点，0 = 没有
+uint32_t core_page_bg(void);                                                         // 页面底色，不透明：根是透明的就取第一个有颜色的子节点，都没有就是白
 bool core_peek_damage(float vp_w, float vp_h, KDamage *out);                  // 结算并预览当前累积脏矩形（不清空累加器）
 bool core_take_damage(float vp_w, float vp_h, KDamage *out);                  // 结算并取出当前累积脏矩形（同时清空累加器）；返回 false 表示无脏区
 bool core_single(const Node *n);                                              // 这段文字是不是只排一行

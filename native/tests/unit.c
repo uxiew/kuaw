@@ -3218,6 +3218,94 @@ static void numbers(void) {
   core_reset();
 }
 
+// 共用绘制：不落笔，只记下画笔被叫了什么
+static char pl[8192];
+static uint32_t pl_n, pl_deep, pl_top;
+static void pl_add(const char *f, ...) {
+  va_list v;
+  va_start(v, f);
+  int k = vsnprintf(pl + pl_n, sizeof pl - pl_n, f, v);
+  va_end(v);
+  if (k > 0 && pl_n + (uint32_t)k < sizeof pl) pl_n += (uint32_t)k;
+}
+static void pl_push(void) { if (++pl_top > pl_deep) pl_deep = pl_top; }
+static void pl_box(void *g, const KBox *b) { (void)g; pl_add("框%g,%g,%g,%g#%08x/%08x ", b->x, b->y, b->w, b->h, b->bg, b->line); }
+static void pl_text(void *g, uint32_t id, const float in[4], const char *t, uint32_t n, uint32_t fg, int al, float a) { (void)g; (void)in; (void)al; (void)a; pl_add("字%u:%.*s#%08x ", id, (int)n, t, fg); }
+static void pl_svg(void *g, uint32_t id, float x, float y, float k, float w, uint32_t c) { (void)g; (void)x; (void)y; (void)w; (void)c; pl_add("图标%u*%g ", id, k); }
+static void pl_image(void *g, uint32_t id, const float in[4], float r, float a) { (void)g; (void)in; (void)r; (void)a; pl_add("图片%u ", id); }
+static void pl_clip(void *g, const float r[4], float sc, bool sr) { (void)g; pl_push(); pl_add("裁%g,%g,%g,%g%s%g( ", r[0], r[1], r[2], r[3], sr ? "滚" : "", sc); }
+static void pl_unclip(void *g) { (void)g; pl_top--; pl_add(") "); }
+static void pl_xform(void *g, const float m[5], float rot) { (void)g; pl_push(); pl_add("变%g转%.1f[ ", m[4], rot); }
+static void pl_unxform(void *g, float rot) { (void)g; (void)rot; pl_top--; pl_add("] "); }
+static const char *paint_log(bool touch, float x0, float y0, float x1, float y1, uint32_t editing) {
+  KPaintOps o = {pl_box, pl_text, pl_svg, pl_image, pl_clip, pl_unclip, pl_xform, pl_unxform, touch};
+  pl_n = pl_deep = pl_top = 0;
+  pl[0] = 0;
+  core_paint(&o, NULL, (const float[4]){x0, y0, x1, y1}, editing);
+  return pl;
+}
+static void paint_walk(void) {
+  core_reset();
+  core_scale(1);
+  Fb f = {0};
+  sc_style(&f, 1, 0, 0, 0, 0, 0, 0, SC_INK);
+  sc_style(&f, 2, 0, 60, 20, 0, 0, 0xff0000ffu, SC_INK);
+  sc_style(&f, 3, 0, 150, 90, 0, 0, 0x00ff0080u, SC_INK);
+  sc_style(&f, 4, 0, 80, 30, 0, 0, 0xffffffffu, 0x112233ffu);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  sc_node(&f, 11, K_BOX, 2, 10, NULL);   // 小父框
+  sc_node(&f, 12, K_BOX, 3, 11, NULL);   // 比父框大，伸出去
+  sc_node(&f, 13, K_BUTTON, 4, 10, "按钮");
+  sc_node(&f, 14, K_INPUT, 4, 10, "abc");
+  ok("共用绘制：场景建成", !fb_apply(&f));
+  core_layout(400, 300);
+  float cy = g_nodes[12].y, by = g_nodes[13].y + 5;
+  bool spill = !strstr(paint_log(false, 0, cy + 60, 400, cy + 70, 0), "#ff0000ff") && strstr(pl, "#00ff0080");
+  if (!spill) printf("  %s\n", pl);
+  ok("父框不在要画的范围里，伸出去的子元素照样画（以前安卓上会整个消失）", spill);
+
+  g_down_node = 13;
+  bool desk = !strstr(paint_log(false, 0, 0, 400, 300, 0), "#00000024"), touch = strstr(paint_log(true, 0, 0, 400, 300, 0), "#00000024") != NULL;
+  g_down_node = 0;
+  g_nodes[13].hot = 1;
+  bool hover = strstr(paint_log(false, 0, by, 400, by + 1, 0), "#00000010") != NULL;
+  g_nodes[13].hot = 0;
+  ok("按下的颜色：触屏按下就变；桌面上鼠标拖出按钮就不算按着；悬停是浅一档", desk && touch && hover);
+
+  bool shown = strstr(paint_log(false, 0, 0, 400, 300, 0), "字14:abc") != NULL;
+  bool native = !strstr(paint_log(false, 0, 0, 400, 300, 14), "字14:") && strstr(pl, "/0067c0ff") != NULL;
+  g_field_veiled = true;
+  bool veiled = strstr(paint_log(false, 0, 0, 400, 300, 14), "字14:abc") != NULL;
+  g_field_veiled = false;
+  ok("正在编辑的输入框：边框换强调色，字交给系统控件；系统控件被遮住时又要自己画", shown && native && veiled);
+
+  Fb h = {0};
+  SC_ANIM(&h, 12, 1, 50, 0, KANIM_OPACITY | KANIM_FORCE | KANIM_HOLD_END, 0, sc_f(1), sc_f(.5f));
+  SC_ANIM(&h, 13, 2, 50, 0, KANIM_SCALE | KANIM_FORCE | KANIM_HOLD_END, 0, sc_f(1), sc_f(2));
+  const char *e = fb_apply(&h);
+  bool nl = false;
+  core_anim_tick(kuaw_now(), &nl);
+  core_anim_tick(kuaw_now() + 1000000000ull, &nl);
+  paint_log(false, 0, 0, 400, 300, 0);
+  bool faded = strstr(pl, "#00ff0040") && strstr(pl, "变2转0.0[ "); // 透明度乘进颜色，放大走变形
+  if (e || pl_top || !faded) printf("  %s %s\n", e ? e : "", pl);
+  ok("动画：半透明直接乘进颜色，放大套一层变形，进出配平", !e && !pl_top && faded);
+
+  core_reset(); // 几百层滚动区套在一起
+  Fb d = {0};
+  sc_style(&d, 1, 0, 200, 100, 0, 0, SC_WHITE, SC_INK);
+  uint32_t up = 1;
+  for (uint32_t i = 0; i < 600; i++) {
+    sc_node(&d, 10 + i, K_SCROLL, 1, up, NULL);
+    up = 10 + i;
+  }
+  e = fb_apply(&d);
+  core_layout(400, 300);
+  paint_log(false, 0, 0, 400, 300, 0);
+  ok("套 600 层滚动区：画笔最多进 256 层，不会写越界", !e && !pl_top && pl_deep > 100 && pl_deep <= KPAINT_MAX_PUSH);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   numbers();
@@ -3241,6 +3329,7 @@ int main(void) {
   m10_anim_and_backdrop();
   m11_rich_spans();
   m12_damage_rects();
+  paint_walk();
   m13_selection_and_drop();
   m16_webview_ext();
   m17_mobile_keyboard_lifecycle_share();

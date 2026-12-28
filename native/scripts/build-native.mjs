@@ -19,7 +19,7 @@ import { audit, auditElf, auditMacho, auditPe } from '../../packages/cli/src/bin
 import { ensureGhosttyVt } from './ghostty.mjs';
 
 export { audit, auditElf, auditMacho, auditPe };
-export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/pack.c', 'core/http.c', 'core/num.c'];
+export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/paint.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/pack.c', 'core/http.c', 'core/num.c'];
 
 const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
@@ -358,6 +358,7 @@ export async function buildNative(o) {
   const jobs = [
     ['core', 'core/core.c', ['-std=c11', ...warn, ...mobDefs, ...extDefs], 1],
     ['damage', 'core/damage.c', ['-std=c11', ...warn, ...mobDefs], 1],
+    ['paint', 'core/paint.c', ['-std=c11', ...warn, ...mobDefs, ...extDefs], 1],
     ['vlist', 'core/vlist.c', ['-std=c11', ...warn, ...mobDefs], 1],
     ['input', 'core/input.c', ['-std=c11', ...warn, ...extDefs], 1],
     ['a11y', 'core/a11y.c', ['-std=c11', ...warn, ...extDefs], 1],

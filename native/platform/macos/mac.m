@@ -8,7 +8,6 @@
 #include <dlfcn.h>
 #include <objc/message.h>
 #include <string.h>
-#include "../ct_rich.h"
 #import <IOSurface/IOSurfaceObjC.h>
 static bool mac_should_close(NSWindow *sender);
 static void mac_flush_damage(void);
@@ -37,285 +36,9 @@ static CTFontRef font(float size, bool bold, bool mono) {
   if (!f[bold][mono][i]) f[bold][mono][i] = (CTFontRef)CFBridgingRetain(mono ? [NSFont monospacedSystemFontOfSize:i weight:w] : [NSFont systemFontOfSize:i weight:w]);
   return f[bold][mono][i];
 }
-static CTFontRef font_for(const KStyle *s) { return font(font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0); }
-static CGColorRef color(uint32_t c) {
-  static uint32_t key[64];
-  static CGColorRef val[64];
-  int i = (c * 2654435761u) >> 26;
-  if (!val[i] || key[i] != c) {
-    if (val[i]) CGColorRelease(val[i]);
-    val[i] = CGColorCreateSRGB((c >> 24) / 255., (c >> 16 & 255) / 255., (c >> 8 & 255) / 255., (c & 255) / 255.);
-    key[i] = c;
-  }
-  return val[i];
-}
-static NSString *str(const char *s, uint32_t n) { return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @"\uFFFD"; }
-static CFAttributedStringRef attr(const char *s, uint32_t n, CTFontRef fo, uint32_t c, int align) {
-  CFStringRef t = CFStringCreateWithBytes(NULL, (const UInt8 *)(s ?: ""), (CFIndex)n, kCFStringEncodingUTF8, false);
-  if (!t) t = CFRetain(CFSTR("\uFFFD"));
-  CTParagraphStyleRef ps = NULL;
-  const void *k[3] = {kCTFontAttributeName, kCTForegroundColorAttributeName, kCTParagraphStyleAttributeName};
-  const void *v[3] = {fo, color(c), NULL};
-  CFIndex cnt = 2;
-  if (align == KTA_CENTER || align == KTA_RIGHT) {
-    CTTextAlignment cta = align == KTA_CENTER ? kCTTextAlignmentCenter : kCTTextAlignmentRight;
-    CTParagraphStyleSetting set = {kCTParagraphStyleSpecifierAlignment, sizeof(cta), &cta};
-    ps = CTParagraphStyleCreate(&set, 1);
-    v[cnt++] = ps;
-  }
-  CFDictionaryRef d = CFDictionaryCreate(NULL, k, v, cnt, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-  CFAttributedStringRef a = CFAttributedStringCreate(NULL, t, d);
-  if (ps) CFRelease(ps);
-  CFRelease(d);
-  CFRelease(t);
-  return a;
-}
-static void measure_attr(CFAttributedStringRef a, bool one_line, float maxw, float *w, float *h) { // 量完就释放 a
-  if (one_line) {
-    CTLineRef l = CTLineCreateWithAttributedString(a);
-    CGFloat u, d, g;
-    *w = ceil(CTLineGetTypographicBounds(l, &u, &d, &g));
-    *h = ceil(u + d + g);
-    CFRelease(l);
-  } else {
-    CTFramesetterRef f = CTFramesetterCreateWithAttributedString(a);
-    CGSize z = CTFramesetterSuggestFrameSizeWithConstraints(f, CFRangeMake(0, 0), NULL, CGSizeMake(maxw > 0 ? maxw : 1e6, CGFLOAT_MAX), NULL);
-    *w = ceil(z.width);
-    *h = ceil(z.height);
-    CFRelease(f);
-  }
-  CFRelease(a);
-}
-void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
-  measure_attr(attr(s, n, font(size, bold, false), 255, KTA_LEFT), maxw <= 0 && !memchr(s, '\n', n), maxw, w, h);
-}
-void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
-  const KStyle *s = style_of(n);
-  if (!n->nspan && !(s->flags & S_MONO)) {
-    plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, maxw, w, h);
-    return;
-  }
-  CFAttributedStringRef a = attr(n->text, n->len, font_for(s), 255, KTA_LEFT);
-  if (n->nspan) a = ct_spans(n, a, font, 1, NULL, NULL);
-  measure_attr(a, maxw <= 0 && !memchr(n->text, '\n', n->len), maxw, w, h);
-}
-uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
-  if (!id || id >= g_cap || !g_nodes[id].used) return 0;
-  const Node *n = &g_nodes[id];
-  if (!n->text || !n->len) return 0;
-  const KStyle *s = style_of(n);
-  float ix = 0.f, iy = 0.f, iw = 0.f, ih = 0.f;
-  core_inner(n, &ix, &iy, &iw, &ih);
-  int align = text_align_of(n, s);
-  CFAttributedStringRef a = attr(n->text, n->len, font_for(s), 255, align);
-  if (n->nspan) a = ct_spans(n, a, font, 1, NULL, NULL);
-  return ct_hit_index(n, a, align, iw, ih, lx, ly);
-}
+#define CG_PEN_TOUCH false
+#include "../cg_pen.h"
 
-// ---------- 绘制 ----------
-static void fill(CGContextRef c, NSRect f, float rad, uint32_t bg, float bw, uint32_t line) {
-  if (bw > 0) f = NSInsetRect(f, bw / 2, bw / 2); // 描边以线为中心，往里缩半条线宽才不会糊
-  if (!(bg & 255) && !(bw > 0 && line & 255)) return;
-  float r = MIN(rad, MIN(f.size.width, f.size.height) / 2);
-  CGPathRef p = r > 0 ? CGPathCreateWithRoundedRect(f, r, r, NULL) : CGPathCreateWithRect(f, NULL);
-  if (bg & 255) {
-    CGContextSetFillColorWithColor(c, color(bg));
-    CGContextAddPath(c, p);
-    CGContextFillPath(c);
-  }
-  if (bw > 0 && line & 255) {
-    CGContextSetStrokeColorWithColor(c, color(line));
-    CGContextSetLineWidth(c, bw);
-    CGContextAddPath(c, p);
-    CGContextStrokePath(c);
-  }
-  CGPathRelease(p);
-}
-static void draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align, float al) { // fg 已经乘过 al，al 只给分段的颜色用
-  const KStyle *s = style_of(n);
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
-  CFAttributedStringRef a = attr(s_ptr, s_len, font_for(s), fg, align);
-  CtBg *bgs = NULL, sel_bg;
-  uint32_t nbg = 0;
-  if (n->nspan) {
-    bgs = malloc(n->nspan * sizeof *bgs);
-    a = ct_spans(n, a, font, al, bgs, &nbg);
-  }
-  bool has_sel = ct_sel_bg(n, a, al, &sel_bg);
-  CGContextSaveGState(c);
-  CGContextClipToRect(c, NSMakeRect(x, y, w, h));
-  CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
-  CTLineRef l = NULL;
-  CGFloat up = 0, down = 0, gap = 0, tw = 0;
-  bool multi = false;
-  if (!core_single(n)) {
-    if (memchr(s_ptr, '\n', s_len) || (n->kind != K_INPUT && n->tw >= 0 && ceilf(n->tw) > w)) multi = true;
-    else if (n->kind == K_INPUT || n->tw < 0) {
-      l = CTLineCreateWithAttributedString(a);
-      tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
-      multi = ceil(tw) > w;
-    }
-  }
-  if (multi) { // 多行或显式换行：CoreText 坐标朝上，仅排版到当前可见裁剪底边，省去滚动区外数千行无效排版
-    if (l) { CFRelease(l); l = NULL; }
-    CGRect clip_box = CGContextGetClipBoundingBox(c);
-    CGFloat vis_h = ceil(CGRectGetMaxY(clip_box) - (CGFloat)y) + 64.0;
-    CGFloat fh = MIN((CGFloat)h + 4.0, MAX(64.0, vis_h));
-    CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(a);
-    CGPathRef p = CGPathCreateWithRect(CGRectMake(0, 0, w, fh), NULL);
-    CTFrameRef fr = CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), p, NULL);
-    CGContextSetTextMatrix(c, CGAffineTransformIdentity);
-    CGContextTranslateCTM(c, x, y + fh);
-    CGContextScaleCTM(c, 1, -1);
-    ct_frame_bgs(c, fr, bgs, nbg);
-    if (has_sel) ct_frame_bgs(c, fr, &sel_bg, 1);
-    CTFrameDraw(fr, c);
-    CFRelease(fr);
-    CGPathRelease(p);
-    CFRelease(fs);
-  } else {
-    if (!l) {
-      l = CTLineCreateWithAttributedString(a);
-      tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
-    }
-    CFIndex shown = CFAttributedStringGetLength(a);
-    if (s->flags & S_ELLIPSIS && ceil(tw) > w) {
-      CFAttributedStringRef dots = attr("…", 3, font_for(s), fg, KTA_LEFT);
-      CTLineRef d = CTLineCreateWithAttributedString(dots), cut = CTLineCreateTruncatedLine(l, w, kCTLineTruncationEnd, d);
-      if (cut) {
-        CFRelease(l);
-        l = cut;
-        shown = ct_cut(l);
-        tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
-      }
-      CFRelease(d);
-      CFRelease(dots);
-    }
-    float line = ceil(up + down + gap);
-    float top = (n->kind == K_TEXT || is_multi_input(n)) ? 0 : roundf((h - line) / 2);
-    float dx = align == KTA_CENTER ? MAX(0.f, roundf((w - (float)tw) / 2.f))
-             : align == KTA_RIGHT  ? MAX(0.f, roundf(w - (float)tw))
-             : 0.f;
-    ct_line_bgs(c, l, 0, shown, x + dx, y + top + up, false, bgs, nbg);
-    if (has_sel) ct_line_bgs(c, l, 0, shown, x + dx, y + top + up, false, &sel_bg, 1);
-    CGContextSetTextPosition(c, x + dx, y + top + up);
-    CTLineDraw(l, c);
-    CFRelease(l);
-  }
-  CFRelease(a);
-  free(bgs);
-  CGContextRestoreGState(c);
-}
-static void draw_node_text(CGContextRef c, uint32_t id, Node *n, float al) {
-  const KStyle *s = style_of(n);
-  if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-    draw_str(c, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s), al);
-    return;
-  }
-  if (n->kind != K_INPUT || field_native(id)) return;
-  if (n->len > 0) {
-    if (is_pass_input(n)) {
-      uint32_t ml = 0;
-      char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-      draw_str(c, n, m, ml, fade(s->fg, al), KTA_LEFT, al);
-      free(m);
-    } else draw_str(c, n, n->text, n->len, fade(s->fg, al), KTA_LEFT, al);
-  } else if (n->hlen > 0) {
-    draw_str(c, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT, al);
-  }
-}
-static void draw_svg(CGContextRef c, Node *n, float al) {
-  Svg *sv = n->svg;
-  const KStyle *s = style_of(n);
-  if (!sv || !sv->ncmd || sv->vw <= 0 || sv->vh <= 0 || !(s->fg & 255)) return;
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (w <= 0 || h <= 0) return;
-  float sc = fminf(w / sv->vw, h / sv->vh);
-  float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc;
-  float oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
-  CGMutablePathRef path = CGPathCreateMutable();
-  for (uint32_t i = 0; i < sv->ncmd; i++) {
-    const SvgCmd *m = &sv->cmds[i];
-    switch (m->op) {
-    case SVG_M: CGPathMoveToPoint(path, NULL, ox + m->p[4] * sc, oy + m->p[5] * sc); break;
-    case SVG_L: CGPathAddLineToPoint(path, NULL, ox + m->p[4] * sc, oy + m->p[5] * sc); break;
-    case SVG_C:
-      CGPathAddCurveToPoint(path, NULL, ox + m->p[0] * sc, oy + m->p[1] * sc,
-                            ox + m->p[2] * sc, oy + m->p[3] * sc, ox + m->p[4] * sc, oy + m->p[5] * sc);
-      break;
-    case SVG_Z: CGPathCloseSubpath(path); break;
-    }
-  }
-  CGContextSaveGState(c);
-  CGColorRef col = color(fade(s->fg, al));
-  if (sv->mode & SVG_FILL) {
-    CGContextSetFillColorWithColor(c, col);
-    CGContextAddPath(c, path);
-    if (sv->mode & SVG_EVENODD) CGContextEOFillPath(c);
-    else CGContextFillPath(c);
-  }
-  if (sv->mode & SVG_STROKE) {
-    CGContextSetStrokeColorWithColor(c, col);
-    CGContextSetLineWidth(c, fmaxf(0.75f, sv->sw * sc));
-    CGContextSetLineCap(c, kCGLineCapRound);
-    CGContextSetLineJoin(c, kCGLineJoinRound);
-    CGContextAddPath(c, path);
-    CGContextStrokePath(c);
-  }
-  CGContextRestoreGState(c);
-  CGPathRelease(path);
-}
-typedef struct {
-  CGImageRef cg;
-  uint32_t rev;
-} MacImgCache;
-static CGImageRef mac_decode_image(Node *n) {
-  Img *im = n->img;
-  if (!im || !im->data || !im->size) return NULL;
-  MacImgCache *c = (MacImgCache *)n->view;
-  if (c && c->rev == im->rev) return c->cg;
-  if (!c) n->view = c = calloc(1, sizeof *c);
-  if (c->cg) { CGImageRelease(c->cg); c->cg = NULL; }
-  c->rev = im->rev;
-  CFDataRef df = CFDataCreateWithBytesNoCopy(NULL, im->data, (CFIndex)im->size, kCFAllocatorNull);
-  if (!df) return NULL;
-  CGImageSourceRef src = CGImageSourceCreateWithData(df, NULL);
-  if (src) {
-    c->cg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
-    CFRelease(src);
-  }
-  CFRelease(df);
-  return c->cg;
-}
-static void draw_image(CGContextRef c, Node *n, float rad, float al) {
-  CGImageRef cg = mac_decode_image(n);
-  if (!cg) return;
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (w <= 0 || h <= 0) return;
-  float iw = (float)CGImageGetWidth(cg), ih = (float)CGImageGetHeight(cg);
-  if (iw <= 0 || ih <= 0) return;
-  float bw = border_of(style_of(n)), ir = fmaxf(0.f, rad - bw), dst[4];
-  core_image_fit_rect(n->img->fit, w, h, iw, ih, dst);
-  CGContextSaveGState(c);
-  if (ir > 0 || n->img->fit == IMG_FIT_COVER) {
-    float cr = fminf(ir, fminf(w, h) * 0.5f);
-    CGPathRef cp = cr > 0 ? CGPathCreateWithRoundedRect(CGRectMake(x, y, w, h), cr, cr, NULL)
-                          : CGPathCreateWithRect(CGRectMake(x, y, w, h), NULL);
-    CGContextAddPath(c, cp);
-    CGContextClip(c);
-    CGPathRelease(cp);
-  }
-  CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
-  if (al < 1) CGContextSetAlpha(c, al);
-  CGContextTranslateCTM(c, x + dst[0], y + dst[1] + dst[3]);
-  CGContextScaleCTM(c, 1, -1);
-  CGContextDrawImage(c, CGRectMake(0, 0, dst[2], dst[3]), cg);
-  CGContextRestoreGState(c);
-}
 // ---------- 自绘表面的画笔 ----------
 static CTFontRef surface_font(float size, uint32_t flags) {
   static CTFontRef slant[2][128]; // 系统等宽字体没有斜体，用切变代替
@@ -419,80 +142,6 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
   if (cell_w > 0) right = x + (float)col * cell_w;
   if (flags & SURF_UNDERLINE) plat_surface_fill(g, x, (float)base + 2, right - x, 1, rgba);
   if (flags & SURF_STRIKE) plat_surface_fill(g, x, (float)(base - CTFontGetXHeight(f) / 2), right - x, 1, rgba);
-}
-
-static void paint_in(CGContextRef c, uint32_t id, NSRect r, float al);
-// al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
-static void paint(CGContextRef c, uint32_t id, NSRect r, float al) {
-  Node *n = &g_nodes[id];
-  if (n->flags & NF_HIDE || (al *= alpha_of(n)) < .002f) return;
-  float m[5];
-  bool moved = core_anim_xform(n, m);
-  if (moved) {
-    if (m[4] < 1e-3f) return;
-    float rot = core_anim_rot(n);
-    CGContextSaveGState(c);
-    CGContextTranslateCTM(c, m[0] + m[2], m[1] + m[3]);
-    CGContextScaleCTM(c, m[4], m[4]);
-    if (rot != 0.f) CGContextRotateCTM(c, rot);
-    CGContextTranslateCTM(c, -m[0], -m[1]);
-    r = rot != 0.f ? NSMakeRect(-1e6, -1e6, 2e6, 2e6)
-                   : NSMakeRect(m[0] + (r.origin.x - m[0] - m[2]) / m[4], m[1] + (r.origin.y - m[1] - m[3]) / m[4], r.size.width / m[4], r.size.height / m[4]); // 可见区域换到变形前的坐标，下面照常比
-  }
-  paint_in(c, id, r, al);
-  if (moved) CGContextRestoreGState(c);
-}
-static void paint_in(CGContextRef c, uint32_t id, NSRect r, float al) {
-  Node *n = &g_nodes[id];
-  NSRect f = NSMakeRect(n->x, n->y, n->w, n->h);
-  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
-  bool self_vis = NSIntersectsRect(f, NSInsetRect(r, -2, -2)); // 留 2 DIP 抗锯齿余量
-  if (!self_vis && (scrollable || clip || !n->first)) return;
-  const KStyle *s = style_of(n);
-  float bw = border_of(s), rad = radius_of(s);
-  if (self_vis) {
-    fill(c, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == g_field ? 0x0067c0ff : s->border, al));
-    if (n->kind == K_BUTTON && n->hot) {
-      if (id == g_down_node) fill(c, f, rad, fade(0x00000024, al), 0, 0);
-      else if (!n->hsid) fill(c, f, rad, fade(0x00000010, al), 0, 0);
-    }
-  }
-  if (clip) {
-    CGContextSaveGState(c);
-    CGContextClipToRect(c, f);
-  }
-  if (self_vis) {
-    draw_node_text(c, id, n, al);
-    if (n->kind == K_SVG) draw_svg(c, n, al);
-    if (n->kind == K_IMAGE) draw_image(c, n, rad, al);
-    if (is_surface(n)) {
-      CGContextSaveGState(c);
-      CGContextClipToRect(c, f);
-      core_surface_paint(id, c, (float[4]){(float)r.origin.x, (float)r.origin.y, (float)r.size.width, (float)r.size.height}, al);
-      CGContextRestoreGState(c);
-    }
-  }
-  if (scrollable) {
-    float sc = n->vl ? n->vl->scroll : n->sc->scroll;
-    float inset = n->sc ? bw : 0;
-    NSRect cf = NSInsetRect(f, inset, inset), vis = NSIntersectionRect(r, cf);
-    if (!NSIsEmptyRect(vis)) {
-      CGContextSaveGState(c);
-      CGContextClipToRect(c, cf);
-      CGContextTranslateCTM(c, 0, -sc);
-      NSRect cr = NSOffsetRect(vis, 0, sc);
-      for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(c, k, cr, al);
-      CGContextRestoreGState(c);
-    }
-    float th[4];
-    bool act = false;
-    if (core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
-      fill(c, NSMakeRect(th[0], th[1], th[2], th[3]), th[2] / 2, fade(act ? 0x808080c8 : 0x80808080, al), 0, 0);
-    }
-    return;
-  }
-  for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(c, k, r, al);
-  if (clip) CGContextRestoreGState(c);
 }
 
 // ---------- 无障碍 ----------
@@ -636,7 +285,7 @@ static void canvas_present(const KDamage *dmg) {
     CGContextClipToRect(c, r);
     mac_clear_bg(c, r);
     CGContextTranslateCTM(c, cv_org.x, cv_org.y);
-    if (g_cap) paint(c, 1, NSOffsetRect(r, -cv_org.x, -cv_org.y), 1);
+    if (g_cap) paint(c, NSOffsetRect(r, -cv_org.x, -cv_org.y));
     CGContextRestoreGState(c);
     for (int j = 0; j < CANVAS_MAX; j++)
       if (j != to && cv_surf[j]) canvas_mark(j, r);
@@ -667,7 +316,7 @@ static void canvas_present(const KDamage *dmg) {
   NSPoint o = canvas_origin();
   CGContextSaveGState(c);
   CGContextTranslateCTM(c, o.x, o.y);
-  paint(c, 1, NSOffsetRect(r, -o.x, -o.y), 1);
+  paint(c, NSOffsetRect(r, -o.x, -o.y));
   CGContextRestoreGState(c);
   g_draws++;
 }
@@ -1111,15 +760,6 @@ void plat_edit_hide(void) {
   if (mac_editor()) [g_win makeFirstResponder:g_doc];
   g_clip.hidden = YES;
 }
-void plat_destroy(uint32_t id) {
-  MacImgCache *c = (MacImgCache *)g_nodes[id].view;
-  if (!c) return;
-  if (c->cg) CGImageRelease(c->cg);
-  free(c);
-  g_nodes[id].view = NULL;
-}
-void plat_damage(uint32_t id) { (void)id; }
-
 // ---------- 原生桌面能力（剪贴板 / 弹出菜单 / 文件选择框 / 状态栏托盘 / 全局热键 / 窗口控制）----------
 extern bool st_spy;
 static NSString *g_mock_menu, *g_mock_dialog, *g_last_menu, *g_mem_clip, *g_last_tray;
@@ -2186,12 +1826,6 @@ void mac_open(const char *title, int w, int h, bool visible) {
   } else [g_win orderFrontRegardless];
 }
 static uint32_t g_bg_rgba;
-static uint32_t mac_page_bg(void) {
-  uint32_t c = g_cap > 1 && g_nodes[1].used ? bg_of(&g_nodes[1]) : 0u;
-  for (uint32_t k = g_cap > 1 && g_nodes[1].used ? g_nodes[1].first : 0; k && !(c & 255u); k = g_nodes[k].next)
-    if (!(g_nodes[k].flags & NF_HIDE)) c = bg_of(&g_nodes[k]);
-  return (c & 255u) ? (c | 255u) : 0xffffffffu;
-}
 static void match_theme(void) {
   if (g_dark < 0) g_bg_rgba = 0;
   uint32_t c = g_cap > 1 && g_nodes[1].used ? bg_of(&g_nodes[1]) : 0u;
@@ -2235,7 +1869,7 @@ static CGContextRef mac_make_srgb_ctx(size_t pw, size_t ph, CGFloat scale, uint8
 }
 static void mac_clear_bg(CGContextRef ctx, NSRect r) {
   CGContextClearRect(ctx, r);
-  if (!g_glass) fill(ctx, r, 0, mac_page_bg(), 0, 0);
+  if (!g_glass) fill(ctx, r, 0, core_page_bg(), 0, 0);
 }
 static bool mac_inc_ensure(size_t pw, size_t ph, CGFloat scale, CGFloat dw, CGFloat dh) {
   if (g_inc_ctx && g_inc_pw == pw && g_inc_ph == ph && fabs(g_inc_scale - scale) < 0.001) return false;
@@ -2246,7 +1880,7 @@ static bool mac_inc_ensure(size_t pw, size_t ph, CGFloat scale, CGFloat dw, CGFl
   if (g_inc_ctx) {
     NSRect full = NSMakeRect(0, 0, dw, dh);
     mac_clear_bg(g_inc_ctx, full);
-    if (g_cap) paint(g_inc_ctx, 1, full, 1.f);
+    if (g_cap) paint(g_inc_ctx, full);
   }
   return true;
 }
@@ -2257,7 +1891,7 @@ static void mac_inc_apply(const KDamage *dmg, CGFloat dw, CGFloat dh) {
   if (dmg->full) {
     NSRect full = NSMakeRect(0, 0, dw, dh);
     mac_clear_bg(g_inc_ctx, full);
-    if (g_cap) paint(g_inc_ctx, 1, full, 1.f);
+    if (g_cap) paint(g_inc_ctx, full);
     return;
   }
   for (uint32_t i = 0; i < dmg->count; i++) {
@@ -2266,7 +1900,7 @@ static void mac_inc_apply(const KDamage *dmg, CGFloat dw, CGFloat dh) {
     CGContextSaveGState(g_inc_ctx);
     CGContextClipToRect(g_inc_ctx, r);
     mac_clear_bg(g_inc_ctx, r);
-    if (g_cap) paint(g_inc_ctx, 1, r, 1.f);
+    if (g_cap) paint(g_inc_ctx, r);
     CGContextRestoreGState(g_inc_ctx);
   }
 }
@@ -2331,7 +1965,7 @@ bool mac_pixdiff_check(MacPixDiff *out) {
   if (!ref_ctx || !g_inc_px) { if (ref_ctx) CGContextRelease(ref_ctx); free(ref_px); return false; }
   NSRect full = NSMakeRect(0, 0, ds.width, ds.height);
   mac_clear_bg(ref_ctx, full);
-  if (g_cap) paint(ref_ctx, 1, full, 1.f);
+  if (g_cap) paint(ref_ctx, full);
   uint32_t exact = 0, over1 = 0, max_d = 0, fx = 0, fy = 0;
   for (size_t y = 0; y < ph; y++) {
     const uint8_t *a = g_inc_px + y * pw * 4, *b = ref_px + y * pw * 4;
@@ -2383,7 +2017,7 @@ bool mac_golden_region(float x, float y, float w, float h, int corrupt_dx, MacGo
   g_field = 0;
   NSRect full = NSMakeRect(0, 0, ds.width, ds.height);
   mac_clear_bg(ctx, full);
-  if (g_cap) paint(ctx, 1, full, 1.f);
+  if (g_cap) paint(ctx, full);
   g_field = saved_f;
   size_t x0 = MIN(pw, (size_t)MAX(0L, llround(x * scale))), y0 = MIN(ph, (size_t)MAX(0L, llround(y * scale)));
   size_t x1 = MIN(pw, (size_t)MAX(0L, llround((x + w) * scale))), y1 = MIN(ph, (size_t)MAX(0L, llround((y + h) * scale)));

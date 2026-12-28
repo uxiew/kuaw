@@ -435,12 +435,11 @@ void plat_edit_set(const char *s, uint32_t n) { // 光标尽量留在原位
 }
 static COLORREF rgb(uint32_t c) { return RGB(c >> 24, c >> 16 & 255, c >> 8 & 255); }
 // RichEdit 自己不能透明：以页面底色打底，把从根到当前输入框沿途的半透明底色顺次叠算成实色
-static uint32_t page_color(void);
 static uint32_t edit_bg(uint32_t id) {
   uint32_t path[132];
   int m = 0;
   for (uint32_t k = id; k && m < 132; k = g_nodes[k].parent) path[m++] = k;
-  uint32_t base = page_color();
+  uint32_t base = core_page_bg();
   uint32_t r = base >> 24, g = (base >> 16) & 255u, b = (base >> 8) & 255u;
   float al = 1.f;
   for (int i = m - 1; i >= 0; i--) {
@@ -821,13 +820,16 @@ static void draw_text(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, const Node
   if (dyed.length) l->SetDrawingEffect(nullptr, dyed);
   for (auto &p : pen) drop(p.b);
 }
-// ---------- 自绘表面的画笔 ----------
-struct SurfPen {
+// ---------- 画笔。画什么由 core/paint.c 决定 ----------
+struct Pen {
   ID2D1RenderTarget *rt;
   ID2D1SolidColorBrush *b;
+  uint32_t top;
+  D2D1_MATRIX_3X2_F was[KPAINT_MAX_PUSH]; // Direct2D 不管变换的保存和恢复，自己记着
 };
+// ---------- 自绘表面的画笔 ----------
 void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
-  SurfPen *p = (SurfPen *)g;
+  Pen *p = (Pen *)g;
   if (rgba & 255) fill(p->rt, p->b, D2D1::RectF(x, y, x + w, y + h), 0, rgba, 0, 0);
 }
 struct SurfFont { float size, adv, h, base; }; // 等宽字体自己的字宽、行高、基线
@@ -852,7 +854,7 @@ void plat_surface_cell(float size, float *w, float *h) {
   *h = ceilf(f.h);
 }
 void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
-  SurfPen *p = (SurfPen *)g;
+  Pen *p = (Pen *)g;
   const SurfFont &sf = surf_font(size);
   float right = x, base = sf.base, col = 0, gap = cell_w > 0 ? cell_w - sf.adv : 0;
   for (uint32_t i = 0; i < n;) {
@@ -889,153 +891,93 @@ void plat_frame(void) {
   if (g_win) relayout();
 }
 
-static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float left, float top, float right, float bot, uint32_t editing, float al);
-// left/top/right/bot：当前坐标系里看得见的矩形边界。al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
-static void paint(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float left, float top, float right, float bot, uint32_t editing, float al) {
-  Node *n = &g_nodes[id];
-  if (n->flags & NF_HIDE || (al *= alpha_of(n)) < .002f) return;
-  float m[5];
-  if (!core_anim_xform(n, m)) return paint_in(rt, b, id, left, top, right, bot, editing, al);
-  if (m[4] < 1e-3f) return;
-  float rot_deg = core_anim_rot(n) * 57.2957795f;
-  D2D1_MATRIX_3X2_F was;
-  rt->GetTransform(&was);
-  D2D1_MATRIX_3X2_F now = D2D1::Matrix3x2F::Translation(-m[0], -m[1]) * D2D1::Matrix3x2F::Scale(m[4], m[4]) *
-                          D2D1::Matrix3x2F::Rotation(rot_deg, D2D1::Point2F(0.f, 0.f)) *
-                          D2D1::Matrix3x2F::Translation(m[0] + m[2], m[1] + m[3]) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
-  rt->SetTransform(&now);
-  paint_in(rt, b, id,
-           rot_deg != 0.f ? -1e6f : m[0] + (left - m[0] - m[2]) / m[4],
-           rot_deg != 0.f ? -1e6f : m[1] + (top - m[1] - m[3]) / m[4],
-           rot_deg != 0.f ? 1e6f : m[0] + (right - m[0] - m[2]) / m[4],
-           rot_deg != 0.f ? 1e6f : m[1] + (bot - m[1] - m[3]) / m[4],
-           editing, al);
-  rt->SetTransform(&was);
+static void pen_box(void *g, const KBox *b) {
+  Pen *p = (Pen *)g;
+  fill(p->rt, p->b, D2D1::RectF(b->x, b->y, b->x + b->w, b->y + b->h), b->rad, b->bg, b->bw, b->line);
 }
-static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id, float left, float top, float right, float bot, uint32_t editing, float al) {
+static void pen_text(void *g, uint32_t id, const float in[4], const char *, uint32_t, uint32_t fg, int, float al) { // 排版结果按节点缓存，内容和对齐缓存里都有
+  Pen *p = (Pen *)g;
   Node *n = &g_nodes[id];
-  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
-  bool self_vis = n->x < right + 2.f && n->x + n->w > left - 2.f && n->y < bot + 2.f && n->y + n->h > top - 2.f;
-  if (!self_vis && (scrollable || clip || !n->first)) return;
-  const KStyle *s = style_of(n);
-  D2D1_RECT_F f = D2D1::RectF(n->x, n->y, n->x + n->w, n->y + n->h);
-  float rad = radius_of(s), bw = border_of(s);
-  if (self_vis) {
-    fill(rt, b, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == editing ? 0x0067c0ff : s->border, al));
-    if (n->kind == K_BUTTON && n->hot) {
-      if (id == g_down_node) fill(rt, b, f, rad, fade(0x00000024, al), 0, 0);
-      else if (!n->hsid) fill(rt, b, f, rad, fade(0x00000010, al), 0, 0);
+  bool hint;
+  if (IDWriteTextLayout *l = cached(n, in[2], in[3], &hint)) draw_text(p->rt, p->b, n, l, in[0], in[1], in[2], in[3], fg, al);
+}
+static void pen_move(Pen *p, const D2D1_MATRIX_3X2_F &m) { // 记下现在的变换，再套上一层
+  D2D1_MATRIX_3X2_F *was = &p->was[p->top++];
+  p->rt->GetTransform(was);
+  D2D1_MATRIX_3X2_F now = *D2D1::Matrix3x2F::ReinterpretBaseType(&m) * *D2D1::Matrix3x2F::ReinterpretBaseType(was);
+  p->rt->SetTransform(&now);
+}
+static void pen_svg(void *g, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba) {
+  Pen *p = (Pen *)g;
+  Node *n = &g_nodes[id];
+  ID2D1PathGeometry *geo = k > 0 ? svg_geom(n) : nullptr;
+  if (!geo) return;
+  pen_move(p, D2D1::Matrix3x2F::Scale(k, k) * D2D1::Matrix3x2F::Translation(ox, oy));
+  if (n->svg->mode & SVG_FILL) p->rt->FillGeometry(geo, ink(p->b, rgba));
+  if (n->svg->mode & SVG_STROKE) p->rt->DrawGeometry(geo, ink(p->b, rgba), lw / k, g_svg_stroke); // 线宽也会跟着放大，先除回去
+  p->rt->SetTransform(&p->was[--p->top]);
+}
+static void pen_image(void *g, uint32_t id, const float in[4], float rad, float al) {
+  ID2D1RenderTarget *rt = ((Pen *)g)->rt;
+  Node *n = &g_nodes[id];
+  float iw = 0.f, ih = 0.f, dst[4];
+  ID2D1Bitmap *bmp = wic_bitmap(rt, n, &iw, &ih);
+  if (!bmp || iw <= 0.f || ih <= 0.f) return;
+  core_image_fit_rect(n->img->fit, in[2], in[3], iw, ih, dst);
+  D2D1_RECT_F dr = D2D1::RectF(in[0] + dst[0], in[1] + dst[1], in[0] + dst[0] + dst[2], in[1] + dst[1] + dst[3]);
+  D2D1_RECT_F cr = D2D1::RectF(in[0], in[1], in[0] + in[2], in[1] + in[3]);
+  if (rad > 0.f) {
+    D2D1_ROUNDED_RECT rr = {cr, rad, rad};
+    ID2D1RoundedRectangleGeometry *rg = nullptr;
+    ID2D1Layer *ly = nullptr;
+    if (SUCCEEDED(g_d2d->CreateRoundedRectangleGeometry(&rr, &rg)) && rg && SUCCEEDED(rt->CreateLayer(nullptr, &ly)) && ly) {
+      D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(cr, rg);
+      rt->PushLayer(&lp, ly);
+      rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+      rt->PopLayer();
     }
-  }
-  if (clip) rt->PushAxisAlignedClip(&f, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-  if (self_vis && is_surface(n)) {
-    SurfPen pen = {rt, b};
-    float x, y, w, h, dirty[4] = {left, top, right - left, bot - top};
-    core_inner(n, &x, &y, &w, &h);
-    D2D1_RECT_F in = D2D1::RectF(x, y, x + w, y + h);
-    rt->PushAxisAlignedClip(&in, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    core_surface_paint(id, &pen, dirty, al);
-    rt->PopAxisAlignedClip();
-  }
-  if (self_vis) {
-    if ((id != editing || g_field_veiled) && ((n->text && n->len) || (n->kind == K_INPUT && n->hlen))) { // 正在编辑的由 RichEdit 显示
-      float x, y, w, h;
-      bool is_hint = false;
-      core_inner(n, &x, &y, &w, &h);
-      IDWriteTextLayout *l = w > 0 && h > 0 ? cached(n, w, h, &is_hint) : nullptr;
-      if (l) draw_text(rt, b, n, l, x, y, w, h, fade(is_hint ? hint_color_of(s) : s->fg, al), al);
-    }
-    if (n->kind == K_SVG && n->svg && (s->fg & 255)) {
-      Svg *sv = n->svg;
-      float x, y, w, h;
-      core_inner(n, &x, &y, &w, &h);
-      ID2D1PathGeometry *g = w > 0 && h > 0 && sv->vw > 0 && sv->vh > 0 ? svg_geom(n) : nullptr;
-      if (g) {
-        float sc = lo(w / sv->vw, h / sv->vh);
-        float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc, oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
-        D2D1_MATRIX_3X2_F was;
-        rt->GetTransform(&was);
-        D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(ox, oy) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
-        rt->SetTransform(&m);
-        if (sv->mode & SVG_FILL) rt->FillGeometry(g, ink(b, fade(s->fg, al)));
-        if (sv->mode & SVG_STROKE) rt->DrawGeometry(g, ink(b, fade(s->fg, al)), hi(0.75f / hi(sc, 0.01f), sv->sw), g_svg_stroke);
-        rt->SetTransform(&was);
-      }
-    }
-    if (n->kind == K_IMAGE && n->img) {
-      float x, y, w, h, iw = 0.f, ih = 0.f;
-      core_inner(n, &x, &y, &w, &h);
-      ID2D1Bitmap *bmp = (w > 0.f && h > 0.f) ? wic_bitmap(rt, n, &iw, &ih) : nullptr;
-      if (bmp && iw > 0.f && ih > 0.f) {
-        float dst[4], ir = hi(0.f, rad - bw);
-        core_image_fit_rect(n->img->fit, w, h, iw, ih, dst);
-        D2D1_RECT_F dr = D2D1::RectF(x + dst[0], y + dst[1], x + dst[0] + dst[2], y + dst[1] + dst[3]);
-        D2D1_RECT_F cr = D2D1::RectF(x, y, x + w, y + h);
-        if (ir > 0.f) {
-          float rr_r = lo(ir, lo(w, h) * 0.5f);
-          D2D1_ROUNDED_RECT rr = {cr, rr_r, rr_r};
-          ID2D1RoundedRectangleGeometry *rg = nullptr;
-          ID2D1Layer *ly = nullptr;
-          if (SUCCEEDED(g_d2d->CreateRoundedRectangleGeometry(&rr, &rg)) && rg && SUCCEEDED(rt->CreateLayer(nullptr, &ly)) && ly) {
-            D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(cr, rg);
-            rt->PushLayer(&lp, ly);
-            rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
-            rt->PopLayer();
-          }
-          drop(ly);
-          drop(rg);
-        } else if (n->img->fit == IMG_FIT_COVER) {
-          rt->PushAxisAlignedClip(&cr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-          rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
-          rt->PopAxisAlignedClip();
-        } else {
-          rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
-        }
-      }
-    }
-  }
-  if (!scrollable) {
-    for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, left, top, right, bot, editing, al);
-    if (clip) rt->PopAxisAlignedClip();
+    drop(ly);
+    drop(rg);
     return;
   }
-  float raw_sc = n->vl ? n->vl->scroll : n->sc->scroll;
-  float sc = roundf(raw_sc * g_scale) / g_scale;
-  float inset = n->sc ? bw : 0;
-  D2D1_RECT_F cf = D2D1::RectF(f.left + inset, f.top + inset, f.right - inset, f.bottom - inset);
-  float cl = hi(left, cf.left), cr_r = lo(right, cf.right), ct = hi(top, cf.top), cb = lo(bot, cf.bottom);
-  if (cr_r > cl && cb > ct) {
-    D2D1_MATRIX_3X2_F was;
-    rt->GetTransform(&was);
-    D2D1_MATRIX_3X2_F now = D2D1::Matrix3x2F::Translation(0, -sc) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was);
-    rt->PushAxisAlignedClip(&cf, D2D1_ANTIALIAS_MODE_ALIASED);
-    rt->SetTransform(&now);
-    for (uint32_t k = n->first; k; k = g_nodes[k].next) paint(rt, b, k, cl, ct + sc, cr_r, cb + sc, editing, al);
-    rt->SetTransform(&was);
-    rt->PopAxisAlignedClip();
-  }
-  float th[4];
-  bool act = false;
-  if (self_vis && core_bar_geom(id, nullptr, nullptr, nullptr, th, &act)) {
-    fill(rt, b, D2D1::RectF(th[0], th[1], th[0] + th[2], th[1] + th[3]), th[2] / 2, fade(act ? 0x808080c8 : 0x80808080, al), 0, 0);
-  }
+  bool cover = n->img->fit == IMG_FIT_COVER;
+  if (cover) rt->PushAxisAlignedClip(&cr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  rt->DrawBitmap(bmp, &dr, al, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+  if (cover) rt->PopAxisAlignedClip();
 }
-static uint32_t page_color(void) { // 标题栏、窗口底色跟着页面走
-  uint32_t c = bg_of(&g_nodes[1]);
-  for (uint32_t k = g_nodes[1].first; k && !(c & 255); k = g_nodes[k].next)
-    if (!(g_nodes[k].flags & NF_HIDE)) c = bg_of(&g_nodes[k]);
-  return c & 255 ? c | 255 : 0xffffffff;
+static void pen_clip(void *g, const float r[4], float scroll, bool scroller) {
+  Pen *p = (Pen *)g;
+  D2D1_RECT_F c = D2D1::RectF(r[0], r[1], r[0] + r[2], r[1] + r[3]);
+  p->rt->PushAxisAlignedClip(&c, scroller ? D2D1_ANTIALIAS_MODE_ALIASED : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  pen_move(p, D2D1::Matrix3x2F::Translation(0, -roundf(scroll * g_scale) / g_scale)); // 滚动量对齐到物理像素，不然字会糊
+}
+static void pen_unclip(void *g) {
+  Pen *p = (Pen *)g;
+  p->rt->SetTransform(&p->was[--p->top]);
+  p->rt->PopAxisAlignedClip();
+}
+static void pen_xform(void *g, const float m[5], float rot) {
+  pen_move((Pen *)g, D2D1::Matrix3x2F::Translation(-m[0], -m[1]) * D2D1::Matrix3x2F::Scale(m[4], m[4]) *
+                       D2D1::Matrix3x2F::Rotation(rot * 57.2957795f, D2D1::Point2F(0.f, 0.f)) * D2D1::Matrix3x2F::Translation(m[0] + m[2], m[1] + m[3]));
+}
+static void pen_unxform(void *g, float) {
+  Pen *p = (Pen *)g;
+  p->rt->SetTransform(&p->was[--p->top]);
 }
 static void paint_region(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, float ox, float oy, float rx0, float ry0, float rx1, float ry1, uint32_t editing, bool glass) {
   float w, h;
   client(&w, &h);
   float sc = roundf(g_scroll * g_scale) / g_scale, all = g_nodes[1].h;
-  D2D1_COLOR_F back = color(glass ? 0 : page_color());
+  D2D1_COLOR_F back = color(glass ? 0 : core_page_bg());
   rt->SetTextAntialiasMode(glass ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT); // ClearType 要求底下不透明，否则字边缘是花的
   rt->Clear(&back);
   D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Translation(-ox, -oy - sc);
   rt->SetTransform(&m);
-  paint(rt, b, 1, rx0, ry0 + sc, rx1, ry1 + sc, editing, 1.f);
+  static const KPaintOps ops = {pen_box, pen_text, pen_svg, pen_image, pen_clip, pen_unclip, pen_xform, pen_unxform, false};
+  const float seen[4] = {rx0, ry0 + sc, rx1, ry1 + sc};
+  Pen pen;
+  pen.rt = rt, pen.b = b, pen.top = 0;
+  core_paint(&ops, &pen, seen, editing);
   if (all <= h + 1) {
     m = D2D1::Matrix3x2F::Identity();
     rt->SetTransform(&m);
@@ -1263,7 +1205,7 @@ static bool dwm_set(DWORD attr, const void *v, DWORD n) {
 static void match_theme() { // 深色页面配深色标题栏
   static COLORREF was = 0xFFFFFFFF; // DWMWA_COLOR_DEFAULT：交给系统定，新窗口就是这样
   static BOOL was_dark = FALSE;
-  uint32_t c = page_color();
+  uint32_t c = core_page_bg();
   BOOL dark = (c >> 24) * 3 + (c >> 16 & 255) * 6 + (c >> 8 & 255) < 1280;
   COLORREF bar = dark && !g_backdrop ? rgb(c) : 0xFFFFFFFF; // 开着毛玻璃时标题栏不能自己上色，会把材质盖住
   if (bar == was && dark == was_dark) return;

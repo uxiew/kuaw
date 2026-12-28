@@ -11,7 +11,6 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../ct_rich.h"
 
 #ifdef KUAW_CONFIG
 #include KUAW_CONFIG
@@ -31,339 +30,18 @@ static NSString *g_ios_mem_clip;
 static NSMutableArray *g_ios_obs;
 
 // ---------- CoreText 文字与 CoreGraphics 矢量绘制 ----------
-static CTFontRef ios_font(float size, bool bold, bool mono) {
+static CTFontRef font(float size, bool bold, bool mono) {
   static CTFontRef cache[2][2][128];
   int i = MIN(127, MAX(1, (int)size));
   UIFontWeight w = bold ? UIFontWeightSemibold : UIFontWeightRegular;
   if (!cache[bold][mono][i]) cache[bold][mono][i] = (CTFontRef)CFBridgingRetain(mono ? [UIFont monospacedSystemFontOfSize:i weight:w] : [UIFont systemFontOfSize:i weight:w]);
   return cache[bold][mono][i];
 }
-static CTFontRef ios_font_for(const KStyle *s) { return ios_font(font_of(s), (s->flags & S_BOLD) != 0, (s->flags & S_MONO) != 0); }
 static UIColor *ios_uicolor(uint32_t c) {
   return [UIColor colorWithRed:(c >> 24) / 255.0 green:((c >> 16) & 255) / 255.0 blue:((c >> 8) & 255) / 255.0 alpha:(c & 255) / 255.0];
 }
-static NSString *ios_str(const char *s, uint32_t n) {
-  return [[NSString alloc] initWithBytes:(s ? s : "") length:n encoding:NSUTF8StringEncoding] ?: @"\uFFFD";
-}
-static CFAttributedStringRef ios_attr(const char *s, uint32_t n, CTFontRef fo, uint32_t c, int align) {
-  CFStringRef t = (__bridge_retained CFStringRef)ios_str(s, n);
-  CGColorRef cg = ios_uicolor(c).CGColor;
-  CTParagraphStyleRef ps = NULL;
-  const void *k[3] = {kCTFontAttributeName, kCTForegroundColorAttributeName, kCTParagraphStyleAttributeName};
-  const void *v[3] = {fo, cg, NULL};
-  CFIndex cnt = 2;
-  if (align == KTA_CENTER || align == KTA_RIGHT) {
-    CTTextAlignment cta = align == KTA_CENTER ? kCTTextAlignmentCenter : kCTTextAlignmentRight;
-    CTParagraphStyleSetting set = {kCTParagraphStyleSpecifierAlignment, sizeof(cta), &cta};
-    ps = CTParagraphStyleCreate(&set, 1);
-    v[cnt++] = ps;
-  }
-  CFDictionaryRef d = CFDictionaryCreate(NULL, k, v, cnt, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-  CFAttributedStringRef a = CFAttributedStringCreate(NULL, t, d);
-  if (ps) CFRelease(ps);
-  CFRelease(d);
-  CFRelease(t);
-  return a;
-}
-static void ios_measure_attr(CFAttributedStringRef a, bool one_line, float maxw, float *w, float *h) { // 量完就释放 a
-  if (one_line) {
-    CTLineRef l = CTLineCreateWithAttributedString(a);
-    CGFloat u = 0, d = 0, g = 0;
-    *w = ceilf((float)CTLineGetTypographicBounds(l, &u, &d, &g));
-    *h = ceilf((float)(u + d + g));
-    CFRelease(l);
-  } else {
-    CTFramesetterRef f = CTFramesetterCreateWithAttributedString(a);
-    CGSize z = CTFramesetterSuggestFrameSizeWithConstraints(f, CFRangeMake(0, 0), NULL, CGSizeMake(maxw > 0 ? maxw : 1e6, CGFLOAT_MAX), NULL);
-    *w = ceilf((float)z.width);
-    *h = ceilf((float)z.height);
-    CFRelease(f);
-  }
-  CFRelease(a);
-}
-void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h) {
-  ios_measure_attr(ios_attr(s, n, ios_font(size, bold, false), 255, KTA_LEFT), maxw <= 0 && (!s || !memchr(s, '\n', n)), maxw, w, h);
-}
-void plat_measure_node(const Node *n, float maxw, float *w, float *h) {
-  const KStyle *s = style_of(n);
-  if (!n->nspan && !(s->flags & S_MONO)) {
-    plat_measure(n->text, n->len, font_of(s), (s->flags & S_BOLD) != 0, maxw, w, h);
-    return;
-  }
-  CFAttributedStringRef a = ios_attr(n->text, n->len, ios_font_for(s), 255, KTA_LEFT);
-  if (n->nspan) a = ct_spans(n, a, ios_font, 1, NULL, NULL);
-  ios_measure_attr(a, maxw <= 0 && (!n->text || !memchr(n->text, '\n', n->len)), maxw, w, h);
-}
-uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
-  if (!id || id >= g_cap || !g_nodes[id].used) return 0;
-  const Node *n = &g_nodes[id];
-  if (!n->text || !n->len) return 0;
-  const KStyle *s = style_of(n);
-  float ix = 0.f, iy = 0.f, iw = 0.f, ih = 0.f;
-  core_inner(n, &ix, &iy, &iw, &ih);
-  int align = text_align_of(n, s);
-  CFAttributedStringRef a = ios_attr(n->text, n->len, ios_font_for(s), 255, align);
-  if (n->nspan) a = ct_spans(n, a, ios_font, 1, NULL, NULL);
-  return ct_hit_index(n, a, align, iw, ih, lx, ly);
-}
-
-static void ios_fill(CGContextRef c, CGRect f, float rad, uint32_t bg, float bw, uint32_t line) {
-  if (bw > 0) f = CGRectInset(f, bw * 0.5, bw * 0.5);
-  if (f.size.width <= 0 || f.size.height <= 0 || (!(bg & 255) && !(bw > 0 && (line & 255)))) return;
-  CGFloat r = MIN(rad, MIN(f.size.width, f.size.height) * 0.5);
-  CGPathRef p = r > 0 ? CGPathCreateWithRoundedRect(f, r, r, NULL) : CGPathCreateWithRect(f, NULL);
-  if (bg & 255) {
-    CGContextSetFillColorWithColor(c, ios_uicolor(bg).CGColor);
-    CGContextAddPath(c, p);
-    CGContextFillPath(c);
-  }
-  if (bw > 0 && (line & 255)) {
-    CGContextSetStrokeColorWithColor(c, ios_uicolor(line).CGColor);
-    CGContextSetLineWidth(c, bw);
-    CGContextAddPath(c, p);
-    CGContextStrokePath(c);
-  }
-  CGPathRelease(p);
-}
-static void ios_draw_str(CGContextRef c, Node *n, const char *s_ptr, uint32_t s_len, uint32_t fg, int align, float al) { // fg 已经乘过 al，al 只给分段的颜色用
-  const KStyle *s = style_of(n);
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (!s_ptr || !s_len || w <= 0 || h <= 0) return;
-  CFAttributedStringRef a = ios_attr(s_ptr, s_len, ios_font_for(s), fg, align);
-  CtBg *bgs = NULL, sel_bg;
-  uint32_t nbg = 0;
-  if (n->nspan) {
-    bgs = malloc(n->nspan * sizeof *bgs);
-    a = ct_spans(n, a, ios_font, al, bgs, &nbg);
-  }
-  bool has_sel = ct_sel_bg(n, a, al, &sel_bg);
-  CGContextSaveGState(c);
-  CGContextClipToRect(c, CGRectMake(x, y, w, h));
-  CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
-  CTLineRef l = NULL;
-  CGFloat up = 0, down = 0, gap = 0, tw = 0;
-  bool multi = false;
-  if (!core_single(n)) {
-    if (memchr(s_ptr, '\n', s_len) || (n->kind != K_INPUT && n->tw >= 0 && ceilf(n->tw) > w)) multi = true;
-    else if (n->kind == K_INPUT || n->tw < 0) {
-      l = CTLineCreateWithAttributedString(a);
-      tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
-      multi = ceil(tw) > w;
-    }
-  }
-  if (multi) {
-    if (l) { CFRelease(l); l = NULL; }
-    CGRect clip_box = CGContextGetClipBoundingBox(c);
-    CGFloat vis_h = ceil(CGRectGetMaxY(clip_box) - (CGFloat)y) + 64.0;
-    CGFloat fh = MIN((CGFloat)h + 4.0, MAX(64.0, vis_h));
-    CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(a);
-    CGPathRef p = CGPathCreateWithRect(CGRectMake(0, 0, w, fh), NULL);
-    CTFrameRef fr = CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), p, NULL);
-    CGContextSetTextMatrix(c, CGAffineTransformIdentity);
-    CGContextTranslateCTM(c, x, y + fh);
-    CGContextScaleCTM(c, 1, -1);
-    ct_frame_bgs(c, fr, bgs, nbg);
-    if (has_sel) ct_frame_bgs(c, fr, &sel_bg, 1);
-    CTFrameDraw(fr, c);
-    CFRelease(fr);
-    CGPathRelease(p);
-    CFRelease(fs);
-  } else {
-    if (!l) {
-      l = CTLineCreateWithAttributedString(a);
-      tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
-    }
-    CFIndex shown = CFAttributedStringGetLength(a);
-    if ((s->flags & S_ELLIPSIS) && ceil(tw) > w) {
-      CFAttributedStringRef dots = ios_attr("…", 3, ios_font_for(s), fg, KTA_LEFT);
-      CTLineRef d = CTLineCreateWithAttributedString(dots), cut = CTLineCreateTruncatedLine(l, w, kCTLineTruncationEnd, d);
-      if (cut) {
-        CFRelease(l);
-        l = cut;
-        shown = ct_cut(l);
-        tw = CTLineGetTypographicBounds(l, &up, &down, &gap);
-      }
-      CFRelease(d);
-      CFRelease(dots);
-    }
-    float line = ceilf((float)(up + down + gap));
-    float top = (n->kind == K_TEXT || is_multi_input(n)) ? 0.f : roundf((h - line) * 0.5f);
-    float dx = align == KTA_CENTER ? MAX(0.f, roundf((w - (float)tw) * 0.5f))
-             : align == KTA_RIGHT  ? MAX(0.f, roundf(w - (float)tw))
-             : 0.f;
-    ct_line_bgs(c, l, 0, shown, x + dx, y + top + up, false, bgs, nbg);
-    if (has_sel) ct_line_bgs(c, l, 0, shown, x + dx, y + top + up, false, &sel_bg, 1);
-    CGContextSetTextPosition(c, x + dx, y + top + up);
-    CTLineDraw(l, c);
-    CFRelease(l);
-  }
-  CFRelease(a);
-  free(bgs);
-  CGContextRestoreGState(c);
-}
-static void ios_draw_svg(CGContextRef c, Node *n, float al) {
-  Svg *sv = n->svg;
-  const KStyle *s = style_of(n);
-  if (!sv || !sv->ncmd || sv->vw <= 0 || sv->vh <= 0 || !(s->fg & 255)) return;
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (w <= 0 || h <= 0) return;
-  float sc = fminf(w / sv->vw, h / sv->vh);
-  float ox = x + (w - sv->vw * sc) * 0.5f - sv->vx * sc;
-  float oy = y + (h - sv->vh * sc) * 0.5f - sv->vy * sc;
-  CGMutablePathRef path = CGPathCreateMutable();
-  for (uint32_t i = 0; i < sv->ncmd; i++) {
-    const SvgCmd *m = &sv->cmds[i];
-    if (m->op == SVG_M) CGPathMoveToPoint(path, NULL, ox + m->p[4] * sc, oy + m->p[5] * sc);
-    else if (m->op == SVG_L) CGPathAddLineToPoint(path, NULL, ox + m->p[4] * sc, oy + m->p[5] * sc);
-    else if (m->op == SVG_C) CGPathAddCurveToPoint(path, NULL, ox + m->p[0] * sc, oy + m->p[1] * sc, ox + m->p[2] * sc, oy + m->p[3] * sc, ox + m->p[4] * sc, oy + m->p[5] * sc);
-    else if (m->op == SVG_Z) CGPathCloseSubpath(path);
-  }
-  CGContextSaveGState(c);
-  CGColorRef col = ios_uicolor(fade(s->fg, al)).CGColor;
-  if (sv->mode & SVG_FILL) {
-    CGContextSetFillColorWithColor(c, col);
-    CGContextAddPath(c, path);
-    if (sv->mode & SVG_EVENODD) CGContextEOFillPath(c);
-    else CGContextFillPath(c);
-  }
-  if (sv->mode & SVG_STROKE) {
-    CGContextSetStrokeColorWithColor(c, col);
-    CGContextSetLineWidth(c, fmaxf(0.75f, sv->sw * sc));
-    CGContextSetLineCap(c, kCGLineCapRound);
-    CGContextSetLineJoin(c, kCGLineJoinRound);
-    CGContextAddPath(c, path);
-    CGContextStrokePath(c);
-  }
-  CGContextRestoreGState(c);
-  CGPathRelease(path);
-}
-typedef struct {
-  CGImageRef cg;
-  uint32_t rev;
-} IOSImgCache;
-static CGImageRef ios_decode_image(Node *n) {
-  Img *im = n->img;
-  if (!im || !im->data || !im->size) return NULL;
-  IOSImgCache *c = (IOSImgCache *)n->view;
-  if (c && c->rev == im->rev) return c->cg;
-  if (!c) n->view = c = calloc(1, sizeof *c);
-  if (c->cg) { CGImageRelease(c->cg); c->cg = NULL; }
-  c->rev = im->rev;
-  CFDataRef df = CFDataCreateWithBytesNoCopy(NULL, im->data, (CFIndex)im->size, kCFAllocatorNull);
-  if (!df) return NULL;
-  CGImageSourceRef src = CGImageSourceCreateWithData(df, NULL);
-  if (src) {
-    c->cg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
-    CFRelease(src);
-  }
-  CFRelease(df);
-  return c->cg;
-}
-static void ios_draw_image(CGContextRef c, Node *n, float rad, float al) {
-  CGImageRef cg = ios_decode_image(n);
-  if (!cg) return;
-  float x, y, w, h;
-  core_inner(n, &x, &y, &w, &h);
-  if (w <= 0 || h <= 0) return;
-  float iw = (float)CGImageGetWidth(cg), ih = (float)CGImageGetHeight(cg);
-  if (iw <= 0 || ih <= 0) return;
-  float bw = border_of(style_of(n)), ir = fmaxf(0.f, rad - bw), dst[4];
-  core_image_fit_rect(n->img->fit, w, h, iw, ih, dst);
-  CGContextSaveGState(c);
-  if (ir > 0 || n->img->fit == IMG_FIT_COVER) {
-    float cr = fminf(ir, fminf(w, h) * 0.5f);
-    CGPathRef cp = cr > 0 ? CGPathCreateWithRoundedRect(CGRectMake(x, y, w, h), cr, cr, NULL)
-                          : CGPathCreateWithRect(CGRectMake(x, y, w, h), NULL);
-    CGContextAddPath(c, cp);
-    CGContextClip(c);
-    CGPathRelease(cp);
-  }
-  CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
-  if (al < 1.f) CGContextSetAlpha(c, al);
-  CGContextTranslateCTM(c, x + dst[0], y + dst[1] + dst[3]);
-  CGContextScaleCTM(c, 1, -1);
-  CGContextDrawImage(c, CGRectMake(0, 0, dst[2], dst[3]), cg);
-  CGContextRestoreGState(c);
-}
-static void ios_paint_in(CGContextRef c, uint32_t id, CGRect r, float al);
-// al：祖先的不透明度乘到这里是多少，直接乘进每种颜色里，不开离屏图层
-static void ios_paint(CGContextRef c, uint32_t id, CGRect r, float al) {
-  Node *n = &g_nodes[id];
-  if ((n->flags & NF_HIDE) || (al *= alpha_of(n)) < .002f) return;
-  float m[5];
-  if (!core_anim_xform(n, m)) {
-    ios_paint_in(c, id, r, al);
-    return;
-  }
-  if (m[4] < 1e-3f) return;
-  float rot = core_anim_rot(n);
-  CGContextSaveGState(c);
-  CGContextTranslateCTM(c, m[0] + m[2], m[1] + m[3]);
-  CGContextScaleCTM(c, m[4], m[4]);
-  if (rot != 0.f) CGContextRotateCTM(c, rot);
-  CGContextTranslateCTM(c, -m[0], -m[1]);
-  ios_paint_in(c, id, rot != 0.f ? CGRectMake(-1e6, -1e6, 2e6, 2e6)
-                                 : CGRectMake(m[0] + (r.origin.x - m[0] - m[2]) / m[4], m[1] + (r.origin.y - m[1] - m[3]) / m[4], r.size.width / m[4], r.size.height / m[4]), al); // 可见区域换到变形前的坐标，里面照常比
-  CGContextRestoreGState(c);
-}
-static void ios_paint_in(CGContextRef c, uint32_t id, CGRect r, float al) {
-  Node *n = &g_nodes[id];
-  CGRect f = CGRectMake(n->x, n->y, n->w, n->h);
-  bool scrollable = n->vl || n->sc, clip = !scrollable && anim_clips(n);
-  bool self_vis = CGRectIntersectsRect(f, CGRectInset(r, -2.0, -2.0));
-  if (!self_vis && (scrollable || clip || !n->first)) return;
-  const KStyle *s = style_of(n);
-  float bw = border_of(s), rad = radius_of(s);
-  if (self_vis) {
-    ios_fill(c, f, rad, fade(bg_of(n), al), bw, fade(n->kind == K_INPUT && id == g_field ? 0x0067c0ffu : s->border, al));
-    if (n->kind == K_BUTTON && id == g_down_node) ios_fill(c, f, rad, fade(0x00000020u, al), 0, 0);
-  }
-  if (clip) {
-    CGContextSaveGState(c);
-    CGContextClipToRect(c, f);
-  }
-  if (self_vis) {
-    if (n->kind == K_TEXT || n->kind == K_BUTTON) {
-      ios_draw_str(c, n, n->text, n->len, fade(s->fg, al), text_align_of(n, s), al);
-    } else if (n->kind == K_INPUT && !field_native(id)) {
-      if (n->len > 0) {
-        if (is_pass_input(n)) {
-          uint32_t ml = 0;
-          char *m = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &ml);
-          ios_draw_str(c, n, m, ml, fade(s->fg, al), KTA_LEFT, al);
-          free(m);
-        } else ios_draw_str(c, n, n->text, n->len, fade(s->fg, al), KTA_LEFT, al);
-      } else if (n->hlen > 0) {
-        ios_draw_str(c, n, n->hint, n->hlen, fade(hint_color_of(s), al), KTA_LEFT, al);
-      }
-    }
-    if (n->kind == K_SVG) ios_draw_svg(c, n, al);
-    if (n->kind == K_IMAGE) ios_draw_image(c, n, rad, al);
-  }
-  if (scrollable) {
-    float sc = n->vl ? n->vl->scroll : n->sc->scroll;
-    float inset = n->sc ? bw : 0.f;
-    CGRect cf = CGRectInset(f, inset, inset), vis = CGRectIntersection(r, cf);
-    if (!CGRectIsEmpty(vis)) {
-      CGContextSaveGState(c);
-      CGContextClipToRect(c, cf);
-      CGContextTranslateCTM(c, 0, -sc);
-      CGRect sr = CGRectOffset(vis, 0, sc);
-      for (uint32_t k = n->first; k; k = g_nodes[k].next) ios_paint(c, k, sr, al);
-      CGContextRestoreGState(c);
-    }
-    float th[4];
-    bool act = false;
-    if (self_vis && core_bar_geom(id, NULL, NULL, NULL, th, &act)) {
-      ios_fill(c, CGRectMake(th[0], th[1], th[2], th[3]), th[2] * 0.5f, fade(0x80808090u, al), 0, 0);
-    }
-    return;
-  }
-  for (uint32_t k = n->first; k; k = g_nodes[k].next) ios_paint(c, k, r, al);
-  if (clip) CGContextRestoreGState(c);
-}
+#define CG_PEN_TOUCH true
+#include "../cg_pen.h"
 
 // ---------- 三态原生输入与 UIAccessibility ----------
 @interface KIOSAxElement : UIAccessibilityElement
@@ -394,7 +72,7 @@ char *plat_edit_get(uint32_t *n) {
   return strdup(u);
 }
 void plat_edit_set(const char *s, uint32_t n) {
-  NSString *t = ios_str(s, n);
+  NSString *t = str(s, n);
   if (g_ios_use_multi) g_tv_multi.text = t;
   else (g_ios_use_pass ? g_tf_pass : g_tf_plain).text = t;
 }
@@ -414,7 +92,7 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
     g_tv_multi.hidden = !multi;
     restyle = true;
   }
-  UIFont *uf = (__bridge UIFont *)(const void *)ios_font_for(s); // 和自绘用同一个字体，获焦、失焦切换时字不跳
+  UIFont *uf = (__bridge UIFont *)(const void *)font_for(s); // 和自绘用同一个字体，获焦、失焦切换时字不跳
   UIColor *col = ios_uicolor(s->fg);
   if (restyle) {
     if (multi) {
@@ -424,7 +102,7 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
       UITextField *tf = pass ? g_tf_pass : g_tf_plain;
       tf.font = uf;
       tf.textColor = col;
-      tf.placeholder = n->hlen ? ios_str(n->hint, n->hlen) : @"";
+      tf.placeholder = n->hlen ? str(n->hint, n->hlen) : @"";
     }
   }
   float ix, iy, iw, ih;
@@ -448,15 +126,6 @@ void plat_edit_hide(void) {
     g_ios_clip.hidden = YES;
   }
 }
-void plat_destroy(uint32_t id) {
-  IOSImgCache *c = (IOSImgCache *)g_nodes[id].view;
-  if (!c) return;
-  if (c->cg) CGImageRelease(c->cg);
-  free(c);
-  g_nodes[id].view = NULL;
-}
-void plat_damage(uint32_t id) { (void)id; }
-
 // ---------- 业务帧队列与平台命令（UIPasteboard / UIAlertController ActionSheet）----------
 typedef struct Q {
   struct Q *next;
@@ -725,12 +394,12 @@ static void ios_http_start(uint32_t req_id, uint32_t timeout_ms, const char *s, 
   NSURL *nsu = nil;
   NSString *meth = nil;
   if (sp0 && sp0 > s) {
-    meth = ios_str(s, (uint32_t)(sp0 - s));
+    meth = str(s, (uint32_t)(sp0 - s));
     const char *up = sp0 + 1;
     while (up < nl0 && *up == ' ') up++;
     size_t ul = (size_t)(nl0 - up);
     if (ul && up[ul - 1] == '\r') ul--;
-    nsu = ul ? [NSURL URLWithString:ios_str(up, (uint32_t)ul)] : nil;
+    nsu = ul ? [NSURL URLWithString:str(up, (uint32_t)ul)] : nil;
   }
   if (!nsu || !meth.length) {
     const char *em = "HTTP 请求 URL 非法";
@@ -753,7 +422,7 @@ static void ios_http_start(uint32_t req_id, uint32_t timeout_ms, const char *s, 
     if (col && col > ls) {
       const char *vp = col + 1;
       while (vp < ls + ll && *vp == ' ') vp++;
-      [req setValue:ios_str(vp, (uint32_t)((ls + ll) - vp)) forHTTPHeaderField:ios_str(ls, (uint32_t)(col - ls))];
+      [req setValue:str(vp, (uint32_t)((ls + ll) - vp)) forHTTPHeaderField:str(ls, (uint32_t)(col - ls))];
     }
   }
   if (p < end) req.HTTPBody = [NSData dataWithBytes:p length:(NSUInteger)(end - p)];
@@ -797,7 +466,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     }
     return;
   }
-  NSString *payload = ios_str(s ?: "", len);
+  NSString *payload = str(s ?: "", len);
   if (cmd == CMD_TITLE) {
     dispatch_async(dispatch_get_main_queue(), ^{
       if (g_ios_vc) g_ios_vc.title = payload;
@@ -863,10 +532,10 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     const char *nl0 = memchr(p0, '\n', (size_t)(end - p0));
     const char *nl1 = nl0 ? memchr(nl0 + 1, '\n', (size_t)(end - (nl0 + 1))) : NULL;
     const char *nl2 = nl1 ? memchr(nl1 + 1, '\n', (size_t)(end - (nl1 + 1))) : NULL;
-    NSString *title = nl0 ? ios_str(p0, (uint32_t)(nl0 - p0)) : ios_str(p0, len);
-    NSString *urlStr = (nl0 && nl1) ? ios_str(nl0 + 1, (uint32_t)(nl1 - (nl0 + 1))) : @"";
-    NSString *filesLine = (nl1 && nl2) ? ios_str(nl1 + 1, (uint32_t)(nl2 - (nl1 + 1))) : @"";
-    NSString *bodyText = nl2 ? ios_str(nl2 + 1, (uint32_t)(end - (nl2 + 1))) : @"";
+    NSString *title = nl0 ? str(p0, (uint32_t)(nl0 - p0)) : str(p0, len);
+    NSString *urlStr = (nl0 && nl1) ? str(nl0 + 1, (uint32_t)(nl1 - (nl0 + 1))) : @"";
+    NSString *filesLine = (nl1 && nl2) ? str(nl1 + 1, (uint32_t)(nl2 - (nl1 + 1))) : @"";
+    NSString *bodyText = nl2 ? str(nl2 + 1, (uint32_t)(end - (nl2 + 1))) : @"";
     float fx = -1.f, fy = -1.f;
     if (a != 0xffffffffu) memcpy(&fx, &a, 4);
     if (b != 0xffffffffu) memcpy(&fy, &b, 4);
@@ -932,10 +601,10 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     const char *n0 = memchr(p0, '\n', (size_t)(end - p0));
     const char *n1 = n0 ? memchr(n0 + 1, '\n', (size_t)(end - (n0 + 1))) : NULL;
     const char *n2 = n1 ? memchr(n1 + 1, '\n', (size_t)(end - (n1 + 1))) : NULL;
-    NSString *title = n0 ? ios_str(p0, (uint32_t)(n0 - p0)) : payload;
-    NSString *okLbl = (n0 && n1) ? ios_str(n0 + 1, (uint32_t)(n1 - (n0 + 1))) : @"";
-    NSString *cancelLbl = (n1 && n2) ? ios_str(n1 + 1, (uint32_t)(n2 - (n1 + 1))) : @"";
-    NSString *msg = n2 ? ios_str(n2 + 1, (uint32_t)(end - (n2 + 1))) : @"";
+    NSString *title = n0 ? str(p0, (uint32_t)(n0 - p0)) : payload;
+    NSString *okLbl = (n0 && n1) ? str(n0 + 1, (uint32_t)(n1 - (n0 + 1))) : @"";
+    NSString *cancelLbl = (n1 && n2) ? str(n1 + 1, (uint32_t)(n2 - (n1 + 1))) : @"";
+    NSString *msg = n2 ? str(n2 + 1, (uint32_t)(end - (n2 + 1))) : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
       UIViewController *vc = g_ios_vc;
       if (!vc) { host_emit(EV_REPLY, req_id, 0, "", 0); return; }
@@ -1092,13 +761,10 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   if (!g_cap || CGRectIsEmpty(rect)) return;
   uint64_t t = kuaw_now();
   CGContextRef c = UIGraphicsGetCurrentContext();
-  uint32_t bg = 0;
-  for (uint32_t k = g_nodes[1].first; k && !(bg & 255); k = g_nodes[k].next)
-    if (!(g_nodes[k].flags & NF_HIDE)) bg = bg_of(&g_nodes[k]);
   CGContextSaveGState(c);
   CGContextClipToRect(c, rect);
-  ios_fill(c, rect, 0, (bg & 255) ? (bg | 255u) : 0xffffffffu, 0, 0);
-  ios_paint(c, 1, rect, 1.f);
+  fill(c, rect, 0, core_page_bg(), 0, 0);
+  paint(c, rect);
   CGContextRestoreGState(c);
   g_fi.draw_ms = (kuaw_now() - t) / 1e6;
   g_draws++;
@@ -1184,9 +850,9 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     }
     KIOSAxElement *el = [[KIOSAxElement alloc] initWithAccessibilityContainer:self];
     el.node = it->id;
-    el.accessibilityLabel = ios_str(it->label ?: "", (uint32_t)strlen(it->label ?: ""));
-    if (it->value && it->value[0]) el.accessibilityValue = ios_str(it->value, (uint32_t)strlen(it->value));
-    if (it->hint && it->hint[0]) el.accessibilityHint = ios_str(it->hint, (uint32_t)strlen(it->hint));
+    el.accessibilityLabel = str(it->label ?: "", (uint32_t)strlen(it->label ?: ""));
+    if (it->value && it->value[0]) el.accessibilityValue = str(it->value, (uint32_t)strlen(it->value));
+    if (it->hint && it->hint[0]) el.accessibilityHint = str(it->hint, (uint32_t)strlen(it->hint));
     el.accessibilityFrameInContainerSpace = CGRectMake(it->x, it->y, it->w, it->h);
     switch (it->role) {
     case AX_BUTTON: el.accessibilityTraits = UIAccessibilityTraitButton; break;
