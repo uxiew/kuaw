@@ -44,7 +44,7 @@ static char **lx_environ(void) { return environ; }
 #endif
 
 static Gtk4Api G;
-static bool g_gtk_loaded, g_quit, g_im_composing, g_force_quit;
+static bool g_gtk_loaded, g_quit, g_im_composing;
 static void *g_win, *g_sizer, *g_fixed, *g_area, *g_ed_single, *g_ed_pass, *g_ed_multi, *g_ed_buf, *g_active_ed;
 static void *g_meas_surf, *g_meas_cr, *g_back_surf, *g_back_cr;
 static int g_win_x = 120, g_win_y = 80, g_win_w = KUAW_W, g_win_h = KUAW_H, g_min_w = 320, g_min_h = 200, g_back_w, g_back_h;
@@ -52,38 +52,16 @@ static float g_back_sc;
 static bool g_win_visible = true, g_win_maximized, g_win_topmost, g_win_fullscreen;
 static uint32_t g_win_titlebar;
 static float g_scale = 1.0f;
-static uint32_t g_frames, g_rejects, g_draws, g_tray_flags;
+static uint32_t g_frames, g_rejects, g_draws;
 static FrameInfo g_fi;
-static char *g_mem_clip, *g_tray_spec;
+static char *g_mem_clip;
 static unsigned int g_tick_id;
 static bool g_tick_backup;
-typedef struct { bool active; uint32_t mods; char key[24]; } LxGlobalKey;
-static LxGlobalKey g_lx_gkeys[GKEY_MAX_SLOTS + 1];
 #ifdef KUAW_WITH_EXT
 static pthread_t g_lx_main_tid;
 #endif
 
 static int on_close_req(void *win, void *ud);
-static bool lx_tray_menu_allows(const char *spec, const char *want_id) {
-  if (!spec || !want_id || !want_id[0]) return false;
-  const char *nl0 = strchr(spec, '\n');
-  if (!nl0) return false;
-  const char *p = nl0 + 1;
-  size_t wl = strlen(want_id);
-  while (*p) {
-    const char *nl = strchr(p, '\n');
-    const char *le = nl ? nl : p + strlen(p);
-    const char *t1 = memchr(p, '\t', (size_t)(le - p));
-    const char *t2 = t1 ? memchr(t1 + 1, '\t', (size_t)(le - (t1 + 1))) : NULL;
-    if (t1 && t2 && (size_t)(t1 - p) == wl && !memcmp(p, want_id, wl)) {
-      int fl = atoi(t1 + 1);
-      return !(fl & (MENU_DISABLED | MENU_SEP));
-    }
-    p = nl ? nl + 1 : le;
-  }
-  return false;
-}
-
 #ifdef KUAW_TEST
 void kuaw_linux_inject_gtk(const Gtk4Api *mock) {
   if (mock) {
@@ -100,36 +78,14 @@ void kuaw_linux_shutdown(void) {
   if (g_meas_surf && G.cairo_surface_destroy) { G.cairo_surface_destroy(g_meas_surf); g_meas_surf = NULL; }
   free(g_mem_clip);
   g_mem_clip = NULL;
-  free(g_tray_spec);
-  g_tray_spec = NULL;
-  g_tray_flags = 0;
-  g_force_quit = false;
   g_win_visible = true;
   g_win_maximized = false;
   g_win_fullscreen = false;
   g_win_titlebar = 0;
-  memset(g_lx_gkeys, 0, sizeof g_lx_gkeys);
   core_reset();
 }
 bool kuaw_linux_sim_close(void) {
   return on_close_req(g_win, NULL) != 0;
-}
-bool kuaw_linux_sim_tray_click(const char *id) {
-  if (!(g_tray_flags & TRAY_ENABLE)) return false;
-  if (!id || !id[0]) {
-    host_emit(EV_TRAY, 0, TRAY_EV_ACTIVATE, "", 0);
-    return true;
-  }
-  if (!lx_tray_menu_allows(g_tray_spec, id)) return false;
-  host_emit(EV_TRAY, 0, TRAY_EV_MENU, id, (uint32_t)strlen(id));
-  return true;
-}
-uint32_t kuaw_linux_sim_global_key(uint32_t slot) {
-  if (slot >= 1 && slot <= GKEY_MAX_SLOTS && g_lx_gkeys[slot].active) {
-    host_emit(EV_GLOBAL_KEY, slot, g_lx_gkeys[slot].mods, g_lx_gkeys[slot].key, (uint32_t)strlen(g_lx_gkeys[slot].key));
-    return slot;
-  }
-  return 0;
 }
 #endif
 
@@ -1186,31 +1142,9 @@ static int exec_cmd_idle(void *ud) {
       host_emit(EV_REPLY, mc->req, 0, "", 0);
     }
   } else if (mc->cmd == CMD_TRAY) {
-    free(g_tray_spec);
-    g_tray_spec = NULL;
-    if (mc->a & TRAY_ENABLE) {
-      g_tray_flags = mc->a & (TRAY_ENABLE | TRAY_CLOSE_HIDE);
-      g_tray_spec = strdup(mc->s);
-    } else {
-      g_tray_flags = 0;
-    }
-    host_emit(EV_REPLY, mc->req, 1, "", 0);
+    host_emit(EV_REPLY, mc->req, (mc->a & TRAY_ENABLE) ? 0u : 1u, "", 0); // 托盘还没接。要如实说没有：应用以为有托盘，关窗就只藏不退，用户再也找不回窗口
   } else if (mc->cmd == CMD_GLOBAL_KEY) {
-    if (mc->a == 0) {
-      memset(g_lx_gkeys, 0, sizeof g_lx_gkeys);
-      host_emit(EV_REPLY, mc->req, 1, "", 0);
-    } else if (mc->a <= GKEY_MAX_SLOTS) {
-      if ((mc->b & GKEY_REG_BIT) && mc->len > 0) {
-        g_lx_gkeys[mc->a].active = true;
-        g_lx_gkeys[mc->a].mods = mc->b & ~GKEY_REG_BIT;
-        snprintf(g_lx_gkeys[mc->a].key, sizeof g_lx_gkeys[mc->a].key, "%.*s", (int)mc->len, mc->s);
-      } else {
-        memset(&g_lx_gkeys[mc->a], 0, sizeof g_lx_gkeys[mc->a]);
-      }
-      host_emit(EV_REPLY, mc->req, 1, "", 0);
-    } else {
-      host_emit(EV_REPLY, mc->req, 0, "", 0);
-    }
+    host_emit(EV_REPLY, mc->req, (mc->a && (mc->b & GKEY_REG_BIT)) ? 0u : 1u, "", 0); // 全局热键还没接：注册失败，注销照常成功
   } else if (mc->cmd == CMD_WINDOW) {
     char wbuf[96];
     bool is_max = (g_win && G.gtk_window_is_maximized) ? (G.gtk_window_is_maximized(g_win) != 0) : g_win_maximized;
@@ -1291,7 +1225,6 @@ static int exec_cmd_idle(void *ud) {
         host_emit(EV_REPLY, mc->req, 1, "", 0);
       } else host_emit(EV_REPLY, mc->req, 0, "", 0);
     } else if (mc->a == WIN_OP_QUIT) {
-      g_force_quit = true;
       g_quit = true;
       host_emit(EV_REPLY, mc->req, 1, "", 0);
     } else {
@@ -1632,12 +1565,6 @@ static void on_resize(void *area, int w, int h, void *ud) {
 }
 static int on_close_req(void *win, void *ud) {
   (void)win; (void)ud;
-  if (!g_force_quit && (g_tray_flags & (TRAY_ENABLE | TRAY_CLOSE_HIDE)) == (TRAY_ENABLE | TRAY_CLOSE_HIDE)) {
-    g_win_visible = false;
-    if (g_win && G.gtk_widget_set_visible) G.gtk_widget_set_visible(g_win, 0);
-    host_emit(EV_TRAY, 0, TRAY_EV_CLOSE_HIDE, "", 0);
-    return 1;
-  }
   g_quit = true;
   return 0;
 }

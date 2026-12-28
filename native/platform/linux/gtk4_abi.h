@@ -268,8 +268,6 @@ void kuaw_linux_inject_gtk(const Gtk4Api *mock);
 bool kuaw_linux_open(const char *title, int w, int h);
 void kuaw_linux_shutdown(void);
 bool kuaw_linux_sim_close(void);
-bool kuaw_linux_sim_tray_click(const char *id);
-uint32_t kuaw_linux_sim_global_key(uint32_t slot);
 #endif
 
 #ifdef __cplusplus

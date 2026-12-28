@@ -616,7 +616,7 @@ void info; void entries; void sysInfo;
 
 ### 6.3 系统状态栏托盘常驻、全局唤醒热键与跨重启窗口/`<Split>` 布局持久化
 
-> **Linux 上托盘和全局热键还没接上**：调用会返回成功，但不会出现图标，按热键也没反应。`closeToTray` 在 Linux 上一定要关掉（比如 `closeToTray: os.platform() !== 'linux'`），否则用户点关闭后窗口藏了起来，又没有图标能点回来。
+> **Linux 上托盘和全局热键还没接上**：`setTray()` 和热键的 `ready` 都返回 `false`。`closeToTray` 不用按平台关掉，没有托盘时点关闭就是正常退出。
 
 ```ts
 import {

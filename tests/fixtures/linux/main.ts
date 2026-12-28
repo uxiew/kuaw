@@ -1,7 +1,7 @@
 // Linux 桌面实测的被测应用。它把自己看到的一切写进 /tmp/state.json，测试在外面发真的键鼠事件，再来核对。
 import { defineComponent, h, onMounted, ref, shallowRef } from 'vue';
 import {
-  createApp, defineTheme, fs, Input, pty, ScrollView, setTheme, Split, Terminal, Text, useHotkey, useViewport, View, windowControl,
+  createApp, defineTheme, fs, Input, pty, ScrollView, setTheme, Split, Terminal, Text, useHotkey, useTray, useViewport, View, windowControl,
   type InputHandle, type NodeHandle, type TerminalHandle,
 } from '@kuaw/vue';
 
@@ -20,6 +20,7 @@ const App = defineComponent({
     say('F9', () => windowControl.setBounds({ width: 1100, height: 700 }));
     say('F10', () => windowControl.setBounds({ width: 600, height: 400 }));
     say('Ctrl+Shift+K');
+    useTray({ title: 'probe', closeToTray: true }); // 还没有托盘的桌面上，关窗也得真的退出
 
     const report = async () => {
       const meta = (await pty.list()).find(p => p.id === pane.value);
