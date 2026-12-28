@@ -44,24 +44,63 @@ static char **lx_environ(void) { return environ; }
 #endif
 
 static Gtk4Api G;
-static bool g_gtk_loaded, g_quit, g_im_composing;
-static void *g_win, *g_sizer, *g_fixed, *g_area, *g_ed_single, *g_ed_pass, *g_ed_multi, *g_ed_buf, *g_active_ed;
-static void *g_meas_surf, *g_meas_cr, *g_back_surf, *g_back_cr;
-static int g_win_x = 120, g_win_y = 80, g_win_w = KUAW_W, g_win_h = KUAW_H, g_min_w = 320, g_min_h = 200, g_back_w, g_back_h;
-static float g_back_sc;
-static bool g_win_visible = true, g_win_maximized, g_win_topmost, g_win_fullscreen;
-static uint32_t g_win_titlebar;
-static float g_scale = 1.0f;
+// 每个窗口一份：系统窗口、画布、输入框控件、输入法，挂在 KWin.plat 上。下面的 g_win、g_area 这些名字说的都是当前窗口（g_kw）的
+typedef struct {
+  void *win, *sizer, *fixed, *area, *ed_single, *ed_pass, *ed_multi, *ed_buf, *active_ed;
+  void *back_surf, *back_cr, *im, *menu_pop, *menu; // im：GtkIMContext；menu：正弹着的右键菜单
+  int x, y, w, h, min_w, min_h, back_w, back_h;
+  float back_sc, scale, mx, my; // mx、my：滚轮事件不带坐标，用最后一次移动的位置
+  bool visible, maximized, topmost, fullscreen, im_composing, surf_composing;
+  uint32_t titlebar, im_for; // im_for：输入法现在服务哪个表面
+  char css[512];             // 输入控件现在穿的样式
+} LxWin;
+#define LW_START .x = 120, .y = 80, .w = KUAW_W, .h = KUAW_H, .min_w = 320, .min_h = 200, .visible = true, .scale = 1.f
+static LxWin g_main_lw = {LW_START};
+static LxWin *lw(void) { return g_kw->plat ? (LxWin *)g_kw->plat : &g_main_lw; }
+#define g_win (lw()->win)
+#define g_sizer (lw()->sizer)
+#define g_fixed (lw()->fixed)
+#define g_area (lw()->area)
+#define g_ed_single (lw()->ed_single)
+#define g_ed_pass (lw()->ed_pass)
+#define g_ed_multi (lw()->ed_multi)
+#define g_ed_buf (lw()->ed_buf)
+#define g_active_ed (lw()->active_ed)
+#define g_back_surf (lw()->back_surf)
+#define g_back_cr (lw()->back_cr)
+#define g_win_x (lw()->x)
+#define g_win_y (lw()->y)
+#define g_win_w (lw()->w)
+#define g_win_h (lw()->h)
+#define g_min_w (lw()->min_w)
+#define g_min_h (lw()->min_h)
+#define g_back_w (lw()->back_w)
+#define g_back_h (lw()->back_h)
+#define g_back_sc (lw()->back_sc)
+#define g_win_visible (lw()->visible)
+#define g_win_maximized (lw()->maximized)
+#define g_win_topmost (lw()->topmost)
+#define g_win_fullscreen (lw()->fullscreen)
+#define g_win_titlebar (lw()->titlebar)
+#define g_scale (lw()->scale)
+#define g_im_composing (lw()->im_composing)
+#define AT(i) ((void *)(uintptr_t)(i)) // 信号的附带数据里放窗口编号，回调靠它认出是哪个窗口
+/** 事件是哪个窗口的就切到哪个，之后一直停在那儿：右键菜单、对话框这类没指明窗口的命令，用在最后收到事件的窗口上。false = 窗口正在关或者已经关了 */
+static bool here(void *ud) { return core_win_use((uint32_t)(uintptr_t)ud) && g_win; }
+static bool g_gtk_loaded, g_quit;
+static void *g_meas_surf, *g_meas_cr;
 static uint32_t g_frames, g_rejects, g_draws;
 static FrameInfo g_fi;
 static char *g_mem_clip;
 static unsigned int g_tick_id;
+static uint32_t g_tick_win; // 帧时钟挂在哪个窗口的画布上
 static bool g_tick_backup;
 #ifdef KUAW_WITH_EXT
 static pthread_t g_lx_main_tid;
 #endif
 
 static int on_close_req(void *win, void *ud);
+static void on_menu_closed(void *pop, void *ud);
 #ifdef KUAW_TEST
 void kuaw_linux_inject_gtk(const Gtk4Api *mock) {
   if (mock) {
@@ -184,7 +223,7 @@ static bool load_gtk4(void) {
   BIND(gtk_window_maximize); BIND(gtk_window_unmaximize); BIND(gtk_window_is_maximized);
   BIND(gtk_window_set_decorated); BIND(gtk_window_fullscreen); BIND(gtk_window_unfullscreen); BIND(gdk_display_beep);
   BIND(pango_layout_xy_to_index); BIND(gdk_file_list_get_type); BIND(gdk_file_list_get_files);
-  BIND(g_slist_free); BIND(gtk_drop_target_new); BIND(g_value_get_boxed);
+  BIND(g_slist_free); BIND(gtk_drop_target_new); BIND(g_value_get_boxed); BIND(gtk_window_is_active);
 #undef REQ
 #undef BIND
   g_gtk_loaded = true;
@@ -560,8 +599,9 @@ static bool ensure_back_cr(int width, int height) {
   return true;
 }
 static void on_draw(void *area, void *cr, int width, int height, void *ud) {
-  (void)area; (void)ud;
-  if (!g_cap || width <= 0 || height <= 0) return;
+  (void)area;
+  IN_WIN(core_win());
+  if (!here(ud) || !g_cap || width <= 0 || height <= 0) return;
   uint64_t t = kuaw_now();
   KDamage dmg;
   bool has_dmg = core_take_damage((float)width, (float)height, &dmg);
@@ -630,25 +670,32 @@ void plat_edit_set(const char *s, uint32_t n) {
   free(tmp);
 }
 // GTK4 的输入控件只认 CSS。不按节点的样式设一遍，它就用系统主题的黑字和默认字号：深色主题的应用里，正在打的字几乎看不见
+static const char *edit_class(uint32_t win, char buf[24]) { // 样式表是整个程序共用的，每个窗口得有自己的类名，不然两个窗口里的输入框会互相改颜色和字号
+  if (win) snprintf(buf, 24, "kuaw-ed%u", win);
+  else snprintf(buf, 24, "kuaw-ed");
+  return buf;
+}
 static void edit_style(const KStyle *s) {
-  static void *prov;
-  static char was[512];
-  char css[512];
+  static void *provs[KWIN_MAX]; // 窗口关了也留着，编号会被下一个窗口接着用
+  char css[sizeof lw()->css], cls[24];
   if (!G.gdk_display_get_default || !G.gtk_css_provider_new || !G.gtk_css_provider_load_from_data || !G.gtk_style_context_add_provider_for_display || !G.gtk_widget_add_css_class) return;
-  uint32_t c = s->fg, h = hint_color_of(s);
+  uint32_t c = s->fg, h = hint_color_of(s), at = core_win();
+  edit_class(at, cls);
   snprintf(css, sizeof css,
-           ".kuaw-ed,.kuaw-ed text{font:%s %dpx %s;color:#%08x;caret-color:#%08x;background:none;min-height:0;padding:0;}"
-           ".kuaw-ed placeholder{color:#%08x;opacity:1;}",
-           (s->flags & S_BOLD) ? "600" : "400", (int)font_of(s), (s->flags & S_MONO) ? MONO_FAMILY : SANS_FAMILY, c, c, h);
-  if (!strcmp(css, was)) return;
-  memcpy(was, css, sizeof was);
-  if (!prov) {
-    prov = G.gtk_css_provider_new();
-    G.gtk_style_context_add_provider_for_display(G.gdk_display_get_default(), prov, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION_K);
+           ".%s,.%s text{font:%s %dpx %s;color:#%08x;caret-color:#%08x;background:none;min-height:0;padding:0;}"
+           ".%s placeholder{color:#%08x;opacity:1;}",
+           cls, cls, (s->flags & S_BOLD) ? "600" : "400", (int)font_of(s), (s->flags & S_MONO) ? MONO_FAMILY : SANS_FAMILY, c, c, cls, h);
+  if (!strcmp(css, lw()->css)) return;
+  if (!lw()->css[0]) {
     void *eds[3] = {g_ed_single, g_ed_pass, g_ed_multi};
-    for (int k = 0; k < 3; k++) G.gtk_widget_add_css_class(eds[k], "kuaw-ed");
+    for (int k = 0; k < 3; k++) G.gtk_widget_add_css_class(eds[k], cls);
   }
-  G.gtk_css_provider_load_from_data(prov, css, -1);
+  memcpy(lw()->css, css, sizeof css);
+  if (!provs[at]) {
+    provs[at] = G.gtk_css_provider_new();
+    G.gtk_style_context_add_provider_for_display(G.gdk_display_get_default(), provs[at], GTK_STYLE_PROVIDER_PRIORITY_APPLICATION_K);
+  }
+  G.gtk_css_provider_load_from_data(provs[at], css, -1);
 }
 bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle) {
   (void)restyle;
@@ -684,9 +731,6 @@ void plat_edit_hide(void) {
   g_im_composing = false;
   if (g_active_ed) G.gtk_widget_set_visible(g_active_ed, 0);
 }
-void plat_win_open(uint32_t win) { (void)win; }
-void plat_win_change(uint32_t win) { (void)win; }
-void plat_win_close(uint32_t win) { (void)win; }
 void plat_destroy(uint32_t id) {
   LinuxImgCache *c = (LinuxImgCache *)g_nodes[id].view;
   if (!c) return;
@@ -695,14 +739,16 @@ void plat_destroy(uint32_t id) {
   g_nodes[id].view = NULL;
 }
 void plat_damage(uint32_t id) {
-  (void)id;
+  KWin *was = core_goto(id);
   if (g_area) G.gtk_widget_queue_draw(g_area);
+  g_kw = was;
 }
 
 static int on_frame_tick(void *w, void *clock, void *ud);
 static int on_backup_tick(void *ud);
 static void lx_clock(void) { // 有动画或惯性滑行才开帧时钟，停下来就关，平时一次都不唤醒
   if (g_tick_id || !g_area || !(core_animating() || core_flinging())) return;
+  g_tick_win = core_win(); // 挂在最后收到事件的窗口上：它多半开着。主窗口可能最小化了，那样时钟不走
   g_tick_id = G.gtk_widget_add_tick_callback(g_area, on_frame_tick, NULL, NULL);
   if (!g_tick_backup && G.g_timeout_add) g_tick_backup = G.g_timeout_add(100, on_backup_tick, NULL) != 0;
 }
@@ -715,26 +761,36 @@ static void lx_win_size(int w, int h) {
   G.gtk_window_set_default_size(g_win, ww, wh);
   G.gtk_widget_set_size_request(g_sizer, g_min_w, g_min_h); // 只留最小尺寸，否则窗口再也缩不回来
 }
+static void lx_redraw(void) { // 当前窗口有要重画的地方才排一次重画，别的窗口动了不关它的事
+  KDamage peek;
+  if (core_peek_damage((float)g_win_w, (float)g_win_h, &peek)) G.gtk_widget_queue_draw(g_area);
+}
 static void lx_relayout(void) {
-  if (!g_area) return;
   lx_clock();
-  int sc = G.gtk_widget_get_scale_factor(g_area);
-  if (sc > 0 && (float)sc != g_scale) {
-    g_scale = (float)sc;
-    core_scale(g_scale);
-  }
-  int w = G.gtk_widget_get_width(g_sizer), h = G.gtk_widget_get_height(g_sizer);
-  if (w > 0) g_win_w = w;
-  if (h > 0) g_win_h = h;
-  G.gtk_widget_set_size_request(g_area, g_win_w, g_win_h);
   uint64_t t = kuaw_now();
   g_measured = 0;
-  g_fi.laid = core_layout((float)g_win_w, (float)g_win_h);
+  g_fi.laid = false;
+  IN_WIN(core_win());
+  EACH_WIN(i) {
+    if (!g_area) continue;
+    int sc = G.gtk_widget_get_scale_factor(g_area);
+    if (sc > 0 && (float)sc != g_scale) {
+      g_scale = (float)sc;
+      core_scale(g_scale);
+    }
+    int w = G.gtk_widget_get_width(g_sizer), h = G.gtk_widget_get_height(g_sizer);
+    if (w > 0) g_win_w = w;
+    if (h > 0) g_win_h = h;
+    G.gtk_widget_set_size_request(g_area, g_win_w, g_win_h);
+    bool laid = core_layout((float)g_win_w, (float)g_win_h);
+    field_sync();
+    if (laid) {
+      g_fi.laid = true;
+      G.gtk_widget_queue_draw(g_area);
+    } else lx_redraw();
+  }
   g_fi.measured = g_measured;
-  field_sync();
   g_fi.layout_ms = (double)(kuaw_now() - t) / 1e6;
-  KDamage peek;
-  if (g_fi.laid || core_peek_damage((float)g_win_w, (float)g_win_h, &peek)) G.gtk_widget_queue_draw(g_area);
 }
 
 void plat_frame(void) { lx_relayout(); }
@@ -876,6 +932,9 @@ static void on_menu_pick(void *act, void *param, void *ud) {
 }
 static void on_menu_closed(void *pop, void *ud) {
   AsyncCmd *root = (AsyncCmd *)ud;
+  KWin *k = core_win_at(root->mode); // mode 里存的是窗口编号
+  LxWin *m = k && k->plat ? (LxWin *)k->plat : &g_main_lw;
+  if (m->menu == root) m->menu = m->menu_pop = NULL;
   if (root->req_id) host_emit(EV_REPLY, root->req_id, 0, "", 0);
   G.gtk_widget_unparent(pop);
   free(root);
@@ -946,9 +1005,15 @@ static void on_legacy_portal_resp(void *dlg, int resp, void *ud) {
   free(c);
 }
 
-typedef struct { uint32_t req, cmd, a, b, len; char s[]; } MainCmd;
+typedef struct { uint32_t req, cmd, a, b, len, win; char s[]; } MainCmd; // win：给哪个窗口的。排队期间当前窗口可能已经换了
 static int exec_cmd_idle(void *ud) {
   MainCmd *mc = (MainCmd *)ud;
+  IN_WIN(mc->win);
+  if (core_win() != mc->win && (mc->cmd == CMD_TITLE || mc->cmd == CMD_WINDOW)) { // 排队期间窗口关了：不能改到别的窗口头上
+    host_emit(EV_REPLY, mc->req, 0, "", 0);
+    free(mc);
+    return 0;
+  }
   if (mc->cmd == CMD_TITLE) {
     if (g_win) G.gtk_window_set_title(g_win, mc->s);
     host_emit(EV_REPLY, mc->req, 1, "", 0);
@@ -970,6 +1035,7 @@ static int exec_cmd_idle(void *ud) {
     void *top = G.g_menu_new(), *sec = G.g_menu_new();
     AsyncCmd *slots = calloc(65, sizeof(AsyncCmd));
     slots[0].req_id = mc->req;
+    slots[0].mode = core_win();
     int idx = 1;
     const char *p = mc->s, *end = mc->s + mc->len;
     while (p < end && idx < 64) {
@@ -1019,6 +1085,8 @@ static int exec_cmd_idle(void *ud) {
     GdkRect rc = {(int)lroundf(fx), (int)lroundf(fy), 1, 1};
     G.gtk_popover_set_pointing_to(pop, &rc);
     G.g_signal_connect_data(pop, "closed", (GCallback)on_menu_closed, slots, NULL, 0);
+    lw()->menu = slots;
+    lw()->menu_pop = pop;
     G.gtk_popover_popup(pop);
   } else if ((mc->cmd == CMD_OPEN_FILE || mc->cmd == CMD_SAVE_FILE) && g_win) {
     const char *l0 = mc->s, *end = mc->s + mc->len;
@@ -1230,7 +1298,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     return;
   }
   MainCmd *mc = malloc(sizeof *mc + len + 1);
-  mc->req = req_id; mc->cmd = cmd; mc->a = a; mc->b = b; mc->len = len;
+  mc->req = req_id; mc->cmd = cmd; mc->a = a; mc->b = b; mc->len = len; mc->win = core_win();
   if (len && s) memcpy(mc->s, s, len);
   mc->s[len] = 0;
   if (g_gtk_loaded && G.g_idle_add) G.g_idle_add(exec_cmd_idle, mc);
@@ -1251,8 +1319,12 @@ static bool frame_step(void) {
   bool nl = false, more = core_anim_tick(kuaw_now(), &nl), fling = core_flinging() && core_fling_tick(kuaw_now());
   if (nl || fling || !more) lx_relayout();
   else { // 只有合成通道在动：不用重排
-    field_sync();
-    G.gtk_widget_queue_draw(g_area);
+    IN_WIN(core_win());
+    EACH_WIN(i) {
+      if (!g_area) continue;
+      field_sync();
+      lx_redraw();
+    }
   }
   return more || fling;
 }
@@ -1267,21 +1339,22 @@ static int on_backup_tick(void *ud) { // 窗口最小化、藏进托盘时帧时
   g_tick_backup = g_tick_id && frame_step();
   return g_tick_backup;
 }
-static float g_mx, g_my; // 滚轮事件不带坐标，用最后一次移动的位置
 static void on_motion(void *ctrl, double x, double y, void *ud) {
-  (void)ctrl; (void)ud;
-  g_mx = (float)x;
-  g_my = (float)y;
+  (void)ctrl;
+  if (!here(ud)) return;
+  lw()->mx = (float)x;
+  lw()->my = (float)y;
   bool nl = false;
   bool dirty = core_pointer_move((float)x, (float)y, &nl);
   if (nl) lx_relayout();
-  else if (dirty) G.gtk_widget_queue_draw(g_area);
+  else if (dirty) lx_redraw();
   sync_cursor_gtk((float)x, (float)y);
 }
 static void on_leave(void *ctrl, void *ud) {
-  (void)ctrl; (void)ud;
+  (void)ctrl;
+  if (!here(ud)) return;
   core_pointer_leave();
-  G.gtk_widget_queue_draw(g_area);
+  lx_redraw();
 }
 static uint32_t gdk_state_to_mods(int state) {
   uint32_t mods = 0;
@@ -1292,7 +1365,8 @@ static uint32_t gdk_state_to_mods(int state) {
   return mods;
 }
 static void on_pressed(void *gesture, int n_press, double x, double y, void *ud) {
-  (void)n_press; (void)ud;
+  (void)n_press;
+  if (!here(ud)) return;
   unsigned int btn = G.gtk_gesture_single_get_current_button(gesture);
   if (btn == 3) {
     core_context((float)x, (float)y);
@@ -1314,8 +1388,8 @@ static void on_pressed(void *gesture, int n_press, double x, double y, void *ud)
   sync_cursor_gtk((float)x, (float)y);
 }
 static void on_released(void *gesture, int n_press, double x, double y, void *ud) {
-  (void)n_press; (void)ud;
-  if (G.gtk_gesture_single_get_current_button(gesture) != 1) return;
+  (void)n_press;
+  if (!here(ud) || G.gtk_gesture_single_get_current_button(gesture) != 1) return;
   int st = G.gtk_event_controller_get_current_event_state ? G.gtk_event_controller_get_current_event_state(gesture) : 0;
   core_set_mods(gdk_state_to_mods(st));
   core_pointer_up((float)x, (float)y);
@@ -1324,9 +1398,10 @@ static void on_released(void *gesture, int n_press, double x, double y, void *ud
   sync_cursor_gtk((float)x, (float)y);
 }
 static int on_scroll(void *ctrl, double dx, double dy, void *ud) {
-  (void)ctrl; (void)dx; (void)ud;
+  (void)ctrl; (void)dx;
+  if (!here(ud)) return 0;
   // GTK4 scroll dy 为行数单位（约每格 1.0），换算为 36 DIP 步长
-  if (core_wheel(g_mx, g_my, (float)dy * 36.f)) {
+  if (core_wheel(lw()->mx, lw()->my, (float)dy * 36.f)) {
     lx_relayout();
     return 1;
   }
@@ -1359,13 +1434,15 @@ static const char *gdk_key_name(unsigned int kv, char buf[16]) {
 }
 #ifdef KUAW_WITH_EXT
 // ---------- 自绘表面的输入法 ----------
-static void *g_im;           // GtkIMContext
-static uint32_t g_im_for;    // 输入法现在服务哪个表面
-static bool g_surf_composing;
+#define g_im (lw()->im)
+#define g_im_for (lw()->im_for)
+#define g_surf_composing (lw()->surf_composing)
 static char g_im_text[256]; // 这一次按键里输入法上屏的字，等 surface_key 决定怎么发
 static bool g_im_in_key;
 static void on_im_commit(void *im, const char *s, void *ud) {
-  (void)im; (void)ud;
+  (void)im;
+  IN_WIN(core_win());
+  if (!here(ud)) return;
   g_surf_composing = false;
   if (!s) return;
   size_t had = strlen(g_im_text), n = strlen(s);
@@ -1373,7 +1450,8 @@ static void on_im_commit(void *im, const char *s, void *ud) {
   else core_surface_text(s, (uint32_t)n);
 }
 static void on_im_preedit(void *im, void *ud) {
-  (void)ud;
+  IN_WIN(core_win());
+  if (!here(ud)) return;
   char *s = NULL;
   G.gtk_im_context_get_preedit_string(im, &s, NULL, NULL);
   g_surf_composing = s && s[0];
@@ -1435,7 +1513,8 @@ static uint32_t key_mods(unsigned int keyval, int state) {
   return mods;
 }
 static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int state, void *ud) {
-  (void)ctrl; (void)keycode; (void)ud;
+  (void)ctrl; (void)keycode;
+  if (!here(ud)) return 0;
   uint32_t mods = key_mods(keyval, state);
   char buf[16];
   const char *kn = gdk_key_name(keyval, buf);
@@ -1455,37 +1534,57 @@ static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int sta
 #ifdef KUAW_WITH_EXT
 // 松开也要告诉输入法：fcitx 靠“单按一下 Shift”切中英文，没有松开就判断不出来
 static void on_key_up(void *ctrl, unsigned int keyval, unsigned int keycode, int state, void *ud) {
-  (void)keycode; (void)ud;
+  (void)keycode;
   char buf[16];
-  if (g_surface) surface_key(ctrl, keyval, gdk_key_name(keyval, buf), key_mods(keyval, state), true);
+  if (here(ud) && g_surface) surface_key(ctrl, keyval, gdk_key_name(keyval, buf), key_mods(keyval, state), true);
 }
 #endif
 static void on_preedit(void *ed, const char *preedit, void *ud) {
-  (void)ed; (void)ud;
+  (void)ed;
+  IN_WIN(core_win());
+  if (!here(ud)) return;
   bool was = g_im_composing;
   g_im_composing = preedit && preedit[0] != 0;
   if (was && !g_im_composing) field_changed(); // fcitx 先上屏、后清空拼音：上屏那一刻还算在组词，没往外报，这里补上。不补的话框里有字、应用里没有
 }
 static void on_ed_changed(void *ed, void *ud) {
-  (void)ed; (void)ud;
-  field_changed();
+  (void)ed;
+  IN_WIN(core_win());
+  if (here(ud)) field_changed();
 }
 static void on_ed_activate(void *ed, void *ud) {
-  (void)ed; (void)ud;
-  if (core_key("Enter", 0)) lx_relayout();
+  (void)ed;
+  if (here(ud) && core_key("Enter", 0)) lx_relayout();
 }
 static void on_resize(void *area, int w, int h, void *ud) {
-  (void)area; (void)ud;
-  if (w > 0 && h > 0) {
+  (void)area;
+  IN_WIN(core_win());
+  if (here(ud) && w > 0 && h > 0) {
     g_win_w = w;
     g_win_h = h;
     lx_relayout();
   }
 }
 static int on_close_req(void *win, void *ud) {
-  (void)win; (void)ud;
+  (void)win;
+  if (ud) { // 子窗口不自己关：告诉业务，业务把节点删了才真关
+    if (here(ud)) host_emit(EV_WINDOW, g_kw->root, WINEV_CLOSE, "", 0);
+    return 1;
+  }
   g_quit = true;
   return 0;
+}
+static void on_active(void *win, void *spec, void *ud) {
+  (void)spec;
+  if (!here(ud)) return;
+  bool on = G.gtk_window_is_active(win) != 0;
+#ifdef KUAW_WITH_EXT
+  if (g_im && g_im_for) { // 输入法的光标框跟着键盘走，不然候选词会弹在上一个窗口边上
+    if (on) G.gtk_im_context_focus_in(g_im);
+    else G.gtk_im_context_focus_out(g_im);
+  }
+#endif
+  if (on) core_win_active(core_win());
 }
 
 typedef struct LxSList {
@@ -1493,21 +1592,24 @@ typedef struct LxSList {
   struct LxSList *next;
 } LxSList;
 static int on_drop_enter(void *dt, double x, double y, void *ud) {
-  (void)dt; (void)ud;
+  (void)dt;
+  if (!here(ud)) return 0;
   core_file_drop(DROP_OVER, (float)x, (float)y, "", 0);
   return 1; // GDK_ACTION_COPY
 }
 static int on_drop_motion(void *dt, double x, double y, void *ud) {
-  (void)dt; (void)ud;
+  (void)dt;
+  if (!here(ud)) return 0;
   core_file_drop(DROP_OVER, (float)x, (float)y, "", 0);
   return 1;
 }
 static void on_drop_leave(void *dt, void *ud) {
-  (void)dt; (void)ud;
-  core_file_drop(DROP_LEAVE, 0.f, 0.f, "", 0);
+  (void)dt;
+  if (here(ud)) core_file_drop(DROP_LEAVE, 0.f, 0.f, "", 0);
 }
 static int on_drop_drop(void *dt, const void *val, double x, double y, void *ud) {
-  (void)dt; (void)ud;
+  (void)dt;
+  if (!here(ud)) return 0;
   const void *fl = (val && G.g_value_get_boxed) ? G.g_value_get_boxed(val) : NULL;
   LxSList *head = (fl && G.gdk_file_list_get_files) ? (LxSList *)G.gdk_file_list_get_files(fl) : NULL;
   size_t cap = 512, len = 0;
@@ -1539,13 +1641,15 @@ static void on_anim_pref(void *st, void *spec, void *ud) { // GNOME 设置 → �
   G.g_object_get(st, "gtk-enable-animations", &on, NULL);
   core_set_reduce_motion(!on);
 }
-bool kuaw_linux_open(const char *title, int w, int h) {
-  if (!load_gtk4() || !G.gtk_init_check()) return false;
+// 给当前窗口建系统窗口和里面的控件
+static void lx_make(const char *title, int w, int h) {
+  void *at = AT(core_win());
   g_win_w = w;
   g_win_h = h;
   g_win = G.gtk_window_new();
   G.gtk_window_set_title(g_win, title);
-  G.g_signal_connect_data(g_win, "close-request", (GCallback)on_close_req, NULL, NULL, 0);
+  G.g_signal_connect_data(g_win, "close-request", (GCallback)on_close_req, at, NULL, 0);
+  if (G.gtk_window_is_active) G.g_signal_connect_data(g_win, "notify::is-active", (GCallback)on_active, at, NULL, 0);
 
   // GtkFixed 不会让里面的东西铺满，画布的尺寸只能由我们定；可一旦定死，它又成了窗口的最小尺寸，窗口就缩不小了。
   // 所以外面套一层 GtkOverlay：底层是个空的 g_sizer，自动铺满、报告窗口真实大小；g_fixed 是浮层，不计入最小尺寸，画布跟着 g_sizer 走
@@ -1554,10 +1658,10 @@ bool kuaw_linux_open(const char *title, int w, int h) {
   g_fixed = G.gtk_fixed_new();
   G.gtk_overlay_set_child(root, g_sizer);
   G.gtk_overlay_add_overlay(root, g_fixed);
-  G.g_signal_connect_data(g_sizer, "resize", (GCallback)on_resize, NULL, NULL, 0);
+  G.g_signal_connect_data(g_sizer, "resize", (GCallback)on_resize, at, NULL, 0);
   g_area = G.gtk_drawing_area_new();
   G.gtk_widget_set_size_request(g_area, w, h);
-  G.gtk_drawing_area_set_draw_func(g_area, on_draw, NULL, NULL);
+  G.gtk_drawing_area_set_draw_func(g_area, on_draw, at, NULL);
   G.gtk_fixed_put(g_fixed, g_area, 0, 0);
 
   g_ed_single = G.gtk_text_new();
@@ -1570,33 +1674,33 @@ bool kuaw_linux_open(const char *title, int w, int h) {
   for (int i = 0; i < 3; i++) {
     G.gtk_widget_set_visible(eds[i], 0);
     G.gtk_fixed_put(g_fixed, eds[i], 0, 0);
-    G.g_signal_connect_data(eds[i], "preedit-changed", (GCallback)on_preedit, NULL, NULL, 0);
+    G.g_signal_connect_data(eds[i], "preedit-changed", (GCallback)on_preedit, at, NULL, 0);
     if (i < 2) {
-      G.g_signal_connect_data(eds[i], "changed", (GCallback)on_ed_changed, NULL, NULL, 0);
-      G.g_signal_connect_data(eds[i], "activate", (GCallback)on_ed_activate, NULL, NULL, 0);
+      G.g_signal_connect_data(eds[i], "changed", (GCallback)on_ed_changed, at, NULL, 0);
+      G.g_signal_connect_data(eds[i], "activate", (GCallback)on_ed_activate, at, NULL, 0);
     }
   }
-  G.g_signal_connect_data(g_ed_buf, "changed", (GCallback)on_ed_changed, NULL, NULL, 0);
+  G.g_signal_connect_data(g_ed_buf, "changed", (GCallback)on_ed_changed, at, NULL, 0);
 
   void *mot = G.gtk_event_controller_motion_new();
-  G.g_signal_connect_data(mot, "motion", (GCallback)on_motion, NULL, NULL, 0);
-  G.g_signal_connect_data(mot, "leave", (GCallback)on_leave, NULL, NULL, 0);
+  G.g_signal_connect_data(mot, "motion", (GCallback)on_motion, at, NULL, 0);
+  G.g_signal_connect_data(mot, "leave", (GCallback)on_leave, at, NULL, 0);
   G.gtk_widget_add_controller(g_area, mot);
 
   void *clk = G.gtk_gesture_click_new();
   G.gtk_gesture_single_set_button(clk, 0);
-  G.g_signal_connect_data(clk, "pressed", (GCallback)on_pressed, NULL, NULL, 0);
-  G.g_signal_connect_data(clk, "released", (GCallback)on_released, NULL, NULL, 0);
+  G.g_signal_connect_data(clk, "pressed", (GCallback)on_pressed, at, NULL, 0);
+  G.g_signal_connect_data(clk, "released", (GCallback)on_released, at, NULL, 0);
   G.gtk_widget_add_controller(g_area, clk);
 
   void *scr = G.gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL_K);
-  G.g_signal_connect_data(scr, "scroll", (GCallback)on_scroll, NULL, NULL, 0);
+  G.g_signal_connect_data(scr, "scroll", (GCallback)on_scroll, at, NULL, 0);
   G.gtk_widget_add_controller(g_area, scr);
 
   void *key = G.gtk_event_controller_key_new();
-  G.g_signal_connect_data(key, "key-pressed", (GCallback)on_key, NULL, NULL, 0);
+  G.g_signal_connect_data(key, "key-pressed", (GCallback)on_key, at, NULL, 0);
 #ifdef KUAW_WITH_EXT
-  G.g_signal_connect_data(key, "key-released", (GCallback)on_key_up, NULL, NULL, 0);
+  G.g_signal_connect_data(key, "key-released", (GCallback)on_key_up, at, NULL, 0);
 #endif
   G.gtk_widget_add_controller(g_win, key);
 #ifdef KUAW_WITH_EXT
@@ -1604,18 +1708,18 @@ bool kuaw_linux_open(const char *title, int w, int h) {
       G.gtk_im_context_filter_keypress && G.gtk_im_context_get_preedit_string && G.gtk_im_context_set_cursor_location) {
     g_im = G.gtk_im_multicontext_new();
     G.gtk_im_context_set_client_widget(g_im, g_area);
-    G.g_signal_connect_data(g_im, "commit", (GCallback)on_im_commit, NULL, NULL, 0);
-    G.g_signal_connect_data(g_im, "preedit-changed", (GCallback)on_im_preedit, NULL, NULL, 0);
+    G.g_signal_connect_data(g_im, "commit", (GCallback)on_im_commit, at, NULL, 0);
+    G.g_signal_connect_data(g_im, "preedit-changed", (GCallback)on_im_preedit, at, NULL, 0);
   }
 #endif
 
   if (G.gtk_drop_target_new && G.gdk_file_list_get_type && G.gdk_file_list_get_files && G.g_value_get_boxed) {
     void *dt = G.gtk_drop_target_new(G.gdk_file_list_get_type(), 1 /* GDK_ACTION_COPY */);
     if (dt) {
-      G.g_signal_connect_data(dt, "enter", (GCallback)on_drop_enter, NULL, NULL, 0);
-      G.g_signal_connect_data(dt, "motion", (GCallback)on_drop_motion, NULL, NULL, 0);
-      G.g_signal_connect_data(dt, "leave", (GCallback)on_drop_leave, NULL, NULL, 0);
-      G.g_signal_connect_data(dt, "drop", (GCallback)on_drop_drop, NULL, NULL, 0);
+      G.g_signal_connect_data(dt, "enter", (GCallback)on_drop_enter, at, NULL, 0);
+      G.g_signal_connect_data(dt, "motion", (GCallback)on_drop_motion, at, NULL, 0);
+      G.g_signal_connect_data(dt, "leave", (GCallback)on_drop_leave, at, NULL, 0);
+      G.g_signal_connect_data(dt, "drop", (GCallback)on_drop_drop, at, NULL, 0);
       G.gtk_widget_add_controller(g_area, dt);
     }
   }
@@ -1623,20 +1727,63 @@ bool kuaw_linux_open(const char *title, int w, int h) {
   G.gtk_window_set_child(g_win, root);
   G.gtk_widget_realize(g_win); // 标题栏这时才建好，之后才量得准
   lx_win_size(w, h);
+}
+static void lx_scale(void) {
+  int sf = G.gtk_widget_get_scale_factor(g_win);
+  g_scale = sf > 0 ? (float)sf : 1.0f;
+  core_scale(g_scale);
+}
+bool kuaw_linux_open(const char *title, int w, int h) {
+  if (!load_gtk4() || !G.gtk_init_check()) return false;
+  lx_make(title, w, h);
   core_reset();
   void *st = G.gtk_settings_get_default && G.g_object_get ? G.gtk_settings_get_default() : NULL;
   if (st) {
     on_anim_pref(st, NULL, NULL);
     G.g_signal_connect_data(st, "notify::gtk-enable-animations", (GCallback)on_anim_pref, NULL, NULL, 0);
   }
-  int sf = G.gtk_widget_get_scale_factor(g_win);
-  g_scale = sf > 0 ? (float)sf : 1.0f;
-  core_scale(g_scale);
+  lx_scale();
 #ifdef KUAW_WITH_EXT
   g_lx_main_tid = pthread_self();
 #endif
   if (!getenv("KUAW_HIDDEN")) G.gtk_window_present(g_win);
   return true;
+}
+
+void plat_win_open(uint32_t win) {
+  KWin *k = core_win_at(win);
+  LxWin *m = calloc(1, sizeof *m);
+  *m = (LxWin){LW_START};
+  k->plat = m;
+  m->min_w = (int)fmaxf(k->min_w, 160.f);
+  m->min_h = (int)fmaxf(k->min_h, 100.f);
+  if (!g_main_lw.win) return; // 没有主窗口就没有 GTK（只在测试里会这样）
+  lx_make(k->title ? k->title : "", k->want_w > 0 ? (int)lroundf(k->want_w) : 640, k->want_h > 0 ? (int)lroundf(k->want_h) : 480);
+  lx_scale();
+  if (!getenv("KUAW_HIDDEN")) G.gtk_window_present(m->win);
+}
+void plat_win_change(uint32_t win) {
+  KWin *k = core_win_at(win);
+  if (!g_win) return;
+  G.gtk_window_set_title(g_win, k->title ? k->title : "");
+  g_min_w = (int)fmaxf(k->min_w, 160.f);
+  g_min_h = (int)fmaxf(k->min_h, 100.f);
+  if (k->resize && k->want_w > 0 && k->want_h > 0) lx_win_size((int)lroundf(fmaxf(k->want_w, (float)g_min_w)), (int)lroundf(fmaxf(k->want_h, (float)g_min_h)));
+  else G.gtk_widget_set_size_request(g_sizer, g_min_w, g_min_h);
+}
+void plat_win_close(uint32_t win) {
+  LxWin *m = core_win_at(win)->plat;
+  if (!m) return;
+  void *w = m->win;
+  m->win = NULL; // 拆的过程中控件还会发信号，here() 看到它是空的就不理了
+  if (m->menu) on_menu_closed(m->menu_pop, m->menu); // 菜单还弹着：不回话的话业务那边会一直等
+  if (g_tick_win == win) g_tick_id = 0;              // 帧时钟挂在它的画布上，跟着一起没了；还有动画的话 lx_clock 会在别的窗口上重开
+  if (m->im) G.g_object_unref(m->im);
+  if (w) G.gtk_window_destroy(w);
+  if (m->back_cr) G.cairo_destroy(m->back_cr);
+  if (m->back_surf) G.cairo_surface_destroy(m->back_surf);
+  core_win_at(win)->plat = NULL;
+  free(m);
 }
 
 #ifndef KUAW_LINUX_NO_MAIN
@@ -1694,13 +1841,13 @@ static int lx_ext_idle_cb(void *data) {
   }
   return 0;
 }
-static void *lx_ext_root_view(void) { return g_fixed; }
+static void *lx_ext_root_view(void) { return g_fixed; } // 当前窗口的。WebView 调之前会先切到自己所在的窗口
 static float lx_ext_scale(void) { return g_scale > 0.f ? g_scale : 1.f; }
 static float lx_ext_page_scroll(void) { return 0.f; }
 static bool lx_ext_is_main(void) { return pthread_equal(pthread_self(), g_lx_main_tid) != 0; }
 static void lx_ext_run_main(void (*fn)(void *), void *ud) {
   if (!fn) return;
-  if (lx_ext_is_main() && g_fixed) {
+  if (lx_ext_is_main() && g_main_lw.win) {
     drain_idle(NULL);
     fn(ud);
     return;

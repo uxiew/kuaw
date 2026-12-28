@@ -406,6 +406,11 @@ bool core_win_use(uint32_t win);        // 切过去；false = 没有这个窗�
 uint32_t core_win_of(uint32_t id);      // 节点在哪个窗口；KWIN_NONE = 还没挂上
 KWin *core_goto(uint32_t id);           // 切到节点所在的窗口，返回原来那个。用完把 g_kw 还原回去
 void core_win_active(uint32_t win);     // 系统把键盘焦点给了这个窗口
+// 临时切到第 win 个窗口（没有这个窗口就不切），出了作用域自动切回来。中间可能收帧、关窗口，所以记编号不记指针
+static inline void core_win_back(uint32_t *was) { if (!core_win_use(*was)) core_win_use(0); }
+#define IN_WIN(win) __attribute__((cleanup(core_win_back), unused)) uint32_t was_win_ = core_win(); core_win_use(win)
+// 挨个切到每个开着的窗口。前面先写 IN_WIN(core_win())，走完才切得回来
+#define EACH_WIN(i) for (uint32_t i = 0; i < (g_win_n > 1 ? (uint32_t)KWIN_MAX : 1u); i++) if (core_win_use(i) && (!i || g_kw->opened))
 
 // ---------- 内核 ----------
 extern Node *g_nodes; // 1 号节点是根，永远在

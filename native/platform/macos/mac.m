@@ -692,6 +692,7 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
 - (void)windowDidBecomeKey:(NSNotification *)n {
   HERE;
   core_win_active(_at);
+  if (g_win_n > 1) mac_render(); // 换窗口时终端光标一个变空心、一个变实心，两边都要重画
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
   HERE;
@@ -2193,16 +2194,6 @@ bool mac_golden_region(float x, float y, float w, float h, int corrupt_dx, MacGo
 }
 
 static double ms(uint64_t a) { return (kuaw_now() - a) / 1e6; }
-// 挨个切到每个开着的窗口做一遍，做完切回来
-static void each_win(void (^f)(void)) {
-  if (g_win_n == 1) {
-    f();
-    return;
-  }
-  IN_WIN(core_win());
-  for (uint32_t i = 0; i < KWIN_MAX; i++)
-    if (core_win_use(i) && (!i || g_kw->opened)) f();
-}
 static void show_now(void) {
   mac_flush_damage();
   @autoreleasepool {
@@ -2211,9 +2202,10 @@ static void show_now(void) {
 }
 void mac_render(void) {
   g_measured = 0;
-  __block bool laid = false;
-  __block double lay = 0, draw = 0;
-  each_win(^{
+  bool laid = false;
+  double lay = 0, draw = 0;
+  IN_WIN(core_win());
+  EACH_WIN(i) {
     uint64_t t = kuaw_now();
     NSSize v = g_scroll.contentSize;
     if (core_layout(v.width, v.height)) {
@@ -2233,7 +2225,7 @@ void mac_render(void) {
     [(KView *)g_doc stale];
     show_now();
     draw += ms(t);
-  });
+  }
   g_fi.laid = laid;
   g_fi.measured = g_measured;
   g_fi.layout_ms = lay;
@@ -2258,10 +2250,11 @@ static void anim_step(void) {
   g_anim_steps++;
   if (nl || !on) mac_render();
   else { // 只有合成通道在动：不用重排，挪一下输入框、重画动过的地方就行
-    each_win(^{
+    IN_WIN(core_win());
+    EACH_WIN(i) {
       field_sync();
       show_now();
-    });
+    }
   }
   g_anim_ms += ms(t);
   g_anim_max = MAX(g_anim_max, ms(t));

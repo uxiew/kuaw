@@ -261,6 +261,7 @@ typedef struct Gtk4Api {
   void (*g_slist_free)(void *list);
   void *(*gtk_drop_target_new)(size_t type, int actions);
   const void *(*g_value_get_boxed)(const void *value);
+  int (*gtk_window_is_active)(void *win);
 } Gtk4Api;
 
 #ifdef KUAW_TEST

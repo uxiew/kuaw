@@ -174,7 +174,52 @@ check('输入框里用拼音：组词时应用看不到半截拼音，选词后�
 }
 key('ctrl+space');
 
-// ---------- 4. 改窗口大小 ----------
+// ---------- 4. 第二个窗口 ----------
+const isPage2 = (r, g, b) => r === 0x56 && g === 0x34 && b === 0x12, isTerm = (r, g, b) => r === 0x10 && g === 0x10 && b === 0x10;
+let at2 = { x: 0, y: 0 };
+const look2 = async () => { const px = shot(), b = bbox(px, isPage2); if (b) at2 = b; return { px, box: b }; };
+const click2 = r => sh(`xdotool mousemove ${Math.round(at2.x + r.x + r.width / 2)} ${Math.round(at2.y + r.y + r.height / 2)} click 1`);
+const win = sh('xdotool search --name "^Probe$" | tail -1').trim();
+sh(`xdotool windowmove ${win} 0 0`); await sleep(200); await look();
+{
+  key('ctrl+shift+n');
+  const opened = await until(s => s.two && s.w2 === 400 && s.h2 === 300 && s.input2);
+  const win2 = sh('for i in $(seq 40); do W=$(xdotool search --name "^Probe2$" | tail -1); [ -n "$W" ] && break; sleep .05; done; echo $W').trim();
+  sh(`xdotool windowmove ${win2} 940 60`); await sleep(300);
+  const { box: b2 } = await look2();
+  check('开第二个窗口：内容区正好 400×300，主窗口大小不变，视口各报各的', opened && b2?.w === 400 && b2.h === 300 && now.w === 900 && now.h === 600, { opened, b2, now: [now.w, now.h, now.w2, now.h2], log: log() });
+
+  const before = now.typed;
+  click2(now.input2); await sleep(150); type('bee');
+  const two = await until(s => s.typed2 === 'bee');
+  click(now.input); await sleep(150); key('End'); type('zz');
+  check('两个窗口的输入框各打各的字；键盘换窗口时 @focus、@blur 都来', two && await until(s => s.typed === `${before}zz` && s.typed2 === 'bee' && s.log2.includes('focus') && s.log2.at(-1) === 'blur'), { typed: now.typed, typed2: now.typed2, log2: now.log2 });
+
+  click(now.term); await enter('clear; echo KEEP-$((30+3)); T=77');
+  await until(s => s.screen.includes('KEEP-33'));
+  key('ctrl+shift+m');
+  await until(s => s.term?.width > 380 && s.term.width < 395); await sleep(200);
+  const { px } = await look2(), inTwo = bbox(px, isTerm, [at2.x, at2.y, at2.x + 400, at2.y + 300]), inOne = bbox(px, isTerm, [at.x, at.y, at.x + 440, at.y + 600]);
+  click2(now.term); await enter('echo moved-$T');
+  check('终端整个搬到第二个窗口：画面跟过去，原来的内容和 shell 里的变量都在，接着能打字', inTwo?.w > 380 && !inOne && await until(s => s.screen.includes('KEEP-33') && s.screen.includes('\nmoved-77')), { inTwo, inOne, term: now.term, screen: lines().slice(-4), log: log() });
+
+  type('echo '); key('ctrl+space'); await sleep(250); type('nihao'); await sleep(350); key('space');
+  const pinyin = await until(s => s.screen.includes('echo 你好'));
+  key('ctrl+space'); key('ctrl+c');
+  check('搬到第二个窗口的终端照样能用拼音', pinyin, lines().slice(-3));
+
+  sh(`xdotool windowsize ${win2} 440 360`);
+  const sized = await until(s => s.w2 === 440 && s.h2 === 360 && s.w === 900 && s.h === 600);
+  sh(`xdotool windowsize ${win2} 50 50`);
+  check('拖第二个窗口：只有它自己重新排版，缩到它自己的最小尺寸为止', sized && await until(s => s.w2 === 200 && s.h2 === 160 && s.w === 900), [now.w, now.h, now.w2, now.h2]);
+
+  key('alt+F4'); // 键盘在第二个窗口上，要真按键，窗口管理器才接得到
+  const shut = await until(s => !s.two && s.log2.at(-1) === 'close' && s.term?.width > 400);
+  await sleep(200); await look(); click(now.term); await enter('echo back-$T');
+  check('点第二个窗口的关闭：只关它，终端收回主窗口继续用', shut && !sh('xdotool search --name "^Probe2$"').trim() && await until(s => s.screen.includes('\nback-77')), { two: now.two, log2: now.log2, screen: lines().slice(-3), log: log() });
+}
+
+// ---------- 5. 改窗口大小 ----------
 const half = () => Math.abs(now.term.width - now.list.width) <= 2;
 const fits = async (w, h) => { const ok = await until(s => s.w === w && s.h === h && Math.abs(s.term?.width + s.list?.width + 2 - (w - 12)) <= 1); await sleep(150); const { box: b } = await look(); return { ok: ok && b?.w === w && b.h === h && half(), want: [w, h], got: [now.w, now.h], box: b, term: now.term?.width, list: now.list?.width }; };
 click(now.term); await sleep(100); key('F9');
@@ -182,13 +227,12 @@ const big = await fits(1100, 700);
 key('F10');
 const small = await fits(600, 400);
 check('程序改窗口大小：放大不留白边、能缩回去，对半的分栏始终对半', big.ok && small.ok && now.keys.includes('F9'), { big, small, keys: now.keys });
-const win = sh('xdotool search --name "^Probe$" | tail -1').trim();
 sh(`xdotool windowsize ${win} 760 500`);
 const byHand = await fits(760, 500);
 sh(`xdotool windowsize ${win} 100 100`);
 check('用户拖窗口：内容跟着变，缩到 320×200 为止', byHand.ok && await until(s => s.w === 320 && s.h === 200), { byHand, got: [now.w, now.h] });
 
-// ---------- 5. 空闲开销 ----------
+// ---------- 6. 空闲开销 ----------
 {
   key('ctrl+shift+q'); await sleep(1000);
   const [cpu, wakes] = sh(`P=$(pgrep -nx app); c() { awk '{print $14+$15}' /proc/$P/stat; }; w() { awk '/^Pid/{p=$2} /^voluntary/{print p, $2}' /proc/$P/task/*/status | sort; }; a=$(c); w >/tmp/w1; sleep 4; w >/tmp/w2; echo $(( ($(c)-a)*10 )) $(join /tmp/w1 /tmp/w2 | awk '{s+=$3-$2} END{print s}')`).split(' ').map(Number);
@@ -208,7 +252,7 @@ sh('for i in $(seq 40); do pgrep -x app >/dev/null || break; sleep .05; done');
 check('应用要求“关窗时缩到托盘”，但系统没有托盘：点关闭就正常退出，不会藏起来找不回', !sh('pgrep -x app').trim(), log());
 sh('pkill -x app');
 
-// ---------- 6. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
+// ---------- 7. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
 daemon('weston --backend=x11 --width=1300 --height=820 --socket=wl-k --idle-time=0 >/tmp/weston.log 2>&1');
 sh('for i in $(seq 60); do [ -S /tmp/xdg/wl-k ] && break; sleep .1; done; sleep .5');
 const way = await start({ GDK_BACKEND: 'wayland', WAYLAND_DISPLAY: 'wl-k' });
@@ -221,5 +265,10 @@ if (way && box) {
   const typedOk = await until(s => s.screen.includes('\nway-42'));
   wheel(now.list, 5, 5);
   check('Wayland：打字和滚轮正常', typedOk && await until(s => s.scrollTop > 100), { screen: lines().slice(-3), top: now.scrollTop });
+  key('ctrl+shift+n');
+  const opened = await until(s => s.w2 === 400 && s.h2 === 300 && s.input2); await sleep(300);
+  const { box: b2 } = await look2();
+  if (b2) { click2(now.input2); await sleep(150); type('sea'); }
+  check('Wayland：第二个窗口内容区正好 400×300，能打字', opened && b2?.w === 400 && b2.h === 300 && await until(s => s.typed2 === 'sea'), { opened, b2, got: [now.w2, now.h2, now.typed2], log: log() });
 }
 finish();

@@ -39,9 +39,6 @@ static inline MacWin *mw(void) { return g_kw->plat ? (MacWin *)g_kw->plat : &g_m
 #define g_doc (mw()->doc)
 #define g_edit (mw()->edit)
 #define g_scroll (mw()->scroll)
-// 临时切到第 i 个窗口，出了这个作用域自动切回来。中间可能收帧、关窗口，所以记编号不记指针
-static inline void mac_back(uint32_t *was) { if (!core_win_use(*was)) core_win_use(0); }
-#define IN_WIN(i) __attribute__((cleanup(mac_back), unused)) uint32_t was_win_ = core_win(); core_win_use(i)
 extern FrameInfo g_fi; // 最近一帧的耗时
 extern uint32_t g_frames, g_rejects, g_draws;
 extern bool g_mac_capturing; // 截图期间置 true：画布按当前状态现画

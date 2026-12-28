@@ -935,25 +935,16 @@ static void hl_flush_damage(void) {
   g_dmg_vp_sum += (double)g_win_w * g_win_h;
 }
 static double elapsed_ms(uint64_t t0) { return (double)(kuaw_now() - t0) / 1e6; }
-/** 挨个切到每个开着的窗口，做完切回来 */
-#define EACH_WIN(...)                                                     \
-  do {                                                                    \
-    KWin *was_ = g_kw;                                                    \
-    for (uint32_t i_ = 0; i_ < (g_win_n > 1 ? KWIN_MAX : 1u); i_++) {     \
-      if (g_win_n > 1 && (!core_win_use(i_) || (i_ && !g_kw->opened))) continue; \
-      __VA_ARGS__;                                                        \
-    }                                                                     \
-    g_kw = was_;                                                          \
-  } while (0)
 static void hl_render(void) {
   uint64_t t = kuaw_now();
   g_measured = 0;
   g_fi.laid = false;
-  EACH_WIN({
+  IN_WIN(core_win());
+  EACH_WIN(i) {
     if (core_layout(g_win_w, g_win_h)) g_fi.laid = true;
     field_sync();
     hl_flush_damage();
-  });
+  }
   g_fi.measured = g_measured;
   g_fi.layout_ms = elapsed_ms(t);
   g_fi.draw_ms = 0.0;
@@ -967,7 +958,13 @@ static void hl_advance(uint64_t to) {
     g_vclock = to - g_vclock > frame ? g_vclock + frame : to;
     core_anim_tick(g_vclock, &nl);
     if (nl) hl_render();
-    else EACH_WIN({ field_sync(); hl_flush_damage(); });
+    else {
+      IN_WIN(core_win());
+      EACH_WIN(i) {
+        field_sync();
+        hl_flush_damage();
+      }
+    }
   }
   g_vclock = to;
 }
