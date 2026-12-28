@@ -2,49 +2,10 @@
 // D-Bus 走 GTK 已经带进来的 GIO，不加依赖。只被 linux.c 包含。
 // 单开一条连接，不用 GTK 那条：规范里没有“移除图标”，桌面只在连接断开时才把它收走。
 #pragma once
-#include <stdarg.h>
+#include "dbus.h"
 #define SNI "org.kde.StatusNotifierItem"
 #define SNI_HOST "org.kde.StatusNotifierWatcher"
 #define DBUSMENU "com.canonical.dbusmenu"
-
-typedef struct {
-  char *b;
-  size_t n, cap;
-} Txt; // GVariant 的文字写法，拼好了交给 g_variant_parse
-static void txt_add(Txt *t, const char *s, size_t n) {
-  if (t->n + n + 1 > t->cap) t->b = realloc(t->b, t->cap = (t->n + n + 1) * 2);
-  memcpy(t->b + t->n, s, n);
-  t->b[t->n += n] = 0;
-}
-__attribute__((format(printf, 2, 3))) static void txt_f(Txt *t, const char *f, ...) {
-  char b[256];
-  va_list a;
-  va_start(a, f);
-  int n = vsnprintf(b, sizeof b, f, a);
-  va_end(a);
-  txt_add(t, b, n < (int)sizeof b ? (size_t)n : sizeof b - 1);
-}
-static void txt_str(Txt *t, const char *s, size_t n) { // 带引号的字符串
-  txt_add(t, "'", 1);
-  for (size_t i = 0; i < n; i++) {
-    if ((uint8_t)s[i] < 32) txt_add(t, " ", 1);
-    else {
-      if (s[i] == '\'' || s[i] == '\\') txt_add(t, "\\", 1);
-      txt_add(t, s + i, 1);
-    }
-  }
-  txt_add(t, "'", 1);
-}
-static void *txt_done(Txt *t) { // 用完要 g_variant_unref
-  void *e = NULL, *v = t->b ? G.g_variant_parse(NULL, t->b, NULL, NULL, &e) : NULL;
-  if (e) {
-    fprintf(stderr, "托盘内容拼错了: %.200s\n", t->b);
-    G.g_error_free(e);
-  }
-  free(t->b);
-  *t = (Txt){0};
-  return v;
-}
 
 static struct {
   void *conn;
@@ -343,15 +304,10 @@ static bool tray_connect(void) {
   static const struct {
     void *call, *get, *set, *pad[8];
   } vt = {(void *)tray_call, (void *)tray_prop, NULL, {0}}; // GDBusInterfaceVTable
-  if (!G.g_dbus_address_get_for_bus_sync || !G.g_dbus_connection_new_for_address_sync || !G.g_dbus_connection_close_sync || !G.g_dbus_node_info_new_for_xml || !G.g_dbus_node_info_lookup_interface ||
-      !G.g_dbus_connection_register_object || !G.g_dbus_connection_call || !G.g_dbus_connection_call_finish || !G.g_dbus_connection_emit_signal || !G.g_dbus_connection_get_unique_name ||
-      !G.g_dbus_method_invocation_return_value || !G.g_bus_watch_name_on_connection || !G.g_bus_unwatch_name || !G.g_variant_parse || !G.g_variant_unref || !G.g_variant_get_child_value ||
-      !G.g_variant_n_children || !G.g_variant_get_int32 || !G.g_variant_get_string || !G.g_error_free || !G.cairo_image_surface_get_data || !G.cairo_image_surface_get_stride || !G.cairo_surface_flush)
+  if (!G.g_dbus_node_info_new_for_xml || !G.g_dbus_node_info_lookup_interface || !G.g_dbus_connection_register_object || !G.g_dbus_connection_emit_signal || !G.g_dbus_method_invocation_return_value ||
+      !G.g_bus_watch_name_on_connection || !G.g_bus_unwatch_name || !G.g_variant_get_int32 || !G.cairo_image_surface_get_data || !G.cairo_image_surface_get_stride || !G.cairo_surface_flush)
     return false;
-  char *addr = G.g_dbus_address_get_for_bus_sync(2 /* 会话总线 */, NULL, NULL);
-  if (!addr) return false;
-  tray.conn = G.g_dbus_connection_new_for_address_sync(addr, 1 | 8 /* 客户端认证、连的是总线 */, NULL, NULL, NULL);
-  G.g_free(addr);
+  tray.conn = bus_open();
   if (!tray.conn) return false;
   static void *info; // 一直留着，登记过的对象还指着它
   if (!info) info = G.g_dbus_node_info_new_for_xml(TRAY_XML, NULL);

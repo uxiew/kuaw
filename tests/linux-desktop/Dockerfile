@@ -16,3 +16,7 @@ RUN mkdir -p /root/.config/fcitx5 \
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcurl4t64 && rm -rf /var/lib/apt/lists/*
 # 真的托盘：Xfce 的面板，自己带 StatusNotifier 宿主；gdbus 用来直接问我们登记的图标和菜单
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xfce4-panel libglib2.0-bin && rm -rf /var/lib/apt/lists/*
+# Wayland 上的全局热键：桌面门户的前端用真的，后端是 portal-backend.py（-dev 里有它要的接口定义）
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xdg-desktop-portal xdg-desktop-portal-dev python3-gi && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /root/.config/xdg-desktop-portal /usr/share/xdg-desktop-portal/portals && printf '[preferred]\ndefault=probe\n' > /root/.config/xdg-desktop-portal/portals.conf \
+    && printf '[portal]\nDBusName=org.freedesktop.impl.portal.desktop.probe\nInterfaces=org.freedesktop.impl.portal.GlobalShortcuts;\nUseIn=probe\n' > /usr/share/xdg-desktop-portal/portals/probe.portal

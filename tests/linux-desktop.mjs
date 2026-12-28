@@ -32,8 +32,8 @@ writeFileSync(join(dir, 'package.json'), JSON.stringify({
 }));
 cpSync(join(ROOT, 'tests/fixtures/linux/main.ts'), join(dir, 'src/main.ts'));
 await build(dir, 'linux', arch === 'amd64' ? 'x64' : 'arm64', bin);
-// --init 收尸；sleep 400：测试进程就算被强杀，容器也会自己退出
-const up = docker(['run', '-d', '--rm', '--init', '--network=none', '--name', NAME, IMAGE, 'sleep', '400']);
+// --init 收尸；sleep 500：测试进程就算被强杀，容器也会自己退出
+const up = docker(['run', '-d', '--rm', '--init', '--network=none', '--name', NAME, IMAGE, 'sleep', '500']);
 if (up.status) { check('起测试容器', false, up.stderr); finish(); }
 process.on('exit', () => { docker(['rm', '-f', NAME]); rmSync(dir, { recursive: true, force: true }); });
 docker(['cp', bin, `${NAME}:/root/app`]);
@@ -75,7 +75,7 @@ const log = () => sh('cat /tmp/app.log; pgrep -x app >/dev/null || echo 进程�
 {
   const abi = readFileSync(join(ROOT, 'native/platform/linux/gtk4_abi.h'), 'utf8').replace(/\/\/.*$/gm, '');
   const consts = [.../^\s*(\w+)_K\s*=\s*([^,\n]+?),?\s*$/gm[Symbol.matchAll](/enum \{([\s\S]*?)\};/.exec(abi)[1])].map(m => [m[1], m[2]]);
-  const HDR = '#define GDK_DISABLE_DEPRECATION_WARNINGS\n#include <gtk/gtk.h>\n#include <pango/pangocairo.h>\n#include <stdio.h>\n';
+  const HDR = '#define GDK_DISABLE_DEPRECATION_WARNINGS\n#include <gtk/gtk.h>\n#include <glib-unix.h>\n#include <pango/pangocairo.h>\n#include <stdio.h>\n';
   sh('cat > /tmp/c.c', `${HDR}int main(void){${consts.map(([n, v]) => `if((long)(${n})!=(long)(${v}))printf("${n} 表里是 %ld，真的是 %ld；",(long)(${v}),(long)(${n}));`).join('\n')}printf("完");}`);
   const wrong = sh('gcc -w /tmp/c.c -o /tmp/c $(pkg-config --cflags gtk4) 2>&1 && /tmp/c');
   check(`gtk4_abi.h 的 ${consts.length} 个常量和真 GTK4 头文件一致`, consts.length > 30 && wrong === '完', wrong);
@@ -83,7 +83,7 @@ const log = () => sh('cat /tmp/app.log; pgrep -x app >/dev/null || echo 进程�
   sh('cat > /tmp/a.c', HDR);
   const real = sh('cd /tmp && gcc -w -fsyntax-only -aux-info /tmp/aux.txt /tmp/a.c $(pkg-config --cflags gtk4) && grep -hoE "extern .*\\);" /tmp/aux.txt');
   const split = a => { const out = ['']; let d = 0; for (const c of a) { if (c === '(') d++; if (c === ')') d--; if (c === ',' && !d) out.push(''); else out[out.length - 1] += c; } return out.map(s => s.trim()).filter(s => s && s !== 'void'); };
-  const CALLBACK = /^(GCallback|GAsyncReadyCallback|GtkTickCallback|GtkDrawingAreaDrawFunc|GSourceFunc|GDestroyNotify|GClosureNotify|GBusName(Appeared|Vanished)Callback|g(const)?pointer)$/;
+  const CALLBACK = /^(GCallback|GAsyncReadyCallback|GtkTickCallback|GtkDrawingAreaDrawFunc|GSourceFunc|GDestroyNotify|GClosureNotify|GBusName(Appeared|Vanished)Callback|GDBusSignalCallback|GUnixFDSourceFunc|g(const)?pointer)$/;
   /** 只比会影响传参的部分：指针、浮点、64 位、其余（枚举、int、bool） */
   const kind = raw => {
     let s = raw.replace(/\b(const|struct|enum|volatile)\b/g, '').trim();
@@ -94,14 +94,19 @@ const log = () => sh('cat /tmp/app.log; pgrep -x app >/dev/null || echo 进程�
     if (/^(g?double|g?float|void)$/.test(s)) return s.replace(/^g/, '');
     return /^(g?size_t|gs?size|gssize|ptrdiff_t|GType|g?u?long|unsigned long|long( unsigned)?( int)?|g?u?int64(_t)?)$/.test(s) ? '64 位' : '32 位';
   };
-  const fns = [.../^\s*(.+?)\(\*(\w+)\)\((.*)\);/gm[Symbol.matchAll](/typedef struct Gtk4Api \{([\s\S]*?)\} Gtk4Api;/.exec(abi)[1])];
-  const off = fns.flatMap(([, ret, name, args]) => {
+  const table = src => [.../^\s*(.+?)\(\*(\w+)\)\((.*)\);/gm[Symbol.matchAll](src)];
+  const differ = (fns, real) => fns.flatMap(([, ret, name, args]) => {
     const m = new RegExp(`^extern (.+?)\\b${name} \\((.*)\\);`, 'm').exec(real);
     if (!m) return [`${name} 头文件里没有`];
     const mine = [ret, ...split(args)].map(kind).join(), true_ = [m[1], ...split(m[2])].map(kind).join();
     return mine === true_ ? [] : [`${name} 表里 ${mine}，真的 ${true_}`];
   });
+  const fns = table(/typedef struct Gtk4Api \{([\s\S]*?)\} Gtk4Api;/.exec(abi)[1]), off = differ(fns, real);
   check(`gtk4_abi.h 的 ${fns.length} 个函数签名和真 GTK4 头文件一致`, fns.length > 100 && !off.length, off.join('；'));
+  sh('cat > /tmp/x.c', '#include <xcb/xcb.h>\n#include <stddef.h>\nint printf(const char *, ...);int main(void){printf("%d %d %d %d %d %d",(int)offsetof(xcb_setup_t,min_keycode),(int)offsetof(xcb_key_press_event_t,time),(int)offsetof(xcb_key_press_event_t,state),(int)sizeof(xcb_get_keyboard_mapping_reply_t),(int)offsetof(xcb_mapping_notify_event_t,request),(int)sizeof(xcb_screen_iterator_t));}');
+  const xfns = table(/typedef struct XcbApi \{([\s\S]*?)\} XcbApi;/.exec(readFileSync(join(ROOT, 'native/platform/linux/hotkey.h'), 'utf8'))[1]);
+  const xoff = differ(xfns, sh('cd /tmp && gcc -w -fsyntax-only -aux-info /tmp/aux2.txt /tmp/x.c && grep -hoE "extern .*\\);" /tmp/aux2.txt')), sizes = sh('gcc -w /tmp/x.c -o /tmp/x && /tmp/x');
+  check(`hotkey.h 的 ${xfns.length} 个 xcb 函数和结构和真头文件一致`, xfns.length > 10 && !xoff.length && sizes === '34 4 28 32 4 16', [xoff, sizes]);
 }
 
 // ---------- 2. X11 ----------
@@ -310,7 +315,44 @@ sh('pkill -x app');
   sh('pkill -x tray-app; pkill -x xfce4-panel; pkill -f panel/wrapper');
 }
 
-// ---------- 8. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
+// ---------- 8. 全局热键：X11 上真按键 ----------
+const hot = join(dir, 'hotkey');
+mkdirSync(join(hot, 'src'), { recursive: true });
+writeFileSync(join(hot, 'package.json'), JSON.stringify({ name: 'hotkey-probe', version: '0.0.1', type: 'module', kuaw: { title: 'HotkeyProbe', width: 400, height: 300 }, dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' } }));
+cpSync(join(ROOT, 'tests/fixtures/linux/hotkey.ts'), join(hot, 'src/main.ts'));
+await build(hot, 'linux', arch === 'amd64' ? 'x64' : 'arm64', join(hot, 'app'));
+docker(['cp', join(hot, 'app'), `${NAME}:/root/hotkey-app`]);
+const hotState = out => { try { return JSON.parse(sh(`cat ${out}`)); } catch { return { ready: {}, fired: [] }; } };
+/** 起一个，等它把每个键的登记结果都报上来 */
+const hotStart = async (out, keys, extra) => {
+  daemon('/root/hotkey-app >/tmp/hot.log 2>&1', { ...extra, PROBE_KEYS: keys.join(), PROBE_OUT: out });
+  for (const end = Date.now() + 8000; Date.now() < end && Object.keys(hotState(out).ready).length < keys.length;) await sleep(60);
+  return hotState(out).ready;
+};
+const hotUntil = async (out, want) => { for (const end = Date.now() + 3000; ;) { const f = hotState(out).fired.join(); if (f === want || Date.now() > end) return f; await sleep(60); } };
+{
+  const r = await hotStart('/tmp/h1.json', ['Mod+Shift+K', 'Ctrl+Alt+J', 'F8', 'Super+Space', 'Ctrl+Shift+K', 'Alt+/']);
+  const two = await hotStart('/tmp/h2.json', ['F8', 'F7']);
+  check('全局热键：能登记；重复的和别的程序占着的如实返回失败', Object.values(r).join() === 'true,true,true,true,false,true' && two.F8 === false && two.F7 === true, { r, two });
+  key('F8', 'super+space', 'alt+slash', 'shift+F8', 'F7');
+  let want = 'F8,Super+Space,Alt+/';
+  const plain = await hotUntil('/tmp/h1.json', want), other = await hotUntil('/tmp/h2.json', 'F7');
+  check('全局热键：窗口没有焦点也收得到，多按了 Shift 不算，两个程序互不串', plain === want && other === 'F7', { plain, other });
+  key('Num_Lock', 'F8', 'Caps_Lock', 'F8', 'Num_Lock', 'F8', 'Caps_Lock');
+  sh('xdotool keydown F8; sleep 1.2; xdotool keyup F8');
+  want += ',F8,F8,F8,F8';
+  const locks = await hotUntil('/tmp/h1.json', want);
+  check('全局热键：数字锁、大写锁开着照样响；按住不放只响一次', locks === want, locks);
+  key('ctrl+shift+k'); // 按中第一个，应用把 Ctrl+Alt+J 换成 Ctrl+Alt+Y
+  await sleep(300);
+  key('ctrl+alt+j', 'ctrl+alt+y'); sh('setxkbmap de; sleep .3; xdotool key ctrl+alt+y; sleep .2; setxkbmap us,ru; sleep .3; xdotool key ctrl+alt+y; sleep .2; setxkbmap us'); // 德语键盘的 Y 和 Z 是反的
+  want += ',Mod+Shift+K,Ctrl+Alt+Y,Ctrl+Alt+Y,Ctrl+Alt+Y';
+  const swapped = await hotUntil('/tmp/h1.json', want);
+  check('全局热键：注销的不再响，新加的马上能用；换了键盘布局跟着换位置', swapped === want, swapped);
+  sh('pkill -x hotkey-app');
+}
+
+// ---------- 9. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
 daemon('weston --backend=x11 --width=1300 --height=820 --socket=wl-k --idle-time=0 >/tmp/weston.log 2>&1');
 sh('for i in $(seq 60); do [ -S /tmp/xdg/wl-k ] && break; sleep .1; done; sleep .5');
 const way = await start({ GDK_BACKEND: 'wayland', WAYLAND_DISPLAY: 'wl-k' });
@@ -330,7 +372,30 @@ if (way && box) {
   check('Wayland：第二个窗口内容区正好 400×300，能打字', opened && b2?.w === 400 && b2.h === 300 && await until(s => s.typed2 === 'sea'), { opened, b2, got: [now.w2, now.h2, now.typed2], log: log() });
 }
 
-// ---------- 9. WebSocket：真 Linux、真 libcurl ----------
+sh('pkill -x app');
+{ // 全局热键在 Wayland 上要请桌面代劳。门户的前端是真的，格式不对、一个会话登记两次都会被它拒绝
+  const way = { GDK_BACKEND: 'wayland', WAYLAND_DISPLAY: 'wl-k', XDG_CURRENT_DESKTOP: 'probe' }, keys = ['Mod+Shift+K', 'Ctrl+Alt+J', 'F8', 'Super+Space', 'Alt+/'];
+  const press = names => sh(`echo ${names} > /tmp/portal.press; sleep .3`), heard = () => sh('cat /tmp/portal.log').trim().split('\n');
+  docker(['cp', join(HERE, 'portal-backend.py'), `${NAME}:/root/portal-backend.py`]);
+  const none = await hotStart('/tmp/h3.json', ['F8'], { ...way, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/no-bus' });
+  sh('pkill -x hotkey-app');
+  check('Wayland 全局热键：桌面不支持时如实返回失败', none.F8 === false, { none, log: sh('cat /tmp/hot.log') });
+  const backend = deny => { daemon('python3 /root/portal-backend.py >/tmp/backend.log 2>&1', { DENY: deny }); return sleep(800); };
+  await backend('');
+  daemon('/usr/libexec/xdg-desktop-portal >/tmp/portal-front.log 2>&1', way); await sleep(800);
+  const r = await hotStart('/tmp/h4.json', keys, way), first = heard();
+  check('Wayland 全局热键：一个会话里一次报齐，桌面的弹窗里看得到应用名', Object.values(r).join() === 'true,true,true,true,true' && first.length === 2 && first[1] === 'bind kuaw_hotkey_app CTRL+SHIFT+k=CTRL+SHIFT+k CTRL+ALT+j=CTRL+ALT+j F8=F8 LOGO+space=LOGO+space ALT+slash=ALT+slash | HotkeyProbe', { r, first, log: sh('cat /tmp/hot.log /tmp/backend.log /tmp/portal-front.log') });
+  press('F8 LOGO+space'); press('CTRL+SHIFT+k'); await sleep(800); press('CTRL+ALT+y CTRL+ALT+j');
+  const want = 'F8,Super+Space,Mod+Shift+K,Ctrl+Alt+Y', fired = await hotUntil('/tmp/h4.json', want), rest = heard().slice(2);
+  check('Wayland 全局热键：按了收得到；换键时先关旧会话再建新的，会话名不变（KDE 拿它记住用户改过的键）', fired === want && rest.length === 3 && rest[0] === 'close kuaw_hotkey_app' && rest[1] === 'create kuaw_hotkey_app' && rest[2].includes('CTRL+ALT+y') && !rest[2].includes('CTRL+ALT+j'), { fired, rest });
+  sh('pkill -x hotkey-app; sleep .4; pkill -f portal-backend.py'); await sleep(300);
+  await backend('F8');
+  const some = await hotStart('/tmp/h5.json', ['F8', 'Ctrl+Alt+J'], way);
+  check('Wayland 全局热键：用户在弹窗里去掉的那个返回失败，其余照常', some.F8 === false && some['Ctrl+Alt+J'] === true, some);
+  sh('pkill -x hotkey-app; pkill -f portal-backend.py; pkill -f xdg-desktop-portal');
+}
+
+// ---------- 10. WebSocket：真 Linux、真 libcurl ----------
 { // 服务端在外面的 Node 里，所以单开一个能联网的容器
   const host = 'host.docker.internal', cert = makeCert([`DNS:${host}`]), hl = join(dir, 'hl'), p = await prepare('linux', { out: '/tmp/ws.json', pem: cert.pem, host, bind: '0.0.0.0' });
   await buildNative({ target: 'linux', arch: arch === 'amd64' ? 'x64' : 'arm64', kind: 'headless', out: hl });

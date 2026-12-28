@@ -55,6 +55,7 @@ typedef struct {
   char css[512];             // 输入控件现在穿的样式
 } LxWin;
 #define LW_START .x = 120, .y = 80, .w = KUAW_W, .h = KUAW_H, .min_w = 320, .min_h = 200, .visible = true, .scale = 1.f
+static const char *g_app_title = KUAW_TITLE;
 static LxWin g_main_lw = {LW_START};
 static LxWin *lw(void) { return g_kw->plat ? (LxWin *)g_kw->plat : &g_main_lw; }
 #define g_win (lw()->win)
@@ -228,7 +229,7 @@ static bool load_gtk4(void) {
   BIND(g_dbus_node_info_lookup_interface); BIND(g_dbus_connection_register_object); BIND(g_dbus_connection_call); BIND(g_dbus_connection_call_finish);
   BIND(g_dbus_connection_emit_signal); BIND(g_dbus_connection_get_unique_name); BIND(g_dbus_method_invocation_return_value); BIND(g_bus_watch_name_on_connection);
   BIND(g_bus_unwatch_name); BIND(g_variant_parse); BIND(g_variant_unref); BIND(g_variant_get_child_value);
-  BIND(g_variant_n_children); BIND(g_variant_get_int32); BIND(g_variant_get_string); BIND(g_error_free);
+  BIND(g_variant_n_children); BIND(g_variant_get_int32); BIND(g_variant_get_string); BIND(g_error_free); BIND(g_dbus_connection_signal_subscribe); BIND(g_variant_lookup_value); BIND(g_variant_get_uint32); BIND(g_unix_fd_add);
   BIND(cairo_image_surface_get_data); BIND(cairo_image_surface_get_stride); BIND(cairo_surface_flush);
 #undef REQ
 #undef BIND
@@ -1012,6 +1013,7 @@ static void on_legacy_portal_resp(void *dlg, int resp, void *ud) {
 }
 
 #include "tray.h"
+#include "hotkey.h"
 typedef struct { uint32_t req, cmd, a, b, len, win; char s[]; } MainCmd; // win：给哪个窗口的。排队期间当前窗口可能已经换了
 static int exec_cmd_idle(void *ud) {
   MainCmd *mc = (MainCmd *)ud;
@@ -1138,7 +1140,7 @@ static int exec_cmd_idle(void *ud) {
   } else if (mc->cmd == CMD_TRAY) {
     tray_set(mc->req, mc->a, mc->s, mc->len); // 桌面没有托盘要如实说没有：应用以为有，关窗就只藏不退，用户再也找不回窗口
   } else if (mc->cmd == CMD_GLOBAL_KEY) {
-    host_emit(EV_REPLY, mc->req, (mc->a && (mc->b & GKEY_REG_BIT)) ? 0u : 1u, "", 0); // 全局热键还没接：注册失败，注销照常成功
+    hotkey_cmd(mc->req, mc->a, mc->b, mc->s, mc->len);
   } else if (mc->cmd == CMD_WINDOW) {
     char wbuf[96];
     bool is_max = (g_win && G.gtk_window_is_maximized) ? (G.gtk_window_is_maximized(g_win) != 0) : g_win_maximized;
@@ -1665,6 +1667,7 @@ static void lx_make(const char *title, int w, int h) {
   g_win_h = h;
   g_win = G.gtk_window_new();
   G.gtk_window_set_title(g_win, title);
+  g_app_title = title;
   G.g_signal_connect_data(g_win, "close-request", (GCallback)on_close_req, at, NULL, 0);
   if (G.gtk_window_is_active) G.g_signal_connect_data(g_win, "notify::is-active", (GCallback)on_active, at, NULL, 0);
 

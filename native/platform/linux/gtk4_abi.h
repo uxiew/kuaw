@@ -263,7 +263,7 @@ typedef struct Gtk4Api {
   const void *(*g_value_get_boxed)(const void *value);
   int (*gtk_window_is_active)(void *win);
 
-  // 托盘（tray.h）：GIO 的 D-Bus。全是可选的，缺一个就当没有托盘
+  // 托盘和全局热键（dbus.h、tray.h、hotkey.h）：GIO 的 D-Bus。全是可选的，缺了就当没有这个功能
   char *(*g_dbus_address_get_for_bus_sync)(int bus, void *cancel, void **err);
   void *(*g_dbus_connection_new_for_address_sync)(const char *addr, int flags, void *observer, void *cancel, void **err);
   int (*g_dbus_connection_close_sync)(void *conn, void *cancel, void **err);
@@ -284,6 +284,10 @@ typedef struct Gtk4Api {
   int (*g_variant_get_int32)(void *v);
   const char *(*g_variant_get_string)(void *v, size_t *len);
   void (*g_error_free)(void *err);
+  unsigned int (*g_dbus_connection_signal_subscribe)(void *conn, const char *sender, const char *iface, const char *member, const char *path, const char *arg0, int flags, void *cb, void *data, void *destroy);
+  void *(*g_variant_lookup_value)(void *dict, const char *key, const void *type);
+  unsigned int (*g_variant_get_uint32)(void *v);
+  unsigned int (*g_unix_fd_add)(int fd, int cond, int (*fn)(int fd, int cond, void *data), void *data);
   unsigned char *(*cairo_image_surface_get_data)(void *surf);
   int (*cairo_image_surface_get_stride)(void *surf);
   void (*cairo_surface_flush)(void *surf);
