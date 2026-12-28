@@ -79,7 +79,7 @@ export async function npmPack(outDir?: string): Promise<{ name: string; file: st
     for (const f of walk(join(dir, 'src'))) if (f.endsWith('.d.ts')) files.push({ name: staged(f, '.d.ts'), data: Buffer.from(rewrite(readFileSync(f, 'utf8'), f, '.js')) }); // 手写的声明 tsc 不会输出
     const sources = [join(dir, 'bin'), ...(pkg === 'cli' ? [NATIVE] : [])].filter(d => readdirSync(dirname(d)).includes(d.split(/[\\/]/).at(-1)!)).flatMap(walk);
     for (const f of sources) files.push({ name: staged(f, ''), data: /\.mjs$/.test(f) ? Buffer.from(rewrite(readFileSync(f, 'utf8'), f, '.mjs')) : readFileSync(f), mode: f.startsWith(join(dir, 'bin')) ? 0o755 : 0o644 });
-    if (pkg === 'cli') files.push({ name: 'README.md', data: readFileSync(join(ROOT, 'README.md')) });
+    if (pkg === 'cli') for (const name of ['README.md', 'NOTICE']) files.push({ name, data: readFileSync(join(ROOT, name)) });
     files.push({ name: 'LICENSE', data: readFileSync(join(ROOT, 'LICENSE')) });
     files.push({ name: 'package.json', data: manifest(pkg) });
     files.sort((a, b) => (a.name < b.name ? -1 : 1));

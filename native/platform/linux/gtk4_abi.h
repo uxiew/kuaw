@@ -21,6 +21,8 @@ typedef int (*GtkTickCallback)(void *widget, void *frame_clock, void *user_data)
 
 enum {
   CAIRO_FORMAT_ARGB32_K = 0,
+  GTK_ACCESSIBLE_PROPERTY_LABEL_K = 4,
+  GTK_ACCESSIBLE_ROLE_TEXT_BOX_K = 68,
   CAIRO_FILL_RULE_WINDING_K = 0,
   CAIRO_FILL_RULE_EVEN_ODD_K = 1,
   CAIRO_LINE_CAP_ROUND_K = 1,
@@ -263,7 +265,7 @@ typedef struct Gtk4Api {
   const void *(*g_value_get_boxed)(const void *value);
   int (*gtk_window_is_active)(void *win);
 
-  // 托盘和全局热键（dbus.h、tray.h、hotkey.h）：GIO 的 D-Bus。全是可选的，缺了就当没有这个功能
+  // 托盘、全局热键和读屏（dbus.h、tray.h、hotkey.h、atspi.h）：GIO 的 D-Bus。全是可选的，缺了就当没有这个功能
   char *(*g_dbus_address_get_for_bus_sync)(int bus, void *cancel, void **err);
   void *(*g_dbus_connection_new_for_address_sync)(const char *addr, int flags, void *observer, void *cancel, void **err);
   int (*g_dbus_connection_close_sync)(void *conn, void *cancel, void **err);
@@ -284,11 +286,31 @@ typedef struct Gtk4Api {
   int (*g_variant_get_int32)(void *v);
   const char *(*g_variant_get_string)(void *v, size_t *len);
   void (*g_error_free)(void *err);
-  void (*g_set_prgname)(const char *name);
   unsigned int (*g_dbus_connection_signal_subscribe)(void *conn, const char *sender, const char *iface, const char *member, const char *path, const char *arg0, int flags, void *cb, void *data, void *destroy);
   void *(*g_variant_lookup_value)(void *dict, const char *key, const void *type);
   unsigned int (*g_variant_get_uint32)(void *v);
   unsigned int (*g_unix_fd_add)(int fd, int cond, int (*fn)(int fd, int cond, void *data), void *data);
+  void (*g_bus_get)(int bus, void *cancel, GAsyncReadyCallback cb, void *data);
+  void *(*g_bus_get_finish)(void *res, void **err);
+  void (*g_dbus_connection_new_for_address)(const char *addr, int flags, void *observer, void *cancel, GAsyncReadyCallback cb, void *data);
+  void *(*g_dbus_connection_new_for_address_finish)(void *res, void **err);
+  unsigned int (*g_dbus_connection_register_subtree)(void *conn, const char *path, const void *vtable, int flags, void *data, void *destroy, void **err);
+  void *(*g_dbus_interface_info_ref)(void *info);
+  void (*g_dbus_method_invocation_return_dbus_error)(void *inv, const char *name, const char *msg);
+  void *(*g_malloc0)(size_t n);
+  void (*g_set_prgname)(const char *name);
+  size_t (*gtk_text_get_type)(void);
+  void *(*g_object_ref)(void *obj);
+  void *(*g_object_new)(size_t type, const char *first, ...);
+  void (*g_type_query)(size_t type, void *query);
+  size_t (*g_type_register_static_simple)(size_t parent, const char *name, unsigned int class_size, void *class_init, unsigned int inst_size, void *inst_init, int flags);
+  void (*g_type_add_interface_static)(size_t type, size_t iface, const void *info);
+  size_t (*gtk_drawing_area_get_type)(void);
+  size_t (*gtk_accessible_get_type)(void);                                                          // 4.10 起能自己实现
+  void (*gtk_accessible_set_accessible_parent)(void *self, void *parent, void *next);               // 4.10
+  void (*gtk_accessible_update_property)(void *self, int first, ...);
+  void *(*gtk_at_spi_socket_new)(const char *bus_name, const char *path, void **err);               // 4.14
+  int (*gtk_widget_translate_coordinates)(void *from, void *to, double x, double y, double *ox, double *oy);
   unsigned char *(*cairo_image_surface_get_data)(void *surf);
   int (*cairo_image_surface_get_stride)(void *surf);
   void (*cairo_surface_flush)(void *surf);

@@ -1003,7 +1003,7 @@ await pty.spawn({ cwd: '/tmp', typeAtPrompt: 'htop -d 10' });
 
 ### 7.1 跨平台统一无障碍属性
 
-Linux 还没接上：下面这些属性可以照写，但 Orca 读不到。
+**Linux 上要 GTK 4.14 以上**（Ubuntu 24.04、Debian 13、Fedora 40 起）。再老的系统上，Orca 只读得到窗口标题和正在编辑的输入框。终端里的字还读不到，只报得出这里有个终端。
 
 C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility`）、Windows UI Automation（`WM_GETOBJECT` / `IAccessible`）、iOS VoiceOver（`UIAccessibility`）、Android TalkBack（`AccessibilityNodeProvider`）以及 `kuaw-headless` 暴露同一棵语义树：
 

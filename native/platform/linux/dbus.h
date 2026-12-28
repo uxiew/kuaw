@@ -1,4 +1,4 @@
-// tray.h 和 hotkey.h 共用：连会话总线、拼要发出去的内容。走 GTK 已经带进来的 GIO，不加依赖。
+// tray.h、hotkey.h、atspi.h 共用：连会话总线、拼要发出去的内容。走 GTK 已经带进来的 GIO，不加依赖。
 #pragma once
 #include <stdarg.h>
 
@@ -22,7 +22,8 @@ __attribute__((format(printf, 2, 3))) static void txt_f(Txt *t, const char *f, .
 static void txt_str(Txt *t, const char *s, size_t n) { // 带引号的字符串
   txt_add(t, "'", 1);
   for (size_t i = 0; i < n; i++) {
-    if ((uint8_t)s[i] < 32) txt_add(t, " ", 1);
+    if (s[i] == '\n') txt_add(t, "\\n", 2);
+    else if ((uint8_t)s[i] < 32) txt_add(t, " ", 1);
     else {
       if (s[i] == '\'' || s[i] == '\\') txt_add(t, "\\", 1);
       txt_add(t, s + i, 1);

@@ -44,6 +44,10 @@ static char **lx_environ(void) { return environ; }
 #endif
 
 static Gtk4Api G;
+typedef struct {
+  uint32_t id, label, value; // label、value 是内容的散列
+  bool focused;
+} AxSaid; // 告诉过读屏软件的样子
 // 每个窗口一份：系统窗口、画布、输入框控件、输入法，挂在 KWin.plat 上。下面的 g_win、g_area 这些名字说的都是当前窗口（g_kw）的
 typedef struct {
   void *win, *sizer, *fixed, *area, *ed_single, *ed_pass, *ed_multi, *ed_buf, *active_ed;
@@ -53,6 +57,12 @@ typedef struct {
   bool visible, maximized, topmost, fullscreen, im_composing, surf_composing;
   uint32_t titlebar, im_for; // im_for：输入法现在服务哪个表面
   char css[512];             // 输入控件现在穿的样式
+  void *ax_socket;           // 读屏（atspi.h）：GTK 的树里接我们那棵的地方
+  char *ax_up;               // 接在哪个对象下面
+  AxItem *ax;                // 节点清单，ax_stale = 画面变过，要重新收集
+  AxSaid *ax_said;
+  uint32_t ax_n, ax_said_n;
+  bool ax_stale;
 } LxWin;
 #define LW_START .x = 120, .y = 80, .w = KUAW_W, .h = KUAW_H, .min_w = 320, .min_h = 200, .visible = true, .scale = 1.f
 static const char *g_app_title = KUAW_TITLE;
@@ -229,7 +239,12 @@ static bool load_gtk4(void) {
   BIND(g_dbus_node_info_lookup_interface); BIND(g_dbus_connection_register_object); BIND(g_dbus_connection_call); BIND(g_dbus_connection_call_finish);
   BIND(g_dbus_connection_emit_signal); BIND(g_dbus_connection_get_unique_name); BIND(g_dbus_method_invocation_return_value); BIND(g_bus_watch_name_on_connection);
   BIND(g_bus_unwatch_name); BIND(g_variant_parse); BIND(g_variant_unref); BIND(g_variant_get_child_value);
-  BIND(g_variant_n_children); BIND(g_variant_get_int32); BIND(g_variant_get_string); BIND(g_error_free); BIND(g_dbus_connection_signal_subscribe); BIND(g_variant_lookup_value); BIND(g_variant_get_uint32); BIND(g_unix_fd_add); BIND(g_set_prgname);
+  BIND(g_variant_n_children); BIND(g_variant_get_int32); BIND(g_variant_get_string); BIND(g_error_free); BIND(g_dbus_connection_signal_subscribe); BIND(g_variant_lookup_value); BIND(g_variant_get_uint32); BIND(g_unix_fd_add);
+  BIND(g_bus_get); BIND(g_bus_get_finish); BIND(g_dbus_connection_new_for_address); BIND(g_dbus_connection_new_for_address_finish);
+  BIND(g_dbus_connection_register_subtree); BIND(g_dbus_interface_info_ref); BIND(g_dbus_method_invocation_return_dbus_error); BIND(g_malloc0); BIND(g_set_prgname); BIND(gtk_text_get_type);
+  BIND(g_object_ref); BIND(g_object_new); BIND(g_type_query); BIND(g_type_register_static_simple);
+  BIND(g_type_add_interface_static); BIND(gtk_drawing_area_get_type); BIND(gtk_accessible_get_type); BIND(gtk_accessible_set_accessible_parent);
+  BIND(gtk_accessible_update_property); BIND(gtk_at_spi_socket_new); BIND(gtk_widget_translate_coordinates);
   BIND(cairo_image_surface_get_data); BIND(cairo_image_surface_get_stride); BIND(cairo_surface_flush);
 #undef REQ
 #undef BIND
@@ -725,6 +740,11 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   G.gtk_widget_set_size_request(g_active_ed, (int)ceilf(fmaxf(8.f, iw)), (int)ceilf(fmaxf(14.f, ih)));
   G.gtk_fixed_move(g_fixed, g_active_ed, ix, iy + dy);
   if (!G.gtk_widget_get_visible(g_active_ed)) {
+    if (G.gtk_accessible_update_property) { // 读屏念的名字。三个输入框控件轮流给所有输入框用，每次都要换
+      char *label = n->alen ? strndup(n->aria, n->alen) : strndup(n->hlen ? n->hint : "", n->hlen);
+      G.gtk_accessible_update_property(g_active_ed, GTK_ACCESSIBLE_PROPERTY_LABEL_K, label, -1);
+      free(label);
+    }
     G.gtk_widget_set_visible(g_active_ed, 1);
     G.gtk_widget_grab_focus(g_active_ed);
   }
@@ -768,12 +788,14 @@ static void lx_win_size(int w, int h) {
   G.gtk_window_set_default_size(g_win, ww, wh);
   G.gtk_widget_set_size_request(g_sizer, g_min_w, g_min_h); // 只留最小尺寸，否则窗口再也缩不回来
 }
+static void ax_changed(void);
 static void lx_redraw(void) { // 哪个窗口有要重画的地方就排哪个。鼠标在一个窗口里动，可能要重画另一个：清掉那边选中的文字、取消那边的悬停
   IN_WIN(core_win());
   EACH_WIN(i) {
     KDamage peek;
     if (g_area && core_peek_damage((float)g_win_w, (float)g_win_h, &peek)) G.gtk_widget_queue_draw(g_area);
   }
+  ax_changed();
 }
 static void lx_relayout(void) {
   lx_clock();
@@ -801,6 +823,7 @@ static void lx_relayout(void) {
   }
   g_fi.measured = g_measured;
   g_fi.layout_ms = (double)(kuaw_now() - t) / 1e6;
+  ax_changed();
 }
 
 void plat_frame(void) { lx_relayout(); }
@@ -1017,6 +1040,7 @@ static void on_legacy_portal_resp(void *dlg, int resp, void *ud) {
 
 #include "tray.h"
 #include "hotkey.h"
+#include "atspi.h"
 typedef struct { uint32_t req, cmd, a, b, len, win; char s[]; } MainCmd; // win：给哪个窗口的。排队期间当前窗口可能已经换了
 static int exec_cmd_idle(void *ud) {
   MainCmd *mc = (MainCmd *)ud;
@@ -1677,7 +1701,7 @@ static void lx_make(const char *title, int w, int h) {
   // GtkFixed 不会让里面的东西铺满，画布的尺寸只能由我们定；可一旦定死，它又成了窗口的最小尺寸，窗口就缩不小了。
   // 所以外面套一层 GtkOverlay：底层是个空的 g_sizer，自动铺满、报告窗口真实大小；g_fixed 是浮层，不计入最小尺寸，画布跟着 g_sizer 走
   void *root = G.gtk_overlay_new();
-  g_sizer = G.gtk_drawing_area_new();
+  g_sizer = ax_area_new();
   g_fixed = G.gtk_fixed_new();
   G.gtk_overlay_set_child(root, g_sizer);
   G.gtk_overlay_add_overlay(root, g_fixed);
@@ -1687,8 +1711,8 @@ static void lx_make(const char *title, int w, int h) {
   G.gtk_drawing_area_set_draw_func(g_area, on_draw, at, NULL);
   G.gtk_fixed_put(g_fixed, g_area, 0, 0);
 
-  g_ed_single = G.gtk_text_new();
-  g_ed_pass = G.gtk_text_new();
+  g_ed_single = ax_text_new();
+  g_ed_pass = ax_text_new();
   G.gtk_text_set_visibility(g_ed_pass, 0);
   g_ed_multi = G.gtk_text_view_new();
   g_ed_buf = G.gtk_text_view_get_buffer(g_ed_multi);
@@ -1750,6 +1774,7 @@ static void lx_make(const char *title, int w, int h) {
   G.gtk_window_set_child(g_win, root);
   G.gtk_widget_realize(g_win); // 标题栏这时才建好，之后才量得准
   lx_win_size(w, h);
+  ax_attach();
 }
 static void lx_scale(void) {
   int sf = G.gtk_widget_get_scale_factor(g_win);
@@ -1761,6 +1786,7 @@ bool kuaw_linux_open(const char *title, int w, int h) {
   if (G.g_set_prgname) G.g_set_prgname(app_name()); // 桌面拿它对上 .desktop 里的 StartupWMClass。不设就是空的，程序坞里没有图标
   if (!G.gtk_init_check()) return false;
   lx_make(title, w, h);
+  ax_start();
   core_reset();
   void *st = G.gtk_settings_get_default && G.g_object_get ? G.gtk_settings_get_default() : NULL;
   if (st) {
@@ -1807,6 +1833,7 @@ void plat_win_close(uint32_t win) {
   if (w) G.gtk_window_destroy(w);
   if (m->back_cr) G.cairo_destroy(m->back_cr);
   if (m->back_surf) G.cairo_surface_destroy(m->back_surf);
+  ax_detach(m);
   core_win_at(win)->plat = NULL;
   free(m);
 }

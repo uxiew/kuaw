@@ -31,12 +31,22 @@ writeFileSync(join(dir, 'package.json'), JSON.stringify({
   dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' },
 }));
 cpSync(join(ROOT, 'tests/fixtures/linux/main.ts'), join(dir, 'src/main.ts'));
-await build(dir, 'linux', arch === 'amd64' ? 'x64' : 'arm64', bin);
-// --init 收尸；sleep 500：测试进程就算被强杀，容器也会自己退出
-const up = docker(['run', '-d', '--rm', '--init', '--network=none', '--name', NAME, IMAGE, 'sleep', '500']);
+/** 小的被测应用：一个文件一个功能 */
+const probe = async (name, title) => {
+  const d = join(dir, name);
+  mkdirSync(join(d, 'src'), { recursive: true });
+  writeFileSync(join(d, 'package.json'), JSON.stringify({ name: `${name}-probe`, version: '0.0.1', type: 'module', kuaw: { title, width: 400, height: 300 }, dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' } }));
+  cpSync(join(ROOT, `tests/fixtures/linux/${name}.ts`), join(d, 'src/main.ts'));
+  await build(d, 'linux', arch === 'amd64' ? 'x64' : 'arm64', join(d, 'app'));
+};
+const PROBES = { tray: 'TrayProbe', hotkey: 'HotkeyProbe', reader: 'ReaderProbe' };
+await Promise.all([build(dir, 'linux', arch === 'amd64' ? 'x64' : 'arm64', bin), ...Object.entries(PROBES).map(p => probe(...p))]);
+// --init 收尸；sleep 600：测试进程就算被强杀，容器也会自己退出
+const up = docker(['run', '-d', '--rm', '--init', '--network=none', '--name', NAME, IMAGE, 'sleep', '600']);
 if (up.status) { check('起测试容器', false, up.stderr); finish(); }
 process.on('exit', () => { docker(['rm', '-f', NAME]); rmSync(dir, { recursive: true, force: true }); });
 docker(['cp', bin, `${NAME}:/root/app`]);
+for (const name of Object.keys(PROBES)) docker(['cp', join(dir, name, 'app'), `${NAME}:/root/${name}-app`]);
 
 const ENV = {
   DISPLAY: ':9', LANG: 'C.UTF-8', HOME: '/root', SHELL: '/bin/bash', GSK_RENDERER: 'cairo', GDK_BACKEND: 'x11', GTK_A11Y: 'none', XDG_RUNTIME_DIR: '/tmp/xdg',
@@ -75,7 +85,7 @@ const log = () => sh('cat /tmp/app.log; pgrep -x app >/dev/null || echo 进程�
 {
   const abi = readFileSync(join(ROOT, 'native/platform/linux/gtk4_abi.h'), 'utf8').replace(/\/\/.*$/gm, '');
   const consts = [.../^\s*(\w+)_K\s*=\s*([^,\n]+?),?\s*$/gm[Symbol.matchAll](/enum \{([\s\S]*?)\};/.exec(abi)[1])].map(m => [m[1], m[2]]);
-  const HDR = '#define GDK_DISABLE_DEPRECATION_WARNINGS\n#include <gtk/gtk.h>\n#include <glib-unix.h>\n#include <pango/pangocairo.h>\n#include <stdio.h>\n';
+  const HDR = '#define GDK_DISABLE_DEPRECATION_WARNINGS\n#include <gtk/gtk.h>\n#include <glib-unix.h>\n#include <gtk/a11y/gtkatspi.h>\n#include <pango/pangocairo.h>\n#include <stdio.h>\n';
   sh('cat > /tmp/c.c', `${HDR}int main(void){${consts.map(([n, v]) => `if((long)(${n})!=(long)(${v}))printf("${n} 表里是 %ld，真的是 %ld；",(long)(${v}),(long)(${n}));`).join('\n')}printf("完");}`);
   const wrong = sh('gcc -w /tmp/c.c -o /tmp/c $(pkg-config --cflags gtk4) 2>&1 && /tmp/c');
   check(`gtk4_abi.h 的 ${consts.length} 个常量和真 GTK4 头文件一致`, consts.length > 30 && wrong === '完', wrong);
@@ -83,7 +93,7 @@ const log = () => sh('cat /tmp/app.log; pgrep -x app >/dev/null || echo 进程�
   sh('cat > /tmp/a.c', HDR);
   const real = sh('cd /tmp && gcc -w -fsyntax-only -aux-info /tmp/aux.txt /tmp/a.c $(pkg-config --cflags gtk4) && grep -hoE "extern .*\\);" /tmp/aux.txt');
   const split = a => { const out = ['']; let d = 0; for (const c of a) { if (c === '(') d++; if (c === ')') d--; if (c === ',' && !d) out.push(''); else out[out.length - 1] += c; } return out.map(s => s.trim()).filter(s => s && s !== 'void'); };
-  const CALLBACK = /^(GCallback|GAsyncReadyCallback|GtkTickCallback|GtkDrawingAreaDrawFunc|GSourceFunc|GDestroyNotify|GClosureNotify|GBusName(Appeared|Vanished)Callback|GDBusSignalCallback|GUnixFDSourceFunc|g(const)?pointer)$/;
+  const CALLBACK = /^(GCallback|GAsyncReadyCallback|GtkTickCallback|GtkDrawingAreaDrawFunc|GSourceFunc|GDestroyNotify|GClosureNotify|GBusName(Appeared|Vanished)Callback|GDBusSignalCallback|GUnixFDSourceFunc|GClassInitFunc|GInstanceInitFunc|g(const)?pointer)$/;
   /** 只比会影响传参的部分：指针、浮点、64 位、其余（枚举、int、bool） */
   const kind = raw => {
     let s = raw.replace(/\b(const|struct|enum|volatile)\b/g, '').trim();
@@ -120,6 +130,7 @@ const ran = await start({ GTK_IM_MODULE: 'fcitx' });
 check('带终端的应用能启动，终端里出现提示符', ran, log());
 if (!ran) finish();
 let { box } = await look();
+check('窗口报的程序名就是命令名，和 .desktop 里的 StartupWMClass 对得上，程序坞才有图标', sh('xprop -id $(xdotool search --name "^Probe$" | tail -1) WM_CLASS').includes('"app", "app"'));
 check('窗口内容区正好是要求的 900×600', box?.w === 900 && box.h === 600 && await until(s => s.w === 900 && s.h === 600), { box, w: now.w, h: now.h });
 
 wheel(now.list, 5, 5);
@@ -262,12 +273,7 @@ sh('pkill -x app');
 
 // ---------- 7. 托盘：用真的 Xfce 面板去点 ----------
 {
-  const tray = join(dir, 'tray'), panelXml = '/root/.config/xfce4/xfconf/xfce-perchannel-xml';
-  mkdirSync(join(tray, 'src'), { recursive: true });
-  writeFileSync(join(tray, 'package.json'), JSON.stringify({ name: 'tray-probe', version: '0.0.1', type: 'module', kuaw: { title: 'TrayProbe', width: 400, height: 300 }, dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' } }));
-  cpSync(join(ROOT, 'tests/fixtures/linux/tray.ts'), join(tray, 'src/main.ts'));
-  await build(tray, 'linux', arch === 'amd64' ? 'x64' : 'arm64', join(tray, 'app'));
-  docker(['cp', join(tray, 'app'), `${NAME}:/root/tray-app`]);
+  const panelXml = '/root/.config/xfce4/xfconf/xfce-perchannel-xml';
   sh(`mkdir -p ${panelXml}`); docker(['cp', join(HERE, 'xfce4-panel.xml'), `${NAME}:${panelXml}/xfce4-panel.xml`]);
 
   const got = () => { try { return JSON.parse(sh('cat /tmp/tray.json')); } catch { return { log: [], ok: [] }; } };
@@ -316,12 +322,6 @@ sh('pkill -x app');
 }
 
 // ---------- 8. 全局热键：X11 上真按键 ----------
-const hot = join(dir, 'hotkey');
-mkdirSync(join(hot, 'src'), { recursive: true });
-writeFileSync(join(hot, 'package.json'), JSON.stringify({ name: 'hotkey-probe', version: '0.0.1', type: 'module', kuaw: { title: 'HotkeyProbe', width: 400, height: 300 }, dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' } }));
-cpSync(join(ROOT, 'tests/fixtures/linux/hotkey.ts'), join(hot, 'src/main.ts'));
-await build(hot, 'linux', arch === 'amd64' ? 'x64' : 'arm64', join(hot, 'app'));
-docker(['cp', join(hot, 'app'), `${NAME}:/root/hotkey-app`]);
 const hotState = out => { try { return JSON.parse(sh(`cat ${out}`)); } catch { return { ready: {}, fired: [] }; } };
 /** 起一个，等它把每个键的登记结果都报上来 */
 const hotStart = async (out, keys, extra) => {
@@ -352,7 +352,47 @@ const hotUntil = async (out, want) => { for (const end = Date.now() + 3000; ;) {
   sh('pkill -x hotkey-app');
 }
 
-// ---------- 9. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
+// ---------- 9. 读屏：真的无障碍总线，真的 Orca ----------
+const READ = { GTK_A11Y: 'atspi' }, reader = '/root/reader-app >/tmp/reader.log 2>&1';
+const read = press => { try { return JSON.parse(sh(`timeout 15 python3 /root/reader.py reader-app ${press ?? ''}`)); } catch { return { before: [], after: [] }; } };
+const nodeOf = (list, name) => list.find(n => n.name === name), boxOf = (list, i) => list[i]?.box?.join();
+/** 我们那棵树的根，要和接它的那个 GTK 控件一样大、在同一个地方，不然鼠标朗读会指错 */
+const aligned = list => { const i = list.findIndex(n => n.ours && n.role === 'panel'); return i > 0 && boxOf(list, i) === boxOf(list, i - 1); };
+docker(['cp', join(HERE, 'reader.py'), `${NAME}:/root/reader.py`]);
+{
+  daemon(reader, READ);
+  sh('for i in $(seq 60); do [ -s /tmp/reader.json ] && break; sleep .05; done; sleep .5');
+  const r = read('加一'), label = nodeOf(r.before, "点了 0 次，it's \\ 好"), btn = nodeOf(r.before, '加一');
+  check('读屏：自己画的文字、按钮、输入框都在，接在 GTK 的窗口下面，算同一个应用', label?.role === 'label' && btn?.role.endsWith('button') && nodeOf(r.before, '姓名')?.role === 'entry' && nodeOf(r.before, 'ReaderProbe')?.role === 'frame' && r.app === 'reader-app', r);
+  check('读屏：位置对得上，指着按钮的坐标问到的就是按钮', aligned(r.before) && btn?.box.join() === '20,50,360,32' && r.hit === '加一', { btn, hit: r.hit });
+  check('读屏：密码只给圆点', nodeOf(r.before, '密码')?.text === '••' && !JSON.stringify(r).includes('"ab"'), nodeOf(r.before, '密码'));
+  check('读屏：替用户按下按钮，变了的字马上是新的', r.did === true && !!nodeOf(r.after, "点了 1 次，it's \\ 好") && JSON.parse(sh('cat /tmp/reader.json')).n === 1, r.after?.filter(n => n.ours));
+
+  daemon('orca --replace --debug-file=/tmp/orca.out >/tmp/orca.log 2>&1', READ);
+  const said = () => [...sh('grep -a "SPEECH OUTPUT" /tmp/orca.out').matchAll(/SPEECH OUTPUT: '(.*?)' \{/g)].map(m => m[1]);
+  const hears = async (what, ms = 4000) => { for (const end = Date.now() + ms; ;) { const s = said(); if (s.some(l => l.includes(what))) return true; if (Date.now() > end) return false; await sleep(150); } };
+  const at = sh('xdotool search --name "^ReaderProbe$" | tail -1').trim(), tap = (x, y) => sh(`xdotool mousemove --window ${at} ${x} ${y} click 1`);
+  const on = await hears('ReaderProbe', 15000);
+  tap(100, 105);
+  const name = await hears('姓名');
+  type('hi'); await until(() => JSON.parse(sh('cat /tmp/reader.json')).name === 'hi'); await sleep(300);
+  const editing = read().before;
+  tap(100, 143);
+  const secret = await hears('密码');
+  await sleep(300);
+  check('Orca：念得出窗口名；点进输入框念它的名字，密码框念圆点，不念内容', on && name && secret && said().some(l => l === '●●' || l === '••') && !said().some(l => /\bab\b/.test(l)), { said: said(), log: sh('tail -3 /tmp/orca.log') });
+  check('读屏：正在编辑的输入框由 GTK 的控件报，只有一份，名字和内容都对', editing.filter(n => n.name === '姓名').length === 1 && !nodeOf(editing, '姓名').ours && nodeOf(editing, '姓名').text === 'hi' && nodeOf(editing, '姓名').focused, editing.filter(n => n.name === '姓名'));
+  key('F9', 'F8'); await sleep(500);
+  const more = read().before;
+  key('alt+F4'); await sleep(400); // 新开的窗口在前面，关的是它
+  const less = read().before;
+  check('读屏：后来才有的内容、第二个窗口都看得到；窗口关了就没了', !!nodeOf(more, '后来才有的一行') && nodeOf(more, '第二个')?.role === 'frame' && !!nodeOf(more, '第二个窗口里的字') && less.length > 5 && !nodeOf(less, '第二个窗口里的字'), { more: more.map(n => n.name), less: less.map(n => n.name) });
+  const readerLog = sh('cat /tmp/reader.log');
+  check('读屏：全程没有 GTK 报错', !/CRITICAL|WARNING|拼错/.test(readerLog), readerLog);
+  sh('pkill -x reader-app; pkill -f bin/orca; pkill -x orca');
+}
+
+// ---------- 10. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
 daemon('weston --backend=x11 --width=1300 --height=820 --socket=wl-k --idle-time=0 >/tmp/weston.log 2>&1');
 sh('for i in $(seq 60); do [ -S /tmp/xdg/wl-k ] && break; sleep .1; done; sleep .5');
 const way = await start({ GDK_BACKEND: 'wayland', WAYLAND_DISPLAY: 'wl-k' });
@@ -373,6 +413,12 @@ if (way && box) {
 }
 
 sh('pkill -x app');
+{
+  daemon(reader, { ...READ, GDK_BACKEND: 'wayland', WAYLAND_DISPLAY: 'wl-k' }); await sleep(1500);
+  const { before } = read(), btn = nodeOf(before, '加一');
+  check('Wayland 读屏：标题栏是 GTK 自己画的，位置也算进去了', aligned(before) && btn?.box[1] > 80 && btn.box[3] === 32, before);
+  sh('pkill -x reader-app');
+}
 { // 全局热键在 Wayland 上要请桌面代劳。门户的前端是真的，格式不对、一个会话登记两次都会被它拒绝
   const way = { GDK_BACKEND: 'wayland', WAYLAND_DISPLAY: 'wl-k', XDG_CURRENT_DESKTOP: 'probe' }, keys = ['Mod+Shift+K', 'Ctrl+Alt+J', 'F8', 'Super+Space', 'Alt+/'];
   const press = names => sh(`echo ${names} > /tmp/portal.press; sleep .3`), heard = () => sh('cat /tmp/portal.log').trim().split('\n');
@@ -395,7 +441,7 @@ sh('pkill -x app');
   sh('pkill -x hotkey-app; pkill -f portal-backend.py; pkill -f xdg-desktop-portal');
 }
 
-// ---------- 10. WebSocket：真 Linux、真 libcurl ----------
+// ---------- 11. WebSocket：真 Linux、真 libcurl ----------
 { // 服务端在外面的 Node 里，所以单开一个能联网的容器
   const host = 'host.docker.internal', cert = makeCert([`DNS:${host}`]), hl = join(dir, 'hl'), p = await prepare('linux', { out: '/tmp/ws.json', pem: cert.pem, host, bind: '0.0.0.0' });
   await buildNative({ target: 'linux', arch: arch === 'amd64' ? 'x64' : 'arm64', kind: 'headless', out: hl });

@@ -187,7 +187,7 @@ async function npmPart() {
     }
     if (!rel.includes('LICENSE')) bad.push(`${n} 缺 LICENSE`);
     if (n === 'create-kuaw' && Object.keys(pkg.dependencies ?? {}).length) bad.push('create-kuaw 有依赖');
-    if (n === 'kuaw-cli' && !(rel.includes('README.md') && rel.includes('native/core/core.c') && rel.includes('native/scripts/build-native.mjs'))) bad.push('kuaw-cli 缺 native/ 或 README');
+    if (n === 'kuaw-cli' && !(rel.includes('README.md') && rel.includes('NOTICE') && rel.includes('native/core/core.c') && rel.includes('native/scripts/build-native.mjs'))) bad.push('kuaw-cli 缺 native/、README 或 NOTICE');
   }
   check('包内容：只有 .mjs + .d.ts，没有 .cjs、.ts 源码、工作区引用、本机路径，引用和导出全部指得到文件', !bad.length, bad);
 
