@@ -154,7 +154,8 @@ static void win_m25_selftest() { // 多窗口：真的开第二个系统窗口�
   sc_style(&f, 4, 0, 24, 24, 0, 0, 0, SC_INK);
   sc_node(&f, 10, K_BOX, 1, 1, nullptr);
   sc_node(&f, 11, K_INPUT, 2, 10, "");
-  sc_node(&f, 20, K_WINDOW, 1, 1, nullptr);
+  sc_style(&f, 5, 0, 0, 0, 20, 12, SC_WHITE, SC_INK); // 不写死高度，内容就和窗口一样高
+  sc_node(&f, 20, K_WINDOW, 5, 1, nullptr);
   sc_node(&f, 21, K_INPUT, 2, 20, "");
   sc_node(&f, 22, K_BOX, 3, 20, nullptr);
   FB_OP(&f, OP_CREATE, 23, K_TEXT, NF_SELECT << 16);
