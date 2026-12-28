@@ -18,9 +18,9 @@ export interface ClickEvent extends PointerModifiers { type: 'click'; stopPropag
 export interface ContextEvent { type: 'contextmenu'; x: number; y: number; stopPropagation(): void }
 export interface DragEvent {
   type: 'drag';
-  /** 0 = 按下开始拖拽，1 = 拖拽移动中，2 = 松开结束拖拽 */
-  phase: 0 | 1 | 2;
-  /** 相对本次按下起点的累计位移（DIP） */
+  /** 0 = 开始，1 = 移动中，2 = 松开，3 = 取消（按了 Esc，或者鼠标被系统收走）。只有写了 draggable 的才会有 3 */
+  phase: 0 | 1 | 2 | 3;
+  /** 相对本次按下起点的累计位移（DIP）。写了 draggable 的，拖着时滚了滚轮也算进去 */
   dx: number;
   dy: number;
   /** 当前指针在窗口中的布局坐标（DIP） */
@@ -81,6 +81,8 @@ export interface BaseProps {
 export interface ViewProps extends BaseProps {
   /** 顶层浮动定位层（脱离常规流，按绝对定位锚定父容器左上角，配合 <Teleport> 构建遮罩、下拉与弹层） */
   floating?: boolean;
+  /** 配合 @drag：按下先当点击，移过 5 像素才开始拖，这样既能点又能拖。不写就是一按下就拖（滑块、分隔条那种）。只管鼠标 */
+  draggable?: boolean;
 }
 export interface TextProps extends BaseProps {}
 export interface RichTextProps extends BaseProps {

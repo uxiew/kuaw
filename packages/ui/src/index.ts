@@ -26,6 +26,7 @@ export {
   AlertDialog, CommandPalette, ContextMenu, DropdownMenu, scoreFuzzyMatch, Sheet, ToastHost, useToast,
   type CommandItem, type SheetSide, type ToastEntry, type ToastInput, type UiMenuItem,
 } from './overlays.ts';
+export { moveItem, Sortable, type SortableProps, type SortableSlot } from './sortable.ts';
 export {
   flattenTreeNodes, Tree,
   type FlatTreeRow, type TreeNode,

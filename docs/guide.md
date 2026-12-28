@@ -177,7 +177,7 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 
 | 组件 | 底层节点类型 | 核心属性与行为说明 |
 | --- | --- | --- |
-| `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。支持 `selectable?: boolean`（整块容器子文本可划词选中）、`floating?: boolean`（`NF_FLOAT` 顶层绝对定位层）、`@drag`（`NF_DRAG` 拖拽手柄）以及 `@file-drop` / `@file-drag-over` / `@file-drag-leave` 外部文件拖入事件。 |
+| `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。支持 `selectable?: boolean`（整块容器子文本可划词选中）、`floating?: boolean`（`NF_FLOAT` 顶层绝对定位层）、`@drag`（一按下就拖，给滑块、分隔条用）、`draggable`（配合 `@drag`：移过 5 像素才算拖，这样的东西既能点又能拖；按 Esc 取消，`phase` 是 3）以及 `@file-drop` / `@file-drag-over` / `@file-drag-leave` 外部文件拖入事件。 |
 | `<Text>` | `K_TEXT` | 系统文字引擎排版的文本（CoreText / DirectWrite / Pango / StaticLayout）。支持 `selectable?: boolean` 零控件开销鼠标拖选复制、多段插值自动合并、`wrap` 中英文折行、`ellipsis` 单行省略号及 `text-left` / `text-center` / `text-right` 水平对齐。 |
 | `<RichText>` / `<Span>` | `K_TEXT` + `OP_SPANS` | 一段文字里混排颜色、底色、粗体、等宽，支持 `selectable?: boolean` 跨分段鼠标划词复制与 `maxChars?: number`（默认 `65536` UTF-16 字符安全截断保护，`:max-chars="0"` 可关闭）。属性：`text`、`spans`、`maxChars`；`<Span>` 有 `color`、`background-color`、`bold`、`mono`。见 [3.4](#34-富文本搜索高亮与代码着色) 与 [3.5](#35-静态文字划词复制与外部文件拖放)。 |
 | `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中（可用 `text-left` / `text-right` 显式覆盖）。 |

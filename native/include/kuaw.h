@@ -67,7 +67,8 @@ enum {
   NF_FLOAT = 64,  // 顶层浮动层（脱离常规流，按绝对定位锚定父容器左上角，穿透裁剪区）
   NF_DRAG = 128,  // 可拖拽手柄（@drag：鼠标/触屏按下捕获拖拽并派发 EV_DRAG，自动显示拖拽光标）
   NF_SELECT = 256, // 静态文本鼠标划词选中（selectable：自身为 K_TEXT 或由父容器向下继承，零原生编辑控件）
-  NF_ALL = 511
+  NF_LAZY = 512,  // 和 NF_DRAG 一起用（draggable）：按下先当点击，移过几个像素才算拖，这样的东西既能点又能拖。只管鼠标，触屏上照旧是点和滚动
+  NF_ALL = 1023
 };
 enum { BP_TEXT = 1, BP_STYLE = 2, BP_STATIC = 4 }; // 蓝图节点的槽
 enum {
@@ -84,7 +85,7 @@ enum {
   EV_REPLY,       // OP_CMD 原生桌面能力异步结果：node 为 req_id，seq 为状态（1=成功/选中，0=取消/空），payload 为 UTF-8 结果
   EV_VIEWPORT,    // 视口尺寸 / DPI 缩放 / 安全区变化：payload 为 "w,h,scale,top,right,bottom,left"
   EV_KEY,         // 键盘快捷键与工作台导航：node 为当前输入框 ID（无则 0），seq 为 KMOD_* 掩码，payload 为标准键名
-  EV_DRAG,        // 拖拽手柄（NF_DRAG）：node 为手柄 ID，seq 为阶段（0=按下，1=移动，2=松开），payload 为 "dx,dy,x,y"
+  EV_DRAG,        // 拖拽手柄（NF_DRAG）：node 为手柄 ID，seq 为阶段（0=开始，1=移动，2=松开，3=取消，只有 NF_LAZY 会取消），payload 为 "dx,dy,x,y"
   EV_HTTP_STREAM, // 流式 HTTP 事件：node 为 req_id，seq >= 100 为响应头到达(status)，1=Base64 数据块，2=EOF，0=错误/中止
   EV_TRAY,        // 系统状态栏托盘事件：seq 为动作（0=激活主图标，1=点选托盘菜单项 payload 为 id，2=拦截关闭隐藏至托盘）
   EV_GLOBAL_KEY,  // 系统级全局唤醒热键：node 为 hotkey_id，seq 为 KMOD_* 掩码，payload 为标准键名
@@ -447,6 +448,7 @@ void core_pointer_up(float x, float y);                                       //
 void core_pointer_leave(void);                                                // 鼠标移出窗口
 bool core_wheel(float x, float y, float dy);                                  // 滚轮滚动（内层到底自动向父级冒泡）
 bool core_context(float x, float y);                                          // 右键或长按菜单事件（支持冒泡与表格行）
+bool core_drag_cancel(void);                                                  // 取消正在进行的 NF_LAZY 拖动，没有就返回 false
 bool core_dragging(void);                                                     // 是否正在拖拽滚动条或分栏条
 void core_safe_insets(float top, float right, float bottom, float left);      // 移动端刘海/灵动岛/底部手势条安全区内边距（零业务代码改动）
 #if KUAW_MOBILE_CAP

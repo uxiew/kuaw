@@ -408,6 +408,7 @@ const options = {
       if (props.onDrag) n.flags |= FLAG.DRAG;
       if (boolAttr(props.floating)) n.flags |= FLAG.FLOAT;
       if (boolAttr(props.selectable)) n.flags |= FLAG.SELECT;
+      if (boolAttr(props.draggable)) n.flags |= FLAG.LAZY;
       if (kind === KIND.INPUT) {
         if (boolAttr(props.password) || props.type === 'password') n.flags |= FLAG.PASS;
         if (boolAttr(props.multiline)) n.flags |= FLAG.MULTI;
@@ -500,6 +501,7 @@ const options = {
     if (key === 'hoverStyle' || key === 'hover-style') { n.hstyle = next && typeof next === 'object' ? next : null; return rehover(n); }
     if (key === 'floating') return reflag(n, FLAG.FLOAT, boolAttr(next));
     if (key === 'selectable') return reflag(n, FLAG.SELECT, boolAttr(next));
+    if (key === 'draggable') return reflag(n, FLAG.LAZY, boolAttr(next));
     if (key === 'ariaLabel' || key === 'aria-label') { ensureAria(n).label = next == null ? undefined : String(next); return touchAria(n); }
     if (key === 'ariaHidden' || key === 'aria-hidden') { ensureAria(n).hidden = boolAttr(next); return touchAria(n); }
     if (key === 'role') { ensureAria(n).role = next == null || next === '' ? AX_ROLE.AUTO : (ROLES[String(next)] ?? AX_ROLE.AUTO); return touchAria(n); }
@@ -658,7 +660,7 @@ kuaw.onevent = (kind, id, seq, text) => {
       case EV.SCROLL: return call(n?.on?.onScroll, +text);
       case EV.DRAG: {
         const [dx, dy, x, y] = text.split(',').map(Number);
-        const phase = (seq === 0 || seq === 2 ? seq : 1) as 0 | 1 | 2;
+        const phase = (seq <= 3 ? seq : 1) as 0 | 1 | 2 | 3;
         call(n?.on?.onDrag, { type: 'drag' as const, phase, dx: dx || 0, dy: dy || 0, x: x || 0, y: y || 0 });
         return;
       }

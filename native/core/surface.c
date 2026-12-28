@@ -136,6 +136,7 @@ void core_surface_damage(uint32_t id, const float *r) {
 }
 
 int core_surface_key(const KKey *k) {
+  if (!k->up && !strcmp(k->name, "Escape") && core_drag_cancel()) return SURF_KEY_APP; // 终端拿着焦点时也能按 Esc 取消拖动，这一下不传给里面的程序
   Bound *b = find(g_surface);
   int r = b && b->ops->key ? b->ops->key(b->ud, k) : SURF_KEY_APP;
   if (r == SURF_KEY_APP && !k->up && k->name[0]) host_emit(EV_KEY, g_surface, k->mods, k->name, (uint32_t)strlen(k->name));

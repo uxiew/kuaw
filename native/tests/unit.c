@@ -940,6 +940,42 @@ static void m6_float_drag_and_rect(void) {
   bool p2_ok = ev_last[0] == EV_DRAG && ev_last[1] == 610 && ev_last[2] == 2 && !core_dragging();
   ok("NF_DRAG 可拖拽手柄光标切换与 EV_DRAG 按下/移动/松开三阶段位移派发准确", drag_cur && p0_ok && p1_ok && p2_ok);
 
+  // 3b. NF_LAZY：又能点又能拖
+  Fb lz = {0};
+  FB_OP(&lz, OP_STYLE, 610, 85 | ((NF_DRAG | NF_LAZY | NF_CLICK) << 16));
+  fb_apply(&lz);
+  ev_n = 0;
+  int l_act = core_pointer_down(gx, gy, &down_id, &nl);
+  core_pointer_move(gx + 4.f, gy, &nl);
+  bool quiet = l_act == DOWN_PRESS && ev_n == 0 && core_dragging();
+  core_pointer_up(gx + 4.f, gy);
+  bool click_ok = ev_n == 1 && ev_last[0] == EV_PRESS && ev_last[1] == 610 && core_cursor(gx, gy) == CUR_ARROW;
+  ev_n = 0;
+  core_pointer_down(gx, gy, &down_id, &nl);
+  core_pointer_move(gx + 4.f, gy + 4.f, &nl); // 斜着走 5.7，超过 5
+  bool lz1 = ev_n == 2 && ev_last[0] == EV_DRAG && ev_last[2] == 1 && sscanf(ev_text, "%f,%f", &dx, &dy) == 2 && fabsf(dx - 4.f) < 0.2f && fabsf(dy - 4.f) < 0.2f;
+  core_pointer_up(gx + 4.f, gy + 4.f);
+  ok("NF_LAZY：没移过 5 像素就是点击，移过了才是拖，拖完不会再触发点击", quiet && click_ok && lz1 && ev_n == 3 && ev_last[0] == EV_DRAG && ev_last[2] == 2 && !core_dragging());
+  ev_n = 0;
+  core_pointer_down(gx, gy, &down_id, &nl);
+  core_pointer_move(gx + 30.f, gy, &nl);
+  bool esc = core_key("Escape", 0) && ev_last[0] == EV_DRAG && ev_last[2] == 3 && !core_dragging();
+  uint32_t after_esc = ev_n;
+  core_pointer_up(gx + 30.f, gy);
+  esc = esc && ev_n == after_esc;
+  core_pointer_down(gx, gy, &down_id, &nl);
+  core_pointer_move(gx + 30.f, gy, &nl);
+  core_pointer_up(-1e9f, -1e9f);
+  bool lost = ev_last[0] == EV_DRAG && ev_last[2] == 3 && !core_dragging();
+  core_pointer_down(gx, gy, &down_id, &nl);
+  Fb rm = {0};
+  FB_OP(&rm, OP_REMOVE, 610); // 按着的时候节点被删了
+  fb_apply(&rm);
+  ev_n = 0;
+  core_pointer_move(gx + 30.f, gy, &nl);
+  core_pointer_up(gx + 30.f, gy);
+  ok("NF_LAZY：按 Esc、鼠标被系统收走都算取消，按着的节点没了就什么也不发", esc && lost && ev_n == 0 && !core_dragging());
+
   // 4. RFC 9112 增量流式 chunked 解码器（1 字节碎片喂入、终结块前即刻吐块、Trailer 闭合）与 Base64 编码
   g_ut_stream_len = 0;
   g_ut_stream_calls = 0;

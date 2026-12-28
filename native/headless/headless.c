@@ -1327,6 +1327,17 @@ static void run_cmd(const char *line) {
     fputs("{\"ok\":true}\n", stdout);
     goto done;
   }
+  if (!strcmp(cmd, "mousedown") || !strcmp(cmd, "mouseup")) { // 分开发，中间才能插别的：看一眼画面、按 Esc、滚滚轮
+    float x = nw > 0 ? (float)atof(w[0]) : 0.f, y = nw > 1 ? (float)atof(w[1]) : 0.f;
+    uint32_t id = 0;
+    bool nl = false;
+    int act = 0;
+    if (cmd[5] == 'd') act = core_pointer_down(x, y, &id, &nl);
+    else core_pointer_up(x, y);
+    hl_render();
+    fprintf(stdout, "{\"ok\":true,\"act\":%d,\"id\":%u}\n", act, id);
+    goto done;
+  }
   if (!strcmp(cmd, "drag")) {
     float x0 = nw > 0 ? (float)atof(w[0]) : 0.f, y0 = nw > 1 ? (float)atof(w[1]) : 0.f;
     float x1 = nw > 2 ? (float)atof(w[2]) : 0.f, y1 = nw > 3 ? (float)atof(w[3]) : 0.f;
@@ -1350,6 +1361,13 @@ static void run_cmd(const char *line) {
     bool moved = core_wheel(x, y, dy);
     if (moved) hl_render();
     fprintf(stdout, "{\"ok\":%s}\n", moved ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "box")) { // 这段文字此刻画在哪，动画挪开的也算进去
+    uint32_t i = hl_find(arg, false);
+    float b[4] = {0}, k[4];
+    bool ok = i && core_box(i, b, k);
+    fprintf(stdout, "{\"ok\":%s,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f}\n", ok ? "true" : "false", b[0], b[1], b[2], b[3]);
     goto done;
   }
   if (!strcmp(cmd, "hit")) {

@@ -8,6 +8,8 @@ enum { TOUCH_IDLE = 0, TOUCH_PENDING = 1, TOUCH_PAN = 2, TOUCH_SPLIT = 3 };
 uint32_t g_hot_leaf, g_down_node;
 static int drag_kind, touch_mode, touch_hn, hot_depth;
 static uint32_t drag_id, hot_bar, hot_split, touch_deep, touch_click, touch_pan_id, fling_id, g_ptr_mods;
+static uint32_t grab_id, grab_sc; // grab_id：按在一个 NF_LAZY 上，还没移够距离；grab_sc：它在哪个滚动容器里
+static float grab_s0;
 static float drag_p0, drag_v0, touch_x0, touch_y0, touch_last_y, fling_v;
 static uint64_t fling_t;
 static bool touch_stopped_fling;
@@ -33,6 +35,8 @@ void core_forget_interaction(uint32_t id) {
   if (id == hot_bar) hot_bar = 0;
   if (id == hot_split) hot_split = 0;
   if (id == drag_id) drag_kind = DRAG_NONE, drag_id = 0;
+  if (id == grab_id) grab_id = 0;
+  if (id == grab_sc) grab_sc = 0;
   if (id == g_sel.id) g_sel.id = g_sel.anchor = g_sel.focus = 0, g_sel.gran = 0;
   if (id == g_sel.click_id) g_sel.click_id = 0, g_sel.clicks = 0;
   if (id == touch_deep) touch_deep = 0;
@@ -46,6 +50,7 @@ void core_forget_interaction(uint32_t id) {
 void core_reset_interaction(void) {
   g_hot_leaf = g_down_node = hot_bar = hot_split = drag_id = g_ptr_mods = 0;
   touch_deep = touch_click = touch_pan_id = fling_id = 0;
+  grab_id = grab_sc = 0;
   drag_kind = DRAG_NONE;
   touch_mode = TOUCH_IDLE;
   touch_hn = 0;
@@ -97,6 +102,19 @@ static void emit_drag(uint32_t id, uint32_t phase, float dx, float dy, float x, 
   char buf[64];
   uint32_t n = kuaw_fmt_nums(buf, sizeof buf, "1,1,1,1", (float[]){dx, dy, x, y});
   if (n) host_emit(EV_DRAG, id, phase, buf, n);
+}
+static bool is_lazy(uint32_t id) { return (g_nodes[id].flags & NF_LAZY) != 0; }
+// 拖着的时候滚了滚轮：内容走了多远，位移就补多少，业务拿到的才是相对列表的位移，不是相对窗口的
+static void say_drag(uint32_t id, uint32_t phase, float x, float y) {
+  emit_drag(id, phase, x - drag_p0, y - drag_v0 + (core_alive(grab_sc) ? core_scroll_pos(grab_sc) - grab_s0 : 0.f), x, y);
+}
+bool core_drag_cancel(void) {
+  if (drag_kind != DRAG_NODE || !core_alive(drag_id) || !is_lazy(drag_id)) return false;
+  uint32_t id = drag_id;
+  drag_kind = DRAG_NONE;
+  drag_id = 0;
+  emit_drag(id, 3, 0.f, 0.f, drag_p0, drag_v0);
+  return true;
 }
 
 // 单次下钻：同时找出最深可见节点 deep、最内层可点节点 click_out、最内层滚动容器 scroll_out
@@ -452,26 +470,35 @@ uint32_t core_file_drop(uint32_t phase, float x, float y, const char *paths, uin
   return deep;
 }
 
-bool core_dragging(void) { return drag_kind != DRAG_NONE; }
+bool core_dragging(void) { return drag_kind != DRAG_NONE || grab_id; }
 
 int core_cursor(float x, float y) {
   if (drag_kind == DRAG_SEL && core_alive(drag_id)) return CUR_IBEAM;
-  if (drag_kind == DRAG_NODE && core_alive(drag_id)) return CUR_COL_RESIZE;
+  if (drag_kind == DRAG_NODE && core_alive(drag_id)) return is_lazy(drag_id) ? CUR_ARROW : CUR_COL_RESIZE;
   if (drag_kind == DRAG_SPLIT && core_alive(drag_id)) return (style_of(&g_nodes[drag_id])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
   if (drag_kind == DRAG_BAR) return CUR_ARROW;
   if (drag_kind == DRAG_SURF) return CUR_IBEAM;
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   if (find_bar_at(x, y, deep, NULL, NULL, NULL, NULL, NULL)) return CUR_ARROW;
-  if (find_drag_node(deep)) return CUR_COL_RESIZE;
+  uint32_t dn = find_drag_node(deep);
+  if (dn && !is_lazy(dn)) return CUR_COL_RESIZE;
   uint32_t sp = find_split_at(g_kw->root, x, y, NULL);
   if (sp && nearest_float(sp) == nearest_float(deep)) return (style_of(&g_nodes[sp])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
   if ((click && g_nodes[click].kind == K_INPUT) || core_is_surface(deep)) return CUR_IBEAM;
-  if (!click && core_is_selectable(deep)) return CUR_IBEAM;
+  if (!click && !dn && core_is_selectable(deep)) return CUR_IBEAM;
   return CUR_ARROW;
 }
 
 bool core_pointer_move(float x, float y, bool *need_layout) {
   if (need_layout) *need_layout = false;
+  if (grab_id && hypotf(x - drag_p0, y - drag_v0) > 5.f) { // 移够了，从点击改成拖：松手时不能再触发点击
+    drag_kind = DRAG_NODE;
+    drag_id = grab_id;
+    grab_id = 0;
+    if (core_alive(g_down_node)) core_notify_damage(g_down_node);
+    g_down_node = 0;
+    emit_drag(drag_id, 0, 0.f, 0.f, drag_p0, drag_v0);
+  }
   if (drag_kind == DRAG_SURF) return core_surface_pointer(drag_id, SURF_DRAG, 0, x, y); // 拖出边界也照发：选区要能边拖边滚
   if (drag_kind == DRAG_SEL) {
     if (!core_is_selectable(drag_id)) {
@@ -512,7 +539,7 @@ bool core_pointer_move(float x, float y, bool *need_layout) {
       drag_kind = DRAG_NONE;
       return false;
     }
-    emit_drag(drag_id, 1, x - drag_p0, y - drag_v0, x, y);
+    say_drag(drag_id, 1, x, y);
     return true;
   }
   if (drag_kind == DRAG_SPLIT) {
@@ -535,6 +562,7 @@ bool core_pointer_move(float x, float y, bool *need_layout) {
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   uint32_t nb = find_bar_at(x, y, deep, NULL, NULL, NULL, NULL, NULL);
   uint32_t dn = nb ? 0 : find_drag_node(deep);
+  if (dn && is_lazy(dn)) dn = 0;
   uint32_t bar_node = 0, ns = (nb || dn) ? 0 : find_split_at(g_kw->root, x, y, &bar_node);
   if (ns && nearest_float(ns) != nearest_float(deep)) ns = bar_node = 0;
   bool dirty = false;
@@ -577,7 +605,8 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
     return DOWN_DRAG;
   }
   uint32_t dn = find_drag_node(deep);
-  if (dn) {
+  grab_id = grab_sc = 0;
+  if (dn && !is_lazy(dn)) {
     field_leave(true);
     drag_kind = DRAG_NODE;
     drag_id = dn;
@@ -616,7 +645,13 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
     return DOWN_INPUT;
   }
   field_leave(true);
-  if (!click && core_is_selectable(deep)) {
+  if (dn) {
+    grab_id = dn;
+    grab_sc = scr;
+    grab_s0 = scr ? core_scroll_pos(scr) : 0.f;
+    drag_p0 = x;
+    drag_v0 = y;
+  } else if (!click && core_is_selectable(deep)) {
     uint64_t now = kuaw_now();
     bool multi = !(g_ptr_mods & KMOD_SHIFT) && g_sel.click_id == deep && g_sel.click_t &&
                  now >= g_sel.click_t && (now - g_sel.click_t) <= 450000000ull &&
@@ -674,16 +709,19 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
     return DOWN_PRESS;
   }
   core_clear_selection();
-  return DOWN_NONE;
+  if (grab_id && out_id) *out_id = grab_id;
+  return grab_id ? DOWN_DRAG : DOWN_NONE;
 }
 
 void core_pointer_up(float x, float y) {
+  grab_id = 0;
+  if (x < -1e8f && core_drag_cancel()) return; // 鼠标被系统收走了（弹出别的窗口、锁屏），不算松手
   if (drag_kind != DRAG_NONE) {
     int was_kind = drag_kind;
     uint32_t id = drag_id;
     drag_kind = DRAG_NONE;
     drag_id = 0;
-    if (was_kind == DRAG_NODE && core_alive(id)) emit_drag(id, 2, x - drag_p0, y - drag_v0, x, y);
+    if (was_kind == DRAG_NODE && core_alive(id)) say_drag(id, 2, x, y);
     if (was_kind == DRAG_SURF) core_surface_pointer(id, SURF_UP, 0, x, y); // 要重画哪里由表面自己说
     else if (was_kind != DRAG_SEL && core_alive(id)) core_notify_damage(id);
     bool nl = false;
@@ -715,6 +753,7 @@ bool core_wheel(float x, float y, float dy) {
     if (core_scroll(id, s + dy)) {
       field_sync();
       core_emit_scroll(id);
+      if (drag_kind == DRAG_NODE && id == grab_sc) say_drag(drag_id, 1, x, y);
       return true;
     }
   }
@@ -796,7 +835,8 @@ int core_touch_down(float x, float y, uint64_t t_ns, uint32_t *out_id) {
 
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   uint32_t dn = find_drag_node(deep);
-  if (dn) {
+  grab_id = grab_sc = 0;
+  if (dn && !is_lazy(dn)) {
     field_leave(true);
     touch_mode = TOUCH_SPLIT;
     drag_kind = DRAG_NODE;
@@ -987,6 +1027,7 @@ static bool is_native_edit_chord(const char *key, uint32_t mods) {
 bool core_key(const char *key, uint32_t mods) {
   if (!key || !key[0]) return false;
   uint32_t klen = (uint32_t)strlen(key);
+  if (!strcmp(key, "Escape") && core_drag_cancel()) return true;
   if (g_surface) return core_surface_key(&(KKey){.name = key, .text = "", .mods = mods}) != SURF_KEY_TEXT; // Tab、回车、方向键都归它，不做焦点跳转
   if (g_field && plat_edit_composing()) return false;
   if (!strcmp(key, "Tab") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {

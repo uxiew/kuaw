@@ -20,7 +20,7 @@ export const LIFE_STATE = { ACTIVE: 1, INACTIVE: 2, BACKGROUND: 3, MEMORY_WARNIN
 export const KMOD = { CTRL: 1, META: 2, ALT: 4, SHIFT: 8, PRIMARY: 16 } as const;
 export const FLAG = {
   CLICK: 1 << 16, HIDE: 2 << 16, HOVER: 4 << 16, CTX: 8 << 16, PASS: 16 << 16, MULTI: 32 << 16,
-  FLOAT: 64 << 16, DRAG: 128 << 16, SELECT: 256 << 16,
+  FLOAT: 64 << 16, DRAG: 128 << 16, SELECT: 256 << 16, LAZY: 512 << 16,
 } as const;
 export const SVG_MODE = { STROKE: 1, FILL: 2, EVENODD: 4 } as const;
 export const IMG_FIT = { CONTAIN: 0, COVER: 1, FILL: 2 } as const;
