@@ -58,6 +58,7 @@ const char *mac_clip_peek(void);            // 读取宿主剪贴板当前文本
 uint32_t mac_tray_flags(void);              // 当前系统托盘标记（TRAY_*）
 const char *mac_tray_spec(void);            // 当前系统托盘序列化定义（测试观测用）
 uint32_t mac_global_key_count(void);        // 当前激活的系统级全局唤醒热键数
+void mac_win_front(void);                  // 当前窗口放到最前面，藏着、最小化的也放出来
 bool mac_win_logical_visible(void);         // 当前窗口逻辑可见态（兼容 KUAW_HIDDEN）
 bool mac_sim_tray_click(const char *id);    // 模拟点击托盘图标（NULL/""）或菜单项（id）
 bool mac_sim_win_close(void);               // 模拟点击窗口关闭按钮（返回 true 表示被 closeToTray 拦截隐藏）

@@ -299,6 +299,7 @@ typedef struct Gtk4Api {
   void (*g_dbus_method_invocation_return_dbus_error)(void *inv, const char *name, const char *msg);
   void *(*g_malloc0)(size_t n);
   void (*g_set_prgname)(const char *name);
+  void (*gtk_window_set_startup_id)(void *win, const char *id);
   size_t (*gtk_text_get_type)(void);
   void *(*g_object_ref)(void *obj);
   void *(*g_object_new)(size_t type, const char *first, ...);

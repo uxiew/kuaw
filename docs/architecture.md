@@ -134,6 +134,7 @@ kuaw/
 │   │   ├── pack.c               # O(1) 跨平台单文件封包自解压加载器（Mach-O __LINKEDIT / PE / ELF64 Overlay）
 │   │   ├── http.c               # 零外部依赖整包与流式 HTTP/HTTPS 引擎（64 槽实时套接字中断、10 态逐字节 RFC 9112 chunked 解码、Base64 分帧）
 │   │   ├── ws.c                 # WebSocket（RFC 6455）：前半是不碰网络的拆帧，后半是 POSIX 和 WinHTTP 两套收发。苹果平台不编它，用 platform/apple_ws.h
+│   │   ├── launch.c             # 单实例、参数转交、Windows 登记自定义链接、Windows 和 Linux 的开机自启；macOS 的在 platform/macos/launch.h
 │   │   ├── net.h                # http.c 和 ws.c 共用的零件：缓冲、网址、响应头、libcurl 加载
 │   │   ├── num.c                # 不受系统区域影响的数字收发。德语系统的 printf 会把 1.5 写成 1,5，坐标和 JSON 都会乱
 │   │   └── ext.c                # 按需编译（#ifdef KUAW_WITH_EXT）的双线程 QoS 分级后台工作池、KUAW_EXT_SERIAL FIFO 调度器与 LIFO 清理引擎
@@ -540,7 +541,26 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 
 测试：`tests/m26.mjs`（无头、无头 ASan、macOS 系统实现），`tests/linux-desktop.mjs`（真 libcurl），`tests/windows-desktop.mjs`（WinHTTP，含空闲 65 秒）；`fuzz.c` 会把乱字节切碎了喂给拆帧的部分。
 
-## 21. M1–M24（`v0.7.0` Beta）量化验收门禁
+## 21. 启动（`EV_LAUNCH = 26` / `APP_OP_AUTO = 5`）
+
+`package.json` 里的 `appId`、`singleInstance`、`protocols` 编进程序（`kuaw build` 写进配置头文件，`kuaw pack` 跟在 JS 后面，长度记在 `KuawPackFooter.meta_len`），`main` 一进来就判断，不等 JS。
+
+| | 谁是第一个 | 怎么转交 |
+| --- | --- | --- |
+| macOS、Linux | 用户私有目录里的文件锁 `flock`，进程没了自动放开，崩溃也不会锁死 | 同目录的 Unix 套接字，收到会回一个字节 |
+| Windows | 命名互斥体，归第一个进程所有 | 只收消息的隐藏窗口 + `WM_COPYDATA` |
+
+改的时候注意：
+
+- **我们自己的参数到 `--` 为止**，登记链接时一律写成 `程序 -- "%1"`。程序认得 `--child <程序>`（开发用），少了 `--`，网页里一个带引号的链接就能让它启动任意程序。
+- **锁和套接字要带 `CLOEXEC`**，不然终端里开的程序会继承锁，应用退了也再打不开。
+- **先说自己是怎么启动的，再收别人转交的**：套接字一开始就能连、能排队，等业务起来（`launch_ready`）才开始收，所以 `first: true` 的那条一定在最前面。
+- **macOS 的几个系统事件要在 `NSApplicationWillFinishLaunching` 里接**。更早会被 `NSApp` 自己的盖掉，更晚赶不上带着应用启动的那个链接。
+- **Windows 转交前要让出前台权**（`AllowSetForegroundWindow`），Linux 要带上 `XDG_ACTIVATION_TOKEN`，不然窗口到不了前面，只在任务栏上闪。
+
+测试：`tests/m27.mjs`（macOS），`linux-desktop`（装真的 `.deb`、用 `gio open` 点链接），`windows-desktop`（真写注册表，含带引号的恶意链接）。
+
+## 22. M1–M24（`v0.7.0` Beta）量化验收门禁
 
 所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 **40 步 1,076 项**。
 
@@ -564,4 +584,4 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 10. **单文件安全自更新与原子自替换（`m15`，20 项）**：FIPS 180-4 流式增量 SHA-256 与 RFC 8032 / Node `node:crypto` Ed25519 标准向量双向互验、`S >= L` 可延展签名拒收、SemVer 2.0.0 防降级、`kuaw update-keygen` / `kuaw update-sign` 多端（Mach-O / Universal / PE64 / ELF64）自动识别签名；签名伪造、`appId` 不符、降级时二进制下载地址 **0 请求**，载荷单字节篡改或超长溢出时目标程序逐字节不变且 `.tmp` 零残留；无头、`ASan + UBSan`、真实 `kuaw pack` macOS GUI 单文件（`v1.0.0 → v1.1.0` 原地替换 + 平滑重启拉起新窗口 + `/usr/bin/codesign --verify --strict` 通过 + `.old` 自动清理）及仓外独立 npm 包 `vue-tsc` / `kuaw pack` 端到端全绿。
 11. **可选系统原生 WebView 逃生舱（`m16`，10 项）**：默认应用（`examples/inspector`）100% 摇树剥离 WebView 代码且未传 `--ext webview` 时同步/异步均给出明确指引；无头、`ASan + UBSan` 与 `--child node` 双管道核验本地 OAuth 2.0 `302` 重定向回调、富 HTML 切换与历史栈前进/后退、`evaluateJavaScript` 值与异常传播、双向 `postMessage`、`<Split>` / `<ScrollView>` 裁剪、`<Dialog>` 模态遮挡背景隐藏（放行弹窗内 WebView）与卸载 `0` 实例残留；真实 macOS AppKit + 系统 `WKWebView` 单文件窗口走通本地 OAuth 授权跳转、KVO `@title-change`（含 SPA `document.title` 动态更新）、`initScript`、自定义 UA、`NSView.frame/isHidden` 实时同步；`kuaw pack` 护栏拦截与四目标（macOS arm64 `1.17 MB` / Windows x64 `1.35 MB` / Linux x64 `1.19 MB` / Linux arm64 `1.13 MB`）交叉编译二进制审计 **0 非系统动态库、0 本机路径泄漏**。
 12. **移动端独立上架壳工程、真实 Xcode 双端 Mach-O 链接与 Android `aapt2`/`d8`/`16 KB` 签名 `.apk` 全链路验证（`m17`，24 项）**：`archive.ts` `zip()` 原生支持未压缩 `STORE` 与 AOSP `0xD935` `16384` 字节 Local File Header 对齐（`release.ts` `.aar` 内 `jni/arm64-v8a/libkuaw.so` 默认未压缩 `16 KB` 对齐）；`kuaw eject ios` 产出真实 `ios-arm64` + `ios-arm64-simulator` 双切片 `KuawCore.xcframework`（`sqlite+keychain+webview`），通过 `xcodebuild -list` 并由真实 Xcode `iphoneos` 与 `iphonesimulator` SDK `clang -Wall -Wextra -Werror` 完整链接出 iOS 真机与模拟器 Mach-O 可执行文件；`kuaw eject android` 自动探测本机 SDK 写入 gitignore 的 `local.properties`，由真实 CMake + Zig 编出 `16 KB` 对齐 `libkuaw.so`，并经 `aapt2 compile/link` + `javac -Werror` + `d8`（`classes.dex`）+ `16 KB` `STORE` 打包 + `zipalign -c` + `apksigner sign/verify` 产出完整 V2/V3 签名 `.apk`（`soEntry.dataOffset % 16384 === 0`）。
-13. **Linux 桌面实测（`linux-desktop`，74 项）**：在 Docker 里起真的 GTK4 桌面，X11 和 Wayland 各跑一遍，用模拟的鼠标键盘和 fcitx5 拼音去操作，再拿截图和应用自己报的状态核对；`gtk4_abi.h` 里手抄的常量和函数签名也拿真头文件逐个比对。`m5` 用的是假 GTK，传错参数也是绿的，改了 `linux.c` 要看这一项。第一次先准备环境（下载约 5 分钟，占 1.3 GB）：`node tests/linux-desktop.mjs --setup`；没装 Docker 或没准备就跳过，跳过时会写明原因；在 CI 上跳过算失败。
+13. **Linux 桌面实测（`linux-desktop`，80 项）**：在 Docker 里起真的 GTK4 桌面，X11 和 Wayland 各跑一遍，用模拟的鼠标键盘和 fcitx5 拼音去操作，再拿截图和应用自己报的状态核对；`gtk4_abi.h` 里手抄的常量和函数签名也拿真头文件逐个比对。`m5` 用的是假 GTK，传错参数也是绿的，改了 `linux.c` 要看这一项。第一次先准备环境（下载约 5 分钟，占 1.3 GB）：`node tests/linux-desktop.mjs --setup`；没装 Docker 或没准备就跳过，跳过时会写明原因；在 CI 上跳过算失败。

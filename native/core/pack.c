@@ -170,6 +170,7 @@ const PackInfo *pack_load(void) {
     fclose(f);
     return NULL;
   }
+  if (ft.meta_len && ft.meta_len < sizeof info.meta && seek_at(f, base + ft.js_off + ft.js_len + 1) && fread(info.meta, 1, ft.meta_len, f) != ft.meta_len) info.meta[0] = 0;
   fclose(f);
   js[ft.js_len] = 0; // QuickJS 要求源码末尾带 '\0'
   info.js = js;

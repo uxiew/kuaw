@@ -35,6 +35,7 @@ add_library(kuaw SHARED
   "${KUAW_NATIVE_ROOT}/core/pack.c"
   "${KUAW_NATIVE_ROOT}/core/http.c"
   "${KUAW_NATIVE_ROOT}/core/ws.c"
+  "${KUAW_NATIVE_ROOT}/core/launch.c"
   "${KUAW_NATIVE_ROOT}/core/num.c"
   "${KUAW_NATIVE_ROOT}/js/js.c"
   "${CMAKE_CURRENT_LIST_DIR}/android_jni.c"

@@ -96,6 +96,7 @@ enum {
   EV_SURFACE,     // 自绘表面的键盘焦点变了：node 为表面 ID，seq 1=拿到，0=失去
   EV_WINDOW,      // 窗口：node 为 K_WINDOW 编号（主窗口是 1），seq 见 WINEV_*
   EV_WS,          // WebSocket：node 为连接编号，seq 见 WSEV_*
+  EV_LAUNCH,      // 启动或者又被启动了一次：node 见 LAUNCH_*，payload 为 “当前目录\x1f参数\x1f参数…”
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
@@ -104,6 +105,7 @@ enum { DROP_OVER = 1, DROP_LEAVE = 2, DROP_DROP = 3 };
 enum { WINEV_CLOSE = 1, WINEV_FOCUS = 2, WINEV_BLUR = 3 }; // CLOSE 是用户点了关闭，窗口还开着，业务把节点删了才真关
 // OPEN 带服务端选中的子协议；TEXT 是原文，BIN 是 Base64；SENT 是又有多少字节交给了系统（十进制）；
 // CLOSE 只来一次，之后这个编号不再有事件："关闭码\t是不是正常关的(1/0)\t原因"。没正常关时，原因是给人看的出错说明
+enum { LAUNCH_FIRST = 1, LAUNCH_LOGIN = 2 }; // LOGIN：开机自启带起来的
 enum { WSEV_OPEN = 1, WSEV_TEXT = 2, WSEV_BIN = 3, WSEV_SENT = 4, WSEV_CLOSE = 5 };
 enum { LIFE_ACTIVE = 1, LIFE_INACTIVE = 2, LIFE_BACKGROUND = 3, LIFE_MEMORY_WARNING = 4 };
 enum {
@@ -152,7 +154,9 @@ enum { WS_OPEN = 0, WS_TEXT = 1, WS_BIN = 2, WS_CLOSE = 3, WS_OP_MAX };
 enum { SHELL_OPEN_URL = 0, SHELL_OPEN_PATH = 1, SHELL_REVEAL_PATH = 2 };
 enum { ALERT_MODAL = 0, ALERT_NOTIFY = 1 };
 enum { ALERT_INFO = 0, ALERT_WARN = 1, ALERT_ERROR = 2 };
-enum { APP_OP_BADGE = 0, APP_OP_ATTENTION = 1, APP_OP_ICON = 2, APP_OP_SOUND = 3, APP_OP_MENU = 4, APP_OP_MAX };
+enum { APP_OP_BADGE = 0, APP_OP_ATTENTION = 1, APP_OP_ICON = 2, APP_OP_SOUND = 3, APP_OP_MENU = 4, APP_OP_AUTO = 5, APP_OP_MAX };
+enum { AUTO_GET = 0, AUTO_ON = 1, AUTO_OFF = 2 }; // APP_OP_AUTO（开机自启）的 arg_b
+enum { AUTO_FAIL = 0, AUTO_IS_OFF = 1, AUTO_IS_ON = 2, AUTO_IS_BLOCKED = 3 }; // 它的回话 seq。BLOCKED：登记了，但用户在系统设置里关着
 #define KSEL_BG 0x3b82f655u
 enum { MENU_DISABLED = 1, MENU_CHECKED = 2, MENU_SEP = 4 };
 enum { TRAY_ENABLE = 1, TRAY_CLOSE_HIDE = 2 };
@@ -367,7 +371,9 @@ typedef struct {
 
 // 零编译器秒级封包（kuaw pack）内嵌载荷头（128 字节）
 typedef struct {
-  uint32_t magic0, magic1, js_off, js_len, width, height;
+  uint32_t magic0, magic1, js_off, js_len;
+  uint16_t width, meta_len; // meta 紧跟在 JS 和它结尾的 0 后面。以前 width 占满 4 字节，高两字节总是 0，所以旧包照样能读
+  uint32_t height;
   char title[104];
 } KuawPackFooter;
 typedef struct {
@@ -375,6 +381,7 @@ typedef struct {
   size_t js_len;
   int width, height;
   char title[104];
+  char meta[512]; // 见 launch_begin
 } PackInfo;
 
 // RFC 9112 增量流式 chunked 解码器状态机（任意粒度字节块输入，零等待即刻回调数据块）
@@ -532,6 +539,14 @@ bool core_ax_press(uint32_t id);                   // 执行无障碍默认动�
 bool kuaw_inflate(const uint8_t *src, size_t n, uint8_t *dst, size_t want); // 解 deflate，正好解出 want 字节才算成功
 char *kuaw_unpack_js(const uint8_t *b, size_t n, size_t *len);              // 解开程序里压缩存放的 JS（调用方 free）；坏了返回 NULL
 const PackInfo *pack_load(void);                   // O(1) 读取 kuaw pack 注入到可执行文件内的 JS 包与窗口元数据；无则返回 NULL
+// ---------- 启动（core/launch.c，只有桌面有） ----------
+// meta：“应用编号\n单实例(1/0)\n自定义链接，逗号分开”，来自 package.json。空串 = 都没配。
+// 返回 false = 已经开着一个，参数交给它了，直接退出。front 在后台线程上调，要自己回主线程把窗口弄到前面；token 是桌面给的激活凭证
+bool launch_begin(const char *meta, int ac, char **av, void (*front)(const char *token));
+void launch_ready(bool login);                     // 业务起来之后调一次，发第一个 EV_LAUNCH
+void launch_say(const char *s, size_t n);          // 发一个 EV_LAUNCH，s 就是 payload
+void launch_links(void);                           // 登记自定义链接（只有 Windows 要自己登记）
+int launch_auto(int op, char *why, size_t cap);    // 开机自启。op 是 AUTO_*，返回 AUTO_FAIL / AUTO_IS_*
 void kuaw_http_chunk_init(KuawChunkDecoder *d);    // 初始化 RFC 9112 增量流式 chunked 状态机
 bool kuaw_http_chunk_feed(KuawChunkDecoder *d, const char *src, size_t len, KuawChunkCb cb, void *ud); // 增量喂入字节流并实时回调解码块
 bool kuaw_http_chunk_done(const KuawChunkDecoder *d); // chunked 终结块与可选 trailer 是否已完整闭合

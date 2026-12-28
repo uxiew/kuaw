@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { build } from '../packages/cli/src/build.ts';
+import { release } from '../packages/cli/src/release.ts';
 import { buildNative } from '../native/scripts/build-native.mjs';
 import { makeCert, prepare } from './fixtures/ws/run.mjs';
 import { verify } from './fixtures/ws/verify.mjs';
@@ -40,9 +41,13 @@ const probe = async (name, title) => {
   await build(d, 'linux', arch === 'amd64' ? 'x64' : 'arm64', join(d, 'app'));
 };
 const PROBES = { tray: 'TrayProbe', hotkey: 'HotkeyProbe', reader: 'ReaderProbe' };
-await Promise.all([build(dir, 'linux', arch === 'amd64' ? 'x64' : 'arm64', bin), ...Object.entries(PROBES).map(p => probe(...p))]);
-// --init 收尸；sleep 600：测试进程就算被强杀，容器也会自己退出
-const up = docker(['run', '-d', '--rm', '--init', '--network=none', '--name', NAME, IMAGE, 'sleep', '600']);
+const launchApp = join(dir, 'launch'); // 这个走完整的发布：装真的 .deb，让系统来打开它
+mkdirSync(join(launchApp, 'src'), { recursive: true });
+writeFileSync(join(launchApp, 'package.json'), JSON.stringify({ name: 'launch-probe', version: '1.0.0', type: 'module', kuaw: { title: 'LaunchProbe', width: 300, height: 200, appId: 'dev.kuaw.launchprobe', protocols: ['kuawlinux'] }, dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' } }));
+cpSync(join(ROOT, 'tests/fixtures/launch/app.ts'), join(launchApp, 'src/main.ts'));
+await Promise.all([release({ dir: launchApp, target: 'linux', arch: arch === 'amd64' ? 'x64' : 'arm64', out: join(dir, 'rel') }), build(dir, 'linux', arch === 'amd64' ? 'x64' : 'arm64', bin), ...Object.entries(PROBES).map(p => probe(...p))]);
+// --init 收尸；sleep 700：测试进程就算被强杀，容器也会自己退出
+const up = docker(['run', '-d', '--rm', '--init', '--network=none', '--name', NAME, IMAGE, 'sleep', '700']);
 if (up.status) { check('起测试容器', false, up.stderr); finish(); }
 process.on('exit', () => { docker(['rm', '-f', NAME]); rmSync(dir, { recursive: true, force: true }); });
 docker(['cp', bin, `${NAME}:/root/app`]);
@@ -392,7 +397,43 @@ docker(['cp', join(HERE, 'reader.py'), `${NAME}:/root/reader.py`]);
   sh('pkill -x reader-app; pkill -f bin/orca; pkill -x orca');
 }
 
-// ---------- 10. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
+// ---------- 10. 启动：单实例、自定义链接、开机自启 ----------
+{
+  const EXE = '/usr/bin/launch', AUTO = '/root/.config/autostart/dev.kuaw.launchprobe.desktop', OUT = '/tmp/kuaw-launch.json';
+  const log = () => { try { return JSON.parse(sh(`cat ${OUT}`)); } catch { return []; } };
+  const got = async n => { for (const end = Date.now() + 8000; ;) { const l = log(); if (l.length >= n || Date.now() > end) return l; await sleep(60); } };
+  const shown = () => sh('xdotool search --onlyvisible --name "^LaunchProbe$"').trim();
+  const kill = () => sh(`pkill -9 -x launch; sleep .2; mv ${OUT} ${OUT}.old`);
+  docker(['cp', join(dir, 'rel'), `${NAME}:/root/rel`]);
+  const inst = sh('dpkg -i --force-depends /root/rel/*.deb 2>&1; update-desktop-database 2>&1; desktop-file-validate /usr/share/applications/dev.kuaw.launchprobe.desktop 2>&1 | grep -i error');
+  sh('gio open "kuawlinux://cold?a=1&b=二" >/tmp/gio.log 2>&1 &');
+  let l = await got(1);
+  check('装上 .deb 之后，点自定义链接能把应用打开，拿到完整的链接', l[0]?.first === true && l[0].urls.join() === 'kuawlinux://cold?a=1&b=二' && l[0].args.length === 1, { l, inst, gio: sh('cat /tmp/gio.log; cat /usr/share/applications/dev.kuaw.launchprobe.desktop') });
+  sh('gio open kuawlinux://warm'); l = await got(2);
+  const code = sh(`cd /usr && ${EXE} 'a b' -- --child touch; echo 退出$?`).trim(); l = await got(3);
+  check('已经开着就交给它：链接、参数、目录都到，第二个进程直接退出', l[1]?.first === false && l[1].urls.join() === 'kuawlinux://warm' && l[2]?.cwd === '/usr' && l[2].args.join('|') === 'a b|--child|touch' && code === '退出0' && sh('pgrep -cx launch').trim() === '1', { l, code });
+  sh(`${EXE} hide`); await sleep(500);
+  const gone = !shown();
+  sh(EXE); await sleep(400);
+  check('窗口藏起来之后再打开一次，窗口就回来', gone && !!shown(), { gone, shown: shown() });
+
+  kill();
+  sh(`for i in $(seq 10); do ${EXE} 第$i个 >/dev/null 2>&1 & done; sleep 2.5`); l = await got(10);
+  check('崩溃后能重新开；10 个同时启动只留一个，参数一个不丢', l.length === 10 && l.filter(x => x.first).length === 1 && new Set(l.map(x => x.args[0])).size === 10 && sh('pgrep -cx launch').trim() === '1', l.map(x => [x.args[0], x.first]));
+
+  sh(`${EXE} auto:on`); l = await got(11);
+  const file = sh(`cat ${AUTO}; desktop-file-validate ${AUTO}`);
+  kill();
+  sh(`gio launch ${AUTO} >/dev/null 2>&1 &`);
+  const boot = await got(1);
+  check('开机自启：登记文件合规范，照它启动能认出是开机带起来的', l[10]?.auto === 'on' && file.includes('Exec="/usr/bin/launch" --kuaw-login') && !/error/i.test(file) && boot[0]?.atLogin === true && boot[0].first && boot[0].args.length === 0, { auto: l[10], file, boot });
+  sh(`printf 'Hidden=true\\n' >> ${AUTO}; ${EXE} auto:get`); l = await got(2);
+  sh(`${EXE} auto:off`); l = await got(3);
+  check('开机自启：用户在系统里关掉的看得出来，也能取消登记', l[1]?.auto === 'blocked' && l[2]?.auto === 'off' && !sh(`ls ${AUTO}`).trim(), l);
+  sh('pkill -9 -x launch');
+}
+
+// ---------- 11. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
 daemon('weston --backend=x11 --width=1300 --height=820 --socket=wl-k --idle-time=0 >/tmp/weston.log 2>&1');
 sh('for i in $(seq 60); do [ -S /tmp/xdg/wl-k ] && break; sleep .1; done; sleep .5');
 const way = await start({ GDK_BACKEND: 'wayland', WAYLAND_DISPLAY: 'wl-k' });
@@ -441,7 +482,7 @@ sh('pkill -x app');
   sh('pkill -x hotkey-app; pkill -f portal-backend.py; pkill -f xdg-desktop-portal');
 }
 
-// ---------- 11. WebSocket：真 Linux、真 libcurl ----------
+// ---------- 12. WebSocket：真 Linux、真 libcurl ----------
 { // 服务端在外面的 Node 里，所以单开一个能联网的容器
   const host = 'host.docker.internal', cert = makeCert([`DNS:${host}`]), hl = join(dir, 'hl'), p = await prepare('linux', { out: '/tmp/ws.json', pem: cert.pem, host, bind: '0.0.0.0' });
   await buildNative({ target: 'linux', arch: arch === 'amd64' ? 'x64' : 'arm64', kind: 'headless', out: hl });

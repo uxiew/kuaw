@@ -124,14 +124,33 @@ export const aliasPlugin = (): Esbuild.Plugin => ({ name: 'alias', setup(b) {
   b.onLoad({ filter: /./, namespace: 'stub' }, () => ({ contents: 'export const setupDevtoolsPlugin = () => {};' }));
 } });
 
-export interface AppConfig { dir: string; name: string; entry: string; title: string; width: number; height: number; extensions: string[] }
+export interface AppConfig {
+  dir: string; name: string; entry: string; title: string; width: number; height: number; extensions: string[];
+  /** 命令名，也是 Debian 包名 */
+  bin: string;
+  appId: string; protocols: string[];
+  /** 编进程序里给 native/core/launch.c 用的：应用编号、要不要单实例、自定义链接。都没配就是空串 */
+  meta: string;
+}
+export function checkAppId(id: string): string {
+  if (!/^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$/.test(id) || id.length > 120) throw Error(`kuaw.appId 要写成倒过来的域名，如 com.example.app，现在是 "${id}"`);
+  return id;
+}
+const TAKEN = new Set(['http', 'https', 'file', 'ftp', 'mailto', 'javascript', 'data', 'about', 'blob', 'ws', 'wss', 'tel', 'sms', 'ssh', 'ms-settings']);
 export function readApp(dir: string): AppConfig {
   dir = realpathSync(resolve(dir)); // 目录可能是符号链接，esbuild 和文件监听给的都是真实路径
   const file = join(dir, 'package.json'), p = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}, k = p.kuaw ?? {};
   const entry = [k.entry, 'src/main.ts', 'src/main.tsx'].filter(Boolean).map((f: string) => join(dir, f)).find(existsSync);
   if (!entry) throw Error(`${dir} 里没有 src/main.ts`);
   const extensions = Array.isArray(k.extensions) ? k.extensions.map((x: unknown) => String(x).trim()).filter(Boolean) : [];
-  return { dir, name: basename(dir), entry, title: k.title ?? basename(dir), width: k.width ?? 960, height: k.height ?? 640, extensions };
+  const slug = (s: unknown) => String(s ?? '').replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+  const bin = [slug(basename(dir)), slug(p.name)].find(s => s.length > 1) ?? 'kuaw-app'; // Debian 包名至少两个字符
+  const protocols = (Array.isArray(k.protocols) ? k.protocols : []).map((s: unknown) => String(s).toLowerCase());
+  for (const s of protocols) if (!/^[a-z][a-z0-9+.-]{1,30}$/.test(s) || TAKEN.has(s)) throw Error(`kuaw.protocols 里的 "${s}" 不能用：只写协议名（kex，不是 kex://），小写字母开头，也不能是 http 这种系统在用的`);
+  if (protocols.join().length > 250) throw Error('kuaw.protocols 太多了，加起来不能超过 250 个字符');
+  const appId = String(k.appId ?? `dev.kuaw.${bin}`), single = k.singleInstance ?? protocols.length > 0; // 有自定义链接就默认单实例：不然点一次链接多开一个
+  const meta = single || protocols.length || k.appId ? `${checkAppId(appId)}\n${single ? 1 : 0}\n${protocols.join()}` : '';
+  return { dir, name: basename(dir), entry, title: k.title ?? basename(dir), width: k.width ?? 960, height: k.height ?? 640, extensions, bin, appId, protocols, meta };
 }
 export const loweredNote = (l: LowerStats) => (l.blueprints ? `，${l.nodes} 个静态节点收成 ${l.blueprints} 份蓝图` : '');
 /** 生产态打包。返回 JS 文件路径、体积构成和静态蓝图下沉的统计。KUAW_NO_BP=1 关掉下沉，用来对照 */

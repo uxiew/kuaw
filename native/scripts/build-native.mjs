@@ -20,7 +20,7 @@ import { packJs } from '../../packages/cli/src/payload.ts';
 import { ensureGhosttyVt } from './ghostty.mjs';
 
 export { audit, auditElf, auditMacho, auditPe };
-export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/paint.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/inflate.c', 'core/pack.c', 'core/http.c', 'core/ws.c', 'core/num.c'];
+export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/paint.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/inflate.c', 'core/pack.c', 'core/http.c', 'core/ws.c', 'core/num.c', 'core/launch.c'];
 
 const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
@@ -360,7 +360,7 @@ export async function buildNative(o) {
     mkdirSync(GEN, { recursive: true });
     // 各平台的汇编 .incbin 写法不同，C 数组到处都能编。末尾补 0：QuickJS 要求源码以 0 结尾，长度里不算它
     writeFileSync(join(GEN, `${id}-app.h`), `static const size_t app_js_len = ${js.length};\nstatic const unsigned char app_js[] = {\n${[...js, 0].join(',').replace(/((?:\d+,){40})/g, '$1\n')}\n};\n`);
-    writeFileSync(join(GEN, `${id}-config.h`), `#define KUAW_TITLE ${JSON.stringify(w.title)}\n#define KUAW_W ${+w.width}\n#define KUAW_H ${+w.height}\n`);
+    writeFileSync(join(GEN, `${id}-config.h`), `#define KUAW_TITLE ${JSON.stringify(w.title)}\n#define KUAW_W ${+w.width}\n#define KUAW_H ${+w.height}\n#define KUAW_META ${JSON.stringify(w.meta ?? '')}\n`);
     defs.push(`-DKUAW_BUNDLE="${join(GEN, `${id}-app.h`).replaceAll('\\', '/')}"`, `-DKUAW_CONFIG="${join(GEN, `${id}-config.h`).replaceAll('\\', '/')}"`);
   }
 
@@ -380,6 +380,7 @@ export async function buildNative(o) {
     ['inflate', 'core/inflate.c', ['-std=c11', ...warn], 1],
     ['pack', 'core/pack.c', ['-std=c11', ...warn], 1],
     ['http', 'core/http.c', ['-std=gnu11', ...warn], 1],
+    ['launch', 'core/launch.c', ['-std=gnu11', ...warn], 1],
     ['ws', 'core/ws.c', ['-std=gnu11', ...warn, ...wsDefs], 1],
     ['num', 'core/num.c', ['-std=gnu11', ...warn], 1],
   ];

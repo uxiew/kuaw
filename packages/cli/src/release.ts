@@ -14,7 +14,7 @@ import { buildNative } from '../../../native/scripts/build-native.mjs';
 import { ar, tgz, zip, type Entry } from './archive.ts';
 import { auditElf } from './binary-audit.ts';
 import { build } from './build.ts';
-import { bundleApp, readApp, type AppConfig } from './compiler.ts';
+import { bundleApp, checkAppId, readApp, type AppConfig } from './compiler.ts';
 import { icns, icoImages, loadIcon, type IconSet } from './icon.ts';
 import { ensureStub, packApp, resolveArch, type TargetArch } from './packer.ts';
 import { injectPeResources } from './pe-resource.ts';
@@ -54,12 +54,10 @@ function normalizeExts(raw: readonly string[]): string[] {
 
 export function readMeta(opts: Pick<ReleaseOptions, 'dir' | 'exts'>): Meta {
   const app = readApp(opts.dir), p = JSON.parse(readFileSync(join(app.dir, 'package.json'), 'utf8')), k = p.kuaw ?? {};
-  const slug = (s: unknown) => String(s ?? '').replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
-  const bin = [slug(app.name), slug(p.name)].find(s => s.length > 1) ?? 'kuaw-app'; // Debian 包名至少两个字符
+  const bin = app.bin;
   const line = (s: unknown) => String(s).replace(/\s+/g, ' ').trim(); // 这些值要写进按行解析的文件，换行会变成新字段
-  const title = line(app.title) || bin, version = String(k.version ?? p.version ?? '0.1.0'), appId = String(k.appId ?? `dev.kuaw.${bin}`);
+  const title = line(app.title) || bin, version = String(k.version ?? p.version ?? '0.1.0'), appId = checkAppId(app.appId);
   if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) throw Error(`版本号要写成 1.2.3 或 1.2.3-beta.1，现在是 "${version}"`);
-  if (!/^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$/.test(appId)) throw Error(`kuaw.appId 要写成倒过来的域名，如 com.example.app，现在是 "${appId}"`);
   const who = typeof p.author === 'string' ? line(p.author) : p.author?.name ? `${line(p.author.name)} <${line(p.author.email ?? 'noreply@example.invalid')}>` : '';
   return {
     app, exts: normalizeExts([...app.extensions, ...(opts.exts ?? [])]), bin, title, appId, version,
@@ -118,7 +116,7 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
   const text = { CFBundleIdentifier: m.appId, CFBundleName: m.title, CFBundleDisplayName: m.title, CFBundleExecutable: m.bin, CFBundleIconFile: 'AppIcon', CFBundlePackageType: 'APPL', CFBundleInfoDictionaryVersion: '6.0', CFBundleShortVersionString: core(m.version), CFBundleVersion: core(m.version), LSMinimumSystemVersion: '13.0', NSHumanReadableCopyright: m.copyright, NSPrincipalClass: 'NSApplication' };
   put('Contents/Info.plist', plist(`<dict>\n${Object.entries(text).map(([k, v]) => `  <key>${k}</key><string>${xml(v)}</string>`).join('\n')}
   <key>NSHighResolutionCapable</key><true/>
-  <key>CFBundleAllowMixedLocalizations</key><true/>
+  <key>CFBundleAllowMixedLocalizations</key><true/>${m.app.protocols.length ? `\n  <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>${xml(m.appId)}</string><key>CFBundleURLSchemes</key><array>${m.app.protocols.map(p => `<string>${p}</string>`).join('')}</array></dict></array>` : ''}
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 </dict>`));
   // CFBundleAllowMixedLocalizations：没有它，打开文件、右键菜单这些系统界面不管系统是什么语言都显示英文。
@@ -183,8 +181,9 @@ async function windows(m: Meta, out: string, tmp: string): Promise<string[]> {
 // ---------- Linux ----------
 async function linux(m: Meta, arch: TargetArch, out: string, tmp: string): Promise<string[]> {
   const exe = await program(m, 'linux', arch, tmp), png = m.icon.png(256), deb = arch === 'x64' ? 'amd64' : 'arm64';
+  // -- %u：点自定义链接时把链接传进来。-- 不能省，见 native/core/launch.c 的 launch_links
   // StartupWMClass：窗口上报的程序名是命令名，和 .desktop 文件名（appId）不同，不写的话程序坞里会多出一个没有图标的条目
-  const desktop = Buffer.from(`[Desktop Entry]\nType=Application\nName=${m.title.replaceAll('\\', '\\\\')}\nComment=${m.description.replaceAll('\\', '\\\\')}\nExec=${m.bin}\nIcon=${m.bin}\nTerminal=false\nCategories=Utility;\nStartupWMClass=${m.bin}\n`);
+  const desktop = Buffer.from(`[Desktop Entry]\nType=Application\nName=${m.title.replaceAll('\\', '\\\\')}\nComment=${m.description.replaceAll('\\', '\\\\')}\nExec=${m.bin}${m.app.protocols.length ? ' -- %u' : ''}\n${m.app.protocols.length ? `MimeType=${m.app.protocols.map(p => `x-scheme-handler/${p};`).join('')}\n` : ''}Icon=${m.bin}\nTerminal=false\nCategories=Utility;\nStartupWMClass=${m.bin}\n`);
   const files: Entry[] = [
     { name: `usr/bin/${m.bin}`, data: exe, mode: 0o755 },
     { name: `usr/share/applications/${m.appId}.desktop`, data: desktop },
@@ -198,10 +197,10 @@ Priority: optional
 Architecture: ${deb}
 Installed-Size: ${Math.ceil(files.reduce((s, f) => s + f.data.length, 0) / 1024)}
 Depends: libc6 (>= 2.28), libgtk-4-1
-Recommends: libcurl4
+Recommends: libcurl4${m.app.protocols.length ? ', desktop-file-utils' : ''}
 Maintainer: ${m.maintainer}
 Description: ${m.description}
-`; // libcurl：fetch 一个 https 地址时才用到。预发布版的 - 换成 ~：dpkg 认为 1.0.0~beta 比 1.0.0 旧，写 - 就反了，正式版装不上去
+`; // libcurl：fetch 一个 https 地址时才用到。desktop-file-utils：没有它，装完系统不认识我们的自定义链接。预发布版的 - 换成 ~：dpkg 认为 1.0.0~beta 比 1.0.0 旧，写 - 就反了，正式版装不上去
   const md5 = files.map(f => `${createHash('md5').update(f.data).digest('hex')}  ${f.name}\n`).join('');
   const debFile = join(out, `${m.bin}_${m.version}_${deb}.deb`), stem = `${m.bin}-${m.version}-linux-${arch}`, tar = join(out, `${stem}.tar.gz`);
   writeFileSync(debFile, ar([ // 这三个成员的顺序是格式规定的

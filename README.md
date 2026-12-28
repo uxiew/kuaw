@@ -61,6 +61,7 @@ npm run dev        # 开窗口，改代码立刻生效
 - **`.vue` SFC 与 `.tsx` 同树一等公民 + 一键脚手架（`kuaw init`）**：同一个 `createApp()` 实例内无缝混写 `<script setup lang="ts">` 单文件组件与强类型 `.tsx` 函数组件，完整支持 `v-model`、`KeepAlive`、`Suspense`、插槽、`Pinia`、`VueUse` 与 `vue-tsc`（含 `.tsx` JSX 组件属性）严格类型校验；`kuaw init <目录>` 一键生成开箱即用的纯 ESM 跨端项目与 VS Code `9229` 源码断点配置。
 - **多窗口（`<Window>`）**：写个 `<Window v-if="show">` 就在桌面上多开一个窗口，数据、样式、主题和主窗口直接共用，不用传消息。面板可以在窗口之间搬，里面的输入框、滚动位置、网页和正在跑的终端都不会重来（[用法](./docs/guide.md#52-多窗口window)）。
 - **标准 `WebSocket`**：和浏览器用法一样，还能带自己的请求头，连接在后台线程，业务卡住也不丢消息；不带第三方网络库，加密用系统自带的（[用法](./docs/guide.md#61-嵌入式-web-标准全局对象开发态与单文件发布态-100-同构)）。
+- **单实例、自定义链接（`kex://…`）、开机自启**：在 `package.json` 里开，应用被打开、被再次打开、被链接打开都从一个 `onLaunch` 拿到参数（[用法](./docs/guide.md#69-启动单实例自定义链接开机自启)）。
 - **静态子树自动下沉**：编译时把模板里结构和样式写死的一片收成蓝图，挂载时一条指令建好整片。100 张卡片（707 个原生节点）首帧指令 `1927` → `128` 条，挂载耗时 `6.5` → `1.8 ms`，不用改代码，界面逐节点不变（[哪些写法会下沉](./docs/guide.md#21-静态子树自动下沉不用改代码)）。
 - **进出场动画（`<Transition>`）、零 JS 唤醒 VSync 循环/旋转动效与窗口毛玻璃（`setWindowBackdrop`）**：弹窗、下拉、提示默认带过渡；`animateNode` / `useAnimate` 原生支持中心点旋转 `rotate`、无限循环 `loop`、首尾往返呼吸 `alternate` 与全局动效档位 `setMotionProfile('snappy' | 'natural' | 'off')`。动画由 C11 窗口主线程按垂直同步逐帧推进，业务代码卡住或停在断点上照样顺滑，系统开启“减弱动态效果”时自动跳至终态（[用法](./docs/guide.md#33-进出场动画与一次性动画)）。
 - **富文本、搜索高亮和代码着色（`<RichText>` / `<Span>`）**：一段文字里混排颜色、底色、粗体、等宽，中英文和 Emoji 混着也不会切坏。`highlightMatches` 标出搜索命中，`highlightCode` 给 JSON、HTTP 报文、日志上色；`font-mono` 等宽字体在文字和输入框里都能用（[用法](./docs/guide.md#34-富文本搜索高亮与代码着色)）。

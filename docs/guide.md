@@ -999,6 +999,34 @@ await pty.spawn({ cwd: '/tmp', typeAtPrompt: 'htop -d 10' });
 
 约 120 行的最小接入示例见仓内 **`examples/pty-mini/`**（`pnpm dev:pty` / `pnpm build:pty:macos`）；完整生产级原生终端与多智能体工作台见独立仓库 [**`uxiew/kex`**](https://github.com/uxiew/kex)（集成三级 `Session -> Window -> Block` 拓扑持久化恢复、15 套程序化应用图标、7 种合成耳标音效、10 套内置配色及 4 种外部终端配色文件一键导入）。
 
+### 6.9 启动：单实例、自定义链接、开机自启
+
+在 `package.json` 里开，不用写代码：
+
+```json
+{ "kuaw": { "appId": "com.example.kex", "singleInstance": true, "protocols": ["kex"] } }
+```
+
+- **`singleInstance`**：只许开一个。再双击一次，已经开着的窗口会到前面来，新的那个在开窗口之前就退出（实测 10 毫秒左右），不会闪一下。
+- **`protocols`**：点 `kex://…` 这样的链接就打开应用。配了它就默认单实例，不然点一次链接多开一个。
+
+应用每被打开一次，`onLaunch` 就调一次，包括第一次：
+
+```ts
+import { onLaunch, autoLaunch, windowControl } from '@kuaw/vue';
+
+onLaunch(({ args, urls, cwd, first, atLogin }) => {
+  for (const u of urls) open(new URL(u));        // kex://open?id=1
+  if (atLogin) void windowControl.hide();        // 开机带起来的，先待在托盘里
+});
+await autoLaunch.set(true);                      // 开机自启。返回 'on' | 'off' | 'blocked' | 'unsupported'
+```
+
+- **链接谁都能发**，网页上一个 `<a href="kex://delete?id=1">` 就能把参数送进来。要当成不可信的输入：先核对，会改数据的操作先问用户。
+- **`blocked`** 是登记了、但用户在系统设置（Windows 是任务管理器）里关着，程序改不了，只能请他自己去打开。
+- **`kuaw dev` 里这三样都不生效**，要用 `kuaw build` 或 `kuaw release` 出来的程序试。
+- 各平台什么时候认得自定义链接：macOS 要打成 `.app`；Linux 要装 `.deb`；Windows 没有安装步骤，程序第一次运行时自己登记。开机自启在 macOS 上也要打成 `.app`。
+
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
 
 ### 7.1 跨平台统一无障碍属性

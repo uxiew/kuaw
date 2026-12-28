@@ -247,8 +247,8 @@ mkdirSync(join(proof, 'src'), { recursive: true });
 writeFileSync(join(proof, 'icon.png'), loadIcon().png(512));
 writeFileSync(join(proof, 'package.json'), JSON.stringify({ name: 'proof-app', version: '1.2.3', type: 'module', author: 'Demo <demo@example.com>', description: '发布自检', kuaw: { title: '发布 & 自检', appId: 'com.example.proof', icon: 'icon.png', copyright: '版权所有 (c) 示例', width: 520, height: 360 } }));
 writeFileSync(join(proof, 'src/main.ts'), `import { h, onMounted } from 'vue';\nimport { createApp, fs, Text, View } from '@kuaw/vue';\ncreateApp({ setup() { onMounted(() => { setTimeout(() => fs.writeText(${JSON.stringify(proofFile)}, 'js-ok'), 20); }); return () => h(View, null, () => [h(Text, null, () => '发布载荷标记')]); } }).mount();`);
-const footerAt = (b, at) => (at >= 0 && b.toString('latin1', at, at + 8) === 'KUAWPACK' ? { js: b.readUInt32LE(at + 8), len: b.readUInt32LE(at + 12), w: b.readUInt32LE(at + 16), title: b.toString('utf8', at + 24, b.indexOf(0, at + 24)) } : null);
-const payloadOk = (b, f) => !!f && f.w === 520 && f.title === '发布 & 自检' && b[f.js + f.len] === 0 && jsIn(b.subarray(f.js, f.js + f.len + 1)).includes('发布载荷标记');
+const footerAt = (b, at) => (at >= 0 && b.toString('latin1', at, at + 8) === 'KUAWPACK' ? { js: b.readUInt32LE(at + 8), len: b.readUInt32LE(at + 12), w: b.readUInt16LE(at + 16), meta: b.readUInt16LE(at + 18), title: b.toString('utf8', at + 24, b.indexOf(0, at + 24)) } : null);
+const payloadOk = (b, f) => !!f && f.w === 520 && f.title === '发布 & 自检' && b[f.js + f.len] === 0 && b.toString('utf8', f.js + f.len + 1, f.js + f.len + 1 + f.meta) === 'com.example.proof\n0\n' && jsIn(b.subarray(f.js, f.js + f.len + 1)).includes('发布载荷标记');
 const checkSums = d => { const l = readFileSync(join(d, 'SHA256SUMS.txt'), 'utf8').trimEnd().split('\n').map(s => [s.slice(0, 64), s.slice(66)]); return { ok: l.length > 0 && l.every(([h, f]) => sha(readFileSync(join(d, f))) === h), names: l.map(x => x[1]) }; };
 
 async function macPart() {

@@ -22,3 +22,5 @@ RUN mkdir -p /root/.config/xdg-desktop-portal /usr/share/xdg-desktop-portal/port
     && printf '[portal]\nDBusName=org.freedesktop.impl.portal.desktop.probe\nInterfaces=org.freedesktop.impl.portal.GlobalShortcuts;\nUseIn=probe\n' > /usr/share/xdg-desktop-portal/portals/probe.portal
 # 读屏：真的无障碍总线，和真的读屏软件 Orca（它会把要念的话写进日志，容器里没有声卡也能核对）
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends at-spi2-core gir1.2-atspi-2.0 orca speech-dispatcher && rm -rf /var/lib/apt/lists/*
+# 装 .deb 时登记自定义链接靠它；它带的 desktop-file-validate 用来检查我们写的 .desktop 合不合规范
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends desktop-file-utils && rm -rf /var/lib/apt/lists/*

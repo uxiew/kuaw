@@ -41,6 +41,9 @@
 #define KUAW_W 960
 #define KUAW_H 640
 #endif
+#ifndef KUAW_META
+#define KUAW_META ""
+#endif
 
 // 结构体大小一错，消息就静默失败，编译器不会报；数值是微软 x64 ABI 的
 static_assert(sizeof(CHARFORMAT2W) == 116 && sizeof(CHARRANGE) == 8 && sizeof(STARTUPINFOW) == 104);
@@ -2598,7 +2601,11 @@ static void exec_async_cmd(CmdMsg *cm) {
     int r = MessageBoxW(g_win, wm.s, wt.s, flags);
     host_emit(EV_REPLY, cm->req, (r == IDOK || r == IDYES) ? 1u : 0u, "", 0);
   } else if (cm->cmd == CMD_APP) {
-    if (cm->a == APP_OP_BADGE) {
+    if (cm->a == APP_OP_AUTO) {
+      char why[256] = "";
+      int r = launch_auto((int)cm->b, why, sizeof why);
+      host_emit(EV_REPLY, cm->req, (uint32_t)r, why, (uint32_t)strlen(why));
+    } else if (cm->a == APP_OP_BADGE) {
       host_emit(EV_REPLY, cm->req, 1, "", 0);
     } else if (cm->a == APP_OP_ATTENTION) {
       if (g_win) {
@@ -3274,6 +3281,12 @@ static void console() {
   }
   setvbuf(stderr, nullptr, _IONBF, 0);
 }
+static void launch_front(const char *) {
+  IN_WIN(0);
+  if (!g_win) return;
+  ShowWindow(g_win, IsIconic(g_win) ? SW_RESTORE : SW_SHOW);
+  SetForegroundWindow(g_win);
+}
 int main() {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   console();
@@ -3284,7 +3297,7 @@ int main() {
   Wide def(raw_title, (uint32_t)strlen(raw_title));
   const wchar_t *title = def.s;
   bool test = false;
-  for (int i = 1; i < n && !kid; i++) {
+  for (int i = 1; i < n && !kid && wcscmp(a[i], L"--"); i++) { // -- 后面是给应用的，不能当成我们的参数
     if (!wcscmp(a[i], L"--self-test")) test = true;
     else if (!wcscmp(a[i], L"--title") && i + 1 < n) title = a[++i];
     else if (!wcscmp(a[i], L"--size") && i + 1 < n) swscanf(a[++i], L"%dx%d", &w, &h);
@@ -3294,6 +3307,13 @@ int main() {
 #endif
   }
   if (test) SetUnhandledExceptionFilter(st_crash);
+  if (!kid && !test) {
+    char **u = (char **)calloc((size_t)n + 1, sizeof *u);
+    for (int i = 0; i < n; i++) u[i] = utf8(a[i], (int)wcslen(a[i]), nullptr);
+    if (!launch_begin(pk ? pk->meta : KUAW_META, n, u, launch_front)) return 0;
+    for (int i = 0; i < n; i++) free(u[i]);
+    free(u);
+  }
   if (!open_window(title, w, h)) return 1;
   if (kid && !spawn_child(n - kid, a + kid)) return 1;
   if (!kid) {
@@ -3307,6 +3327,7 @@ int main() {
   }
   ShowWindow(g_win, test ? SW_SHOWNA : SW_SHOWDEFAULT);
   if (test) return self_test();
+  launch_ready(false);
   MSG m;
   while (GetMessageW(&m, nullptr, 0, 0) > 0) {
     TranslateMessage(&m);

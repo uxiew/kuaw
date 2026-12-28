@@ -31,15 +31,20 @@ export interface PackWindow {
   title: string;
   width: number;
   height: number;
+  /** 见 AppConfig.meta */
+  meta?: string;
 }
 
+/** JS、结尾的 0、再跟着 meta。QuickJS 要求源码以 0 结尾 */
+const withMeta = (js: Buffer, win: PackWindow) => Buffer.concat([js, Buffer.from([0]), Buffer.from(win.meta ?? '')]);
 function makeFooter(jsOff: number, jsLen: number, win: PackWindow): Buffer {
   const ft = Buffer.alloc(128, 0);
   ft.writeUInt32LE(MAGIC0, 0);
   ft.writeUInt32LE(MAGIC1, 4);
   ft.writeUInt32LE(jsOff >>> 0, 8);
   ft.writeUInt32LE(jsLen >>> 0, 12);
-  ft.writeUInt32LE((win.width || 960) >>> 0, 16);
+  ft.writeUInt16LE(Math.min(win.width || 960, 65535), 16);
+  ft.writeUInt16LE(Buffer.byteLength(win.meta ?? ''), 18);
   ft.writeUInt32LE((win.height || 640) >>> 0, 20);
   const tb = Buffer.from(win.title || 'kuaw', 'utf8');
   tb.copy(ft, 24, 0, Math.min(tb.length, 103));
@@ -55,12 +60,12 @@ export function overlayStart(exe: Buffer): number {
   return exe.length;
 }
 function packOverlayBuffer(stub: Buffer, source: Buffer, win: PackWindow): Buffer {
-  const js = packJs(source);
+  const js = packJs(source), body = withMeta(js, win);
   const baseEnd = overlayStart(stub), jsOff = (baseEnd + 15) & ~15;
-  // js 后面补 0：至少一个（QuickJS 要求源码以 0 结尾），再补到 footer 落在 16 的倍数上。
+  // 后面补 0，补到 footer 落在 16 的倍数上。
   // signtool 追加证书前会把文件补齐到 8 字节，长度不齐的话 footer 和证书之间就多出几个字节，签名后找不到载荷
-  const tail = Buffer.alloc(((js.length + 16) & ~15) - js.length);
-  return Buffer.concat([stub.subarray(0, baseEnd), Buffer.alloc(jsOff - baseEnd), js, tail, makeFooter(jsOff, js.length, win)]);
+  const tail = Buffer.alloc(-body.length & 15);
+  return Buffer.concat([stub.subarray(0, baseEnd), Buffer.alloc(jsOff - baseEnd), body, tail, makeFooter(jsOff, js.length, win)]);
 }
 
 export function packPeBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
@@ -104,7 +109,7 @@ function stubNativeBytes(target: PackTarget, stub: Buffer): number {
 }
 
 export function packMachoBuffer(stub: Buffer, source: Buffer, win: PackWindow, ident = 'kuaw-app'): Buffer {
-  const js = packJs(source);
+  const js = packJs(source), body = withMeta(js, win);
   if (stub.length < 32 || stub.readUInt32LE(0) !== 0xfeedfacf) throw Error('基底文件不是 64 位 Mach-O 可执行文件');
   const ncmds = stub.readUInt32LE(16), sizeofcmds = stub.readUInt32LE(20);
   if (32 + sizeofcmds > stub.length) throw Error('Mach-O 加载命令头越界');
@@ -132,7 +137,7 @@ export function packMachoBuffer(stub: Buffer, source: Buffer, win: PackWindow, i
   const baseEnd = machoBaseEnd(stub);
 
   const jsOff = (baseEnd + 15) & ~15;
-  const afterJs = jsOff + js.length + 1;
+  const afterJs = jsOff + body.length;
   const footerOff = (afterJs + 15) & ~15;
   const newSigOff = footerOff + 128;
 
@@ -147,8 +152,7 @@ export function packMachoBuffer(stub: Buffer, source: Buffer, win: PackWindow, i
 
   const out = Buffer.alloc(totalLen, 0);
   stub.copy(out, 0, 0, baseEnd);
-  js.copy(out, jsOff);
-  out[jsOff + js.length] = 0;
+  body.copy(out, jsOff);
   makeFooter(jsOff, js.length, win).copy(out, footerOff);
 
   // 先更新第 0 页里的 __LINKEDIT 大小与 LC_CODE_SIGNATURE 偏移，再算全部 4KB 页的 SHA-256

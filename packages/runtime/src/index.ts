@@ -5,6 +5,7 @@ export * from './blueprint.ts';
 export * from './anim.ts';
 export * from './desktop.ts';
 export * from './app.ts';
+export * from './launch.ts';
 export * from './os.ts';
 export * from './shell.ts';
 export * from './storage.ts';

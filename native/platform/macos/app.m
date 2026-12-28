@@ -19,6 +19,9 @@
 #define KUAW_W 960
 #define KUAW_H 640
 #endif
+#ifndef KUAW_META
+#define KUAW_META ""
+#endif
 #define MAX_FRAME (64u << 20)
 
 typedef struct Q {
@@ -333,6 +336,7 @@ static void later(void (*f)(void)) { // 进了事件循环再跑，窗口行为�
   NSTimer *t = [NSTimer timerWithTimeInterval:0 repeats:NO block:^(NSTimer *x) { f(); }];
   [NSRunLoop.mainRunLoop addTimer:t forMode:NSDefaultRunLoopMode];
 }
+#include "launch.h"
 int main(int ac, char **av) {
   @autoreleasepool {
     const PackInfo *pk = pack_load();
@@ -340,7 +344,7 @@ int main(int ac, char **av) {
     int w = pk ? pk->width : KUAW_W, h = pk ? pk->height : KUAW_H, i = 1;
     bool test = false;
     char **kid = NULL;
-    for (; i < ac && !kid; i++) {
+    for (; i < ac && !kid && strcmp(av[i], "--"); i++) { // -- 后面是给应用的，不能当成我们的参数
       if (!strcmp(av[i], "--self-test")) test = true;
       else if (!strcmp(av[i], "--title") && i + 1 < ac) title = av[++i];
       else if (!strcmp(av[i], "--size") && i + 1 < ac) sscanf(av[++i], "%dx%d", &w, &h);
@@ -350,6 +354,7 @@ int main(int ac, char **av) {
 #endif
     }
     signal(SIGPIPE, SIG_IGN);
+    if (!kid && !test && !launch_begin(pk ? pk->meta : KUAW_META, ac, av, launch_front)) return 0;
 #ifdef KUAW_TEST
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     id<NSObject> repl_act = getenv("KUAW_REPL")
@@ -373,6 +378,7 @@ int main(int ac, char **av) {
     // 业务先跑起来再开窗口，两边同时进行；窗口一好就把已经到的帧画出来，不等系统走完应用启动流程（那要再等几十毫秒）
     mac_open(title, w, h, !getenv("KUAW_HIDDEN"));
     drain(NULL);
+    mac_launch_hooks();
     if (test) later(self_test);
 #ifdef KUAW_TEST
     else if (getenv("KUAW_REPL")) later(repl);

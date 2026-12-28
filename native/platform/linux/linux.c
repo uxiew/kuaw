@@ -32,6 +32,9 @@
 #define KUAW_W 960
 #define KUAW_H 640
 #endif
+#ifndef KUAW_META
+#define KUAW_META ""
+#endif
 #define MAX_FRAME (64u << 20)
 #define PI_K 3.14159265358979323846
 
@@ -241,7 +244,7 @@ static bool load_gtk4(void) {
   BIND(g_bus_unwatch_name); BIND(g_variant_parse); BIND(g_variant_unref); BIND(g_variant_get_child_value);
   BIND(g_variant_n_children); BIND(g_variant_get_int32); BIND(g_variant_get_string); BIND(g_error_free); BIND(g_dbus_connection_signal_subscribe); BIND(g_variant_lookup_value); BIND(g_variant_get_uint32); BIND(g_unix_fd_add);
   BIND(g_bus_get); BIND(g_bus_get_finish); BIND(g_dbus_connection_new_for_address); BIND(g_dbus_connection_new_for_address_finish);
-  BIND(g_dbus_connection_register_subtree); BIND(g_dbus_interface_info_ref); BIND(g_dbus_method_invocation_return_dbus_error); BIND(g_malloc0); BIND(g_set_prgname); BIND(gtk_text_get_type);
+  BIND(g_dbus_connection_register_subtree); BIND(g_dbus_interface_info_ref); BIND(g_dbus_method_invocation_return_dbus_error); BIND(g_malloc0); BIND(g_set_prgname); BIND(gtk_window_set_startup_id); BIND(gtk_text_get_type);
   BIND(g_object_ref); BIND(g_object_new); BIND(g_type_query); BIND(g_type_register_static_simple);
   BIND(g_type_add_interface_static); BIND(gtk_drawing_area_get_type); BIND(gtk_accessible_get_type); BIND(gtk_accessible_set_accessible_parent);
   BIND(gtk_accessible_update_property); BIND(gtk_at_spi_socket_new); BIND(gtk_widget_translate_coordinates);
@@ -1298,6 +1301,14 @@ static int exec_cmd_idle(void *ud) {
     } else {
       host_emit(EV_REPLY, mc->req, 1, "", 0);
     }
+  } else if (mc->cmd == CMD_APP && mc->a == APP_OP_AUTO) {
+#ifdef __linux__
+    char why[256] = "";
+    int r = launch_auto((int)mc->b, why, sizeof why);
+    host_emit(EV_REPLY, mc->req, (uint32_t)r, why, (uint32_t)strlen(why));
+#else
+    host_emit(EV_REPLY, mc->req, 0, "", 0);
+#endif
   } else if (mc->cmd == CMD_APP) {
     bool ok = true;
     if (mc->a == APP_OP_ICON && mc->len > 0) {
@@ -1839,13 +1850,26 @@ void plat_win_close(uint32_t win) {
 }
 
 #ifndef KUAW_LINUX_NO_MAIN
+static int front_idle(void *ud) {
+  IN_WIN(0);
+  if (g_win && !getenv("KUAW_HIDDEN")) {
+    g_win_visible = true;
+    if (*(char *)ud && G.gtk_window_set_startup_id) G.gtk_window_set_startup_id(g_win, ud);
+    if (G.gtk_widget_set_visible) G.gtk_widget_set_visible(g_win, 1);
+    if (G.gtk_window_unminimize) G.gtk_window_unminimize(g_win);
+    if (G.gtk_window_present) G.gtk_window_present(g_win);
+  }
+  free(ud);
+  return 0;
+}
+static void launch_front(const char *token) { G.g_idle_add(front_idle, strdup(token)); }
 int main(int ac, char **av) {
   signal(SIGPIPE, SIG_IGN);
   const PackInfo *pk = pack_load();
   const char *title = pk ? pk->title : KUAW_TITLE, *file = NULL;
   int w = pk ? pk->width : KUAW_W, h = pk ? pk->height : KUAW_H;
   char **kid = NULL;
-  for (int i = 1; i < ac && !kid; i++) {
+  for (int i = 1; i < ac && !kid && strcmp(av[i], "--"); i++) { // -- 后面是给应用的，不能当成我们的参数
     if (!strcmp(av[i], "--title") && i + 1 < ac) title = av[++i];
     else if (!strcmp(av[i], "--size") && i + 1 < ac) sscanf(av[++i], "%dx%d", &w, &h);
     else if (!strcmp(av[i], "--child") && i + 1 < ac) kid = av + i + 1;
@@ -1853,6 +1877,7 @@ int main(int ac, char **av) {
     else if (av[i][0] != '-') file = av[i];
 #endif
   }
+  if (!kid && !launch_begin(pk ? pk->meta : KUAW_META, ac, av, launch_front)) return 0;
   if (!kuaw_linux_open(title, w, h)) return 1;
   if (kid && !spawn_child_linux(kid)) return 1;
   if (!kid) {
@@ -1864,6 +1889,7 @@ int main(int ac, char **av) {
     return 2;
 #endif
   }
+  launch_ready(false);
   drain_idle(NULL);
   void *ctx = G.g_main_context_default();
   while (!g_quit) {

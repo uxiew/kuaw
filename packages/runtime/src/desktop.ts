@@ -29,6 +29,11 @@ let wsHook: ((id: number, seq: number, text: string) => void) | null = null;
 export function bindWsDispatcher(fn: (id: number, seq: number, text: string) => void) { wsHook = fn; ensureFallbackEventHook(); }
 export function dispatchWsFromNative(id: number, seq: number, text: string) { wsHook?.(id, seq, text); }
 
+let launchHook: ((flags: number, raw: string) => void) | null = null;
+const launchEarly: [number, string][] = []; // 用不到 onLaunch 的应用不会带上 launch.ts，攒着也就一条
+export function bindLaunchDispatcher(fn: (flags: number, raw: string) => void) { launchHook = fn; for (const l of launchEarly.splice(0)) fn(...l); }
+export function dispatchLaunchFromNative(flags: number, raw: string) { if (launchHook) launchHook(flags, raw); else launchEarly.push([flags, raw]); }
+
 let extEventHook: ((raw: string) => void) | null = null;
 export function bindExtEventDispatcher(fn: (raw: string) => void) { extEventHook = fn; }
 export function dispatchExtEventFromNative(raw: string) { extEventHook?.(raw); }
@@ -47,6 +52,7 @@ function ensureFallbackEventHook() {
       if (kind === EV.REPLY) resolveCmdReply(id, seq, text);
       else if (kind === EV.HTTP_STREAM) dispatchHttpStream(id, seq, text);
       else if (kind === EV.WS) wsHook?.(id, seq, text);
+      else if (kind === EV.LAUNCH) dispatchLaunchFromNative(id, text);
       else if (kind === EV.TRAY) dispatchTrayEvent(seq, text);
       else if (kind === EV.GLOBAL_KEY) dispatchSystemGlobalKey(id, seq, text);
       else if (kind === EV.EXT) extEventHook?.(text);

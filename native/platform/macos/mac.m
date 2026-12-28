@@ -829,6 +829,13 @@ static bool g_force_quit;
 #define g_mac_min_w (mw()->min_w)
 #define g_mac_min_h (mw()->min_h)
 static bool headless_mode(void) { return st_spy || getenv("KUAW_REPL") != NULL || getenv("KUAW_HIDDEN") != NULL; }
+void mac_win_front(void) {
+  g_logical_vis = true;
+  if (!g_win || headless_mode()) return;
+  if (g_win.isMiniaturized) [g_win deminiaturize:nil];
+  [g_win makeKeyAndOrderFront:nil];
+  [NSApp activateIgnoringOtherApps:YES];
+}
 static NSMenu *menu(void);
 
 @interface KMenuTarget : NSObject
@@ -1530,12 +1537,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
         return;
       }
       if (a == WIN_OP_SHOW) {
-        g_logical_vis = true;
-        if (g_win && !headless_mode()) {
-          if (g_win.isMiniaturized) [g_win deminiaturize:nil];
-          [g_win makeKeyAndOrderFront:nil];
-          [NSApp activateIgnoringOtherApps:YES];
-        }
+        mac_win_front();
         host_emit(EV_REPLY, req_id, 1, "", 0);
         return;
       }
@@ -1746,6 +1748,12 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   if (cmd == CMD_APP) {
     dispatch_async(dispatch_get_main_queue(), ^{
       IN_WIN(at);
+      if (a == APP_OP_AUTO) {
+        char why[256] = "";
+        int r = launch_auto((int)b, why, sizeof why);
+        host_emit(EV_REPLY, req_id, (uint32_t)r, why, (uint32_t)strlen(why));
+        return;
+      }
       if (a == APP_OP_BADGE) {
         if (!headless_mode()) {
           NSApp.dockTile.badgeLabel = payload.length ? payload : nil;
