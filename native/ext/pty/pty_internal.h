@@ -54,6 +54,34 @@ static inline void pty_sleep_ms(uint32_t ms) {
 }
 #endif
 
+#if !defined(_WIN32) && !KUAW_PTY_MOBILE
+// 叫醒睡在 poll 里的线程：它同时等着这个管道，往里写一个字节就醒。没有它就只能每几十毫秒自己醒一次看看，窗格一多白白费电
+typedef struct { int r, w; } PtyWaker;
+static inline void pty_waker_open(PtyWaker *k) {
+  int fd[2];
+  k->r = k->w = -1;
+  if (pipe(fd) != 0) return; // 打不开也能跑，线程会退回定时醒
+  for (int i = 0; i < 2; i++) {
+    (void)fcntl(fd[i], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(fd[i], F_SETFL, O_NONBLOCK);
+  }
+  k->r = fd[0];
+  k->w = fd[1];
+}
+static inline void pty_waker_poke(const PtyWaker *k) {
+  if (k->w > 0 && write(k->w, "", 1) < 0) {} // 写满了也无所谓：里面有东西，它就会醒
+}
+static inline void pty_waker_drain(const PtyWaker *k) {
+  char b[64];
+  while (read(k->r, b, sizeof b) > 0) {}
+}
+static inline void pty_waker_close(PtyWaker *k) {
+  if (k->r > 0) close(k->r);
+  if (k->w > 0) close(k->w);
+  k->r = k->w = -1;
+}
+#endif
+
 #define KUAW_MAX_PTY_PANES 64
 #define KUAW_PTY_DEFAULT_COLS 100
 #define KUAW_PTY_DEFAULT_ROWS 30
@@ -227,6 +255,7 @@ typedef struct PtyPane {
   pid_t child_pid;
   pthread_t reader_thread;
   bool reader_started;
+  PtyWaker waker; // 要关窗格、有积压的输入要写时叫醒读线程
 #endif
 } PtyPane;
 

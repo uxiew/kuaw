@@ -105,7 +105,10 @@ static void pty_os_send_locked(PtyPane *p, const void *data, size_t n) {
   if (p->closing || p->master_fd < 0) return;
   ssize_t w = p->out.len ? 0 : write(p->master_fd, data, n);
   if (w < 0) w = 0;
-  if ((size_t)w < n && p->out.len + n < (16u << 20)) pty_buf_put_mem(&p->out, (const char *)data + w, n - (size_t)w);
+  if ((size_t)w < n && p->out.len + n < (16u << 20)) {
+    pty_buf_put_mem(&p->out, (const char *)data + w, n - (size_t)w);
+    pty_waker_poke(&p->waker);
+  }
 #endif
 }
 
@@ -177,8 +180,9 @@ static void pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) {
 }
 
 #if !defined(_WIN32) && !KUAW_PTY_MOBILE
-/** 程序安静的时候（约每 30 毫秒一次）：放开画了一半就不动的画面；静了 1 秒后把回滚历史一点点压缩，3000 行彩色日志能从 3.2 MB 降到 1 MB */
-static void pty_on_idle(PtyPane *p) {
+/** 程序安静的时候：放开画了一半就不动的画面；静了 1 秒后把回滚历史一点点压缩，3000 行彩色日志能从 3.2 MB 降到 1 MB */
+static int pty_on_idle(PtyPane *p) {
+  uint64_t next = 5000000000ull; // 没事时 5 秒看一次：翻过历史、改过窗口大小之后，压缩过的回滚会解开，得再压回去
   uint64_t now = p->host && p->host->now_ns ? p->host->now_ns() : 0, token = 0, seq = 0;
   bool thaw = false, wake = false;
   pty_mutex_lock(&p->mu);
@@ -186,21 +190,25 @@ static void pty_on_idle(PtyPane *p) {
     p->held_since = 0;
     p->dirty_notified = thaw = true;
     seq = p->seq;
-  }
+  } else if (p->held_since) next = PTY_HOLD_MAX_NS - (now - p->held_since);
   if (p->shown && !p->held_since && (p->wake_owed || thaw)) {
     p->wake_owed = false;
     p->last_wake_ns = now;
     wake = p->wake_pending = true;
   }
   thaw = thaw && !p->shown;
-  if (now - p->last_output_ns > 1000000000ull && ghostty_terminal_compression_activity(p->term, &token) == GHOSTTY_SUCCESS && token != p->packed) {
+  uint64_t quiet = now - p->last_output_ns;
+  if (quiet <= 1000000000ull) next = next < 1000000000ull - quiet ? next : 1000000000ull - quiet;
+  else if (ghostty_terminal_compression_activity(p->term, &token) == GHOSTTY_SUCCESS && token != p->packed) {
     GhosttyTerminalCompressionResult r = GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED;
     (void)ghostty_terminal_compress(p->term, GHOSTTY_TERMINAL_COMPRESSION_MODE_INCREMENTAL, &r);
     if (r != GHOSTTY_TERMINAL_COMPRESSION_RESULT_PENDING) p->packed = token;
+    else next = 30000000ull; // 还没压完，分几次来，每次只占一小会儿锁
   }
   pty_mutex_unlock(&p->mu);
   if (wake) pty_surface_wake(p->id);
   if (thaw) pty_emit_pane_event(p->host, "dirty", p->id, seq, 0, NULL, NULL);
+  return (int)(next / 1000000ull) + 1;
 }
 #endif
 
@@ -265,6 +273,7 @@ static void pty_flush_out(PtyPane *p) {
 static void *pty_posix_reader_entry(void *arg) {
   PtyPane *p = (PtyPane *)arg;
   uint8_t buf[8192];
+  int wait = 1000;
   for (;;) {
     pty_mutex_lock(&p->mu);
     int fd = p->master_fd;
@@ -272,25 +281,25 @@ static void *pty_posix_reader_entry(void *arg) {
     pty_mutex_unlock(&p->mu);
     if (closing || fd < 0) break;
 
-    struct pollfd pfd;
-    pfd.fd = fd;
-    pfd.events = (short)(POLLIN | POLLHUP | POLLERR | (more ? POLLOUT : 0));
-    pfd.revents = 0;
-    int pr = poll(&pfd, 1, owed ? 8 : 30);
+    bool can_wake = p->waker.r > 0;
+    struct pollfd pfd[2] = {{.fd = fd, .events = (short)(POLLIN | (more ? POLLOUT : 0))}, {.fd = p->waker.r, .events = POLLIN}};
+    int pr = poll(pfd, can_wake ? 2 : 1, owed ? 8 : can_wake || wait < 30 ? wait : 30);
     if (p->closing) break;
-    if (pr == 0) pty_on_idle(p);
+    if (pr == 0) wait = pty_on_idle(p);
     if (pr == 0 || (pr < 0 && errno == EINTR)) continue;
     if (pr < 0) break;
-    if (pfd.revents & POLLOUT) pty_flush_out(p);
-    if (!(pfd.revents & ~POLLOUT)) continue;
+    if (can_wake && pfd[1].revents) pty_waker_drain(&p->waker);
+    if (pfd[0].revents & POLLOUT) pty_flush_out(p);
+    if (!(pfd[0].revents & ~POLLOUT)) continue;
 
     ssize_t rd = read(fd, buf, sizeof buf);
     if (rd > 0) {
       pty_on_chunk_received(p, buf, (size_t)rd);
+      wait = 1000;
       continue;
     }
     if (rd < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
-      if (pfd.revents & (POLLHUP | POLLERR)) break;
+      if (pfd[0].revents & (POLLHUP | POLLERR)) break;
       continue;
     }
     break;
@@ -598,6 +607,7 @@ static bool pty_os_spawn(
   p->child_pid = pid;
   p->pid = (uint32_t)pid;
   p->alive = true;
+  pty_waker_open(&p->waker); // 在 fork 之后才开，子进程不会带走它
 
   pthread_attr_t attr;
   pthread_attr_init(&attr);
@@ -609,6 +619,7 @@ static bool pty_os_spawn(
     pthread_attr_destroy(&attr);
     kill(pid, SIGKILL);
     close(master_fd);
+    pty_waker_close(&p->waker);
     p->master_fd = -1;
     p->alive = false;
     snprintf(err_out, 256, "启动 PTY 读取线程失败");
@@ -668,12 +679,14 @@ static void pty_os_close(PtyPane *p) {
     (void)kill(p->child_pid, SIGHUP);
   }
   if (p->reader_started) {
+    pty_waker_poke(&p->waker);
     pthread_join(p->reader_thread, NULL);
     p->reader_started = false;
   }
   pty_mutex_lock(&p->mu);
   int fd = p->master_fd;
   p->master_fd = -1;
+  pty_waker_close(&p->waker);
   pty_mutex_unlock(&p->mu);
   if (fd >= 0) close(fd);
 #endif

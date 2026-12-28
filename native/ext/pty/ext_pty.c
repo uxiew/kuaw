@@ -30,6 +30,7 @@ typedef struct {
 #else
   pthread_t srv_thread;
   bool srv_thread_started;
+  PtyWaker srv_waker;
 #endif
 #endif
 } PtyState;
@@ -636,13 +637,10 @@ static void *pty_ipc_accept_loop(void *arg) {
   while (!st->srv_stopping) {
     int lfd = st->srv_sock;
     if (lfd < 0) break;
-    struct pollfd pfd;
-    pfd.fd = lfd;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-    int pr = poll(&pfd, 1, 40);
+    struct pollfd pfd[2] = {{.fd = lfd, .events = POLLIN}, {.fd = st->srv_waker.r, .events = POLLIN}};
+    int pr = st->srv_waker.r > 0 ? poll(pfd, 2, -1) : poll(pfd, 1, 40);
     if (st->srv_stopping || st->srv_sock < 0) break;
-    if (pr <= 0 || !(pfd.revents & POLLIN)) continue;
+    if (pr <= 0 || !(pfd[0].revents & POLLIN)) continue;
     int c = accept(lfd, NULL, NULL);
     if (c < 0) {
       if (errno == EINTR || errno == EAGAIN) continue;
@@ -766,10 +764,12 @@ static bool pty_ensure_server_locked(PtyState *st, const char *req_home, char er
   pthread_attr_init(&attr);
   pthread_attr_setstacksize(&attr, 512 << 10);
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
+  pty_waker_open(&st->srv_waker);
   if (pthread_create(&st->srv_thread, &attr, pty_ipc_accept_loop, st) == 0) {
     st->srv_thread_started = true;
     st->srv_running = true;
   } else {
+    pty_waker_close(&st->srv_waker);
     close(s);
     st->srv_sock = -1;
     snprintf(err_out, 256, "启动控制面监听线程失败");
@@ -807,6 +807,14 @@ static void pty_ext_cleanup(const KuawExtHostApi *host, void *raw_state) {
     tv_free(g_tvs[i]);
   }
   st->srv_stopping = true;
+#ifndef _WIN32
+  if (st->srv_thread_started) { // 先等它停，再关套接字：它还在等的时候关，编号可能马上被别的文件用掉
+    pty_waker_poke(&st->srv_waker);
+    pthread_join(st->srv_thread, NULL);
+    st->srv_thread_started = false;
+    pty_waker_close(&st->srv_waker);
+  }
+#endif
   if (st->srv_sock != PTY_BAD_SOCK) {
     PtySock s = st->srv_sock;
     st->srv_sock = PTY_BAD_SOCK;
@@ -817,11 +825,6 @@ static void pty_ext_cleanup(const KuawExtHostApi *host, void *raw_state) {
     WaitForSingleObject(st->srv_thread, 1500);
     CloseHandle(st->srv_thread);
     st->srv_thread = NULL;
-  }
-#else
-  if (st->srv_thread_started) {
-    pthread_join(st->srv_thread, NULL);
-    st->srv_thread_started = false;
   }
 #endif
   if (st->nex_home[0]) {
@@ -1260,6 +1263,9 @@ static void pty_m_feed_synthetic(KuawExtCall *call, KuawExtResult *res) {
   }
   if (call->input && call->input_len > 0) pty_on_chunk_received(p, call->input, call->input_len);
   else if (data && dlen > 0) pty_on_chunk_received(p, (const uint8_t *)data, dlen);
+#if !defined(_WIN32) && !KUAW_PTY_MOBILE
+  pty_waker_poke(&p->waker); // 不是读线程自己收到的，得叫它起来接着管后面的定时
+#endif
   free(data);
   kuaw_ext_ok_cstr(res, call->host, "{\"ok\":true}");
 }
