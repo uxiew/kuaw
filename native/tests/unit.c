@@ -180,11 +180,12 @@ static void input(void) {
 }
 typedef struct {
   int answer, focus, blur, down, drag, up, wheel, text, drop, resize;
-  float w, h, x, y;
+  float w, h, x, y, scale;
+  uint32_t win; // 收到 resize 时内核停在哪个窗口
   uint32_t button;
   char key[16];
 } SurfLog;
-static void us_resize(void *ud, float w, float h, float s) { SurfLog *l = ud; l->resize++, l->w = w, l->h = h; }
+static void us_resize(void *ud, float w, float h, float s) { SurfLog *l = ud; l->resize++, l->w = w, l->h = h, l->scale = s, l->win = core_win(); }
 static int us_key(void *ud, const KKey *k) { SurfLog *l = ud; snprintf(l->key, sizeof l->key, "%s", k->name); return l->answer; }
 static void us_text(void *ud, const char *s, uint32_t n) { ((SurfLog *)ud)->text += (int)n; }
 static void us_focus(void *ud, bool on) { SurfLog *l = ud; if (on) l->focus++; else l->blur++; }
@@ -3631,9 +3632,13 @@ static void windows(void) {
   ok("面板搬到另一个窗口：终端没被解绑，滚动位置还在，绑在旧画布上的缓存全清了", lit && !e && !l.drop && core_scroll_pos(70) == 33 && destroyed == 8 && core_win_of(TERM) == 1);
   bool here = core_take_damage(400, 300, &d);
   core_layout(400, 300);
+  int told = l.resize;
+  core_surface_sync(); // 轮到主窗口时新窗口还没排版，这时报出去的是旧宽度配新缩放
+  bool early = l.resize != told;
   core_win_use(1);
   core_layout(200, 100);
   core_surface_sync();
+  ok("搬到缩放不同的窗口：终端只收到一次新尺寸，而且是在新窗口里收到的，量字宽才用对缩放", !early && l.resize == told + 1 && l.win == 1 && l.scale == g_kw->scale && core_win() == 1);
   ok("搬完两个窗口都要重画；面板按新窗口的宽度和像素重新排", here && core_take_damage(200, 100, &d) && l.w == 200 && on_pixels(61, 1.5f) && !on_pixels(61, 2));
   bool carried = g_surface == TERM && l.blur == 1 && l.focus == 1;
   ev_n = 0;

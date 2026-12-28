@@ -215,7 +215,9 @@ static ULONG STDMETHODCALLTYPE w2_cb_release(void *self) {
 
 typedef struct {
   void *ctrl;
+  void *ctrl3; // 同一个控制器，能管缩放和底色的那套接口。NULL = 运行时太老
   void *wv2;
+  float scale; // 网页现在按多大的缩放画
 } WinWv2State;
 
 #define W2_CALL0(obj, idx) (((HRESULT (STDMETHODCALLTYPE *)(void *))((*(void ***)(obj))[idx]))(obj))
@@ -400,8 +402,16 @@ static void w2_deliver_queued_on_main(uint32_t wv_id, void *wv2) {
 static HRESULT STDMETHODCALLTYPE w2_on_ctrl_created(void *self, HRESULT hr, void *ctrl) {
   W2ComCb *cb = (W2ComCb *)self;
   if (FAILED(hr) || !ctrl) return S_OK;
-  void *wv2 = NULL;
-  if (FAILED(W2_CALL1(ctrl, 25, void **, &wv2)) || !wv2) return S_OK;
+  static const GUID CTRL3 = {0xf9614724, 0x5d2b, 0x41dc, {0xae, 0xf7, 0x73, 0xd6, 0x2b, 0x51, 0x54, 0x3b}}; // ICoreWebView2Controller3，包含 Controller2 的方法。很老的运行时没有，就维持系统默认
+  void *c3 = NULL, *wv2 = NULL;
+  if (SUCCEEDED(W2_CALL2(ctrl, 0, const GUID *, &CTRL3, void **, &c3)) && c3) {
+    W2_CALL1(c3, 27, UINT32, 0xffffffffu); // 网页没写底色时用白的，和浏览器、macOS 一样。不设的话深色系统上是黑底黑字
+    W2_CALL1(c3, 31, BOOL, FALSE);         // 别自己跟着显示器变缩放，由 w2_sync_slot_here 按窗口的来，两边才不会对不上
+  }
+  if (FAILED(W2_CALL1(ctrl, 25, void **, &wv2)) || !wv2) {
+    if (c3) W2_CALL0(c3, 2);
+    return S_OK;
+  }
   W2_CALL0(ctrl, 1);
 
   wchar_t *wb = w2_wide(KUAW_BRIDGE_JS_WV2);
@@ -427,6 +437,7 @@ static HRESULT STDMETHODCALLTYPE w2_on_ctrl_created(void *self, HRESULT hr, void
     WinWv2State *st = (WinWv2State *)calloc(1, sizeof(WinWv2State));
     if (st) {
       st->ctrl = ctrl;
+      st->ctrl3 = c3;
       st->wv2 = wv2;
     }
     s->native_wv = wv2;
@@ -444,6 +455,7 @@ static HRESULT STDMETHODCALLTYPE w2_on_ctrl_created(void *self, HRESULT hr, void
   wv_mu_unlock(&g_wv_mu);
 
   if (!alive) {
+    if (c3) W2_CALL0(c3, 2);
     W2_CALL0(ctrl, 24);
     W2_CALL0(wv2, 2);
     W2_CALL0(ctrl, 2);
@@ -603,6 +615,7 @@ static void w2_sync_slot_here(uint32_t wv_id) {
       if (!g_w2.IsWindowVisible_fn || !g_w2.IsWindowVisible_fn(host_hwnd)) g_w2.ShowWindow_fn(host_hwnd, SW_SHOWNA);
       if (st && st->ctrl) {
         RECT local = {0, 0, b.right - b.left, b.bottom - b.top};
+        if (st->ctrl3 && st->scale != sc && SUCCEEDED(W2_CALL1(st->ctrl3, 29, double, (double)sc))) st->scale = sc; // 搬到缩放不同的窗口，或者窗口拖到另一块屏幕
         W2_CALL1(st->ctrl, 6, RECT, local);
         W2_CALL1(st->ctrl, 4, BOOL, TRUE);
       }
@@ -649,6 +662,7 @@ static void w2_destroy_on_main(void *ud) {
     if (p->st->ctrl) W2_CALL0(p->st->ctrl, 24);
     if (p->st->wv2) W2_CALL0(p->st->wv2, 2);
     if (p->st->ctrl) W2_CALL0(p->st->ctrl, 2);
+    if (p->st->ctrl3) W2_CALL0(p->st->ctrl3, 2);
     free(p->st);
   }
   if (p->hwnd && g_w2.DestroyWindow_fn) g_w2.DestroyWindow_fn(p->hwnd);

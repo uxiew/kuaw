@@ -157,7 +157,9 @@ static void win_m25_selftest() { // 多窗口：真的开第二个系统窗口�
   sc_node(&f, 20, K_WINDOW, 1, 1, nullptr);
   sc_node(&f, 21, K_INPUT, 2, 20, "");
   sc_node(&f, 22, K_BOX, 3, 20, nullptr);
-  sc_node(&f, 23, K_TEXT, 0, 22, "会搬家的面板");
+  FB_OP(&f, OP_CREATE, 23, K_TEXT, NF_SELECT << 16);
+  FB_OP(&f, OP_INSERT, 22, 23, 0);
+  sc_text(&f, 23, "会搬家的面板");
   sc_node(&f, 24, K_IMAGE, 4, 22, nullptr);
   sc_img(&f, 24, IMG_FIT_FILL, 24, 24, SC_TINY_PNG_URI);
   FB_OP(&f, OP_WINDOW, 20, sc_f(420), sc_f(300), 0, 0);
@@ -178,6 +180,21 @@ static void win_m25_selftest() { // 多窗口：真的开第二个系统窗口�
   GetWindowTextW(second, title, 31);
   uint32_t d0 = win_compare_buf_vs_full();
   st_check("开第二个系统窗口", fabsf(cw - 420) < 1.f && fabsf(ch - 300) < 1.f && !wcscmp(title, L"第二个窗口") && !d0 && !st_draw_error(), "内容区 %.0f×%.0f 标题%s 和整窗重画差 %u 像素 %s", cw, ch, wcscmp(title, L"第二个窗口") ? "不对" : "对", d0, st_draw_error() ? st_draw_error() : "没有报错");
+
+  uint32_t bar = 0; // 右边 10 像素宽的一条里，和右下角颜色不一样的点
+  for (int y = 0; g_buf_px && y < g_buf_h; y++)
+    for (int x = g_buf_w - (int)(10 * g_scale); x < g_buf_w; x++) bar += (g_buf_px[y * g_buf_w + x] ^ g_buf_px[g_buf_h * g_buf_w - 1]) << 8 != 0;
+  st_check("比主窗口矮的窗口，右边没有多出来的滚动条", g_buf_px && !bar, "多画了 %u 个点", bar);
+
+  core_select_range(23, 0, 9);
+  st_relayout();
+  paint_now();
+  bool lit = core_selection_range(23, nullptr, nullptr), calm = !GetUpdateRect(second, nullptr, FALSE);
+  SendMessageW(g_main_ws.win, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM((int)(500 * g_scale), (int)(400 * g_scale)));
+  bool redraw = GetUpdateRect(second, nullptr, FALSE);
+  SendMessageW(g_main_ws.win, WM_LBUTTONUP, 0, MAKELPARAM((int)(500 * g_scale), (int)(400 * g_scale)));
+  st_check("在主窗口点一下，第二个窗口里选中的文字马上取消、马上重画", lit && calm && redraw && !core_selection_range(23, nullptr, nullptr), "选中%d 点之前没有待画%d 点完要重画%d 选区清了%d", lit, calm, redraw, !core_selection_range(23, nullptr, nullptr));
+  core_win_use(1);
 
   st_press(21);
   st_type("乙");

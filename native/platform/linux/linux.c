@@ -768,9 +768,12 @@ static void lx_win_size(int w, int h) {
   G.gtk_window_set_default_size(g_win, ww, wh);
   G.gtk_widget_set_size_request(g_sizer, g_min_w, g_min_h); // 只留最小尺寸，否则窗口再也缩不回来
 }
-static void lx_redraw(void) { // 当前窗口有要重画的地方才排一次重画，别的窗口动了不关它的事
-  KDamage peek;
-  if (core_peek_damage((float)g_win_w, (float)g_win_h, &peek)) G.gtk_widget_queue_draw(g_area);
+static void lx_redraw(void) { // 哪个窗口有要重画的地方就排哪个。鼠标在一个窗口里动，可能要重画另一个：清掉那边选中的文字、取消那边的悬停
+  IN_WIN(core_win());
+  EACH_WIN(i) {
+    KDamage peek;
+    if (g_area && core_peek_damage((float)g_win_w, (float)g_win_h, &peek)) G.gtk_widget_queue_draw(g_area);
+  }
 }
 static void lx_relayout(void) {
   lx_clock();
@@ -1397,7 +1400,7 @@ static void on_pressed(void *gesture, int n_press, double x, double y, void *ud)
     return;
   }
   if (nl) lx_relayout();
-  else G.gtk_widget_queue_draw(g_area);
+  else lx_redraw();
   sync_cursor_gtk((float)x, (float)y);
 }
 static void on_released(void *gesture, int n_press, double x, double y, void *ud) {

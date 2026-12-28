@@ -25,16 +25,17 @@ static void tell_focus(uint32_t id, bool on) {
   host_emit(EV_SURFACE, id, on, "", 0);
 }
 static void sync_one(uint32_t id) {
-  KWin *was = core_goto(id);
+  KWin *was = core_goto(id); // 扩展在 resize 里会量字宽，得按它自己那个窗口的缩放量，所以回调完才切回来
   float x, y, w, h, s = core_cur_scale();
-  g_kw = was;
   core_inner(&g_nodes[id], &x, &y, &w, &h);
   Bound *b = find(id);
-  if (!b || w <= 0.f || h <= 0.f || (w == b->w && h == b->h && s == b->scale)) return;
-  b->w = w;
-  b->h = h;
-  b->scale = s;
-  if (b->ops->resize) b->ops->resize(b->ud, w, h, s);
+  if (b && w > 0.f && h > 0.f && (w != b->w || h != b->h || s != b->scale)) {
+    b->w = w;
+    b->h = h;
+    b->scale = s;
+    if (b->ops->resize) b->ops->resize(b->ud, w, h, s);
+  }
+  g_kw = was;
 }
 
 bool core_surface_bind(uint32_t id, const KSurfaceOps *ops, void *ud) {
@@ -107,7 +108,8 @@ void core_surface_moved(KWin *to) {
 void core_surface_sync(void) {
   float box[4], clip[4];
   if (g_surface && !core_rest_box(g_surface, box, clip)) core_surface_focus(0); // 被藏起来了
-  for (uint32_t i = 0; i < nbound; i++) sync_one(bound[i].id);
+  for (uint32_t i = 0; i < nbound; i++)
+    if (g_win_n <= 1 || core_win_of(bound[i].id) == core_win()) sync_one(bound[i].id); // 别的窗口可能还没重新排版，这时候的尺寸是旧的，等轮到它再说
 }
 
 void core_surface_paint(uint32_t id, void *g, const float dirty[4], float alpha) {

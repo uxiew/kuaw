@@ -1041,7 +1041,7 @@ static void pen_unxform(void *g, float) {
 static void paint_region(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, float ox, float oy, float rx0, float ry0, float rx1, float ry1, uint32_t editing, bool glass) {
   float w, h;
   client(&w, &h);
-  float sc = roundf(g_scroll * g_scale) / g_scale, all = g_nodes[1].h;
+  float sc = roundf(g_scroll * g_scale) / g_scale, all = g_nodes[g_kw->root].h;
   D2D1_COLOR_F back = color(glass ? 0 : core_page_bg());
   rt->SetTextAntialiasMode(glass ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT); // ClearType 要求底下不透明，否则字边缘是花的
   rt->Clear(&back);
@@ -1263,6 +1263,10 @@ static void flush_damage(void) {
     };
     if (rc.right > rc.left && rc.bottom > rc.top) InvalidateRect(g_win, &rc, FALSE);
   }
+}
+static void flush_all() { // 在一个窗口里按下、移动，可能要重画另一个：清掉那边选中的文字、取消那边的悬停
+  IN_WIN(core_win());
+  EACH_WIN(i) flush_damage();
 }
 static void *dwm(const char *name) { return (void *)GetProcAddress(LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), name); } // 按需加载：老系统没有的函数和属性会失败，不影响别的
 static bool dwm_set(DWORD attr, const void *v, DWORD n) {
@@ -2892,13 +2896,13 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (act == DOWN_INPUT) {
       POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
       enter(id, &p);
-      flush_damage();
+      flush_all();
       return 0;
     }
     SetFocus(h);
     if (act == DOWN_DRAG || act == DOWN_PRESS || act == DOWN_SELECT) SetCapture(h);
     if (nl) relayout();
-    else flush_damage();
+    else flush_all();
     UpdateWindow(h);
     sync_cursor(x, y);
     return 0;
@@ -2909,7 +2913,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     core_pointer_up(x, y);
     core_set_mods(0);
     if (GetCapture() == h) ReleaseCapture();
-    flush_damage();
+    flush_all();
     sync_cursor(x, y);
     return 0;
   }
@@ -2921,7 +2925,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   case WM_CAPTURECHANGED:
     if ((HWND)l != h && (g_down_node || core_dragging())) {
       core_pointer_up(-1e9f, -1e9f);
-      flush_damage();
+      flush_all();
     }
     return 0;
   case WM_MOUSEMOVE: {
@@ -2932,7 +2936,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       relayout();
       UpdateWindow(h);
     } else if (dirty) {
-      flush_damage();
+      flush_all();
       UpdateWindow(h);
     }
     TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
@@ -2942,7 +2946,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   case WM_MOUSELEAVE:
     core_pointer_leave();
-    flush_damage();
+    flush_all();
     return 0;
   case WM_SETCURSOR: {
     if (LOWORD(l) != HTCLIENT) break;
