@@ -64,15 +64,20 @@ static bool node_captures_point(const Node *n) {
          s->bg != 0 || has_border(n);
 }
 
-static bool float_subtree_hits(uint32_t id, float x, float y, int depth) {
+static bool in_node(const Node *n, float x, float y) { return x >= n->x && x < n->x + n->w && y >= n->y && y < n->y + n->h; }
+
+// 这棵子树里有没有接得住鼠标的东西在这一点上。伸到框外面的也算：看得见就该点得中；滚动区、正在收拢的面板会裁掉外面的，不算
+static bool subtree_hits(uint32_t id, float x, float y, int depth) {
   if (depth > MAX_DEPTH) return false;
   const Node *n = &g_nodes[id];
-  if (node_gone(n) || !core_anim_unmap(n, &x, &y) || x < n->x || x >= n->x + n->w || y < n->y || y >= n->y + n->h) return false;
-  if (node_captures_point(n)) return true;
+  if (node_gone(n) || !core_anim_unmap(n, &x, &y)) return false;
+  if (in_node(n, x, y)) {
+    if (node_captures_point(n)) return true;
+  } else if (!n->out || anim_clips(n)) return false;
   float s = 0.f;
   if (core_has_scroll(n, &s)) y += s;
   for (uint32_t c = n->last; c; c = g_nodes[c].prev)
-    if (float_subtree_hits(c, x, y, depth + 1)) return true;
+    if (subtree_hits(c, x, y, depth + 1)) return true;
   return false;
 }
 
@@ -102,6 +107,7 @@ static uint32_t walk_at(float x, float y, uint32_t *click_out, uint32_t *scroll_
     if (scroll_out) *scroll_out = 0;
     return 0;
   }
+  bool in = true; // 点在不在 id 自己的框里
   while (id) {
     Node *n = &g_nodes[id];
     deep = id;
@@ -115,9 +121,12 @@ static uint32_t walk_at(float x, float y, uint32_t *click_out, uint32_t *scroll_
     for (; k; k = core_next_below(n, k)) {
       Node *c = &g_nodes[k];
       float cx = x, cy = y;
-      if (node_gone(c) || !core_anim_unmap(c, &cx, &cy) || cx < c->x || cx >= c->x + c->w || cy < c->y || cy >= c->y + c->h) continue;
-      if ((c->flags & NF_FLOAT) && !node_captures_point(c) && !float_subtree_hits(k, x, y, 0)) continue;
-      x = cx, y = cy;
+      if (node_gone(c) || !core_anim_unmap(c, &cx, &cy)) continue;
+      bool cin = in_node(c, cx, cy);
+      if (!cin && !c->out) continue;
+      // 框里的空白也算这个框的；框外面只有真画了东西、能点的地方才算，不然会挡住旁边的
+      if ((!in || !cin || (c->flags & NF_FLOAT)) && !subtree_hits(k, x, y, 0)) continue;
+      x = cx, y = cy, in = cin;
       break;
     }
     id = k;

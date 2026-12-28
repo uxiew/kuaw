@@ -3421,6 +3421,84 @@ static void more_styles(void) {
   core_reset();
 }
 
+// 画到自己框外面的东西：旧阴影要擦干净，伸出去的子元素要点得中
+static void sc_abs(Fb *f, uint32_t sid, uint32_t w, uint32_t h, uint32_t bg, float l, float t) {
+  sc_style(f, sid, 0, w, h, 0, 0, bg, SC_INK);
+  FB_OP(f, OP_STYLE_MORE, sid, KX_POS | KX_ABS, sc_f(l), sc_f(NAN), sc_f(t), sc_f(NAN));
+}
+static void sc_glow(Fb *f, uint32_t sid) { // 100,100 处的方块，阴影模糊 20
+  sc_style(f, sid, 0, 100, 100, 0, 0, 0xeeeeeeffu, SC_INK);
+  FB_OP(f, OP_STYLE_MORE, sid, KX_SHADOW | KX_POS | KX_ABS, 0, 0, sc_f(20), 0x000000ffu, sc_f(100), sc_f(NAN), sc_f(100), sc_f(NAN));
+}
+static bool dirty_ring(void) { // 这一帧的脏区盖不盖得住 100,100,100,100 外面 20 像素那一圈，又不是整窗重画
+  KDamage d;
+  core_layout(500, 500);
+  return core_take_damage(500, 500, &d) && !d.full && d.bounds[0] <= 80 && d.bounds[1] <= 80 && d.bounds[0] + d.bounds[2] >= 220 && d.bounds[1] + d.bounds[3] >= 220;
+}
+static void reach_out(void) {
+  core_reset();
+  core_scale(1);
+  KDamage d;
+  bool nl;
+  Fb f = {0};
+  sc_style(&f, 1, 0, 500, 500, 0, 0, SC_WHITE, SC_INK);
+  sc_glow(&f, 2);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  sc_node(&f, 12, K_BOX, 2, 10, NULL);
+  bool ready = !fb_apply(&f);
+  core_layout(500, 500);
+  core_take_damage(500, 500, &d);
+  Fb g = {0};
+  sc_abs(&g, 2, 100, 100, 0xeeeeeeffu, 100, 100);
+  ok("同一个样式编号重新定义、去掉了阴影：旧阴影那一圈也重画", ready && !fb_apply(&g) && dirty_ring());
+
+  Fb h = {0};
+  sc_glow(&h, 3);
+  FB_OP(&h, OP_HOVER, 12, 3);
+  fb_apply(&h);
+  core_layout(500, 500);
+  core_take_damage(500, 500, &d);
+  core_pointer_move(150, 150, &nl);
+  bool on = g_nodes[12].hot && dirty_ring();
+  core_pointer_move(400, 400, &nl);
+  ok("悬停才有的阴影：移上去画出来，移开擦干净", on && !g_nodes[12].hot && dirty_ring());
+  core_pointer_leave();
+
+  core_reset();
+  Fb s = {0};
+  sc_style(&s, 1, 0, 500, 500, 0, 0, SC_WHITE, SC_INK);
+  sc_abs(&s, 2, 100, 100, 0xeeeeeeffu, 100, 100); // 父框，占 100～200
+  sc_abs(&s, 3, 40, 40, 0xff0000ffu, 80, -20);    // 角标，占 180～220、80～120
+  sc_abs(&s, 4, 40, 40, 0, -40, 0);               // 什么都没画的框，伸到左边
+  sc_abs(&s, 5, 40, 40, 0x00ff00ffu, 60, 100);    // 兄弟，正好在上面那个空框底下
+  sc_abs(&s, 6, 10, 10, 0, 0, 0);                 // 小空框，它的子元素伸得很远
+  sc_abs(&s, 7, 20, 20, 0x0000ffffu, 0, 150);
+  sc_abs(&s, 8, 100, 100, 0, 300, 100);           // 滚动区，占 300～400
+  sc_abs(&s, 9, 20, 20, 0x00ffffffu, 10, 10);
+  static const uint32_t node[][4] = {{10, K_BOX, 1, 1}, {15, K_BOX, 5 | NF_CLICK << 16, 10}, {12, K_BOX, 2 | NF_CLICK << 16, 10}, {13, K_BOX, 3 | NF_CLICK << 16, 12}, {14, K_BOX, 4, 12},
+                                     {16, K_BOX, 6, 12}, {17, K_BOX, 7 | NF_CLICK << 16, 16}, {18, K_SCROLL, 8, 10}, {19, K_BOX, 3 | NF_CLICK << 16, 18}, {20, K_BOX, 9 | NF_CLICK << 16, 12}};
+  for (uint32_t i = 0; i < sizeof node / sizeof *node; i++) sc_node(&s, node[i][0], node[i][1], node[i][2], node[i][3], NULL);
+  const char *e = fb_apply(&s);
+  if (e) printf("  %s\n", e);
+  core_layout(500, 500);
+  ok("角标伸到父框外面的那一半也点得中，再往外就点不中", !e && core_hit(190, 110, NULL) == 13 && core_hit(215, 90, NULL) == 13 && core_hit(225, 90, NULL) == 0 && core_hit(150, 150, NULL) == 12);
+  ok("隔着两层伸出去的也点得中", core_hit(110, 260, NULL) == 17);
+  ok("伸出去的部分什么都没画：不挡旁边的兄弟", core_hit(70, 110, NULL) == 15);
+  ok("滚动区里伸出去的被裁掉了，点不中", core_hit(390, 110, NULL) == 19 && core_hit(410, 110, NULL) == 0);
+  core_pointer_move(215, 90, &nl);
+  ok("鼠标在伸出去的角标上：角标和父框都算悬停，和网页一样", g_nodes[13].hot && g_nodes[12].hot);
+  Fb m = {0};
+  SC_ANIM(&m, 20, 0, 1, KEASE_LINEAR, KANIM_TY | KANIM_HOLD_END, 0, sc_f(0), sc_f(-60));
+  fb_apply(&m), core_layout(500, 500);
+  m10_step(1020, &nl), m10_step(1030, &nl);
+  ok("动画把它挪出了父框：点画出来的位置算点中", core_hit(120, 60, NULL) == 20 && core_hit(120, 120, NULL) == 12);
+  Fb v = {0};
+  FB_OP(&v, OP_STYLE, 12, 2 | (NF_CLICK | NF_HIDE) << 16);
+  fb_apply(&v), core_layout(500, 500);
+  ok("父框藏起来之后，伸出去的也点不中了", core_hit(215, 90, NULL) == 0 && core_hit(110, 260, NULL) == 0);
+  core_reset();
+}
+
 typedef struct { // 和 zlib.h 的 z_stream 一样，免得为了测试多一个依赖
   const uint8_t *next_in; uint32_t avail_in; unsigned long total_in;
   uint8_t *next_out; uint32_t avail_out; unsigned long total_out;
@@ -3496,6 +3574,7 @@ int main(void) {
   m12_damage_rects();
   paint_walk();
   more_styles();
+  reach_out();
   m13_selection_and_drop();
   m16_webview_ext();
   m17_mobile_keyboard_lifecycle_share();

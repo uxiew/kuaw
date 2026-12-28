@@ -255,11 +255,14 @@ async function stylesSuite() {
   await step('hover 红 z-2');
   await step('click 红 z-2', '点中：红 z-2');
   await step('click 绿 z-1', '点中：绿 z-1');
+  const nine = await c('node 9'), at = `${nine.x + nine.w - 3} ${nine.y + 4}`; // 角标伸到卡片外面的那个角
+  await step(`drag ${at} ${at} 1`, '点中：角标');
+  await step('hover 悬停出阴影'); await step('hover 切主题');
   const box = async () => { const b = await c('kindbox 2 0'), w = await c('kindbox 2 2'); return [b.x, b.y, w.x, w.y]; }, was = await box();
   await step('click 切主题');
   const now = await box();
   await step('size 800 500'); await step('leave');
-  check('附加样式：叠着的按钮点中的是看得见的那个；悬停、点击、换主题、改窗口全程 0 像素残影', !bad.length, bad);
+  check('附加样式：叠着的按钮、伸到卡片外面的角标点中的都是看得见的那个；悬停出阴影再移开、点击、换主题、改窗口全程 0 像素残影', !bad.length, bad);
   check('换主题之后，绝对定位、负边距这些还在原位', was.every(Number.isFinite) && was.join() === now.join(), [was, now]);
   check('附加样式的写法都认得，0 拒收帧、0 报错', !(await c('dump')).rejects && !h.err, h.err);
   await h.quit();

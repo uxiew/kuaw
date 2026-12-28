@@ -329,10 +329,21 @@ static bool same_layout(uint32_t sa, uint32_t sb) {
   const KStyle *a = &g_styles[sa], *b = &g_styles[sb];
   return !g_mores[sa] && !g_mores[sb] && !((a->flags ^ b->flags) & ~(3u << S_TEXT_ALIGN)) && !memcmp(&a->w, &b->w, KSTYLE_LAYOUT_BYTES - 4);
 }
+// 样式 sid 画得到框外面去（阴影，或者换层级时伸出去的子元素）。换掉它之前要按旧样子报一次脏，不然外面那圈旧阴影擦不掉
+static bool reaches_out(uint32_t sid) { return !core_dmg_is_full() && g_mores[sid] && g_mores[sid]->mask & (KX_SHADOW | KX_Z); }
+
 void core_apply_visual_style(uint32_t id, uint16_t prev_asid) {
   Node *n = &g_nodes[id];
   uint16_t now_asid = active_sid(n);
   if (prev_asid == now_asid) return;
+  if (reaches_out(prev_asid)) {
+    uint16_t sid = n->sid, hsid = n->hsid;
+    n->sid = prev_asid; // 调用方已经换好了，临时换回去量一下
+    n->hsid = 0;
+    core_dmg_node(id, DMG_SELF);
+    n->sid = sid;
+    n->hsid = hsid;
+  }
   if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) {
     n->tw = -1;
     if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
@@ -453,6 +464,9 @@ static void define_style(uint32_t sid, const uint32_t *words) {
   static const YGAlign A[8] = {YGAlignStretch, YGAlignFlexStart, YGAlignCenter, YGAlignFlexEnd};
   static const YGEdge E[4] = {YGEdgeLeft, YGEdgeRight, YGEdgeTop, YGEdgeBottom};
   KStyle *s = &g_styles[sid];
+  if (reaches_out(sid))
+    for (uint32_t i = 1; i < g_cap; i++)
+      if (g_nodes[i].used && active_sid(&g_nodes[i]) == sid) core_dmg_node(i, DMG_SELF);
   memcpy(s, words, sizeof *s);
   drop_more(sid);
   YGNodeRef y = YGNodeNewWithConfig(cfg);
@@ -1279,8 +1293,13 @@ static void place(uint32_t id, float ox, float oy, bool moved) {
   n->y = y;
   n->w = nw;
   n->h = nh;
-  uint32_t first = n->first;
-  for (uint32_t c = first; c; c = g_nodes[c].next) place(c, x, y, moved);
+  uint8_t out = 0;
+  for (uint32_t c = n->first; c; c = g_nodes[c].next) {
+    place(c, x, y, moved);
+    const Node *k = &g_nodes[c];
+    out |= k->out || k->anim || k->x < x - .01f || k->y < y - .01f || k->x + k->w > x + nw + .01f || k->y + k->h > y + nh + .01f;
+  }
+  g_nodes[id].out = out && !g_nodes[id].vl && !g_nodes[id].sc; // 滚动区会裁掉外面的
   if (g_nodes[id].kind == K_VLIST) core_vlist_visible(id);
 }
 static float split_avail(const Node *n) {

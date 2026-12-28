@@ -21,9 +21,9 @@ const MAC_CLANG = 'Apple clang version 17.0.0 (clang-1700.3.19.1)';
 const clang = spawnSync('clang', ['--version'], { encoding: 'utf8' }).stdout.split('\n')[0];
 const STUB_BASELINES = [
   ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1064192],
-  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1238528],
-  ['linux', 'x64', 'kuaw-stub-linux-x64', 1074560],
-  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 1016272],
+  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1239040],
+  ['linux', 'x64', 'kuaw-stub-linux-x64', 1075088],
+  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 1016768],
 ];
 
 const stubCheckDir = join(TMP, `m8-stub-check-${process.pid}`);

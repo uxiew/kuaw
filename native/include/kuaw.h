@@ -298,7 +298,7 @@ typedef struct VList VList;
 typedef struct Scroll Scroll;
 typedef struct Split Split;
 typedef struct {
-  uint8_t used, kind, hot, role, damaged;
+  uint8_t used, kind, hot, role, damaged, out; // out：里面有东西伸到框外（或者在动，可能伸出去）。点击时先看它，免得每次移动鼠标都走一遍整棵树
   uint16_t flags, sid, hsid;
   uint32_t parent, first, last, next, prev, seq, idx;
   char *text, *hint, *aria;

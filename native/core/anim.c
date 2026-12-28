@@ -184,6 +184,7 @@ void core_anim_start(uint32_t id, uint32_t seq, uint32_t cfg, uint32_t delay_ms,
   core_damage_paint_now(id);
   KAnim *a = n->anim;
   if (!a) a = n->anim = calloc(1, sizeof *a);
+  for (uint32_t p = n->parent; p && !g_nodes[p].out && !g_nodes[p].vl && !g_nodes[p].sc; p = g_nodes[p].parent) g_nodes[p].out = 1; // 动画会把它挪出父框，不经过排版
   for (int c = 0; c < KANIM_CHANNELS; c++) {
     if (!(mask >> c & 1)) continue;
     KAnimVal from, to;
