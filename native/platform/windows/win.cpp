@@ -73,27 +73,90 @@ template <class T> static T hi(T a, T b) { return a > b ? a : b; }
 uint32_t g_frames, g_rejects, g_draws;
 bool st_spy; // 自检时打开：事件不发给业务，只记下来；业务交来的帧也不要了
 uint32_t st_ev[4];
-static HWND g_win, g_edit, g_edit_single, g_edit_multi, g_edit_secure;
-static HFONT g_edit_font;
-static float g_scale = 1, g_scroll, g_min_w = 320.f, g_min_h = 200.f;
+// 每个窗口一份，挂在 KWin.plat 上。下面的 g_win、g_scale 这些名字说的都是当前窗口（g_kw）的。
+// 别的线程（业务线程、帧时钟）不能用它们：“当前窗口”随时在变。那边只认主窗口 g_main_ws.win
+struct KuawAcc;
+struct WinState {
+  HWND win = nullptr, edit = nullptr, edit_single = nullptr, edit_multi = nullptr, edit_secure = nullptr;
+  HFONT edit_font = nullptr;
+  float scale = 1, scroll = 0, min_w = 320.f, min_h = 200.f, edit_scale = 0; // edit_scale：输入框的字号是按哪个缩放算的
+  HDC buf_dc = nullptr;
+  HBITMAP buf_bm = nullptr;
+  HGDIOBJ buf_old = nullptr;
+  uint32_t *buf_px = nullptr;
+  int buf_w = 0, buf_h = 0, edit_h = 0; // edit_h：RichEdit 一行多高（物理像素）
+  bool buf_fresh = true, comp = false, fullscreen = false; // comp：正在拼音预编辑
+  uint32_t backdrop = 0, titlebar = 0, edit_bg = 0;        // backdrop：开着的毛玻璃材质 WIN_BACKDROP_*
+  COLORREF bar = 0xFFFFFFFF; // 标题栏颜色。DWMWA_COLOR_DEFAULT：交给系统定，新窗口就是这样
+  BOOL dark = FALSE;
+  HICON icons[2] = {nullptr, nullptr}; // [小, 大] 图标，跟着所在显示器的缩放比换
+  WINDOWPLACEMENT saved_wp = {};
+  KuawAcc *acc = nullptr;
+};
+static WinState g_main_ws;
+static WinState *cur_ws() { return g_kw->plat ? (WinState *)g_kw->plat : &g_main_ws; }
+#define g_win (cur_ws()->win)
+#define g_edit (cur_ws()->edit)
+#define g_edit_single (cur_ws()->edit_single)
+#define g_edit_multi (cur_ws()->edit_multi)
+#define g_edit_secure (cur_ws()->edit_secure)
+#define g_edit_font (cur_ws()->edit_font)
+#define g_edit_bg (cur_ws()->edit_bg)
+#define g_edit_h (cur_ws()->edit_h)
+#define g_scale (cur_ws()->scale)
+#define g_scroll (cur_ws()->scroll)
+#define g_min_w (cur_ws()->min_w)
+#define g_min_h (cur_ws()->min_h)
+#define g_buf_dc (cur_ws()->buf_dc)
+#define g_buf_bm (cur_ws()->buf_bm)
+#define g_buf_old (cur_ws()->buf_old)
+#define g_buf_px (cur_ws()->buf_px)
+#define g_buf_w (cur_ws()->buf_w)
+#define g_buf_h (cur_ws()->buf_h)
+#define g_buf_fresh (cur_ws()->buf_fresh)
+#define g_comp (cur_ws()->comp)
+#define g_backdrop (cur_ws()->backdrop)
+#define g_win_fullscreen (cur_ws()->fullscreen)
+#define g_win_titlebar (cur_ws()->titlebar)
+#define g_saved_wp (cur_ws()->saved_wp)
+#define g_win_icons (cur_ws()->icons)
+#define g_acc (cur_ws()->acc)
 static FrameInfo g_fi;
 static HRESULT g_hr;
 static ID2D1Factory *g_d2d;
 static IDWriteFactory *g_dw;
-static ID2D1DCRenderTarget *g_rt;
-static ID2D1SolidColorBrush *g_brush;
-static HDC g_buf_dc, g_ed_dc;
-static HBITMAP g_buf_bm, g_ed_bm;
-static HGDIOBJ g_buf_old, g_ed_old;
-static uint32_t *g_buf_px, *g_ed_px;
-static int g_buf_w, g_buf_h, g_ed_w, g_ed_h;
-static bool g_buf_fresh = true;
+// 画布整个程序共用，画之前再绑到各窗口自己的内存位图上：图片缓存跟着画布走，每个窗口一张的话，面板搬家后旧缓存一用就报 D2DERR_WRONG_RESOURCE_DOMAIN。
+// 分两张：开了毛玻璃的窗口要带透明通道，没开的不要
+static ID2D1DCRenderTarget *g_rts[2];
+static ID2D1SolidColorBrush *g_brushes[2];
+static bool g_glass_ok; // 第二张真的带透明通道
+#define RT_SLOT (g_backdrop != WIN_BACKDROP_NONE ? 1 : 0)
+#define g_rt (g_rts[RT_SLOT])
+#define g_brush (g_brushes[RT_SLOT])
+#define g_rt_glass (RT_SLOT && g_glass_ok)
+static HDC g_ed_dc;
+static HBITMAP g_ed_bm;
+static HGDIOBJ g_ed_old;
+static uint32_t *g_ed_px;
+static int g_ed_w, g_ed_h;
 static bool ensure_buf(int w, int h);
 static void flush_damage(void);
 static ID2D1StrokeStyle *g_svg_stroke;
 static IWICImagingFactory *g_wic;
-static bool g_comp; // 正在拼音预编辑
-static uint32_t g_backdrop; // 开着的毛玻璃材质 WIN_BACKDROP_*
+
+// ---------- 消息归哪个窗口 ----------
+// 编号 + 1 存在窗口的附加数据里。0：正在建，这时当前窗口就是它；KWIN_NONE：正在拆，它的消息都不用管
+static uint32_t win_at(HWND top) {
+  LONG_PTR i = GetWindowLongPtrW(top, GWLP_USERDATA);
+  return i ? (uint32_t)(i - 1) : core_win();
+}
+/** 键盘鼠标的消息切过去就停在那儿：右键菜单、对话框这类没指明窗口的命令，用在最后收到事件的窗口上。其余消息处理完切回来 */
+struct WinScope {
+  uint32_t was;
+  bool stay;
+  WinScope(uint32_t at, UINT m) : was(core_win()), stay((m >= WM_KEYFIRST && m <= WM_KEYLAST) || (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST)) { core_win_use(at); }
+  ~WinScope() { if (!stay) core_win_back(&was); }
+};
 
 // ---------- 文字 ----------
 struct Wide {
@@ -357,9 +420,6 @@ static ID2D1Bitmap *wic_bitmap(ID2D1RenderTarget *rt, Node *n, float *out_w, flo
   *out_h = c->bmp_h;
   return c->bmp;
 }
-void plat_win_open(uint32_t win) { (void)win; }
-void plat_win_change(uint32_t win) { (void)win; }
-void plat_win_close(uint32_t win) { (void)win; }
 void plat_destroy(uint32_t id) {
   Cache *c = (Cache *)g_nodes[id].view;
   if (!c) return;
@@ -461,8 +521,6 @@ static uint32_t edit_bg(uint32_t id) {
   }
   return (r << 24) | (g << 16) | (b << 8) | 255u;
 }
-static uint32_t g_edit_bg;
-static int g_edit_h; // RichEdit 一行多高（物理像素）
 static void dress_edit(uint32_t id) { // 字号用像素给，避开 RichEdit 自己按哪个 DPI 换算的问题
   const KStyle *s = style_of(&g_nodes[id]);
   HFONT old = g_edit_font;
@@ -495,7 +553,6 @@ static void client(float *w, float *h) {
   *h = r.bottom / g_scale;
 }
 bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool restyle) {
-  static float scale;
   Node *n = &g_nodes[id];
   HWND want = is_pass_input(n) ? g_edit_secure : is_multi_input(n) ? g_edit_multi : g_edit_single;
   if (want != g_edit) {
@@ -505,9 +562,9 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
     restyle = true;
     if (had_focus) SetFocus(g_edit);
   }
-  if (restyle || scale != g_scale) dress_edit(id);
+  if (restyle || cur_ws()->edit_scale != g_scale) dress_edit(id);
   else if (edit_bg(id) != g_edit_bg) SendMessageW(g_edit, EM_SETBKGNDCOLOR, 0, rgb(g_edit_bg = edit_bg(id))); // 后面的底色正在渐变：跟着换，不然输入框是一块旧颜色
-  scale = g_scale;
+  cur_ws()->edit_scale = g_scale;
   float x, y, w, h, cw, ch, dy = box[1] - n->y - g_scroll;
   core_inner(n, &x, &y, &w, &h);
   client(&cw, &ch);
@@ -522,7 +579,8 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   SetWindowRgn(g_edit, part ? CreateRectRgn(v.left - b.left, v.top - b.top, v.right - b.left, v.bottom - b.top) : nullptr, TRUE);
   if (!IsWindowVisible(g_edit)) {
     ShowWindow(g_edit, SW_SHOWNA);
-    if (GetFocus() != g_edit) SetFocus(g_edit);
+    // SetFocus 会顺手把整个窗口激活到前台。用户正在别的窗口里打字时不能抢，等这个窗口被激活了 WM_SETFOCUS 会补上
+    if (GetFocus() != g_edit && (g_win_n == 1 || GetActiveWindow() == g_win)) SetFocus(g_edit);
   }
   return true;
 }
@@ -665,6 +723,9 @@ static void opaque_edit(HWND h) {
 static WNDPROC g_edit_proc;
 static bool g_swallow_char;
 static LRESULT CALLBACK edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  uint32_t win = win_at(GetParent(h));
+  if (win == KWIN_NONE) return CallWindowProcW(g_edit_proc, h, m, w, l);
+  WinScope here(win, m);
   switch (m) {
   case WM_IME_STARTCOMPOSITION:
     g_comp = true;
@@ -1031,32 +1092,22 @@ static bool paint_dc(HDC dc, uint32_t editing) {
   drop(rt);
   return ok;
 }
-static void drop_buf() {
-  if (g_buf_dc) {
-    if (g_buf_old) SelectObject(g_buf_dc, g_buf_old);
-    DeleteDC(g_buf_dc);
+static void drop_buf(WinState *m) {
+  if (m->buf_dc) {
+    if (m->buf_old) SelectObject(m->buf_dc, m->buf_old);
+    DeleteDC(m->buf_dc);
   }
-  if (g_buf_bm) DeleteObject(g_buf_bm);
-  g_buf_dc = nullptr;
-  g_buf_bm = nullptr;
-  g_buf_old = nullptr;
-  g_buf_px = nullptr;
-  g_buf_w = g_buf_h = 0;
-  g_buf_fresh = true;
-  if (g_ed_dc) {
-    if (g_ed_old) SelectObject(g_ed_dc, g_ed_old);
-    DeleteDC(g_ed_dc);
-  }
-  if (g_ed_bm) DeleteObject(g_ed_bm);
-  g_ed_dc = nullptr;
-  g_ed_bm = nullptr;
-  g_ed_old = nullptr;
-  g_ed_px = nullptr;
-  g_ed_w = g_ed_h = 0;
+  if (m->buf_bm) DeleteObject(m->buf_bm);
+  m->buf_dc = nullptr;
+  m->buf_bm = nullptr;
+  m->buf_old = nullptr;
+  m->buf_px = nullptr;
+  m->buf_w = m->buf_h = 0;
+  m->buf_fresh = true;
 }
 static bool ensure_buf(int w, int h) {
   if (g_buf_dc && g_buf_w == w && g_buf_h == h) return true;
-  drop_buf();
+  drop_buf(cur_ws());
   BITMAPINFO bi;
   memset(&bi, 0, sizeof bi);
   bi.bmiHeader.biSize = sizeof bi.bmiHeader;
@@ -1067,7 +1118,7 @@ static bool ensure_buf(int w, int h) {
   g_buf_dc = CreateCompatibleDC(nullptr);
   g_buf_bm = g_buf_dc ? CreateDIBSection(g_buf_dc, &bi, DIB_RGB_COLORS, (void **)&g_buf_px, nullptr, 0) : nullptr;
   if (!g_buf_bm) {
-    drop_buf();
+    drop_buf(cur_ws());
     return false;
   }
   g_buf_old = SelectObject(g_buf_dc, g_buf_bm);
@@ -1076,13 +1127,16 @@ static bool ensure_buf(int w, int h) {
   g_buf_fresh = true;
   return true;
 }
-static void drop_target() {
-  for (uint32_t i = 1; i < g_cap; i++) {
+static void drop_rt(int slot) {
+  for (uint32_t i = 1; g_rts[slot] && i < g_cap; i++) {
     Cache *cc = g_nodes[i].used ? (Cache *)g_nodes[i].view : nullptr;
-    if (cc && cc->bmp_rt == g_rt) { drop(cc->bmp); cc->bmp_rt = nullptr; cc->img_rev = 0; }
+    if (cc && cc->bmp_rt == g_rts[slot]) { drop(cc->bmp); cc->bmp_rt = nullptr; cc->img_rev = 0; }
   }
-  drop(g_brush);
-  drop(g_rt);
+  drop(g_brushes[slot]);
+  drop(g_rts[slot]);
+}
+static void drop_target() { // 别的窗口也在用同一张的话，下次画的时候会重建；它们已经画好的内容在各自的内存位图里，不受影响
+  drop_rt(RT_SLOT);
   g_buf_fresh = true;
 }
 static void render_failed(HDC out_dc, HRESULT hr) { // Direct2D 用不了时说清楚，不能给用户一个黑窗口
@@ -1095,7 +1149,6 @@ static void render_failed(HDC out_dc, HRESULT hr) { // Direct2D 用不了时说�
   FillRect(out_dc, &r, (HBRUSH)(COLOR_WINDOW + 1));
   TextOutW(out_dc, 16, r.bottom / 2, t, n);
 }
-static bool g_rt_glass; // 画布真的带透明通道
 static RECT snap_dirty_rect(RECT rc, float scale, LONG max_w, LONG max_h) {
   // 向外对齐 4 DIP 网格：100%/125%/150%/175%/200%/250%/300% 下物理像素均为精确整数，子矩形平移零浮点尾数误差
   float s = scale > 0.f ? scale : 1.f;
@@ -1122,16 +1175,17 @@ static void render(HDC out_dc, const RECT *dirty, int ndirty) {
   if (core_take_damage(r.right / g_scale, r.bottom / g_scale, &rem)) g_buf_fresh = true;
   if (!g_rt) {
     D2D1_COLOR_F c = color(255);
-    g_rt_glass = g_backdrop != WIN_BACKDROP_NONE;
+    bool glass = RT_SLOT != 0;
     D2D1_RENDER_TARGET_PROPERTIES p = D2D1::RenderTargetProperties(
       D2D1_RENDER_TARGET_TYPE_DEFAULT,
-      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, g_rt_glass ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE));
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, glass ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE));
     HRESULT hr = g_d2d->CreateDCRenderTarget(&p, &g_rt);
-    if (FAILED(hr) && g_rt_glass) {
-      g_rt_glass = false;
+    if (FAILED(hr) && glass) {
+      glass = false;
       p.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
       hr = g_d2d->CreateDCRenderTarget(&p, &g_rt);
     }
+    if (RT_SLOT) g_glass_ok = glass;
     if (SUCCEEDED(hr)) hr = g_rt->CreateSolidColorBrush(&c, nullptr, &g_brush);
     else g_rt = nullptr;
     if (FAILED(hr)) {
@@ -1216,14 +1270,13 @@ static bool dwm_set(DWORD attr, const void *v, DWORD n) {
   return set && SUCCEEDED(set(g_win, attr, v, n));
 }
 static void match_theme() { // 深色页面配深色标题栏
-  static COLORREF was = 0xFFFFFFFF; // DWMWA_COLOR_DEFAULT：交给系统定，新窗口就是这样
-  static BOOL was_dark = FALSE;
+  WinState *m = cur_ws();
   uint32_t c = core_page_bg();
   BOOL dark = (c >> 24) * 3 + (c >> 16 & 255) * 6 + (c >> 8 & 255) < 1280;
   COLORREF bar = dark && !g_backdrop ? rgb(c) : 0xFFFFFFFF; // 开着毛玻璃时标题栏不能自己上色，会把材质盖住
-  if (bar == was && dark == was_dark) return;
-  was = bar;
-  was_dark = dark;
+  if (bar == m->bar && dark == m->dark) return;
+  m->bar = bar;
+  m->dark = dark;
   dwm_set(20, &dark, sizeof dark); // DWMWA_USE_IMMERSIVE_DARK_MODE：标题文字和按钮变浅色，材质也跟着变深
   dwm_set(35, &bar, sizeof bar);   // DWMWA_CAPTION_COLOR，Win11 起有
 }
@@ -1246,20 +1299,32 @@ static bool set_backdrop(uint32_t kind) { // 返回 false = 这个系统没有�
   return ok;
 }
 static void relayout() {
-  float w, h;
-  client(&w, &h);
-  if (w < 1 || h < 1) return;
   uint64_t t = kuaw_now();
   g_measured = 0;
-  g_fi.laid = core_layout(w, h);
+  bool laid = false, any = false;
+  IN_WIN(core_win());
+  EACH_WIN(i) {
+    if (!g_win) continue; // 正在建，尺寸还没定
+    float w, h;
+    client(&w, &h);
+    if (w < 1 || h < 1) continue;
+    any = true;
+    if (core_layout(w, h)) laid = true;
+    float prev_scroll = g_scroll;
+    g_scroll = hi(0.f, lo(g_scroll, g_nodes[g_kw->root].h - h));
+    if (fabsf(g_scroll - prev_scroll) > 0.01f) core_damage_all();
+    field_sync();
+    match_theme();
+    flush_damage();
+  }
+  if (!any) return;
+  g_fi.laid = laid;
   g_fi.measured = g_measured;
   g_fi.layout_ms = (kuaw_now() - t) / 1e6;
-  float prev_scroll = g_scroll;
-  g_scroll = hi(0.f, lo(g_scroll, g_nodes[1].h - h));
-  if (fabsf(g_scroll - prev_scroll) > 0.01f) core_damage_all();
-  field_sync();
-  match_theme();
-  flush_damage();
+}
+static void paint_now() { // 直接画，不等空闲：业务连着发帧时 WM_PAINT 会一直排不上
+  IN_WIN(core_win());
+  EACH_WIN(i) if (g_win) UpdateWindow(g_win);
 }
 // 按需 VSync 帧时钟线程：静止时阻塞在条件变量上（0% CPU、0 唤醒）；有动画/惯性滚动时优先对齐 DwmFlush 桌面合成器刷新率
 //（120Hz / 144Hz / 165Hz / 240Hz），无 DWM 或远程无节流环境自动回退高精度 WaitableTimer（8ms）
@@ -1310,7 +1375,7 @@ static unsigned __stdcall vsync_worker(void *) {
     ReleaseSRWLockExclusive(&g_vsync_mu);
     if (!active) continue;
     InterlockedIncrement(&g_vsync_wakeups);
-    HWND w = g_win;
+    HWND w = g_main_ws.win;
     if (w && InterlockedCompareExchange(&g_vsync_queued, 1, 0) == 0)
       PostMessageW(w, WM_ANIM_TICK, 0, 0);
   }
@@ -1318,7 +1383,7 @@ static unsigned __stdcall vsync_worker(void *) {
   return 0;
 }
 static void anim_clock() {
-  bool want = !g_vsync_quit && g_win != nullptr && (core_animating() || core_flinging());
+  bool want = !g_vsync_quit && g_main_ws.win != nullptr && (core_animating() || core_flinging());
   AcquireSRWLockExclusive(&g_vsync_mu);
   if (want && !g_vsync_thread && !g_vsync_quit)
     g_vsync_thread = (HANDLE)_beginthreadex(nullptr, 0, vsync_worker, nullptr, 0, nullptr);
@@ -1347,10 +1412,14 @@ static void anim_step() {
   nl |= core_flinging() && core_fling_tick(kuaw_now());
   if (nl || !more) relayout();
   else { // 只有合成通道在动：不用重排
-    field_sync();
-    flush_damage();
+    IN_WIN(core_win());
+    EACH_WIN(i) {
+      if (!g_win) continue;
+      field_sync();
+      flush_damage();
+    }
   }
-  UpdateWindow(g_win);
+  paint_now();
   anim_clock();
 }
 static void set_scale(UINT dpi) {
@@ -1364,8 +1433,11 @@ static BSTR bstr_utf8(const char *u) {
   Wide w(u, (uint32_t)strlen(u));
   return SysAllocStringLen(w.s, (UINT)w.n);
 }
+// 读屏软件随时会来问，那时当前窗口多半是别的；窗口关了它手里还可能留着旧对象
+#define ACC_HERE IN_WIN(win); if (core_win() != win) return CO_E_OBJNOTCONNECTED
 struct KuawAcc final : public IAccessible {
   LONG refs = 1;
+  uint32_t win = core_win(); // 是第几个窗口的
   AxItem *items = nullptr;
   uint32_t count = 0, snap_frames = 0xffffffffu, snap_draws = 0xffffffffu, snap_field = 0xffffffffu;
   float snap_scroll = -1.f;
@@ -1414,24 +1486,28 @@ struct KuawAcc final : public IAccessible {
   HRESULT STDMETHODCALLTYPE GetIDsOfNames(REFIID, LPOLESTR *, UINT, LCID, DISPID *) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE Invoke(DISPID, REFIID, LCID, WORD, DISPPARAMS *, VARIANT *, EXCEPINFO *, UINT *) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE get_accParent(IDispatch **pp) override {
+    ACC_HERE;
     if (!pp) return E_POINTER;
     if (g_win) return AccessibleObjectFromWindow(g_win, (DWORD)OBJID_WINDOW, IID_IDispatch, (void **)pp);
     *pp = nullptr;
     return S_FALSE;
   }
   HRESULT STDMETHODCALLTYPE get_accChildCount(long *pc) override {
+    ACC_HERE;
     if (!pc) return E_POINTER;
     sync();
     *pc = (long)count;
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_accChild(VARIANT v, IDispatch **pp) override {
+    ACC_HERE;
     if (!pp) return E_POINTER;
     *pp = nullptr;
     sync();
     return (v.vt == VT_I4 && v.lVal >= 0 && (uint32_t)v.lVal <= count) ? S_FALSE : E_INVALIDARG;
   }
   HRESULT STDMETHODCALLTYPE get_accName(VARIANT v, BSTR *ps) override {
+    ACC_HERE;
     if (!ps) return E_POINTER;
     if (v.vt == VT_I4 && v.lVal == CHILDID_SELF) {
       wchar_t wt[256] = {0};
@@ -1445,6 +1521,7 @@ struct KuawAcc final : public IAccessible {
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_accValue(VARIANT v, BSTR *ps) override {
+    ACC_HERE;
     if (!ps) return E_POINTER;
     if (v.vt == VT_I4 && v.lVal == CHILDID_SELF) { *ps = nullptr; return S_FALSE; }
     const AxItem *it = at(v);
@@ -1457,6 +1534,7 @@ struct KuawAcc final : public IAccessible {
     return S_FALSE;
   }
   HRESULT STDMETHODCALLTYPE get_accDescription(VARIANT v, BSTR *ps) override {
+    ACC_HERE;
     if (!ps) return E_POINTER;
     const AxItem *it = at(v);
     if (it && it->hint && it->hint[0]) {
@@ -1467,6 +1545,7 @@ struct KuawAcc final : public IAccessible {
     return S_FALSE;
   }
   HRESULT STDMETHODCALLTYPE get_accRole(VARIANT v, VARIANT *pr) override {
+    ACC_HERE;
     if (!pr) return E_POINTER;
     VariantInit(pr);
     if (v.vt == VT_I4 && v.lVal == CHILDID_SELF) {
@@ -1487,6 +1566,7 @@ struct KuawAcc final : public IAccessible {
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_accState(VARIANT v, VARIANT *ps) override {
+    ACC_HERE;
     if (!ps) return E_POINTER;
     VariantInit(ps);
     if (v.vt == VT_I4 && v.lVal == CHILDID_SELF) {
@@ -1509,6 +1589,7 @@ struct KuawAcc final : public IAccessible {
   HRESULT STDMETHODCALLTYPE get_accHelpTopic(BSTR *ps, VARIANT, long *id) override { if (ps) *ps = nullptr; if (id) *id = 0; return S_FALSE; }
   HRESULT STDMETHODCALLTYPE get_accKeyboardShortcut(VARIANT, BSTR *ps) override { if (ps) *ps = nullptr; return S_FALSE; }
   HRESULT STDMETHODCALLTYPE get_accFocus(VARIANT *pv) override {
+    ACC_HERE;
     if (!pv) return E_POINTER;
     VariantInit(pv);
     sync();
@@ -1530,6 +1611,7 @@ struct KuawAcc final : public IAccessible {
   }
   HRESULT STDMETHODCALLTYPE get_accSelection(VARIANT *pv) override { if (pv) VariantInit(pv); return S_FALSE; }
   HRESULT STDMETHODCALLTYPE get_accDefaultAction(VARIANT v, BSTR *ps) override {
+    ACC_HERE;
     if (!ps) return E_POINTER;
     const AxItem *it = at(v);
     if (it && it->role == AX_BUTTON) { *ps = SysAllocString(L"Press"); return S_OK; }
@@ -1538,6 +1620,7 @@ struct KuawAcc final : public IAccessible {
     return S_FALSE;
   }
   HRESULT STDMETHODCALLTYPE accSelect(long flags, VARIANT v) override {
+    ACC_HERE;
     const AxItem *it = at(v);
     if (it && (flags & SELFLAG_TAKEFOCUS) && it->role == AX_INPUT) {
       enter(it->id, nullptr);
@@ -1547,6 +1630,7 @@ struct KuawAcc final : public IAccessible {
     return S_FALSE;
   }
   HRESULT STDMETHODCALLTYPE accLocation(long *px, long *py, long *pw, long *ph, VARIANT v) override {
+    ACC_HERE;
     if (!px || !py || !pw || !ph) return E_POINTER;
     if (v.vt == VT_I4 && v.lVal == CHILDID_SELF) {
       RECT rc = {0, 0, 0, 0};
@@ -1567,6 +1651,7 @@ struct KuawAcc final : public IAccessible {
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE accNavigate(long dir, VARIANT v, VARIANT * out) override {
+    ACC_HERE;
     if (!out) return E_POINTER;
     VariantInit(out);
     sync();
@@ -1584,6 +1669,7 @@ struct KuawAcc final : public IAccessible {
     return S_FALSE;
   }
   HRESULT STDMETHODCALLTYPE accHitTest(long sx, long sy, VARIANT *out) override {
+    ACC_HERE;
     if (!out) return E_POINTER;
     VariantInit(out);
     if (!g_win) return S_FALSE;
@@ -1607,6 +1693,7 @@ struct KuawAcc final : public IAccessible {
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE accDoDefaultAction(VARIANT v) override {
+    ACC_HERE;
     const AxItem *it = at(v);
     if (!it) return E_INVALIDARG;
     if (it->role == AX_INPUT) {
@@ -1622,7 +1709,6 @@ struct KuawAcc final : public IAccessible {
   HRESULT STDMETHODCALLTYPE put_accName(VARIANT, BSTR) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE put_accValue(VARIANT, BSTR) override { return E_NOTIMPL; }
 };
-static KuawAcc *g_acc;
 
 // ---------- 业务线程 / 子进程 ----------
 struct Q {
@@ -1644,7 +1730,7 @@ void host_submit(const uint8_t *b, size_t n) {
   bool post = !g_posted;
   g_posted = true;
   ReleaseSRWLockExclusive(&g_ql);
-  if (post) PostMessageW(g_win, WM_FRAMES, 0, 0); // 攒着的只叫醒一次：系统消息队列有 1 万条上限
+  if (post) PostMessageW(g_main_ws.win, WM_FRAMES, 0, 0); // 攒着的只叫醒一次：系统消息队列有 1 万条上限
 }
 static void drain() {
   AcquireSRWLockExclusive(&g_ql);
@@ -1672,7 +1758,7 @@ static void drain() {
   }
   relayout();
   anim_clock();
-  UpdateWindow(g_win); // 直接画，不等空闲：业务连着发帧时 WM_PAINT 会一直排不上
+  paint_now();
 }
 // 子进程：每个方向一个线程。写事件也放到线程里，对方停在断点上时主线程不能等
 struct Ev {
@@ -1753,7 +1839,7 @@ static unsigned __stdcall fr_reader(void *) {
     free(b);
     if (!ok) break;
   }
-  PostMessageW(g_win, WM_CHILD_GONE, 0, 0);
+  PostMessageW(g_main_ws.win, WM_CHILD_GONE, 0, 0);
   return 0;
 }
 static bool file_exists(const wchar_t *p) {
@@ -1886,6 +1972,7 @@ static void sync_cursor(float x, float y) {
   SetCursor(LoadCursorW(nullptr, id));
 }
 struct CmdMsg {
+  uint32_t win; // 给哪个窗口的。排队期间当前窗口可能已经换了
   uint32_t req, cmd, a, b, len;
   char s[1];
 };
@@ -1897,7 +1984,6 @@ struct WinGlobalKey {
 static WinGlobalKey g_win_gkeys[GKEY_MAX_SLOTS + 1];
 static NOTIFYICONDATAW g_nid;
 static HICON g_small_icon;     // 主显示器缩放比下的小图标，窗口类和托盘共用，进程活着就一直留着
-static HICON g_win_icons[2];   // 窗口自己的 [小, 大] 图标，跟着所在显示器的缩放比换
 // kuaw release 把应用图标写成 1 号资源，里面有 16～256 六档；按实际要显示的像素取，系统才会挑最接近的一档，不然标题栏和托盘里发糊。
 // kuaw pack / build 的产物没有这个资源，返回空，沿用系统默认图标。
 // 不能加 LR_SHARED：它按资源名缓存、不看尺寸，先取过 32 再取 16，拿到的还是 32。所以句柄归调用方管
@@ -1915,9 +2001,6 @@ static void sync_window_icons(HWND h, UINT dpi) {
 static bool g_tray_added, g_force_quit;
 static uint32_t g_tray_flags;
 static char *g_tray_menu_spec;
-static bool g_win_fullscreen;
-static uint32_t g_win_titlebar;
-static WINDOWPLACEMENT g_saved_wp;
 static HMENU g_app_menubar;
 static char **g_app_menu_ids;
 static int g_app_menu_cnt;
@@ -2275,7 +2358,7 @@ static void exec_async_cmd(CmdMsg *cm) {
     }
     memset(&g_nid, 0, sizeof g_nid);
     g_nid.cbSize = sizeof g_nid;
-    g_nid.hWnd = g_win;
+    g_nid.hWnd = g_main_ws.win;
     g_nid.uID = 1;
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
@@ -2288,7 +2371,7 @@ static void exec_async_cmd(CmdMsg *cm) {
   } else if (cm->cmd == CMD_GLOBAL_KEY) {
     if (cm->a == 0) {
       for (uint32_t i = 1; i <= GKEY_MAX_SLOTS; i++) {
-        if (g_win_gkeys[i].active) UnregisterHotKey(g_win, (int)i);
+        if (g_win_gkeys[i].active) UnregisterHotKey(g_main_ws.win, (int)i);
         memset(&g_win_gkeys[i], 0, sizeof g_win_gkeys[i]);
       }
       host_emit(EV_REPLY, cm->req, 1, "", 0);
@@ -2298,7 +2381,7 @@ static void exec_async_cmd(CmdMsg *cm) {
       host_emit(EV_REPLY, cm->req, 0, "", 0);
       return;
     }
-    if (g_win_gkeys[cm->a].active) UnregisterHotKey(g_win, (int)cm->a);
+    if (g_win_gkeys[cm->a].active) UnregisterHotKey(g_main_ws.win, (int)cm->a);
     memset(&g_win_gkeys[cm->a], 0, sizeof g_win_gkeys[cm->a]);
     if (!(cm->b & GKEY_REG_BIT) || !cm->len) {
       host_emit(EV_REPLY, cm->req, 1, "", 0);
@@ -2310,7 +2393,7 @@ static void exec_async_cmd(CmdMsg *cm) {
     if (km & KMOD_META) wm |= MOD_WIN;
     if (km & KMOD_ALT) wm |= MOD_ALT;
     if (km & KMOD_SHIFT) wm |= MOD_SHIFT;
-    BOOL ok = win_vk_for_name(cm->s, &vk) && RegisterHotKey(g_win, (int)cm->a, wm, vk);
+    BOOL ok = win_vk_for_name(cm->s, &vk) && RegisterHotKey(g_main_ws.win, (int)cm->a, wm, vk);
     if (ok) {
       g_win_gkeys[cm->a].active = true;
       g_win_gkeys[cm->a].mods = km;
@@ -2450,7 +2533,7 @@ static void exec_async_cmd(CmdMsg *cm) {
       g_force_quit = true;
       if (g_tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray_added = false; }
       host_emit(EV_REPLY, cm->req, 1, "", 0);
-      DestroyWindow(g_win);
+      DestroyWindow(g_main_ws.win);
     } else {
       host_emit(EV_REPLY, cm->req, 0, "", 0);
     }
@@ -2496,7 +2579,7 @@ static void exec_async_cmd(CmdMsg *cm) {
       NOTIFYICONDATAW nid;
       memset(&nid, 0, sizeof nid);
       nid.cbSize = sizeof nid;
-      nid.hWnd = g_win;
+      nid.hWnd = g_main_ws.win;
       nid.uID = g_tray_added ? 1u : 2u;
       nid.uFlags = NIF_INFO | (g_tray_added ? 0u : NIF_ICON);
       if (!g_tray_added) nid.hIcon = g_small_icon ? g_small_icon : LoadIconW(nullptr, IDI_APPLICATION);
@@ -2579,7 +2662,7 @@ static void exec_async_cmd(CmdMsg *cm) {
       }
       host_emit(EV_REPLY, cm->req, ok ? 1u : 0u, "", 0);
     } else if (cm->a == APP_OP_MENU) {
-      if (g_win) rebuild_win_app_menu(g_win, cm->s, cm->len);
+      if (g_main_ws.win) rebuild_win_app_menu(g_main_ws.win, cm->s, cm->len);
       host_emit(EV_REPLY, cm->req, 1, "", 0);
     } else {
       host_emit(EV_REPLY, cm->req, 0, "", 0);
@@ -2652,13 +2735,17 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   cm->req = req_id, cm->cmd = cmd, cm->a = a, cm->b = b, cm->len = len;
   if (len) memcpy(cm->s, s, len);
   cm->s[len] = 0;
-  PostMessageW(g_win, WM_RUN_CMD, 0, (LPARAM)cm);
+  cm->win = core_win();
+  PostMessageW(g_main_ws.win, WM_RUN_CMD, 0, (LPARAM)cm);
 }
 static void read_reduce_motion() { // 设置 → 辅助功能 → 视觉效果 → 动画效果
   BOOL on = TRUE;
   if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) core_set_reduce_motion(!on);
 }
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  uint32_t at = win_at(h);
+  if (at == KWIN_NONE) return DefWindowProcW(h, m, w, l);
+  WinScope here(at, m);
   switch (m) {
   case WM_GETOBJECT:
     if ((DWORD)l == (DWORD)OBJID_CLIENT) {
@@ -2667,7 +2754,14 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     break;
   case WM_FRAMES: drain(); return 0;
-  case WM_RUN_CMD: { CmdMsg *cm = (CmdMsg *)l; exec_async_cmd(cm); free(cm); return 0; }
+  case WM_RUN_CMD: {
+    CmdMsg *cm = (CmdMsg *)l;
+    IN_WIN(cm->win);
+    if (core_win() != cm->win && (cm->cmd == CMD_TITLE || cm->cmd == CMD_WINDOW)) host_emit(EV_REPLY, cm->req, 0, "", 0); // 排队期间窗口关了：不能改到别的窗口头上
+    else exec_async_cmd(cm);
+    free(cm);
+    return 0;
+  }
 #ifdef KUAW_WITH_EXT
   case WM_EXT_MAIN: {
     drain();
@@ -2773,6 +2867,12 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       else if (!strcmp(id, "@role:close")) PostMessageW(h, WM_CLOSE, 0, 0);
       else host_emit(EV_APP_MENU, 0, 1, id, (uint32_t)strlen(id));
       return 0;
+    }
+    break;
+  case WM_ACTIVATE:
+    if (LOWORD(w) != WA_INACTIVE) {
+      core_win_active(at);
+      if (g_win_n > 1) relayout(); // 换窗口时终端光标一个变空心、一个变实心，两边都要重画
     }
     break;
   case WM_SETFOCUS:
@@ -2993,13 +3093,17 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   }
   case WM_CLOSE:
+    if (at) { // 子窗口不自己关：告诉业务，业务把节点删了才真关
+      host_emit(EV_WINDOW, g_kw->root, WINEV_CLOSE, "", 0);
+      return 0;
+    }
     if (!g_force_quit && (g_tray_flags & (TRAY_ENABLE | TRAY_CLOSE_HIDE)) == (TRAY_ENABLE | TRAY_CLOSE_HIDE)) {
       ShowWindow(h, SW_HIDE);
       host_emit(EV_TRAY, 0, TRAY_EV_CLOSE_HIDE, "", 0);
       return 0;
     }
     break;
-  case WM_DESTROY:
+  case WM_DESTROY: // 只有主窗口会走到这里：子窗口拆之前已经标成不用管了
     stop_vsync_clock();
 #ifdef KUAW_WITH_EXT
     kuaw_ext_shutdown();
@@ -3010,8 +3114,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     free(g_tray_menu_spec);
     g_tray_menu_spec = nullptr;
-    drop_target();
-    drop_buf();
+    drop_rt(0);
+    drop_rt(1);
+    drop_buf(&g_main_ws);
     PostQuitMessage(0);
     return 0;
   }
@@ -3030,6 +3135,43 @@ static HWND make_richedit(HINSTANCE inst, DWORD extra) {
   WNDPROC prev = (WNDPROC)SetWindowLongPtrW(ed, GWLP_WNDPROC, (LONG_PTR)edit_proc);
   if (!g_edit_proc) g_edit_proc = prev;
   return ed;
+}
+static void size_client(float w, float h) { // 让内容区变成 w×h（逻辑像素），标题栏和边框另算
+  UINT dpi = GetDpiForWindow(g_win);
+  RECT r = {0, 0, (LONG)(w * g_scale), (LONG)(h * g_scale)};
+  AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi ? dpi : 96);
+  SetWindowPos(g_win, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+// 给当前窗口建系统窗口
+static bool make_window(const wchar_t *title, int width, int height) {
+  g_win = CreateWindowExW(0, L"kuaw", title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+  if (!g_win) return false;
+  SetWindowLongPtrW(g_win, GWLP_USERDATA, (LONG_PTR)core_win() + 1);
+  DragAcceptFiles(g_win, TRUE);
+  if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
+    auto allow_msg = (BOOL(WINAPI *)(HWND, UINT, DWORD, PVOID))(void *)GetProcAddress(u32, "ChangeWindowMessageFilterEx");
+    if (allow_msg) {
+      allow_msg(g_win, WM_DROPFILES, 1, nullptr);
+      allow_msg(g_win, WM_COPYDATA, 1, nullptr);
+      allow_msg(g_win, 0x0049, 1, nullptr);
+    }
+  }
+  return true;
+}
+static void fit_window(float w, float h) {
+  UINT dpi = GetDpiForWindow(g_win);
+  if (!dpi) dpi = 96;
+  set_scale(dpi);
+  sync_window_icons(g_win, dpi);
+  size_client(w, h);
+}
+static bool make_edits() {
+  HINSTANCE inst = GetModuleHandleW(nullptr);
+  g_edit_single = make_richedit(inst, ES_AUTOHSCROLL);
+  g_edit_multi = make_richedit(inst, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN);
+  g_edit_secure = make_richedit(inst, ES_AUTOHSCROLL | ES_PASSWORD);
+  g_edit = g_edit_single;
+  return g_edit_single && g_edit_multi && g_edit_secure;
 }
 static bool open_window(const wchar_t *title, int width, int height) {
 #ifdef KUAW_WITH_EXT
@@ -3051,39 +3193,60 @@ static bool open_window(const wchar_t *title, int width, int height) {
   c.hIconSm = g_small_icon = load_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
   c.lpszClassName = L"kuaw";
   RegisterClassExW(&c);
-  g_win = CreateWindowExW(0, L"kuaw", title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr, c.hInstance, nullptr);
-  if (!g_win) return false;
+  if (!make_window(title, width, height)) return false;
   g_vsync_quit = false;
   g_vsync_want = false;
   InterlockedExchange(&g_vsync_queued, 0);
-  DragAcceptFiles(g_win, TRUE);
-  if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
-    auto allow_msg = (BOOL(WINAPI *)(HWND, UINT, DWORD, PVOID))(void *)GetProcAddress(u32, "ChangeWindowMessageFilterEx");
-    if (allow_msg) {
-      allow_msg(g_win, WM_DROPFILES, 1, nullptr);
-      allow_msg(g_win, WM_COPYDATA, 1, nullptr);
-      allow_msg(g_win, 0x0049, 1, nullptr);
-    }
-  }
   core_reset();
   read_reduce_motion();
-  UINT dpi = GetDpiForWindow(g_win);
-  if (!dpi) dpi = 96;
-  set_scale(dpi);
-  sync_window_icons(g_win, dpi);
-  RECT r = {0, 0, (LONG)(width * g_scale), (LONG)(height * g_scale)};
-  AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
-  SetWindowPos(g_win, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+  fit_window((float)width, (float)height);
   if (!LoadLibraryExW(L"Msftedit.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
     fprintf(stderr, "缺 Msftedit.dll\n");
     return false;
   }
   OleInitialize(nullptr);
-  g_edit_single = make_richedit(c.hInstance, ES_AUTOHSCROLL);
-  g_edit_multi = make_richedit(c.hInstance, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN);
-  g_edit_secure = make_richedit(c.hInstance, ES_AUTOHSCROLL | ES_PASSWORD);
-  g_edit = g_edit_single;
-  return g_edit_single && g_edit_multi && g_edit_secure;
+  return make_edits();
+}
+void plat_win_open(uint32_t win) {
+  KWin *k = core_win_at(win);
+  WinState *m = new (malloc(sizeof(WinState))) WinState();
+  k->plat = m;
+  m->min_w = hi(k->min_w, 160.f);
+  m->min_h = hi(k->min_h, 100.f);
+  if (!g_main_ws.win) return;
+  float w = k->want_w > 0 ? k->want_w : 640.f, h = k->want_h > 0 ? k->want_h : 480.f;
+  Wide t(k->title ? k->title : "", k->title ? (uint32_t)strlen(k->title) : 0);
+  if (!make_window(t.s, (int)w, (int)h)) return;
+  fit_window(w, h);
+  make_edits();
+  ShowWindow(m->win, SW_SHOW);
+}
+void plat_win_change(uint32_t win) {
+  KWin *k = core_win_at(win);
+  if (!g_win) return;
+  Wide t(k->title ? k->title : "", k->title ? (uint32_t)strlen(k->title) : 0);
+  SetWindowTextW(g_win, t.s);
+  g_min_w = hi(k->min_w, 160.f);
+  g_min_h = hi(k->min_h, 100.f);
+  if (k->resize && k->want_w > 0 && k->want_h > 0) size_client(hi(k->want_w, g_min_w), hi(k->want_h, g_min_h));
+}
+void plat_win_close(uint32_t win) {
+  KWin *k = core_win_at(win);
+  WinState *m = (WinState *)k->plat; // 拆的时候系统会发消息给别的窗口，当前窗口会变，所以下面都不用 g_ 开头的名字
+  if (!m) return;
+  if (m->win) {
+    SetWindowLongPtrW(m->win, GWLP_USERDATA, (LONG_PTR)KWIN_NONE + 1);
+    DestroyWindow(m->win); // 里面的输入框跟着一起没
+  }
+  if (m->acc) {
+    m->acc->win = KWIN_NONE;
+    m->acc->Release();
+  }
+  for (HICON i : m->icons) if (i) DestroyIcon(i);
+  if (m->edit_font) DeleteObject(m->edit_font);
+  drop_buf(m);
+  k->plat = nullptr;
+  free(m);
 }
 #include "selftest.h"
 
@@ -3144,23 +3307,23 @@ int main() {
 }
 
 #ifdef KUAW_WITH_EXT
-static void *win_ext_root_view(void) { return (void *)g_win; }
+static void *win_ext_root_view(void) { return (void *)g_win; } // 当前窗口的。WebView 调之前会先切到自己所在的窗口
 static float win_ext_scale(void) { return g_scale > 0.f ? g_scale : 1.f; }
 static float win_ext_page_scroll(void) { return g_scroll; }
 static bool win_ext_is_main(void) { return g_win_main_tid && GetCurrentThreadId() == g_win_main_tid; }
 static void win_ext_run_main(void (*fn)(void *), void *ud) {
   if (!fn) return;
-  if (win_ext_is_main() && g_win) {
+  if (win_ext_is_main() && g_main_ws.win) {
     drain();
     fn(ud);
     return;
   }
-  if (!g_win) return;
+  if (!g_main_ws.win) return;
   WinExtMainCall *ec = (WinExtMainCall *)malloc(sizeof(WinExtMainCall));
   if (!ec) return;
   ec->fn = fn;
   ec->ud = ud;
-  if (!PostMessageW(g_win, WM_EXT_MAIN, 0, (LPARAM)ec)) free(ec);
+  if (!PostMessageW(g_main_ws.win, WM_EXT_MAIN, 0, (LPARAM)ec)) free(ec);
 }
 struct WinExtBridgeInit {
   WinExtBridgeInit() {

@@ -2,9 +2,11 @@
 static void win_ax_selftest();
 static void win_m12_selftest();
 static void win_m13_selftest();
+static void win_m25_selftest();
 #define KUAW_WIN_AX_SELF_TEST win_ax_selftest
 #define KUAW_PLAT_M12_SELF_TEST win_m12_selftest
 #define KUAW_PLAT_M13_SELF_TEST win_m13_selftest
+#define KUAW_PLAT_M25_SELF_TEST win_m25_selftest
 #include "../../tests/selftest.h"
 static uint32_t win_compare_buf_vs_full() {
   UpdateWindow(g_win);
@@ -141,6 +143,83 @@ static void win_m13_selftest() {
   bool idle_ok = !core_animating() && (w1 - w0) == 0;
   bool all_ok = !e && h0 == 0 && h1 == g_nodes[11].len && sel_ok && copy_ok && d_sel == 0 && d_clr == 0 && drop_ok && idle_ok;
   st_check("M13 文本选区复制、WM_DROPFILES 拖放与 VSync 静止零唤醒", all_ok, "命中 %u..%u 复制%d 像素差异 %u/%u 拖放%d 静止唤醒 %ld", h0, h1, copy_ok, d_sel, d_clr, drop_ok, (long)(w1 - w0));
+}
+static bool st_text_is(uint32_t id, const char *s) { return g_nodes[id].len == strlen(s) && !memcmp(g_nodes[id].text, s, g_nodes[id].len); }
+static void win_m25_selftest() { // 多窗口：真的开第二个系统窗口，带图片和输入框的面板在两个窗口之间搬
+  st_reset();
+  Fb f = Fb();
+  sc_style(&f, 1, 0, 960, 640, 20, 12, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 200, 30, 4, 0, 0xe2e8f0ffu, SC_INK);
+  sc_style(&f, 3, 0, 260, 120, 8, 6, 0xfef3c7ffu, SC_INK);
+  sc_style(&f, 4, 0, 24, 24, 0, 0, 0, SC_INK);
+  sc_node(&f, 10, K_BOX, 1, 1, nullptr);
+  sc_node(&f, 11, K_INPUT, 2, 10, "");
+  sc_node(&f, 20, K_WINDOW, 1, 1, nullptr);
+  sc_node(&f, 21, K_INPUT, 2, 20, "");
+  sc_node(&f, 22, K_BOX, 3, 20, nullptr);
+  sc_node(&f, 23, K_TEXT, 0, 22, "会搬家的面板");
+  sc_node(&f, 24, K_IMAGE, 4, 22, nullptr);
+  sc_img(&f, 24, IMG_FIT_FILL, 24, 24, SC_TINY_PNG_URI);
+  FB_OP(&f, OP_WINDOW, 20, sc_f(420), sc_f(300), 0, 0);
+  fb_s(&f, "第二个窗口");
+  const char *e = fb_apply(&f);
+  relayout();
+  paint_now();
+  bool two = !e && g_win_n == 2 && core_win_use(1) && g_win && g_win != g_main_ws.win && IsWindowVisible(g_win);
+  if (!two) {
+    st_check("开第二个系统窗口", false, "%s 窗口数 %u", e ? e : "", g_win_n);
+    core_win_use(0);
+    return;
+  }
+  HWND second = g_win;
+  float cw = 0, ch = 0;
+  client(&cw, &ch);
+  wchar_t title[32] = {0};
+  GetWindowTextW(second, title, 31);
+  uint32_t d0 = win_compare_buf_vs_full();
+  st_check("开第二个系统窗口", fabsf(cw - 420) < 1.f && fabsf(ch - 300) < 1.f && !wcscmp(title, L"第二个窗口") && !d0 && !st_draw_error(), "内容区 %.0f×%.0f 标题%s 和整窗重画差 %u 像素 %s", cw, ch, wcscmp(title, L"第二个窗口") ? "不对" : "对", d0, st_draw_error() ? st_draw_error() : "没有报错");
+
+  st_press(21);
+  st_type("乙");
+  core_win_use(0);
+  st_press(11);
+  st_type("甲");
+  st_check("两个窗口的输入框各打各的字", st_text_is(11, "甲") && st_text_is(21, "乙"), "主窗口%s 第二个窗口%s", st_text_is(11, "甲") ? "对" : "不对", st_text_is(21, "乙") ? "对" : "不对");
+  field_leave(true);
+
+  uint32_t diff[4];
+  for (int i = 0; i < 2; i++) { // 搬到主窗口，再搬回去
+    FB_OP(&f, OP_INSERT, i ? 20u : 10u, 22, 0);
+    e = e ? e : fb_apply(&f);
+    relayout();
+    paint_now();
+    for (uint32_t w = 0; w < 2; w++) {
+      core_win_use(w);
+      diff[i * 2 + w] = win_compare_buf_vs_full();
+    }
+  }
+  st_check("带图片的面板跨窗口搬家：两边都画对", !e && !diff[0] && !diff[1] && !diff[2] && !diff[3] && !st_draw_error(), "搬过去差 %u/%u 像素，搬回来差 %u/%u 像素，%s", diff[0], diff[1], diff[2], diff[3], e ? e : st_draw_error() ? st_draw_error() : "没有报错");
+
+  core_win_use(1);
+  IAccessible *acc = nullptr;
+  LRESULT lr = SendMessageW(second, WM_GETOBJECT, 0, (LPARAM)OBJID_CLIENT);
+  long cnt = 0;
+  if (lr) ObjectFromLresult(lr, IID_IAccessible, 0, (void **)&acc);
+  core_win_use(0); // 读屏软件来问的时候，当前窗口多半是别的
+  if (acc) acc->get_accChildCount(&cnt);
+  memset(st_ev, 0, sizeof st_ev);
+  SendMessageW(second, WM_CLOSE, 0, 0);
+  bool asked = st_ev[1] == EV_WINDOW && st_ev[2] == 20 && st_ev[3] == WINEV_CLOSE && IsWindow(second) && g_win_n == 2;
+  FB_OP(&f, OP_REMOVE, 20);
+  e = e ? e : fb_apply(&f);
+  st_pump(30);
+  long after = 0;
+  bool cut = acc && FAILED(acc->get_accChildCount(&after));
+  drop(acc);
+  relayout();
+  paint_now();
+  uint32_t d1 = win_compare_buf_vs_full();
+  st_check("点关闭只通知业务，删了节点才真关；读屏手里的旧对象随之失效", !e && asked && cnt >= 2 && cut && !IsWindow(second) && g_win_n == 1 && !core_win() && !d1, "通知%d 读屏子节点 %ld 失效%d 窗口还剩 %u 个 主窗口差 %u 像素", asked, cnt, cut, g_win_n, d1);
 }
 static void win_ax_selftest() {
   LRESULT lr = SendMessageW(g_win, WM_GETOBJECT, 0, (LPARAM)OBJID_CLIENT);
