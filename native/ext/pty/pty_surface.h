@@ -17,6 +17,7 @@ typedef struct {
 typedef struct TermView {
   uint32_t node, pane;
   float size, line, pad;             // 字号、行高倍数、四周留白
+  float dim;                         // 压暗：画完后再盖几成底色，0 不盖
   uint32_t fg, bg, cursor, select;
   GhosttyMods leader_mods;           // 前缀键，比如 Ctrl+B：按下后键盘交给应用，直到应用说还回来
   char leader[16];
@@ -319,6 +320,8 @@ static void tv_paint(void *ud, void *g, const float box[4], const float dirty[4]
     if (r == v->cur.viewport_y) tv_draw_cursor(v, g, x, top, n, alpha);
   }
   if (v->bar_h > 0) plat_surface_fill(g, box[0] + box[2] - 6, box[1] + v->bar_y, 4, v->bar_h, tv_fade(v->fg, .35f * alpha));
+  // 在这里盖而不是让应用在上面叠一层半透明的框：有底色的浮动框会拦住点击，压暗的窗格就点不动了
+  if (v->dim > 0) plat_surface_fill(g, box[0], box[1], box[2], box[3], tv_fade(v->bg, v->dim * alpha));
 }
 
 // ---------- 尺寸与焦点 ----------
@@ -651,6 +654,7 @@ static void tv_attach(void *ud) {
   v->size = (float)pty_json_get_int(json, "fontSize", 13);
   v->line = (float)pty_json_get_int(json, "linePct", 100) / 100.f;
   v->pad = (float)pty_json_get_int(json, "padding", 8);
+  v->dim = fminf(1.f, fmaxf(0.f, (float)pty_json_get_int(json, "dimPct", 0) / 100.f));
   v->fg = tv_json_color(json, "fg", 0xE2E8F0FFu);
   v->bg = tv_json_color(json, "bg", 0x0B0F19FFu);
   v->cursor = tv_json_color(json, "cursor", v->fg);
@@ -688,8 +692,9 @@ static void tv_attach(void *ud) {
   plat_frame();
 }
 
-/** 应用处理完前缀键，把键盘还给终端 */
-static void tv_keys_back(void *ud) {
-  TermView *v = tv_of((uint32_t)(uintptr_t)ud);
-  if (v) v->to_app = false;
+/** 键盘归应用（on）还是归终端。ud 是窗格编号，负数表示归终端 */
+static void tv_hold_keys(void *ud) {
+  intptr_t id = (intptr_t)ud;
+  TermView *v = tv_of((uint32_t)(id < 0 ? -id : id));
+  if (v) v->to_app = id > 0;
 }

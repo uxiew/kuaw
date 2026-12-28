@@ -115,11 +115,14 @@ export interface PtyAttachOptions {
   readonly fontSize?: number;
   readonly lineHeight?: number;
   readonly padding?: number;
+  /** 压暗几成，0～1，默认 0 */
+  readonly dim?: number;
   readonly theme?: PtyTheme;
   readonly leader?: string;
 }
 
 export interface PtyEventMap {
+  /** 没显示在 <Terminal> 里的窗格有新输出。发一次后，要等你调过 pty.snapshot() 才会再发 */
   dirty: { readonly paneId: number; readonly seq: number };
   meta: { readonly paneId: number; readonly seq: number; readonly agentState?: AgentState };
   alert: { readonly paneId: number; readonly seq: number; readonly message: string };
@@ -229,15 +232,15 @@ export const pty = {
     batch.commit(); // 绑定走另一个线程，不等这一帧。不先把节点交出去就会扑空，终端一片空白，还没有任何报错
     const t = o.theme ?? {};
     const r = await callExtension('pty', 'attach', JSON.stringify({
-      paneId, node, fontSize: Math.round(o.fontSize ?? 13), linePct: Math.round((o.lineHeight ?? 1) * 100), padding: Math.round(o.padding ?? 8), leader: o.leader ?? '',
+      paneId, node, fontSize: Math.round(o.fontSize ?? 13), linePct: Math.round((o.lineHeight ?? 1) * 100), padding: Math.round(o.padding ?? 8), dimPct: Math.round((o.dim ?? 0) * 100), leader: o.leader ?? '',
       fg: t.foreground, bg: t.background, cursor: t.cursor, selection: t.selection, palette: t.palette?.map(c => c.slice(1, 7)).join(','),
     }));
     return (JSON.parse(r.text) as { ok: boolean }).ok;
   },
 
-  /** 前缀键处理完了，把键盘还给终端 */
-  async resumeKeys(paneId: number): Promise<void> {
-    await callExtension('pty', 'resumeKeys', JSON.stringify({ paneId }));
+  /** 有焦点的 <Terminal>，键盘归应用（true）还是归终端（false）。按下前缀键会自动变成 true，处理完要自己还回去；终端失去焦点时自动还原 */
+  async holdKeys(paneId: number, on: boolean): Promise<void> {
+    await callExtension('pty', 'holdKeys', JSON.stringify({ paneId, on }));
   },
 
   /** 滚动 <Terminal>：到底、到顶，或按行数、按提示符条数滚（负数是往回翻） */

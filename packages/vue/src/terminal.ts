@@ -23,6 +23,8 @@ export interface TerminalProps extends Omit<BaseProps, 'onClick' | 'onDrag'> {
   lineHeight?: number;
   /** 四周留白，默认 8 */
   padding?: number;
+  /** 压暗几成，0～1，默认 0。几个终端并排时用来分出哪个有焦点；别在上面叠半透明的框，那样会拦住点击 */
+  dim?: number;
   theme?: PtyTheme;
   /** 前缀键，比如 "Ctrl+B"：按下它以后，后面的按键都交给应用（从 onKeydown 冒泡出来），直到调用 resumeKeys() */
   leader?: string;
@@ -34,13 +36,14 @@ export interface TerminalProps extends Omit<BaseProps, 'onClick' | 'onDrag'> {
   onLink?: (url: string) => void;
 }
 
-export const Terminal = /* @__PURE__ */ defineComponent({
+const TerminalImpl = /* @__PURE__ */ defineComponent({
   name: 'Terminal',
   props: {
     paneId: { type: Number, required: true },
     fontSize: { type: Number, default: 13 },
     lineHeight: { type: Number, default: 1 },
     padding: { type: Number, default: 8 },
+    dim: { type: Number, default: 0 },
     theme: { type: Object as PropType<PtyTheme>, default: undefined },
     leader: { type: String, default: '' },
     autofocus: { type: Boolean, default: false },
@@ -50,7 +53,7 @@ export const Terminal = /* @__PURE__ */ defineComponent({
   setup(p, { attrs, emit, expose }) {
     const box = shallowRef<(InputHandle & { id: number }) | null>(null);
     const attach = () => {
-      if (box.value) void pty.attach(p.paneId, box.value.id, { fontSize: p.fontSize, lineHeight: p.lineHeight, padding: p.padding, theme: p.theme, leader: p.leader }).catch(() => {}); // 窗格可能刚好关了
+      if (box.value) void pty.attach(p.paneId, box.value.id, { fontSize: p.fontSize, lineHeight: p.lineHeight, padding: p.padding, dim: p.dim, theme: p.theme, leader: p.leader }).catch(() => {}); // 窗格可能刚好关了
     };
     const focus = () => box.value?.focus() ?? Promise.resolve(false);
     const copy = async () => {
@@ -84,8 +87,10 @@ export const Terminal = /* @__PURE__ */ defineComponent({
       if (p.autofocus) void focus();
     });
     onBeforeUnmount(off);
-    watch(() => [p.paneId, p.fontSize, p.lineHeight, p.padding, p.theme, p.leader], attach);
-    expose({ focus, copy, paste, resumeKeys: () => pty.resumeKeys(p.paneId), blur: () => box.value?.blur(), measure: () => box.value?.measure() });
+    watch(() => [p.paneId, p.fontSize, p.lineHeight, p.padding, p.dim, p.theme, p.leader], attach);
+    expose({ focus, copy, paste, resumeKeys: () => pty.holdKeys(p.paneId, false), blur: () => box.value?.blur(), measure: () => box.value?.measure() });
     return () => h('surface', { ...attrs, ref: box, onKeydown, onFocus: () => emit('focus'), onBlur: () => emit('blur') });
   },
 });
+/** class、ariaLabel、onContextmenu 这些通用属性会原样落到节点上，所以类型按完整的 TerminalProps 给 */
+export const Terminal = TerminalImpl as unknown as new () => { $props: TerminalProps };

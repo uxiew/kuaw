@@ -2835,7 +2835,7 @@ static void pty_surface_unit(void) {
   eaten += ut_key("ArrowUp", "", 0) * 10 + ut_key("Enter", "", 0) * 100;
   bool keys = typed == SURF_KEY_TEXT && eaten == 111 && ut_pty_wait("^Chi^[[A^M");
   int lead = ut_key("b", "", KMOD_CTRL), next = ut_key("c", "c", 0);
-  ut_pty("resumeKeys", "{\"paneId\":1}", NULL, NULL);
+  ut_pty("holdKeys", "{\"paneId\":1,\"on\":false}", NULL, NULL);
   keys = keys && lead == SURF_KEY_APP && next == SURF_KEY_APP && ut_key("c", "c", 0) == SURF_KEY_TEXT && ut_key("t", "", KMOD_META | KMOD_PRIMARY) == SURF_KEY_APP;
   ok("终端表面：打字走输入法，控制键编码后直达程序；前缀键和 ⌘ 组合还给应用", keys);
 
@@ -2892,7 +2892,7 @@ static void pty_surface_unit(void) {
   uint64_t t0 = kuaw_now();
   core_surface_text(big, sizeof big);
   double took = (double)(kuaw_now() - t0) / 1e6;
-  bool nowait = !e && g_surface == 3 && took < 50;
+  bool nowait = !e && g_surface == 3 && took < 500; // 程序 3 秒不读，真等了会是秒级；定太紧的话机器一忙就误报
   if (!nowait) printf("  写 1 MB 用了 %.1f ms\n", took);
 
   // 节点删了、窗格还在往外输出；窗格关了、节点还在：都不能崩

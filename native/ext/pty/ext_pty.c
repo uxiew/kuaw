@@ -1121,10 +1121,11 @@ static void pty_m_attach(KuawExtCall *call, KuawExtResult *res) {
 #endif
   kuaw_ext_ok_cstr(res, call->host, "{\"ok\":false}"); // 无头环境没有界面可画
 }
-static void pty_m_resume_keys(KuawExtCall *call, KuawExtResult *res) {
+static void pty_m_hold_keys(KuawExtCall *call, KuawExtResult *res) {
 #if !KUAW_PTY_MOBILE
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
-  if (ui && ui->run_on_main) ui->run_on_main(tv_keys_back, (void *)(uintptr_t)(uint32_t)pty_json_get_int(call->text, "paneId", 0));
+  intptr_t id = pty_json_get_int(call->text, "paneId", 0);
+  if (ui && ui->run_on_main) ui->run_on_main(tv_hold_keys, (void *)(pty_json_get_bool(call->text, "on", false) ? id : -id));
 #endif
   kuaw_ext_ok_cstr(res, call->host, "{\"ok\":true}");
 }
@@ -1281,7 +1282,7 @@ static const KuawExtMethod PTY_METHODS[] = {
   {"capture", pty_m_capture, KUAW_EXT_ASYNC},
   {"search", pty_m_search, KUAW_EXT_ASYNC},
   {"attach", pty_m_attach, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
-  {"resumeKeys", pty_m_resume_keys, KUAW_EXT_ASYNC},
+  {"holdKeys", pty_m_hold_keys, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
   {"scroll", pty_m_scroll, KUAW_EXT_ASYNC},
   {"find", pty_m_find, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
   {"selection", pty_m_selection, KUAW_EXT_ASYNC},
