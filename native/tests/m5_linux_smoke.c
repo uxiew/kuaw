@@ -270,7 +270,8 @@ static void m_fixed_xy(void *f, void *w, double x, double y) { (void)f; (void)w;
 static void *m_area_new(void) { g_draw_area = track_obj(3); return g_draw_area; }
 static void m_area_draw(void *a, GtkDrawingAreaDrawFunc fn, void *d, void *n) { (void)a; (void)d; (void)n; g_draw_fn = fn; }
 static void *m_ctrl_new(void) { return track_obj(4); }
-static void *m_scroll_new(int f) { (void)f; return track_obj(5); }
+static int g_scroll_flags;
+static void *m_scroll_new(int f) { g_scroll_flags = f; return track_obj(5); }
 static void m_btn_set(void *g, unsigned int b) { (void)g; (void)b; }
 static unsigned int m_btn_get(void *g) { (void)g; return g_cur_btn; }
 static void *m_text_new(void) { return track_obj(6); }
@@ -385,6 +386,7 @@ int main(void) {
 
   kuaw_linux_inject_gtk(&api);
   if (!kuaw_linux_open("kuaw Linux GTK4 Smoke", 960, 640)) return 1;
+  if (!(g_scroll_flags & 1)) return 27; // GTK4 里 1 是竖向、2 是横向；没要竖向的话，滚轮在真机上完全没反应，而别的检查都是绿的
   bool reduced = core_reduce_motion(); // 系统里关了动画：启动时就要读到，中途打开也要跟上
   g_mock_anims = 1;
   for (int i = 0; i < g_nsig; i++)

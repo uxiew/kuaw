@@ -34,7 +34,7 @@ enum {
   PANGO_ALIGN_LEFT_K = 0,
   PANGO_ALIGN_CENTER_K = 1,
   PANGO_ALIGN_RIGHT_K = 2,
-  GTK_SCROLL_VERTICAL_K = 2,
+  GTK_EVENT_CONTROLLER_SCROLL_VERTICAL_K = 1, // 2 是横向。曾经抄成 2，Linux 上所有滚轮都没反应
   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION_K = 600,
   GTK_FILE_CHOOSER_ACTION_OPEN_K = 0,
   GTK_FILE_CHOOSER_ACTION_SAVE_K = 1,
@@ -238,7 +238,7 @@ typedef struct Gtk4Api {
   void *(*gtk_file_chooser_native_new)(const char *title, void *parent, int action, const char *accept, const char *cancel);
   void (*gtk_native_dialog_show)(void *dlg);
   void *(*gtk_file_chooser_get_file)(void *chooser);
-  int (*gtk_file_chooser_set_current_name)(void *chooser, const char *name);
+  void (*gtk_file_chooser_set_current_name)(void *chooser, const char *name);
   void (*gtk_window_minimize)(void *win);
   void (*gtk_window_unminimize)(void *win);
   void (*gtk_window_maximize)(void *win);

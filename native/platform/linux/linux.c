@@ -1679,7 +1679,7 @@ bool kuaw_linux_open(const char *title, int w, int h) {
   G.g_signal_connect_data(clk, "released", (GCallback)on_released, NULL, NULL, 0);
   G.gtk_widget_add_controller(g_area, clk);
 
-  void *scr = G.gtk_event_controller_scroll_new(GTK_SCROLL_VERTICAL_K);
+  void *scr = G.gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL_K);
   G.g_signal_connect_data(scr, "scroll", (GCallback)on_scroll, NULL, NULL, 0);
   G.gtk_widget_add_controller(g_area, scr);
 
