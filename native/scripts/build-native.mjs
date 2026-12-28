@@ -38,9 +38,9 @@ export const SQLITE_LOCK = {
 const ENV = { ...process.env, ZIG_GLOBAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache'), ZIG_LOCAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache') };
 const sha = s => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
-function exec(cmd, args, env = {}) {
+function exec(cmd, args, env = {}, cwd) {
   return new Promise((ok, no) => {
-    const p = spawn(cmd, args, { env: { ...ENV, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(cmd, args, { cwd, env: { ...ENV, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     p.stdout.on('data', d => (out += d));
     p.stderr.on('data', d => (out += d));
@@ -66,7 +66,7 @@ export async function fetchSources(log = () => {}) {
         if (i === 3) throw Error(`下载 ${repo} 失败：${e.message}`);
       }
     }
-    await exec('tar', ['xzf', tgz, '-C', part, '--strip-components', '1']);
+    await exec('tar', ['xzf', basename(tgz), '-C', basename(part), '--strip-components', '1'], {}, SRC); // 别传绝对路径：Git Bash 的 tar 会把 C:\ 当成名叫 C 的远程主机
     writeFileSync(join(part, '.commit'), commit);
     rmSync(tgz);
     rmSync(dir, { recursive: true, force: true });

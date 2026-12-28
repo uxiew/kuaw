@@ -87,7 +87,7 @@ async function download(url, sha256) {
 async function unpack(name, sha256, dir, exec) {
   const tgz = join(dir, name);
   writeFileSync(tgz, await download(`https://release.files.ghostty.org/libghostty-vt/${GHOSTTY_LOCK.version}/${name}`, sha256));
-  await exec('tar', ['xzf', tgz, '-C', dir]);
+  await exec('tar', ['xzf', name], {}, dir); // 用相对路径，原因见 build-native.mjs 的 fetchSources
   rmSync(tgz);
 }
 
