@@ -1,0 +1,221 @@
+// Linux 桌面实测：在容器里起真的 GTK4 桌面（X11 和 Wayland 各一遍），发真的键鼠事件，拿截图和应用自己报的状态核对。
+// m5 用的是假 GTK，参数传错也是绿的：滚轮没反应、窗口缩不小、终端一启动就崩，都曾经在它全绿的时候存在。
+// 第一次要先准备环境（联网下载，约 1.5 GB 磁盘）：node tests/linux-desktop.mjs --setup。没准备或者没装 Docker 就跳过，不算通过也不算失败。
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { build } from '../packages/cli/src/build.ts';
+import { check, finish, note, ROOT, TMP } from './lib.mjs';
+
+const HERE = join(ROOT, 'tests/linux-desktop'), NAME = `kuaw-linux-desktop-${process.pid}`;
+const IMAGE = `kuaw-linux-desktop:${createHash('sha256').update(readFileSync(join(HERE, 'Dockerfile'))).digest('hex').slice(0, 12)}`;
+const docker = (args, opts = {}) => spawnSync('docker', args, { encoding: 'utf8', timeout: 30000, maxBuffer: 1 << 26, ...opts });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+if (process.argv.includes('--setup')) process.exit(docker(['build', '-t', IMAGE, HERE], { stdio: 'inherit', timeout: 900000 }).status ?? 1);
+const arch = docker(['version', '--format', '{{.Server.Arch}}'], { timeout: 8000 }).stdout?.trim();
+if (!arch) { note('跳过：没有能用的 Docker'); finish(); }
+if (docker(['image', 'inspect', IMAGE, '--format', 'ok']).status) { note('跳过：还没准备环境，先跑一次 node tests/linux-desktop.mjs --setup'); finish(); }
+
+// ---------- 编被测应用、起容器 ----------
+const dir = join(TMP, `linux-app-${process.pid}`), bin = join(dir, 'app');
+mkdirSync(join(dir, 'src'), { recursive: true });
+writeFileSync(join(dir, 'package.json'), JSON.stringify({
+  name: 'linux-probe', version: '0.0.1', type: 'module',
+  kuaw: { title: 'Probe', width: 900, height: 600, extensions: ['pty'] },
+  dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' },
+}));
+cpSync(join(ROOT, 'tests/fixtures/linux/main.ts'), join(dir, 'src/main.ts'));
+await build(dir, 'linux', arch === 'amd64' ? 'x64' : 'arm64', bin);
+// --init 收尸；sleep 300：测试进程就算被强杀，容器也会自己退出
+const up = docker(['run', '-d', '--rm', '--init', '--network=none', '--name', NAME, IMAGE, 'sleep', '300']);
+if (up.status) { check('起测试容器', false, up.stderr); finish(); }
+process.on('exit', () => { docker(['rm', '-f', NAME]); rmSync(dir, { recursive: true, force: true }); });
+docker(['cp', bin, `${NAME}:/root/app`]);
+
+const ENV = {
+  DISPLAY: ':9', LANG: 'C.UTF-8', HOME: '/root', SHELL: '/bin/bash', GSK_RENDERER: 'cairo', GTK_A11Y: 'none', XDG_RUNTIME_DIR: '/tmp/xdg',
+  DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/bus', XMODIFIERS: '@im=fcitx', KUAW_DATA_DIR: '/tmp/data', KUAW_NEX_HOME: '/tmp/nex',
+};
+const envArgs = extra => Object.entries({ ...ENV, ...extra }).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
+const sh = (cmd, input) => docker(['exec', ...(input ? ['-i'] : []), ...envArgs(), NAME, 'bash', '-c', cmd], { input }).stdout ?? '';
+const daemon = (cmd, extra) => docker(['exec', '-d', ...envArgs(extra), NAME, 'bash', '-c', `exec ${cmd}`]);
+
+// ---------- 手和眼睛 ----------
+const W = 1400, H = 900;
+const shot = () => docker(['exec', ...envArgs(), NAME, 'import', '-window', 'root', '-depth', '8', 'rgb:-'], { encoding: 'buffer' }).stdout;
+/** 区域里符合条件的像素的外框 */
+const bbox = (px, ok, [x0, y0, x1, y1] = [0, 0, W, H]) => {
+  let l = W, t = H, r = -1, b = -1;
+  for (let y = y0; y < y1; y++) for (let x = x0, i = (y * W + x0) * 3; x < x1; x++, i += 3) if (ok(px[i], px[i + 1], px[i + 2])) { if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; b = y; }
+  return r < 0 ? null : { x: l, y: t, w: r - l + 1, h: b - t + 1 };
+};
+const isPage = (r, g, b) => r === 0x12 && g === 0x34 && b === 0x56; // 应用最外圈留了 6 像素的底色，它的外框就是内容区
+let at = { x: 0, y: 0 }, now = {};
+const look = async () => { const px = shot(), box = bbox(px, isPage); if (box) at = box; return { px, box }; };
+/** 应用最近一次报的状态；start() 会清空，免得把上一轮的当成这一轮的 */
+const state = () => { try { return (now = JSON.parse(sh('cat /tmp/state.json'))); } catch { return now; } };
+const until = async (ok, ms = 4000) => { for (const end = Date.now() + ms; ;) { if (ok(state())) return true; if (Date.now() > end) return false; await sleep(40); } };
+const mid = r => `${Math.round(at.x + r.x + r.width / 2)} ${Math.round(at.y + r.y + r.height / 2)}`;
+const click = r => sh(`xdotool mousemove ${mid(r)} click 1`);
+const wheel = (r, btn, n) => sh(`xdotool mousemove ${mid(r)}; for i in $(seq ${n}); do xdotool click ${btn}; sleep .02; done`);
+const key = (...k) => sh(`xdotool key --delay 30 ${k.join(' ')}`);
+const type = s => sh(`xdotool type --delay 12 --file -`, s);
+const enter = async s => { type(s); await sleep(60); key('Return'); };
+const lines = () => (now.screen ?? '').split('\n');
+const start = async (extra, bin = '/root/app') => { now = {}; sh('rm -rf /tmp/state.json /tmp/data /tmp/nex'); daemon(`${bin} >/tmp/app.log 2>&1`, extra); return until(s => s.term?.width > 0 && s.screen?.includes('$'), 10000); };
+const log = () => sh('cat /tmp/app.log; pgrep -x app >/dev/null || echo 进程已经不在了').slice(-600);
+
+// ---------- 1. 手抄的 GTK 函数表，拿真头文件核对 ----------
+{
+  const abi = readFileSync(join(ROOT, 'native/platform/linux/gtk4_abi.h'), 'utf8').replace(/\/\/.*$/gm, '');
+  const consts = [.../^\s*(\w+)_K\s*=\s*([^,\n]+?),?\s*$/gm[Symbol.matchAll](/enum \{([\s\S]*?)\};/.exec(abi)[1])].map(m => [m[1], m[2]]);
+  const HDR = '#define GDK_DISABLE_DEPRECATION_WARNINGS\n#include <gtk/gtk.h>\n#include <pango/pangocairo.h>\n#include <stdio.h>\n';
+  sh('cat > /tmp/c.c', `${HDR}int main(void){${consts.map(([n, v]) => `if((long)(${n})!=(long)(${v}))printf("${n} 表里是 %ld，真的是 %ld；",(long)(${v}),(long)(${n}));`).join('\n')}printf("完");}`);
+  const wrong = sh('gcc -w /tmp/c.c -o /tmp/c $(pkg-config --cflags gtk4) 2>&1 && /tmp/c');
+  check(`gtk4_abi.h 的 ${consts.length} 个常量和真 GTK4 头文件一致`, consts.length > 30 && wrong === '完', wrong);
+
+  sh('cat > /tmp/a.c', HDR);
+  const real = sh('cd /tmp && gcc -w -fsyntax-only -aux-info /tmp/aux.txt /tmp/a.c $(pkg-config --cflags gtk4) && grep -hoE "extern .*\\);" /tmp/aux.txt');
+  const split = a => { const out = ['']; let d = 0; for (const c of a) { if (c === '(') d++; if (c === ')') d--; if (c === ',' && !d) out.push(''); else out[out.length - 1] += c; } return out.map(s => s.trim()).filter(s => s && s !== 'void'); };
+  const CALLBACK = /^(GCallback|GAsyncReadyCallback|GtkTickCallback|GtkDrawingAreaDrawFunc|GSourceFunc|GDestroyNotify|GClosureNotify|g(const)?pointer)$/;
+  /** 只比会影响传参的部分：指针、浮点、64 位、其余（枚举、int、bool） */
+  const kind = raw => {
+    let s = raw.replace(/\b(const|struct|enum|volatile)\b/g, '').trim();
+    if (/[*(\]]/.test(s)) return '指针';
+    const w = s.split(/\s+/);
+    if (w.length > 1 && !/^(int|long|char|short|unsigned)$/.test(w.at(-1))) s = w.slice(0, -1).join(' '); // 去掉参数名
+    if (CALLBACK.test(s)) return '指针';
+    if (/^(g?double|g?float|void)$/.test(s)) return s.replace(/^g/, '');
+    return /^(g?size_t|gs?size|gssize|ptrdiff_t|GType|g?u?long|unsigned long|long( unsigned)?( int)?|g?u?int64(_t)?)$/.test(s) ? '64 位' : '32 位';
+  };
+  const fns = [.../^\s*(.+?)\(\*(\w+)\)\((.*)\);/gm[Symbol.matchAll](/typedef struct Gtk4Api \{([\s\S]*?)\} Gtk4Api;/.exec(abi)[1])];
+  const off = fns.flatMap(([, ret, name, args]) => {
+    const m = new RegExp(`^extern (.+?)\\b${name} \\((.*)\\);`, 'm').exec(real);
+    if (!m) return [`${name} 头文件里没有`];
+    const mine = [ret, ...split(args)].map(kind).join(), true_ = [m[1], ...split(m[2])].map(kind).join();
+    return mine === true_ ? [] : [`${name} 表里 ${mine}，真的 ${true_}`];
+  });
+  check(`gtk4_abi.h 的 ${fns.length} 个函数签名和真 GTK4 头文件一致`, fns.length > 100 && !off.length, off.join('；'));
+}
+
+// ---------- 2. X11 ----------
+sh('mkdir -p /tmp/xdg && chmod 700 /tmp/xdg && dbus-daemon --session --address=unix:path=/tmp/bus --fork');
+daemon(`Xvfb :9 -screen 0 ${W}x${H}x24 >/dev/null 2>&1`);
+sh('for i in $(seq 50); do xdpyinfo >/dev/null 2>&1 && break; sleep .1; done');
+daemon('openbox >/dev/null 2>&1'); daemon('fcitx5 >/tmp/fcitx.log 2>&1');
+// 等窗口管理器就绪：它启动的那一瞬间会丢掉别人的显示请求，最普通的 GTK 程序也一样会没窗口
+sh('for i in $(seq 50); do xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q window && break; sleep .1; done; for i in $(seq 50); do fcitx5-remote >/dev/null 2>&1 && break; sleep .1; done');
+const ran = await start({ GTK_IM_MODULE: 'fcitx' });
+check('带终端的应用能启动，终端里出现提示符', ran, log());
+if (!ran) finish();
+let { box } = await look();
+check('窗口内容区正好是要求的 900×600', box?.w === 900 && box.h === 600 && now.w === 900 && now.h === 600, { box, w: now.w, h: now.h });
+
+wheel(now.list, 5, 5);
+const down = await until(s => s.scrollTop > 100);
+wheel(now.list, 4, 8);
+check('滚轮：列表能往下滚，也能滚回顶', down && await until(s => s.scrollTop === 0), now.scrollTop);
+
+click(now.term);
+await enter('seq 1 200');
+await until(s => /(^|\n)200\n/.test(s.screen));
+wheel(now.term, 4, 5);
+check('滚轮：终端能翻看历史', await until(s => s.back > 0), now.back);
+await enter('clear');
+
+await enter('sleep 100');
+await sleep(150); key('ctrl+c'); await sleep(100);
+await enter('cat -v');
+await sleep(200);
+type('Ab,'); key('Up', 'F1', 'Delete', 'alt+x', 'ctrl+Right', 'shift+Tab');
+check('终端按键：普通字、方向键、功能键、组合键都编对，Ctrl+C 能中断', await until(s => s.screen.includes('Ab,^[[A^[OP^[[3~^[x^[[1;5C^[[Z')), lines().slice(-3));
+key('ctrl+shift+k', 'F8');
+check('按键归属：Ctrl+Shift 开头的给应用，其余给终端里的程序', await until(s => s.keys.includes('Ctrl+Shift+K') && s.screen.includes('^[[19~')), { keys: now.keys, screen: lines().slice(-2) });
+key('ctrl+c');
+
+// 白底红格先量出一格多大，再看同一行里 H 和“中”的墨迹是不是一样高
+// “中”用字节写：xdotool 打键盘上没有的字要临时改键位表，机器一忙就会打错
+await enter(`clear; printf '\\e[48;2;255;0;0m \\e[0mH\\344\\270\\255\\n'`);
+const printed = await until(s => s.screen.includes('H中\n'));
+await sleep(150);
+{
+  const { px } = await look(), cell = bbox(px, (r, g, b) => r === 255 && !g && !b), ink = r => r > 0x60;
+  const centre = (from, cols) => { const b = cell && bbox(px, ink, [cell.x + cell.w * from, cell.y - 2, cell.x + cell.w * (from + cols), cell.y + cell.h + 4]); return b ? b.y + b.h / 2 : NaN; };
+  const latin = centre(1, 1), han = centre(2, 2);
+  check('终端里中文和英文在同一条基线上', printed && Math.abs(latin - han) <= 1.5, { printed, cell, latin, han });
+}
+
+// ---------- 3. 拼音输入法 ----------
+const remote = () => sh('fcitx5-remote').trim();
+await enter('clear');
+type('echo '); key('ctrl+space'); await sleep(250);
+const switched = remote() === '2';
+type('nihao'); await sleep(350);
+const leaked = /ni|hao/.test(lines().at(-1) + (state().screen ?? ''));
+key('space');
+const committed = await until(s => s.screen.includes('echo 你好'));
+key('Shift_L'); await sleep(250);
+check('终端里用拼音：Ctrl+空格切中文，组词时不泄漏给程序，选词上屏，单按 Shift 切回英文', switched && !leaked && committed && remote() === '1', { switched, leaked, committed, remote: remote(), screen: lines().slice(-2) });
+key('ctrl+c');
+
+click(now.input); await sleep(250);
+type('a'); key('ctrl+space'); await sleep(250);
+type('zhongwen'); await sleep(350);
+const quiet = state().typed;
+key('space');
+check('输入框里用拼音：组词时应用看不到半截拼音，选词后上屏', quiet === 'a' && await until(s => s.typed === 'a中文'), { quiet, typed: now.typed });
+{
+  await sleep(150);
+  const { px } = await look(), r = now.input, lit = bbox(px, (r, g, b) => r > 200 && g > 200 && b > 200, [at.x + r.x + 4, at.y + r.y + 3, at.x + r.x + r.width - 4, at.y + r.y + r.height - 3]);
+  check('正在编辑的字用应用自己的颜色和字号，不是系统主题的黑字', lit?.w > 25 && lit.w < 45 && lit.h < 20, lit); // a + 两个 13 像素的汉字
+}
+key('ctrl+space');
+
+// ---------- 4. 改窗口大小 ----------
+const half = () => Math.abs(now.term.width - now.list.width) <= 2;
+const fits = async (w, h) => { const ok = await until(s => s.w === w && s.h === h && Math.abs(s.term?.width + s.list?.width + 2 - (w - 12)) <= 1); await sleep(150); const { box: b } = await look(); return { ok: ok && b?.w === w && b.h === h && half(), want: [w, h], got: [now.w, now.h], box: b, term: now.term?.width, list: now.list?.width }; };
+click(now.term); await sleep(100); key('F9');
+const big = await fits(1100, 700);
+key('F10');
+const small = await fits(600, 400);
+check('程序改窗口大小：放大不留白边、能缩回去，对半的分栏始终对半', big.ok && small.ok && now.keys.includes('F9'), { big, small, keys: now.keys });
+const win = sh('xdotool search --name "^Probe$" | tail -1').trim();
+sh(`xdotool windowsize ${win} 760 500`);
+const byHand = await fits(760, 500);
+sh(`xdotool windowsize ${win} 100 100`);
+check('用户拖窗口：内容跟着变，缩到 320×200 为止', byHand.ok && await until(s => s.w === 320 && s.h === 200), { byHand, got: [now.w, now.h] });
+
+// ---------- 5. 空闲开销 ----------
+{
+  key('ctrl+shift+q'); await sleep(1000);
+  const [cpu, wakes] = sh(`P=$(pgrep -nx app); c() { awk '{print $14+$15}' /proc/$P/stat; }; w() { awk '/^Pid/{p=$2} /^voluntary/{print p, $2}' /proc/$P/task/*/status | sort; }; a=$(c); w >/tmp/w1; sleep 4; w >/tmp/w2; echo $(( ($(c)-a)*10 )) $(join /tmp/w1 /tmp/w2 | awk '{s+=$3-$2} END{print s}')`).split(' ').map(Number);
+  note(`放着不动 4 秒：CPU ${cpu} 毫秒，所有线程一共醒 ${wakes} 次`);
+  check('放着不动时几乎不醒', cpu <= 20 && wakes <= 20, { cpu, wakes });
+}
+const x11Log = log();
+check('X11 下没崩，也没有 GTK 报错', !/CRITICAL|WARNING|不在了/.test(x11Log), x11Log);
+sh('pkill -x app');
+
+const german = await start({ LANG: 'de_DE.UTF-8' });
+await sleep(300);
+({ box } = await look());
+check('德语系统（小数点是逗号）：量出来的坐标照样对', german && now.h === 600 && now.term.width === 443 && now.term.height === 554 && now.input.width === 300, now);
+sh('pkill -x app');
+
+// ---------- 6. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------
+daemon('weston --backend=x11 --width=1300 --height=820 --socket=wl-k --idle-time=0 >/tmp/weston.log 2>&1');
+sh('for i in $(seq 60); do [ -S /tmp/xdg/wl-k ] && break; sleep .1; done; sleep .5');
+const way = await start({ GDK_BACKEND: 'wayland', WAYLAND_DISPLAY: 'wl-k' });
+await sleep(400);
+({ box } = await look());
+check('Wayland：能启动，自绘标题栏不占内容高度，内容区还是 900×600', way && box?.w === 900 && box.h === 600 && now.h === 600, { way, box, got: [now.w, now.h], log: log() });
+if (way && box) {
+  click(now.term); await sleep(150);
+  await enter('echo way-$((40+2))');
+  const typedOk = await until(s => s.screen.includes('\nway-42'));
+  wheel(now.list, 5, 5);
+  check('Wayland：打字和滚轮正常', typedOk && await until(s => s.scrollTop > 100), { screen: lines().slice(-3), top: now.scrollTop });
+}
+finish();

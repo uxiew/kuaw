@@ -292,7 +292,7 @@ rmSync(mobileHl, { force: true });
     const candidates = imgsOut
       .split('\n')
       .map(s => s.trim())
-      .filter(s => s && !s.includes('<none>'));
+      .filter(s => s && !s.includes('<none>') && !s.startsWith('kuaw-linux-desktop:')); // 那个装了 GTK，下面要测的是没装时怎么退出
     for (const img of candidates.slice(0, 16)) {
       const probe = spawnSync(
         dockerBin,
