@@ -316,7 +316,7 @@ static void *st_watchdog(void *x) {
 }
 static void self_test(void) {
   NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
-  st_out("  \"os\": \"macOS %ld.%ld.%ld\", \"scale\": %.2f,\n  \"checks\": [", (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion, g_win.backingScaleFactor);
+  st_out("  \"os\": \"macOS %ld.%ld.%ld\", \"scale\": %s,\n  \"checks\": [", (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion, st_num2((float)g_win.backingScaleFactor));
   pthread_t t;
   pthread_create(&t, NULL, st_watchdog, NULL);
   if (ST_UNTIL(g_frames > 0 && g_live > 1, 15000) && !g_draws) {

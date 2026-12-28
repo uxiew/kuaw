@@ -74,6 +74,11 @@ static void st_finish(const char *state) {
   fprintf(f, "{\n  \"state\": \"%s\", \"passed\": %d, \"failed\": %d, \"skipped\": %d,\n%s\n  ]\n}\n", state, st_cnt - st_bad, st_bad, st_skip, st_json);
   fclose(f);
 }
+static const char *st_num2(float s) { // 报告是 JSON，不能用 %.2f：小数点是逗号的系统上会写成 1,50
+  static char b[16];
+  kuaw_fmt_nums(b, sizeof b, "2", &s);
+  return b;
+}
 #define ST_UNTIL(cond, ms) ({ uint64_t end_ = kuaw_now() + (ms) * 1000000ull; bool ok_; while (!(ok_ = (cond)) && kuaw_now() < end_) st_pump(5); ok_; })
 static bool st_live(uint32_t i) {
   if (!g_nodes[i].used || core_inert(i)) return false; // 正在退场的不算

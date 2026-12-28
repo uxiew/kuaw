@@ -2332,6 +2332,13 @@ static void m16_webview_ext(void) {
                 er_tit.text && !strcmp(er_tit.text, "\"OAuth 登录页\"");
   kuaw_ext_result_dispose(&er_tit);
 
+  setlocale(LC_NUMERIC, "de_DE.UTF-8");
+  snprintf(cmd_buf, sizeof cmd_buf, "%d\n1.5 + 2.25", wv1);
+  KuawExtResult er_num = {0};
+  ok("M16 德语区域下网页算出来的小数还是合法 JSON", ut_call_async_once("webview", "eval", cmd_buf, NULL, 0, &er_num) && er_num.text && !strcmp(er_num.text, "3.75"));
+  kuaw_ext_result_dispose(&er_num);
+  setlocale(LC_NUMERIC, "en_US.UTF-8");
+
   snprintf(cmd_buf, sizeof cmd_buf, "%d\nnavigator.userAgent", wv1);
   KuawExtResult er_ua = {0};
   bool ua_ok = ut_call_async_once("webview", "eval", cmd_buf, NULL, 0, &er_ua) &&

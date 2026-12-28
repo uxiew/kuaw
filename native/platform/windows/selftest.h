@@ -344,6 +344,6 @@ static int self_test() {
   v.dwOSVersionInfoSize = sizeof v;
   auto ver = (LONG(WINAPI *)(OSVERSIONINFOW *))(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
   if (ver) ver(&v);
-  st_out("  \"os\": \"Windows %lu.%lu.%lu\", \"scale\": %.2f, \"remote\": %d,\n  \"checks\": [", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber, g_scale, GetSystemMetrics(SM_REMOTESESSION));
+  st_out("  \"os\": \"Windows %lu.%lu.%lu\", \"scale\": %s, \"remote\": %d,\n  \"checks\": [", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber, st_num2(g_scale), GetSystemMetrics(SM_REMOTESESSION));
   return st_run();
 }

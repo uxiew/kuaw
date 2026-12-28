@@ -10,6 +10,22 @@ static bool hl_ci_eq_n(const char *a, const char *b, size_t n) {
   return true;
 }
 
+// 往 JSON 里写一个数。小数点是逗号的系统上 %.15g 会写出 3,75，换回点
+static void hl_add_num(WvStr *j, double v) {
+  char b[64], *o = b;
+  if (!isfinite(v)) {
+    wvs_add(j, "null"); // 和 JSON.stringify 一样
+    return;
+  }
+  snprintf(b, sizeof b, "%.15g", v); // hygiene:ok 下面换回点
+  bool dot = false;
+  for (const char *p = b; *p; p++) {
+    if (strchr("0123456789+-e", *p)) *o++ = *p;
+    else if (!dot) *o++ = '.', dot = true; // 有的区域小数点不止一个字节，只留一个点
+  }
+  wvs_add_n(j, b, (size_t)(o - b));
+}
+
 static char *hl_extract_title(const char *html) {
   if (!html) return wv_dup("");
   size_t n = strlen(html);
@@ -479,21 +495,15 @@ static void hl_eval_expr(uint32_t wv_id, const char *raw_code, KuawExtCall *call
     wvs_add_n(&j, inner, ilen);
   } else {
     char *endp = NULL;
-    double v1 = strtod(expr, &endp);
+    double v1 = kuaw_strtod(expr, &endp);
     while (endp && *endp && isspace((uint8_t)*endp)) endp++;
     if (endp && *endp == '+') {
       char *end2 = NULL;
-      double v2 = strtod(endp + 1, &end2);
+      double v2 = kuaw_strtod(endp + 1, &end2);
       while (end2 && *end2 && isspace((uint8_t)*end2)) end2++;
-      if (end2 && !*end2) {
-        char nb[64];
-        snprintf(nb, sizeof nb, "%.15g", v1 + v2);
-        wvs_add(&j, nb);
-      }
+      if (end2 && !*end2) hl_add_num(&j, v1 + v2);
     } else if (endp && endp != expr && !*endp) {
-      char nb[64];
-      snprintf(nb, sizeof nb, "%.15g", v1);
-      wvs_add(&j, nb);
+      hl_add_num(&j, v1);
     }
     if (!j.b) wvs_add_json_str(&j, expr);
   }
