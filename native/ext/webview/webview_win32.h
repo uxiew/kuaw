@@ -301,8 +301,9 @@ static void w2_load_html(void *wv2, const char *html) {
 }
 static char *w2_page_url(const wchar_t *ws) {
   char *u = w2_utf8(ws);
-  if (u && !strncmp(u, W2_HTML_URL, sizeof W2_HTML_URL - 1)) strcpy(u, "about:blank");
-  return u;
+  if (u && u[0] && strncmp(u, W2_HTML_URL, sizeof W2_HTML_URL - 1)) return u;
+  free(u);
+  return wv_dup("about:blank"); // WebView2 对 data: 网址报的是空串
 }
 
 static HRESULT STDMETHODCALLTYPE w2_on_title_changed(void *self, void *sender, void *args) {
