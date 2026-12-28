@@ -229,7 +229,7 @@ static bool load_gtk4(void) {
   BIND(g_dbus_node_info_lookup_interface); BIND(g_dbus_connection_register_object); BIND(g_dbus_connection_call); BIND(g_dbus_connection_call_finish);
   BIND(g_dbus_connection_emit_signal); BIND(g_dbus_connection_get_unique_name); BIND(g_dbus_method_invocation_return_value); BIND(g_bus_watch_name_on_connection);
   BIND(g_bus_unwatch_name); BIND(g_variant_parse); BIND(g_variant_unref); BIND(g_variant_get_child_value);
-  BIND(g_variant_n_children); BIND(g_variant_get_int32); BIND(g_variant_get_string); BIND(g_error_free); BIND(g_dbus_connection_signal_subscribe); BIND(g_variant_lookup_value); BIND(g_variant_get_uint32); BIND(g_unix_fd_add);
+  BIND(g_variant_n_children); BIND(g_variant_get_int32); BIND(g_variant_get_string); BIND(g_error_free); BIND(g_dbus_connection_signal_subscribe); BIND(g_variant_lookup_value); BIND(g_variant_get_uint32); BIND(g_unix_fd_add); BIND(g_set_prgname);
   BIND(cairo_image_surface_get_data); BIND(cairo_image_surface_get_stride); BIND(cairo_surface_flush);
 #undef REQ
 #undef BIND
@@ -1757,7 +1757,9 @@ static void lx_scale(void) {
   core_scale(g_scale);
 }
 bool kuaw_linux_open(const char *title, int w, int h) {
-  if (!load_gtk4() || !G.gtk_init_check()) return false;
+  if (!load_gtk4()) return false;
+  if (G.g_set_prgname) G.g_set_prgname(app_name()); // 桌面拿它对上 .desktop 里的 StartupWMClass。不设就是空的，程序坞里没有图标
+  if (!G.gtk_init_check()) return false;
   lx_make(title, w, h);
   core_reset();
   void *st = G.gtk_settings_get_default && G.g_object_get ? G.gtk_settings_get_default() : NULL;

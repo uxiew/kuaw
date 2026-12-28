@@ -284,6 +284,7 @@ typedef struct Gtk4Api {
   int (*g_variant_get_int32)(void *v);
   const char *(*g_variant_get_string)(void *v, size_t *len);
   void (*g_error_free)(void *err);
+  void (*g_set_prgname)(const char *name);
   unsigned int (*g_dbus_connection_signal_subscribe)(void *conn, const char *sender, const char *iface, const char *member, const char *path, const char *arg0, int flags, void *cb, void *data, void *destroy);
   void *(*g_variant_lookup_value)(void *dict, const char *key, const void *type);
   unsigned int (*g_variant_get_uint32)(void *v);
