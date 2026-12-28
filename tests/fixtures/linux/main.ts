@@ -26,14 +26,14 @@ const App = defineComponent({
       const s = JSON.stringify({
         w: vp.width, h: vp.height, typed: typed.value, keys, scrollTop,
         term: await term.value?.measure(), list: await list.value?.measure(), input: await input.value?.measure(),
-        screen: await pty.capture(pane.value, { trim: true }), back: meta?.scrollOffset, cols: meta?.cols, rows: meta?.rows,
+        screen: await pty.capture(pane.value, { trim: true }), back: meta?.scrollOffset, cols: meta?.cols, rows: meta?.rows, cwd: meta?.cwd, fg: meta?.foreground,
       });
       if (s !== last) fs.writeText('/tmp/state.json', last = s);
     };
     const timer = setInterval(() => void report(), 60);
     say('Ctrl+Shift+Q', () => clearInterval(timer)); // 量空闲开销之前先让它自己安静下来
 
-    onMounted(async () => { pane.value = (await pty.spawn({ shell: '/bin/bash', cwd: '/root' })).id; });
+    onMounted(async () => { pane.value = (await pty.spawn({ shell: '/bin/bash', cwd: '/root', typeAtPrompt: 'cd /usr/share' })).id; });
     return () => h(View, { class: 'col grow p-6 gap-6 bg-page' }, () => [
       h(Input, { ref: input, modelValue: typed.value, 'onUpdate:modelValue': (v: string) => { typed.value = v; }, class: 'w-300 h-28 px-8 bg-field' }),
       h(Split, { size: 0.5, min: 50, minSecond: 50, barSize: 2, class: 'grow' }, {

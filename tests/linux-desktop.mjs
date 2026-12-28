@@ -128,7 +128,7 @@ await enter('clear');
 await enter('sleep 100');
 await sleep(150); key('ctrl+c'); await sleep(100);
 await enter('cat -v');
-await sleep(200);
+check('查得到前台程序和启动它的目录；开窗格时替用户敲的 cd 生效，窗格的目录跟着变', await until(s => s.cwd === '/usr/share' && s.fg?.argv.join(' ') === 'cat -v' && s.fg.cwd === '/usr/share' && !s.fg.wrapped), { cwd: now.cwd, fg: now.fg });
 type('Ab,'); key('Up', 'F1', 'Delete', 'alt+x', 'ctrl+Right', 'shift+Tab');
 check('终端按键：普通字、方向键、功能键、组合键都编对，Ctrl+C 能中断', await until(s => s.screen.includes('Ab,^[[A^[OP^[[3~^[x^[[1;5C^[[Z')), lines().slice(-3));
 key('ctrl+shift+k', 'F8');
