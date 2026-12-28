@@ -15,6 +15,7 @@ const App = defineComponent({
       if (who === 'left' && html.value === HTML) setTimeout(() => { html.value = `<!doctype html><b id=a>大网页</b><p>${'x'.repeat(1_500_000)}`; }, 9000); // 留 9 秒给外面取颜色，再换成 1.5 MB 的
     };
     void windowControl.setAlwaysOnTop(true);
+    void windowControl.getBounds().then(async was => { const now = await windowControl.setBounds({ x: 60, y: 60 }); rep.size = [was?.width, was?.height, now?.width, now?.height]; }); // 只给位置，大小不能动
     return () => h(View, { class: 'row grow' }, () => [
       h(WebView, { ref: l, class: 'grow', html: html.value, onLoad: (e: { url: string }) => void seen(html.value === HTML ? 'left' : 'big', l.value, e.url), onError: (e: unknown) => { rep.error = e; void save(); } }),
       h(WebView, { ref: r, class: 'grow', url: os.env('PROBE_URL'), onLoad: (e: { url: string }) => void seen('right', r.value, e.url) }),

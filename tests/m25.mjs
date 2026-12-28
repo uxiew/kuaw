@@ -43,6 +43,9 @@ async function suite(tag, bin, args = ['--scale', '2']) {
   await on(1, 'click 副改大小');
   const v2 = await sees(1, '副视口 500×360', '500×360');
   check(`useViewport 给自己窗口的大小；useWindow 只改自己的窗口${tag}`, v1.ok && v0.ok && v2.ok && (await on(0, 'win')).w === 900, [v1, v0, v2]);
+  await on(1, 'click 副挪位置');
+  const mv = await sees(1, '挪后 500×360'), after = await on(1, 'win');
+  check(`setBounds 只给位置：大小不动${tag}`, mv.ok && after.w === 500 && after.h === 360, [mv, after]); // macOS 曾经缩到最小，Windows 曾经变成 960×640
 
   await on(1, 'click 副弹窗');
   const d1 = await sees(1, '副对话框内容'), d0 = await on(0, 'dump');

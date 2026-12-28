@@ -1505,16 +1505,12 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
         return;
       }
       if (a == WIN_OP_SET_BOUNDS) {
-        float to[4] = {NAN, NAN, 960.f, 640.f};
-        if (g_win) {
-          NSSize cs0 = g_scroll.contentSize;
-          to[2] = (float)cs0.width;
-          to[3] = (float)cs0.height;
-        }
+        NSSize now = g_win ? g_scroll.contentSize : NSMakeSize(960, 640);
+        float to[4] = {NAN, NAN, NAN, NAN}; // 没给的那几项传过来是 nan，保持原样
         kuaw_parse_nums(payload.UTF8String, to, 4);
-        float fx = to[0], fy = to[1], fw = to[2], fh = to[3];
-        if (!isfinite(fw) || fw < g_mac_min_w) fw = g_mac_min_w;
-        if (!isfinite(fh) || fh < g_mac_min_h) fh = g_mac_min_h;
+        float fx = to[0], fy = to[1];
+        float fw = fmaxf(g_mac_min_w, isfinite(to[2]) ? to[2] : (float)now.width);
+        float fh = fmaxf(g_mac_min_h, isfinite(to[3]) ? to[3] : (float)now.height);
         if (g_win) [g_win setContentSize:NSMakeSize(fw, fh)];
         if (isfinite(fx) && isfinite(fy) && fx > -1e8f && fy > -1e8f) {
           g_logical_x = fx;

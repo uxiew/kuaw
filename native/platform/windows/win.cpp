@@ -2413,12 +2413,12 @@ static void exec_async_cmd(CmdMsg *cm) {
       int n = win_format_bounds_ex(wbuf, cm->b != 0);
       host_emit(EV_REPLY, cm->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
     } else if (cm->a == WIN_OP_SET_BOUNDS) {
-      float to[4] = {NAN, NAN, 960.f, 640.f};
-      if (g_win) client(&to[2], &to[3]);
+      float to[4] = {NAN, NAN, NAN, NAN}, cw = 960.f, ch = 640.f; // 没给的那几项传过来是 nan，保持原样
+      if (g_win) client(&cw, &ch);
       kuaw_parse_nums(cm->s, to, 4);
       float fx = to[0], fy = to[1];
-      float fw = isfinite(to[2]) ? hi(g_min_w, to[2]) : 960.f;
-      float fh = isfinite(to[3]) ? hi(g_min_h, to[3]) : 640.f;
+      float fw = hi(g_min_w, isfinite(to[2]) ? to[2] : cw);
+      float fh = hi(g_min_h, isfinite(to[3]) ? to[3] : ch);
       UINT dpi = g_win ? GetDpiForWindow(g_win) : 96;
       RECT r = {0, 0, (LONG)lroundf(fw * g_scale), (LONG)lroundf(fh * g_scale)};
       AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi ? dpi : 96);

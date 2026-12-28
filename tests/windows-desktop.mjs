@@ -108,6 +108,7 @@ foreach ($f in 0.25, 0.75) { $c = $b.GetPixel([int]($r.Rr * $f), [int]($r.B * 0.
     const shot = spawnSync('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8', timeout: 60000 }), [left, right] = (shot.stdout ?? '').trim().split(/\r?\n/);
     check('深色系统：没写底色的内联网页是白底，中文没乱，对外报 about:blank', left === '255,255,255' && w.left?.text === '中文 emoji 😀' && w.left.url === 'about:blank', [left, w, shot.stderr]);
     check('深色系统：普通网页知道系统是深色，照自己的深色样式画', right === '0,51,0' && w.right?.dark === true && w.left?.dark === true, [right, w]);
+    check('setBounds 只给位置：大小不动', w.size?.length === 4 && w.size[0] === w.size[2] && w.size[1] === w.size[3], w.size);
     w = await wait(x => x.big || x.error, 30000);
     check('1.5 MB 的内联网页也打得开', w.big?.text === '大网页' && w.big.size > 1_500_000 && !w.error, w);
   } finally {

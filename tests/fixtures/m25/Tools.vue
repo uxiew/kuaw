@@ -12,6 +12,7 @@ useHotkey('F6', () => emit('hit', p.where + '全局'), { global: true })
     <Button @click="dlg = true">{{ where }}弹窗</Button>
     <Select v-model="pick" :options="[{ label: where + '甲', value: 'a' }, { label: where + '乙', value: 'b' }]" class="w-90" />
     <Button @click="win.setBounds({ width: 500, height: 360 }).then(b => (size = b ? `${b.width}×${b.height}` : '失败'))">{{ where }}改大小</Button>
+    <Button @click="win.setBounds({ x: 120, y: 90 }).then(b => (size = b ? `挪后 ${b.width}×${b.height}` : '失败'))">{{ where }}挪位置</Button>
     <Text>{{ where }}视口 {{ vp.width }}×{{ vp.height }} {{ size }}</Text>
     <Dialog v-model:open="dlg" :title="where + '对话框'" :width="200" :transition="false"><Text>{{ where }}对话框内容</Text><Button @click="dlg = false">{{ where }}知道了</Button></Dialog>
   </View>
