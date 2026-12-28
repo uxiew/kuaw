@@ -45,7 +45,7 @@ static char **lx_environ(void) { return environ; }
 
 static Gtk4Api G;
 static bool g_gtk_loaded, g_quit, g_im_composing, g_force_quit;
-static void *g_win, *g_fixed, *g_area, *g_ed_single, *g_ed_pass, *g_ed_multi, *g_ed_buf, *g_active_ed;
+static void *g_win, *g_sizer, *g_fixed, *g_area, *g_ed_single, *g_ed_pass, *g_ed_multi, *g_ed_buf, *g_active_ed;
 static void *g_meas_surf, *g_meas_cr, *g_back_surf, *g_back_cr;
 static int g_win_x = 120, g_win_y = 80, g_win_w = KUAW_W, g_win_h = KUAW_H, g_min_w = 320, g_min_h = 200, g_back_w, g_back_h;
 static float g_back_sc;
@@ -188,6 +188,8 @@ static bool load_gtk4(void) {
   REQ(gtk_widget_add_controller); REQ(gtk_widget_insert_action_group); REQ(gtk_widget_set_parent);
   REQ(gtk_widget_unparent); REQ(gtk_widget_add_tick_callback);
   REQ(gtk_fixed_new); REQ(gtk_fixed_put); REQ(gtk_fixed_move);
+  REQ(gtk_widget_realize); REQ(gtk_widget_measure);
+  REQ(gtk_overlay_new); REQ(gtk_overlay_set_child); REQ(gtk_overlay_add_overlay);
   REQ(gtk_drawing_area_new); REQ(gtk_drawing_area_set_draw_func);
   REQ(gtk_event_controller_motion_new); REQ(gtk_gesture_click_new);
   REQ(gtk_gesture_single_set_button); REQ(gtk_gesture_single_get_current_button);
@@ -826,6 +828,15 @@ static void lx_clock(void) { // 有动画或惯性滑行才开帧时钟，停下
   g_tick_id = G.gtk_widget_add_tick_callback(g_area, on_frame_tick, NULL, NULL);
   if (!g_tick_backup && G.g_timeout_add) g_tick_backup = G.g_timeout_add(100, on_backup_tick, NULL) != 0;
 }
+// 让内容区变成 w×h。GNOME 上标题栏是 GTK 自己画的、算在窗口高度里，直接拿内容尺寸当窗口尺寸会矮一截，所以先让 GTK 量一遍带标题栏要多大
+static void lx_win_size(int w, int h) {
+  int ww = w, wh = h;
+  G.gtk_widget_set_size_request(g_sizer, w, h);
+  G.gtk_widget_measure(g_win, 0, -1, NULL, &ww, NULL, NULL);
+  G.gtk_widget_measure(g_win, 1, ww, NULL, &wh, NULL, NULL);
+  G.gtk_window_set_default_size(g_win, ww, wh);
+  G.gtk_widget_set_size_request(g_sizer, g_min_w, g_min_h); // 只留最小尺寸，否则窗口再也缩不回来
+}
 static void lx_relayout(void) {
   if (!g_area) return;
   lx_clock();
@@ -834,7 +845,7 @@ static void lx_relayout(void) {
     g_scale = (float)sc;
     core_scale(g_scale);
   }
-  int w = G.gtk_widget_get_width(g_area), h = G.gtk_widget_get_height(g_area);
+  int w = G.gtk_widget_get_width(g_sizer), h = G.gtk_widget_get_height(g_sizer);
   if (w > 0) g_win_w = w;
   if (h > 0) g_win_h = h;
   G.gtk_widget_set_size_request(g_area, g_win_w, g_win_h);
@@ -1211,11 +1222,10 @@ static int exec_cmd_idle(void *ud) {
       if (isfinite(fy) && fy > -1e8f) g_win_y = (int)lroundf(fy);
       if (isfinite(fw) && fw >= 120.f) g_win_w = (int)lroundf(fmaxf((float)g_min_w, fw));
       if (isfinite(fh) && fh >= 80.f) g_win_h = (int)lroundf(fmaxf((float)g_min_h, fh));
-      if (g_win && G.gtk_widget_set_size_request) G.gtk_widget_set_size_request(g_win, g_min_w, g_min_h);
-      if (g_win && G.gtk_window_set_default_size) G.gtk_window_set_default_size(g_win, g_win_w, g_win_h);
-      if (g_area && G.gtk_widget_set_size_request) G.gtk_widget_set_size_request(g_area, g_win_w, g_win_h);
+      int bw = g_win_w, bh = g_win_h; // 开着的窗口要到下一帧才真的变，这时去量还是旧尺寸
+      if (g_win) lx_win_size(bw, bh);
       lx_relayout();
-      int n = snprintf(wbuf, sizeof wbuf, "%d,%d,%d,%d,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, is_max ? 1 : 0);
+      int n = snprintf(wbuf, sizeof wbuf, "%d,%d,%d,%d,%d,%d", g_win_x, g_win_y, bw, bh, g_win_visible ? 1 : 0, is_max ? 1 : 0);
       host_emit(EV_REPLY, mc->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
     } else if (mc->a == WIN_OP_SHOW) {
       g_win_visible = true;
@@ -1272,8 +1282,7 @@ static int exec_cmd_idle(void *ud) {
         g_min_h = (int)lroundf(fmaxf(80.f, mh));
         if (g_win_w < g_min_w) g_win_w = g_min_w;
         if (g_win_h < g_min_h) g_win_h = g_min_h;
-        if (g_win && G.gtk_widget_set_size_request) G.gtk_widget_set_size_request(g_win, g_min_w, g_min_h);
-        if (g_area && G.gtk_widget_set_size_request) G.gtk_widget_set_size_request(g_area, g_win_w, g_win_h);
+        if (g_sizer) G.gtk_widget_set_size_request(g_sizer, g_min_w, g_min_h); // 窗口比它小的话 GTK 会自己撑大
         lx_relayout();
         host_emit(EV_REPLY, mc->req, 1, "", 0);
       } else host_emit(EV_REPLY, mc->req, 0, "", 0);
@@ -1657,14 +1666,19 @@ bool kuaw_linux_open(const char *title, int w, int h) {
   g_win_h = h;
   g_win = G.gtk_window_new();
   G.gtk_window_set_title(g_win, title);
-  G.gtk_window_set_default_size(g_win, w, h);
   G.g_signal_connect_data(g_win, "close-request", (GCallback)on_close_req, NULL, NULL, 0);
 
+  // GtkFixed 不会让里面的东西铺满，画布的尺寸只能由我们定；可一旦定死，它又成了窗口的最小尺寸，窗口就缩不小了。
+  // 所以外面套一层 GtkOverlay：底层是个空的 g_sizer，自动铺满、报告窗口真实大小；g_fixed 是浮层，不计入最小尺寸，画布跟着 g_sizer 走
+  void *root = G.gtk_overlay_new();
+  g_sizer = G.gtk_drawing_area_new();
   g_fixed = G.gtk_fixed_new();
+  G.gtk_overlay_set_child(root, g_sizer);
+  G.gtk_overlay_add_overlay(root, g_fixed);
+  G.g_signal_connect_data(g_sizer, "resize", (GCallback)on_resize, NULL, NULL, 0);
   g_area = G.gtk_drawing_area_new();
   G.gtk_widget_set_size_request(g_area, w, h);
   G.gtk_drawing_area_set_draw_func(g_area, on_draw, NULL, NULL);
-  G.g_signal_connect_data(g_area, "resize", (GCallback)on_resize, NULL, NULL, 0);
   G.gtk_fixed_put(g_fixed, g_area, 0, 0);
 
   g_ed_single = G.gtk_text_new();
@@ -1724,7 +1738,9 @@ bool kuaw_linux_open(const char *title, int w, int h) {
     }
   }
 
-  G.gtk_window_set_child(g_win, g_fixed);
+  G.gtk_window_set_child(g_win, root);
+  G.gtk_widget_realize(g_win); // 标题栏这时才建好，之后才量得准
+  lx_win_size(w, h);
   core_reset();
   void *st = G.gtk_settings_get_default && G.g_object_get ? G.gtk_settings_get_default() : NULL;
   if (st) {

@@ -178,6 +178,11 @@ typedef struct Gtk4Api {
   void (*gtk_widget_set_parent)(void *w, void *parent);
   void (*gtk_widget_unparent)(void *w);
   unsigned int (*gtk_widget_add_tick_callback)(void *w, GtkTickCallback cb, void *data, void *notify);
+  void (*gtk_widget_realize)(void *w);
+  void (*gtk_widget_measure)(void *w, int orientation, int for_size, int *min, int *nat, int *min_base, int *nat_base);
+  void *(*gtk_overlay_new)(void);
+  void (*gtk_overlay_set_child)(void *overlay, void *child);
+  void (*gtk_overlay_add_overlay)(void *overlay, void *w);
   void *(*gtk_fixed_new)(void);
   void (*gtk_fixed_put)(void *fixed, void *w, double x, double y);
   void (*gtk_fixed_move)(void *fixed, void *w, double x, double y);

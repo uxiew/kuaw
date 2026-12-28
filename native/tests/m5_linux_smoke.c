@@ -247,7 +247,18 @@ static void *m_main_ctx(void) { return NULL; }
 static int m_main_iter(void *c, int b) { (void)c; (void)b; return 0; }
 static void *m_win_new(void) { return track_obj(1); }
 static void m_win_title(void *w, const char *t) { snprintf(((MockObj *)w)->text, 256, "%s", t ? t : ""); }
-static void m_win_sz(void *w, int width, int height) { ((MockObj *)w)->w = width; ((MockObj *)w)->h = height; }
+enum { MOCK_TITLEBAR = 37 }; // 像 GNOME 那样，标题栏算在窗口高度里
+static MockObj *g_sizer_obj; // 铺满窗口的那个量尺控件：尺寸由窗口给，自己要求的只当最小值
+static int g_sizer_req[2];
+static void m_win_sz(void *w, int width, int height) {
+  ((MockObj *)w)->w = width;
+  ((MockObj *)w)->h = height;
+  if (g_sizer_obj) g_sizer_obj->w = width, g_sizer_obj->h = height - MOCK_TITLEBAR;
+}
+static void m_measure(void *w, int o, int f, int *mn, int *nat, int *mb, int *nb) { (void)w; (void)f; (void)mn; (void)mb; (void)nb; *nat = o ? g_sizer_req[1] + MOCK_TITLEBAR : g_sizer_req[0]; }
+static void *m_overlay_new(void) { return track_obj(2); }
+static void m_overlay_child(void *o, void *c) { (void)o; g_sizer_obj = c; }
+static void m_overlay_add(void *o, void *w) { (void)o; (void)w; }
 static void m_win_child(void *w, void *c) { (void)w; (void)c; }
 static void m_win_noop(void *w) { (void)w; }
 static int m_scale(void *w) { (void)w; return 2; }
@@ -255,7 +266,10 @@ static int m_get_w(void *w) { return ((MockObj *)w)->w; }
 static int m_get_h(void *w) { return ((MockObj *)w)->h; }
 static void m_set_vis(void *w, int v) { ((MockObj *)w)->visible = v; }
 static int m_get_vis(void *w) { return ((MockObj *)w)->visible; }
-static void m_sz_req(void *w, int width, int height) { ((MockObj *)w)->w = width; ((MockObj *)w)->h = height; }
+static void m_sz_req(void *w, int width, int height) {
+  if (w == g_sizer_obj) g_sizer_req[0] = width, g_sizer_req[1] = height;
+  else ((MockObj *)w)->w = width, ((MockObj *)w)->h = height;
+}
 static int m_focus(void *w) { ((MockObj *)w)->visible = 1; return 1; }
 static void m_cursor(void *w, const char *n) { snprintf(((MockObj *)w)->cursor, 32, "%s", n ? n : ""); }
 static void m_add_ctrl(void *w, void *c) { (void)w; (void)c; }
@@ -362,6 +376,8 @@ int main(void) {
   api.gtk_widget_set_size_request = m_sz_req; api.gtk_widget_grab_focus = m_focus; api.gtk_widget_set_cursor_from_name = m_cursor;
   api.gtk_widget_add_controller = m_add_ctrl; api.gtk_widget_insert_action_group = m_ins_grp;
   api.gtk_widget_set_parent = m_set_parent; api.gtk_widget_unparent = m_win_noop; api.gtk_widget_add_tick_callback = m_add_tick;
+  api.gtk_widget_realize = m_win_noop; api.gtk_widget_measure = m_measure;
+  api.gtk_overlay_new = m_overlay_new; api.gtk_overlay_set_child = m_overlay_child; api.gtk_overlay_add_overlay = m_overlay_add;
   api.gtk_fixed_new = m_fixed_new; api.gtk_fixed_put = m_fixed_xy; api.gtk_fixed_move = m_fixed_xy;
   api.gtk_drawing_area_new = m_area_new; api.gtk_drawing_area_set_draw_func = m_area_draw;
   api.gtk_event_controller_motion_new = m_ctrl_new; api.gtk_gesture_click_new = m_ctrl_new;
@@ -387,6 +403,7 @@ int main(void) {
   kuaw_linux_inject_gtk(&api);
   if (!kuaw_linux_open("kuaw Linux GTK4 Smoke", 960, 640)) return 1;
   if (!(g_scroll_flags & 1)) return 27; // GTK4 里 1 是竖向、2 是横向；没要竖向的话，滚轮在真机上完全没反应，而别的检查都是绿的
+  if (g_sizer_obj->w != 960 || g_sizer_obj->h != 640) return 28; // 标题栏不能从内容里扣
   bool reduced = core_reduce_motion(); // 系统里关了动画：启动时就要读到，中途打开也要跟上
   g_mock_anims = 1;
   for (int i = 0; i < g_nsig; i++)
@@ -519,6 +536,7 @@ int main(void) {
   plat_cmd(710, CMD_WINDOW, WIN_OP_GET, 0, "", 0);
   flush_idle();
   if (g_last_ev[0] != EV_REPLY || g_last_ev[1] != 710 || strcmp(g_last_payload, "210,140,1080,700,1,0") != 0) return 15;
+  if (g_sizer_req[0] != 320 || g_sizer_req[1] != 200) return 29; // 控件要求的尺寸就是窗口的最小尺寸：留着 1080x700 的话，用户再也缩不小窗口
 
   // 5. 内联富文本：分段原样变成 Pango 属性（字节下标、16 位颜色、乘过不透明度），等宽算进测量，等宽输入框换字体
   field_leave(true);
