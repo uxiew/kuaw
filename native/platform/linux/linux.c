@@ -1606,7 +1606,9 @@ static void on_key_up(void *ctrl, unsigned int keyval, unsigned int keycode, int
 #endif
 static void on_preedit(void *ed, const char *preedit, void *ud) {
   (void)ed; (void)ud;
+  bool was = g_im_composing;
   g_im_composing = preedit && preedit[0] != 0;
+  if (was && !g_im_composing) field_changed(); // fcitx 先上屏、后清空拼音：上屏那一刻还算在组词，没往外报，这里补上。不补的话框里有字、应用里没有
 }
 static void on_ed_changed(void *ed, void *ud) {
   (void)ed; (void)ud;

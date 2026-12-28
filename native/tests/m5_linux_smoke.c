@@ -488,6 +488,7 @@ int main(void) {
     fprintf(stderr, "Wayland preedit 预编辑期间不应提前外发 EV_INPUT\n");
     return 4;
   }
+  m_ed_set(pre_sig->inst, "初始查询"); // 真的 GtkText 从不把拼音串算进文本
   ((void (*)(void *, const char *, void *))pre_sig->cb)(pre_sig->inst, "", NULL);
   m_ed_set(pre_sig->inst, "初始查询中文");
   ((void (*)(void *, void *))chg_sig->cb)(chg_sig->inst, NULL);
@@ -495,6 +496,12 @@ int main(void) {
     fprintf(stderr, "Wayland preedit 上屏后未准确上报 EV_INPUT: got=%s\n", g_last_payload);
     return 5;
   }
+  // fcitx 的顺序反过来：先上屏，后清空拼音
+  ((void (*)(void *, const char *, void *))pre_sig->cb)(pre_sig->inst, "hao", NULL);
+  m_ed_set(pre_sig->inst, "初始查询中文好");
+  ((void (*)(void *, void *))chg_sig->cb)(chg_sig->inst, NULL);
+  ((void (*)(void *, const char *, void *))pre_sig->cb)(pre_sig->inst, "", NULL);
+  if (g_ev_count != 2 || strcmp(g_last_payload, "初始查询中文好") != 0) return 16;
 
   // 3. GdkClipboard + GtkPopoverMenu（检验选中第 2 项 id）+ xdg-desktop-portal GtkFileDialog
   plat_cmd(701, CMD_CLIP_SET, 0, 0, "Wayland剪贴板🚀", (uint32_t)strlen("Wayland剪贴板🚀"));
