@@ -151,13 +151,13 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 
 ### 2.1 静态子树自动下沉（不用改代码）
 
-`kuaw pack` / `build` / `release` 会把 `.vue` 模板里"结构和样式都写死、只有文字会变"的一片，编译成一份蓝图：挂载时一条指令建好整片，更新时只比对变了的那几个字符串。实测 100 张卡片（707 个原生节点）首帧指令从 `1927` 条降到 `128` 条；挂载耗时，卡片直接写在 `v-for` 里时从 `6.5 ms` 降到 `1.8 ms`，拆成组件时从 `11.4 ms` 降到 `5.4 ms`。
+`kuaw pack` / `build` / `release` 会把 `.vue` 模板里"结构写死、只有文字和样式会变"的一片，编译成一份蓝图：挂载时一条指令建好整片，更新时只比对变了的那几处。实测 100 张卡片（707 个原生节点）首帧指令从 `1927` 条降到 `128` 条；挂载耗时，卡片直接写在 `v-for` 里时从 `6.5 ms` 降到 `1.8 ms`，拆成组件时从 `11.4 ms` 降到 `5.4 ms`；带 `:class`、`:style` 的卡片从 `16.8 ms` 降到 `4.8 ms`。
 
 ```vue
-<!-- 整张卡片收成 1 份蓝图，两处 {{ }} 各是一个动态文字槽 -->
+<!-- 整张卡片收成 1 份蓝图，两处 {{ }} 和一处 :class 各占一个动态槽 -->
 <View v-for="c in cards" :key="c.id" class="col gap-4 p-8 bg-panel">
   <View class="row justify-between"><Text class="text-muted">{{ c.name }}</Text><Text>实时</Text></View>
-  <Text class="bold">共 {{ c.value }} 条</Text>
+  <Text class="bold" :class="c.value > 99 ? 'text-accent' : ''">共 {{ c.value }} 条</Text>
   <Button>详情</Button>
 </View>
 ```
@@ -165,11 +165,19 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 一片里**每个**元素都满足下面几条才会下沉，有一处不满足就往里找更小的一片：
 
 - 只有 `View`、`Text`、`Button`（大小写都行），至少 2 个、最多 256 个；自己写的同名组件不算。
-- 除了写死的 `class`，没有别的属性：指令、事件、`ref`、`:class`、`style`、`hover-class`、`aria-*` 都不行。
+- 除了 `class`、`:class`、`:style`，没有别的属性：指令、事件、`ref`、写死的 `style="…"`、`hover-class`、`aria-*` 都不行，图标这类组件也不行。所以卡片、列表收得多，工具栏这种到处是按钮和图标的界面基本收不了。
 - **只有最外层例外**，可以写 `v-for`、`v-if` / `v-else-if` / `v-else` 和 `key`。里层的元素写了这些，整片就不收：节点数会变，没法当成固定的蓝图。
 - 文字只写在 `Text` / `Button` 里，里面不再套标签。
 
-最外层要挂 `@click`、`:class` 或 `v-show` 时，把卡片抽成组件，写在使用它的地方：`<Card v-for="…" @click="…" />`。卡片内部照样整片下沉，透传进来的这几样照常生效。`kuaw dev` 不做下沉，断点和热更新不受影响；`.tsx` 也不做。
+最外层要挂 `@click` 或 `v-show` 时，把卡片抽成组件，写在使用它的地方：`<Card v-for="…" @click="…" />`。卡片内部照样整片下沉，透传进来的这几样照常生效。`kuaw dev` 不做下沉，断点和热更新不受影响；`.tsx` 也不做。
+
+### 2.2 样式类拼错了，编译时就会说
+
+```
+src/App.vue:7:65 不认识的样式类 "undrline"
+```
+
+`kuaw dev`、`build`、`pack` 都会查模板里写死的 `class` 和 `hover-class`，只警告，不拦住编译。写在 `:class` 里的、`.tsx` 里的查不到，要等那块界面真的显示出来，控制台才会警告。
 
 ## 3. 内置原生组件参考（`@kuaw/vue`）
 

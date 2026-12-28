@@ -62,6 +62,18 @@ async function step(k: number) {
       <View class="row p-4"><Text>静态</Text><button>里层按钮</button></View>
       <Button>遮蔽 {{ hits }}</Button>
     </View>
+    <!-- 样式会变的：写死的在前、在后、夹在中间，后写的盖住先写的；对象、数组、字符串三种写法；和会变的文字写在同一个元素上 -->
+    <View class="row wrap gap-4 p-4" @click="hits++">
+      <View v-for="{ id, name } in items" :key="id" class="row gap-2 p-2" :class="{ 'bg-control': id % 2 }" :style="{ width: wide ? 160 : 120 }">
+        <Text class="w-20" :class="wide ? 'w-40 bold' : ''">{{ name }}</Text>
+        <Text :class="['text-11', { 'text-accent': wide }, phase ? 'bold' : null]" class="text-14">固定字</Text>
+        <View :style="{ width: 10 + phase * 12, height: 8 }" :class="phase % 2 ? 'bg-accent' : 'bg-panel'"><Text :style="{ fontSize: 9 + phase }">{{ phase }}</Text></View>
+        <button :class="wide && 'bg-accent'" class="px-4">变色按钮</button>
+      </View>
+      <StatCard name="样式" :value="value" />
+    </View>
+    <View v-if="vis" class="col gap-2"><Text :class="undefined">没类名</Text><Text :style="null">没样式</Text><Text :style="[{ width: 50 }, wide && { width: 90 }]">数组样式</Text></View>
+    <Text class="wrap w-200">外<View><Text :class="wide ? 'bold' : ''">{{ phase }}</Text><Text>里</Text></View>尾</Text>
     <View ref="box" class="row gap-2"><Text>带 ref</Text><Text>{{ TITLE }}</Text></View>
     <View class="row gap-2">散字 {{ value }}<Text>后面</Text></View>
     <View class="row gap-2"><Text>甲</Text> <Text>乙</Text></View>

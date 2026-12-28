@@ -45,15 +45,17 @@ await buildNative({ kind: 'headless', sanitize: true, out: hlSan });
     ['根上带 key', '<View :key="n"><Text>甲</Text></View>', T, 0], ['没有内容的文字、按钮', '<View><Text /><Button /></View>', 3, 0],
     ['根上有 v-if', '<View v-if="n"><Text>甲</Text></View>', T, 0], ['根上有 v-for', '<View v-for="x in xs" :key="x"><Text>{{ x }}</Text></View>', T, 1], ['v-for 解构加序号', '<View v-for="({ a }, i) in [obj]"><Text>{{ a }}{{ i }}</Text></View>', T, 1],
     ['v-if / v-else-if / v-else 三个分支内容相同，共用一份', '<View><View v-if="n === 1"><Text>甲</Text></View><View v-else-if="n === 2"><Text>甲</Text></View><View v-else><Text>甲</Text></View></View>', 3 * T, 0],
-    ['v-if 和 v-for 写在同一个元素上', '<View v-if="n" v-for="x in xs" :key="x"><Text>{{ x }}</Text></View>', T, 1], ['混着普通分支时只收合格的', '<View><View v-if="n"><Text>甲</Text></View><View v-else @click="n++"><Text>甲</Text></View></View>', T, 0],
+    ['v-if 和 v-for 写在同一个元素上', '<View v-if="n" v-for="x in xs" :key="x"><Text>{{ x }}</Text></View>', T, 1], ['动态 class', '<View><Text :class="n">甲</Text></View>', T, 1], ['动态 style', '<View><Text :style="{ width: n }">甲</Text></View>', T, 1], ['class、:class、:style 都有，文字也会变', '<View><View class="a" :class="{ b: n }" :style="{ width: n }"><Text :class="[n]">{{ n }}</Text></View></View>', 3, 3],
+    ['根上动态 class 和 style（不占槽）', '<View v-if="n" class="a" :class="n" :style="{ width: n }"><Text>甲</Text></View>', T, 0], ['循环变量用在 :class 里', '<View v-for="x in xs" :key="x"><Text :class="x ? \'a\' : \'b\'">{{ x }}</Text></View>', T, 2],
+    ['混着普通分支时只收合格的', '<View><View v-if="n"><Text>甲</Text></View><View v-else @click="n++"><Text>甲</Text></View></View>', T, 0],
   ];
   const no = [
     ['只有一个元素', '<View />'], ['点击事件', '<View><Text @click="n++">甲</Text></View>'], ['根上有点击事件', '<View @click="n++"><Text>甲</Text></View>'], ['其他事件', '<View><Text @contextmenu="n++">甲</Text></View>'],
     ['ref', '<View><Text ref="a">甲</Text></View>'], ['内层 key', '<View><Text key="a">甲</Text></View>'], ['内层 v-if', '<View><Text v-if="n">甲</Text></View>'], ['内层 v-else', '<View><Text v-if="n">甲</Text><Text v-else>乙</Text></View>'],
-    ['内层 v-for', '<View><Text v-for="x in xs">甲</Text></View>'], ['根上 v-for 还带点击', '<View v-for="x in xs" @click="n++"><Text>甲</Text></View>'], ['根上 v-if 还带动态 class', '<View v-if="n" :class="n"><Text>甲</Text></View>'],
+    ['内层 v-for', '<View><Text v-for="x in xs">甲</Text></View>'], ['根上 v-for 还带点击', '<View v-for="x in xs" @click="n++"><Text>甲</Text></View>'], ['根上 v-if 还带动态 class 和点击', '<View v-if="n" :class="n" @click="n++"><Text>甲</Text></View>'],
     ['v-show', '<View><Text v-show="n">甲</Text></View>'], ['根上有 v-show', '<View v-show="n"><Text>甲</Text></View>'], ['根上有 v-memo', '<View v-for="x in xs" v-memo="[x]"><Text>甲</Text></View>'], ['v-text', '<View><Text v-text="n" /></View>'],
     ['v-model', '<View><Text>甲</Text><Input v-model="n" /></View>'], ['自定义指令', '<View><Text v-foo>甲</Text></View>'], ['v-bind 整个对象', '<View v-bind="obj"><Text>甲</Text></View>'],
-    ['动态 class', '<View><Text :class="n">甲</Text></View>'], ['动态 style', '<View><Text :style="{ width: n }">甲</Text></View>'], ['行内 style', '<View><Text style="width: 10px">甲</Text></View>'],
+    ['简写 :class', '<View><Text :class>甲</Text></View>'], ['动态属性名', '<View><Text :[n]="n">甲</Text></View>'], ['带修饰符的 :class', '<View><Text :class.prop="n">甲</Text></View>'], ['动态 hover-class', '<View><Text :hover-class="n">甲</Text></View>'], ['行内 style', '<View><Text style="width: 10px">甲</Text></View>'],
     ['hover-class', '<View hover-class="bg-panel"><Text>甲</Text></View>'], ['floating', '<View floating><Text>甲</Text></View>'], ['role', '<View><Text role="none">甲</Text></View>'], ['aria-label', '<View><Text aria-label="a">甲</Text></View>'],
     ['容器里散着的文字', '<View>散字<Text>甲</Text></View>'], ['文字里套标签', '<View><Text>甲<Text>乙</Text></Text></View>'], ['别的原生标签', '<View><Text>甲</Text><Svg d="M0 0" /></View>'], ['组件', '<View><Text>甲</Text><VirtualList :items="xs" :row-height="9" /></View>'],
   ];
@@ -67,6 +69,10 @@ await buildNative({ kind: 'headless', sanitize: true, out: hlSan });
   check('用户自己叫 Button 的组件不会被当成原生按钮；开发态（要逐行断点）完全不下沉', !own.blueprints && !dev.blueprints && !dev.code.includes('__bp'), [own.blueprints, dev.blueprints]);
   const big = await compile(`<View>${`<View>${'<Text>甲</Text>'.repeat(120)}</View>`.repeat(3)}</View>`), twice = await compile(yes[2][1]), again = await compile(yes[2][1]);
   check('超过 256 个节点：拆成里面的几块各自下沉，内容相同的只登记一份', big.blueprints === 1 && big.nodes === 363, [big.blueprints, big.nodes]);
+  const said = [], warn = console.warn;
+  console.warn = s => said.push(s);
+  try { await compile('<View class="row gap-4\n item-center"><Text v-if="n" class="text-12 bold" hover-class="undrline bg-panel">甲</Text><Text class="w-abc undrline bg-#12zz text-自定义色">乙</Text></View>'); } finally { console.warn = warn; }
+  check('写死的样式类拼错了，编译时就指出在第几行第几列；对的、主题里自定义的颜色名不误报', said.length === 4 && ['item-center', 'undrline', 'w-abc', '#12zz'].every((c, i) => said[i].includes(c)) && /Probe\.vue:7:2 /.test(said[0]), said);
   check('同一个文件编译两次，结果逐字节相同', twice.code === again.code && twice.blueprints === 1);
 }
 
@@ -76,7 +82,7 @@ async function bundle(name, off, dir) { // 编译开关读的是环境变量，�
   try { return await bundleApp({ dir: FIX, entry: entryOf(name, dir), name }, join(W, `${name}${off ? '-off' : ''}.mjs`)); } finally { delete process.env.KUAW_NO_BP; }
 }
 const open = async (bin, file) => { const h = launch(bin, ['--size', '1000x1400', file]); h.first = await h.cmd('start'); await h.cmd('wait 40'); return h; };
-const dash = [await bundle('Dashboard', false), await bundle('Dashboard', true)], edge = [await bundle('Edges', false), await bundle('Edges', true)], inline = [await bundle('InlineCards', false), await bundle('InlineCards', true)];
+const dash = [await bundle('Dashboard', false), await bundle('Dashboard', true)], edge = [await bundle('Edges', false), await bundle('Edges', true)], inline = [await bundle('InlineCards', false), await bundle('InlineCards', true)], styled = [await bundle('StyledCards', false), await bundle('StyledCards', true)];
 /** 两种产物跑同一套操作，返回第一处不一样的地方 */
 async function compare(bin, [a, b], acts) {
   const [x, y] = await Promise.all([open(bin, a.outfile), open(bin, b.outfile)]);
@@ -94,7 +100,9 @@ async function compare(bin, [a, b], acts) {
 }
 const EDGE_ACTS = [...Array.from({ length: 9 }, (_, i) => `click 步 ${i + 1}`), 'click 步 3', 'click 步 4', 'click 步 2', 'click 里层按钮', 'click 透传', 'click 步 1', 'click 步 6', 'hover 透传', 'leave',
   // 10 换分支（4 个状态一圈），11 删一个加一个改一个，12 倒序
-  'click 步 11', 'click 步 10', 'click 步 12', 'click 步 7', 'click 步 10', 'click 步 11', 'click 步 9', 'click 步 10', 'click 步 12', 'click 步 1', 'click 步 10', 'click 步 11'];
+  'click 步 11', 'click 步 10', 'click 步 12', 'click 步 7', 'click 步 10', 'click 步 11', 'click 步 9', 'click 步 10', 'click 步 12', 'click 步 1', 'click 步 10', 'click 步 11',
+  // 样式会变的：先变宽再换主题、倒序、藏起来再放出来，中间点一下蓝图里会变色的按钮
+  'click 步 7', 'click 步 6', 'click 步 12', 'click 变色按钮', 'click 步 2', 'click 步 10', 'click 步 2', 'click 步 7', 'click 步 6', 'click 步 10'];
 await Promise.all([['', hlBin], ['（ASan + UBSan）', hlSan]].map(async ([tag, bin]) => {
   { // 1.2 一百张卡片
     const { x, y, diff, steps } = await compare(bin, dash, ['click 加一', 'click 换主题', 'click 换主题', 'click 开关', 'click 开关', 'click 换主题', 'click 加一']);
@@ -120,11 +128,11 @@ await Promise.all([['', hlBin], ['（ASan + UBSan）', hlSan]].map(async ([tag, 
   { // 1.3 容易出错的写法
     const { x, y, diff, steps } = await compare(bin, edge, EDGE_ACTS), t = await x.text(), b = await y.text();
     check(`透传 class / 事件 / v-show / 悬停、KeepAlive、列表倒序、蓝图互换、套进文字里，${steps} 步逐节点相同${tag}`, !diff, diff);
-    check(`点蓝图里的按钮能冒泡到外层 @click，透传的 @click 也收得到，和不下沉时一样${tag}`, t.includes('命中 1 点 1 量到了') && b.includes('命中 1 点 1 量到了'), [t.slice(9, 11), b.slice(9, 11)]);
+    check(`点蓝图里的按钮能冒泡到外层 @click，透传的 @click 也收得到，和不下沉时一样${tag}`, t.includes('命中 2 点 1 量到了') && b.includes('命中 2 点 1 量到了'), [t.slice(9, 11), b.slice(9, 11)]);
     const lap = async () => { for (const k of [10, 11, 10, 12, 10, 11, 10]) await x.cmd(`click 步 ${k}`); return x.cmd('tree'); };
     await lap(); const l0 = await lap(); let l1; for (let i = 0; i < 30; i++) l1 = await lap();
     check(`根上的 v-if / v-else-if / v-else 来回切、v-for 增删倒序 30 圈：节点数和最大编号（${l0.top}）都不涨，0 帧被拒收${tag}`, l1.top === l0.top && l1.live === l0.live && !l1.rejects, [l0.top, l1.top, l0.live, l1.live, l1.rejects]);
-    check(`两种产物的警告完全相同（只有"文字里套组件"那一条）${tag}`, x.err === y.err && x.err.split('\n').filter(Boolean).length === 1 && x.err.includes('只取文字'), [x.err, y.err]);
+    check(`两种产物的警告完全相同（只有"文字里套组件"那两条）${tag}`, x.err === y.err && x.err.split('\n').filter(Boolean).length === 2 && x.err.split('只取文字').length === 3, [x.err, y.err]);
     await x.quit(); await y.quit();
   }
 }));
@@ -135,6 +143,17 @@ await Promise.all([['', hlBin], ['（ASan + UBSan）', hlSan]].map(async ([tag, 
   check(`内联 v-for 的 100 张卡片整张下沉：每张只剩 1 条建节点指令，${steps} 步逐节点相同`, !diff && inline[0].lowered.nodes === 7 && x.first.ops <= y.first.ops * 0.3 && !x.err && !y.err, [diff, inline[0].lowered, x.first.ops, y.first.ops, x.err]);
   await x.quit(); await y.quit();
 }
+await Promise.all([['', hlBin], ['（ASan + UBSan）', hlSan]].map(async ([tag, bin]) => { // 1.4b 样式会变的卡片
+  const { x, y, diff, steps } = await compare(bin, styled, ['click 加一', 'click 变长', 'click 倒序', 'click 开关', 'click 开关', 'click 加一', 'click 变长']), ms = [[], []], up = [[], []];
+  for (let i = 0; i < 30; i++) for (const [k, h] of [x, y].entries()) { await h.cmd('click 开关'); const r = await h.cmd('click 开关'); ms[k].push(r.js + r.decode); const g = await h.cmd('click 变长'); up[k].push(g.js + g.decode); }
+  if (!tag) note(`100 张样式会变的卡片首帧：指令 ${y.first.ops} → ${x.first.ops}（−${((1 - x.first.ops / y.first.ops) * 100).toFixed(1)}%）；装上（30 次中位）${med(ms[1]).toFixed(2)} → ${med(ms[0]).toFixed(2)} ms，${(med(ms[1]) / med(ms[0])).toFixed(1)} 倍；一百条进度条一起变长 ${med(up[1]).toFixed(2)} → ${med(up[0]).toFixed(2)} ms`);
+  check(`样式会变的 100 张卡片也整张下沉，${steps} 步逐节点相同${tag}`, !diff && styled[0].lowered.nodes === 10 && styled[1].lowered.nodes === 0 && x.first.ops <= y.first.ops * 0.3 && !x.err && !y.err, [diff, styled[0].lowered, x.first.ops, y.first.ops, x.err, y.err]);
+  const s0 = (await x.cmd('dump')).styles;
+  for (let i = 0; i < 40; i++) for (const k of ['变长', '开关', '开关']) await x.cmd(`click ${k}`); // 每次都是新宽度，再整块拆掉重建。换样式、拆掉时只要有一处没把编号还回去，这里就涨几千个
+  const s1 = await x.cmd('dump');
+  check(`反复换成没用过的样式：样式编号会还回去，不会一直涨${tag}`, s1.styles <= s0 + 110 && !s1.rejects, [s0, s1.styles, s1.rejects]);
+  await x.quit(); await y.quit();
+}));
 { // 1.5 300 份蓝图 + 表格：编号不撞；独占蓝图的表反复开关 300 次不耗编号
   writeFileSync(join(W, 'Many.vue'), `<script setup lang="ts">
 import { ref } from 'vue'
@@ -209,6 +228,13 @@ async function npmPart() {
   const no = spawnSync('clang', ['--version'], { env }).error?.code, r = await sh(node, [inst, 'pack', '.', '--target', 'macos', '--out', out], { cwd: app, env }), a = existsSync(out) ? audit(out) : null;
   note(`独立项目封包（没有编译器，空壳从镜像取）：${r.ms} ms，${a ? (a.bytes / 1048576).toFixed(2) : '?'} MB`);
   check('装好的 @kuaw/cli 在没有 C 编译器的环境里 < 3 秒封包，体积、依赖、路径泄漏全部过关', no === 'ENOENT' && r.code === 0 && r.ms < 3000 && !/TYPE_STRIPPING/.test(r.out) && !!a && a.bytes < 1.2 * 1048576 && !a.bad.length && !a.leak, [no, r, a]);
+  { // 装成 npm 包时，样式规则读的是编译好的 .mjs，路径和仓库里不一样
+    const f = join(app, 'src/App.vue'), was = readFileSync(f, 'utf8');
+    writeFileSync(f, was.replace(/ class="/, ' class="colll '));
+    const t = await sh(node, [inst, 'pack', '.', '--target', 'macos', '--out', join(W, 'alone-typo')], { cwd: app, env });
+    writeFileSync(f, was);
+    check('独立项目里样式类拼错了也指得出来，正常的项目一条警告都没有', t.code === 0 && /src\/App\.vue:\d+:\d+ 不认识的样式类 "colll"/.test(t.out) && !r.out.includes('不认识'), [t.out, r.out]);
+  }
   const hlOut = join(W, 'alone-hl'), rh = await sh(node, [inst, 'pack', '.', '--target', 'macos', '--stub', hlBin, '--out', hlOut], { cwd: app, env }), h = launch(hlOut), st = await h.cmd('start');
   await h.cmd('wait 40');
   const t0 = await h.text(); await h.cmd('click 新增记录'); await h.cmd('wait 30'); const t1 = await h.text(), d = await h.cmd('dump'); await h.quit();

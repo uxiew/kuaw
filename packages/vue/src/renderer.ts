@@ -4,8 +4,8 @@
 // 影子节点的 id 为 0 表示它没有对应的原生节点：v-if 的注释、v-for 的首尾锚点、<Text> 和 <Button> 里的文字片段。
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
-import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchAppMenuFromNative, dispatchExtEventFromNative, dispatchHttpStream, dispatchLifecycleFromNative, dispatchSystemGlobalKey, dispatchTrayEvent, dispatchLaunchFromNative, dispatchWsFromNative, drop, dropAnimation, encodeRichSpans, ensureBlueprint, EV, extractSpanPatch, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, MAX_RICH_TEXT_CHARS, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, spanRangesToRaw, staticBlueprint, SVG_MODE, TAG_STYLE, truncateRichText, WIN_EV, type Color, type NodeRect, type RawPatchSpan, type SpanPatch, type SpanRange, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
+import { createRenderer, normalizeClass, normalizeStyle, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchAppMenuFromNative, dispatchExtEventFromNative, dispatchHttpStream, dispatchLifecycleFromNative, dispatchSystemGlobalKey, dispatchTrayEvent, dispatchLaunchFromNative, dispatchWsFromNative, drop, dropAnimation, encodeRichSpans, ensureBlueprint, EV, extractSpanPatch, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, MAX_RICH_TEXT_CHARS, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, spanRangesToRaw, staticBlueprint, SVG_MODE, TAG_STYLE, truncateRichText, WIN_EV, type Color, type NodeRect, type RawPatchSpan, type SpanPatch, type SpanRange, type BlueprintSlot, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
 import { dispatchFileDropFromNative, resetFileDropState } from './drop.ts';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import type { PointerModifiers } from './primitives.ts';
@@ -72,7 +72,9 @@ export interface HostNode {
   aria?: AriaState;
   bp?: StaticBlueprint;
   /** 蓝图各动态文字槽当前的内容 */
-  bpSlots?: readonly string[];
+  bpSlots?: readonly BlueprintSlot[];
+  /** 每个样式槽此刻用着的样式编号 */
+  bpSids?: number[];
   /** 正在播的动画，和动画开始前的大小 */
   motion?: Motion;
   size?: { width: number; height: number };
@@ -146,6 +148,7 @@ function forget(n: HostNode) { // 原生节点没了：编号、样式引用都�
   drop(n.sid);
   if (n.hsid) { drop(n.hsid); n.hsid = 0; }
   if (n.spanSids) { for (const sid of n.spanSids) drop(sid); n.spanSids = undefined; }
+  if (n.bpSids) { for (const sid of n.bpSids) drop(sid); n.bpSids = undefined; }
   n.spanSig = undefined;
   n.id = 0;
 }
@@ -174,15 +177,37 @@ function stamp(n: HostNode) {
   n.id = alloc(n.span);
   byId[n.id] = n;
   n.sid = hold((n.cls ?? '') === bp.nodes[0]![2] && !n.style ? bp.sid : styleOf(n));
-  batch.words(OP.INST, [id, n.id, n.parent!.id, anchorOf(n), ...n.bpSlots!]);
+  const sids: number[] = [], words = n.bpSlots!.map((v, i) => { // 拿到编号要马上 hold，下一个新样式可能把没人用的回收掉
+    const s = bp.slots[i]!;
+    return s.nth < 0 ? v as string : (sids[s.nth] = hold(slotSid(bp, s.at, v))) | slotFlag(bp, s.at);
+  });
+  if (sids.length) n.bpSids = sids;
+  batch.words(OP.INST, [id, n.id, n.parent!.id, anchorOf(n), ...words]);
   if (n.sid !== bp.sid || n.flags) batch.op(OP.STYLE, n.id, n.sid | n.flags);
   rehover(n);
 }
-function setSlots(n: HostNode, next: readonly string[]) {
+const slotSid = (bp: StaticBlueprint, at: number, v: BlueprintSlot) => { const tag = TAG_STYLE[bp.nodes[at]![0]] ?? ''; return typeof v === 'string' ? sidOf(tag, v) : sidOf(tag, v[0], v[1]); };
+const slotFlag = (bp: StaticBlueprint, at: number) => (bp.nodes[at]![0] === KIND.BUTTON ? FLAG.CLICK : 0);
+/** 只给编译产物用：<Text class="a" :class="b"> 的那几段合成一个字符串，规则就用 Vue 自己的 */
+export const blueprintClass = (parts: unknown[]): string => normalizeClass(parts);
+/** 同上，还带 :style 的 */
+export const blueprintStyle = (parts: unknown[], style: unknown): BlueprintSlot => { const s = normalizeStyle(style); return [normalizeClass(parts), s && typeof s === 'object' ? s as StyleProps : null]; };
+function setSlots(n: HostNode, next: readonly BlueprintSlot[]) {
   const was = n.bpSlots!;
   n.bpSlots = next;
-  if (n.id) { for (let i = 0; i < next.length; i++) if (next[i] !== was[i]) batch.text(n.id + n.bp!.slots[i]!, next[i]!, ACK_FORCE); }
-  else changed(n);
+  if (!n.id) return changed(n); // 套在文字里的蓝图没有原生节点，由外面那个文字节点重拼
+  const bp = n.bp!;
+  for (let i = 0; i < next.length; i++) {
+    const v = next[i]!, { at, nth } = bp.slots[i]!;
+    if (v === was[i]) continue;
+    if (nth < 0) { batch.text(n.id + at, v as string, ACK_FORCE); continue; }
+    const s = slotSid(bp, at, v), old = n.bpSids![nth]!; // 带 style 的每次都是新对象，算出来编号一样就不发
+    if (s === old) continue;
+    hold(s);
+    drop(old);
+    n.bpSids![nth] = s;
+    batch.op(OP.STYLE, n.id + at, s | slotFlag(bp, at));
+  }
 }
 /** 散在容器里的文字（<View>你好</View>）：有内容才建原生节点 */
 function materialize(n: HostNode) {
@@ -204,9 +229,15 @@ function hasSpanChild(n: HostNode): boolean {
   for (let c = n.first; c; c = c.next) if (c.kind === SPAN || hasSpanChild(c)) return true;
   return false;
 }
+/** 蓝图里的文字按顺序连起来 */
+function bpText(n: HostNode): string {
+  if (!n.bp) return '';
+  const live = n.bpSlots!.filter((_, i) => n.bp!.slots[i]!.nth < 0);
+  let k = 0;
+  return n.bp.nodes.map(([, , , t]) => (t === 0 ? live[k++] : t ?? '')).join('');
+}
 function collectPlain(n: HostNode): string {
-  let s = n.propText ?? n.str, k = 0;
-  if (n.bp) for (const [, , , t] of n.bp.nodes) s += t === 0 ? n.bpSlots![k++] : t ?? '';
+  let s = (n.propText ?? n.str) + bpText(n);
   for (let c = n.first; c; c = c.next) s += collectPlain(c);
   return s;
 }
@@ -220,8 +251,7 @@ function collectRich(n: HostNode): { text: string; raw: RawPatchSpan[] } {
       raw.push(slot);
     }
     text += cur.propText ?? cur.str;
-    let k = 0;
-    if (cur.bp) for (const [, , , t] of cur.bp.nodes) text += t === 0 ? cur.bpSlots![k++] : t ?? '';
+    text += bpText(cur);
     for (let c = cur.first; c; c = c.next) walk(c);
     if (slot) slot.end = text.length;
   };
