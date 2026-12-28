@@ -1,7 +1,52 @@
 # `kuaw` 微内核 v1 工程化与 Vue/TSX 开发体验架构规范
 
-核对日期：2026-12-27
+核对日期：2026-12-28
 配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M16 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
+
+## 一帧画面是怎么来的
+
+第一次看这个项目，先看这一节。后面各节都是这条流水线上某一段的细节。
+
+```text
+JS 线程                                    主线程（C）
+点击回调里 count.value++
+Vue 重跑受影响组件的渲染函数，比出差异
+@kuaw/vue 的 renderer.ts 把差异写成一批二进制指令  ──▶  解码，改 C 里的节点树
+                                                     Yoga 算每个节点的位置和大小
+                                                     算出哪几块变了（最多 4 个矩形）
+                                                     只重画这几块，交给系统显示
+收到事件，触发 @click 之类的回调  ◀──────────────  鼠标、键盘、触摸先在这里判断点中了谁
+```
+
+发布后，JS 由程序里自带的 QuickJS 在单独的线程上跑；`kuaw dev` 时换成单独的 Node.js 进程，方便断点调试。两种情况走的是同一套指令。
+
+**Vue 和 C 的分工**
+
+| 事情 | 谁做 |
+| --- | --- |
+| 组件、`ref` / `computed`、`v-if` / `v-for`、插槽、生命周期、Pinia | 官方 `@vue/runtime-core`，没有改它的代码 |
+| 把 Vue 的增删改翻译成指令 | `@kuaw/vue` 的 `renderer.ts` |
+| 排版、绘制、点中了谁、滚动、拖分栏、动画、`<VirtualTable>` 换行 | C |
+
+所以 JS 卡住时，滚动、动画和已经弹出的输入法都不受影响；但**点了按钮要等 JS 空下来才有反应**，耗时的计算别直接写在点击回调里。
+
+Vue 靠重跑渲染函数再对比来找差异，比 NSH 那种“哪个值变了就直接改哪一处”多一步，而且 QuickJS 没有 JIT，算得比浏览器慢。大组件里有频繁变化的小块时，把它拆成子组件；上万行的数据用 `<VirtualTable>`，滚动时完全不经过 Vue。
+
+**各平台用什么画**
+
+每个平台都只有一块画布，界面上再多按钮也不会多出系统视图。
+
+| 平台 | 画布 | 绘图 + 文字 | 谁在算像素 | 共用的系统输入框 |
+| --- | --- | --- | --- | --- |
+| macOS | 一个 `NSView`，自己管理 `IOSurface` | CoreGraphics + CoreText | CPU | `NSTextField` / `NSSecureTextField` |
+| Windows | 窗口本身，先画进内存位图 | Direct2D + DirectWrite | 由 Direct2D 选，有可用显卡就用显卡 | `RichEdit` |
+| Linux | 一个 `GtkDrawingArea`，先画进内存位图 | Cairo + Pango | CPU | `GtkText` / `GtkTextView` |
+| iOS | 一个 `UIView` 的 `drawRect` | CoreGraphics + CoreText | CPU | `UITextField` / `UITextView` |
+| Android | 一个自定义 `View` 的 `onDraw` | 系统 `Canvas` + `StaticLayout` | 显卡（系统的硬件加速） | `EditText` |
+
+多数平台用 CPU 画也够快，靠的是只重画变了的那几块。代价是整屏一直在变的界面（比如全屏动画）不如用显卡的框架，也没有自定义着色器。
+
+**两个例外**：`<WebView>` 是真的系统视图，盖在画布上面；`<Terminal>` 由扩展自己画，但画在同一块画布上。
 
 ## 1. M0 双关收官基线与 M1 守门红线
 
@@ -123,7 +168,7 @@ kuaw/
 │   │       ├── overlay/         # position.ts(纯视口翻转夹紧几何)、modal.ts(LIFO 模态栈与 CMD_MODAL)、{Overlay,Popover,Tooltip,Dialog,Select}.ts + barrel overlay.ts
 │   │       └── virtual/         # delimited.ts(RFC 4180 CSV/TSV 纯格式化)、pool.ts(跨挂载蓝图与可变 sid 复用池)、{VirtualList,VirtualTable}.ts + barrel virtual.ts
 │   ├── ui/                      # @kuaw/ui：零默认膨胀（sideEffects:false）跨平台基础组件库（src/{tokens,icons,display,forms,navigation,overlays,tree,index}.ts）
-│   ├── charts/                  # @kuaw/charts：零 C 微内核膨胀的 LTTB 保峰降采样硬件矢量微图表包（Sparkline / BarChart）
+│   ├── charts/                  # @kuaw/charts：零 C 微内核膨胀的 LTTB 保峰降采样矢量微图表包（Sparkline / BarChart）
 │   │   └── src/index.ts
 │   ├── updater/                 # @kuaw/updater：零微内核指令膨胀的单文件安全自更新包（RFC 8032 Ed25519、SemVer 2.0.0、流式 SHA-256 与 useUpdater）
 │   │   └── src/                 # index.ts, crypto.ts, semver.ts, updater.ts, vue.ts
@@ -214,13 +259,13 @@ kuaw/
    - `hoverClass` / `hoverStyle` 在 JS 侧预先驻留为 `hsid` 下发 C 端，鼠标滑过时 C 主线程直接切换 `active_sid(n)` 并天然继承主题热切，零跨线程往返。
    - `@mouseenter` / `@mouseleave` 在 C 端维护悬停祖先链并按最近公共祖先（LCA）差分派发，鼠标在卡片内部子节点之间移动**零抖动**；`@contextmenu` 支持树级冒泡、坐标回传与 `stopPropagation()`，`<VirtualTable @row-context>` 原生回传行号、行数据与点击坐标。
 
-## 5. M3 硬件矢量图形、系统桌面服务与实时抓包工作台（向后兼容 v1）
+## 5. M3 矢量图形、系统桌面服务与实时抓包工作台（向后兼容 v1）
 
 M3 继续沿用 `KUAW_VERSION = 1` 帧头契约，追加 `OP_SVG = 18`、`OP_CMD = 19`、`K_SVG = 7` 与 `EV_REPLY = 11`：
 
-1. **零依赖 C11 SVG 编译器与硬件矢量绘制（`native/core/svg.c` + `<Svg>` / `<Icon>`）**：
+1. **零依赖 C11 SVG 编译器与矢量绘制（`native/core/svg.c` + `<Svg>` / `<Icon>`）**：
    - `svg_compile()` 在纯 C11 内完整支持 W3C SVG Path 指令集（`M/m`、`L/l`、`H/h`、`V/v`、`C/c`、`S/s`、`Q/q`、`T/t` 二次曲线精确升阶、`A/a` 椭圆弧分段 $\le 90^\circ$ 三次贝塞尔逼近、`Z/z` 及紧贴负号/双小数点压缩坐标），并支持直接解析 `<svg viewBox="...">` 复合片段（`<path>` / `<circle>` / `<ellipse>` / `<rect>` / `<line>` / `<polyline>` / `<polygon>`），设 `MAX_SVG_CMDS = 8192` 硬上限抵御畸形输入炸弹。
-   - **GPU/系统硬件矢量直绘**：macOS 端通过 `CoreGraphics CGMutablePathRef` 绘制，Windows 端在节点 `Cache` 上缓存 `Direct2D ID2D1PathGeometry` 并配合圆头/圆角 `ID2D1StrokeStyle` 硬件抗锯齿光栅化；矢量色直接使用 `style_of(n)->fg`（即 `currentColor`），切换亮/暗主题或触发 `hoverClass` 时**零重解析、零位图模糊**，默认 `16×16` 内禀尺寸且固定 `flexShrink = 0` 防止在窄行长文本旁被挤压变形。
+   - **系统绘图库直接画矢量**：macOS 端通过 `CoreGraphics CGMutablePathRef` 绘制，Windows 端在节点 `Cache` 上缓存 `Direct2D ID2D1PathGeometry` 并配合圆头/圆角 `ID2D1StrokeStyle` 抗锯齿光栅化；矢量色直接使用 `style_of(n)->fg`（即 `currentColor`），切换亮/暗主题或触发 `hoverClass` 时**零重解析、零位图模糊**，默认 `16×16` 内禀尺寸且固定 `flexShrink = 0` 防止在窄行长文本旁被挤压变形。
 2. **双端同构系统桌面服务通道（`OP_CMD` / `EV_REPLY` + `packages/runtime/src/desktop.ts`）**：
    - 桌面模态框与菜单必须在 UI 主线程调用，且需在发布态（嵌入式 QuickJS 线程）与开发态（独立 `node --inspect` 子进程）下表现完全一致。`OP_CMD` 携带 `req_id` 将系统能力调用投递至主线程，完成后以 `EV_REPLY` 异步唤醒 JS `Promise`：
      - **系统剪贴板（`CMD_CLIP_GET` / `CMD_CLIP_SET`）**：对接 macOS `NSPasteboard` 与 Windows `OpenClipboard`（`CF_UNICODETEXT` UTF-16 $\leftrightarrow$ UTF-8 双向无损转换）；无头自动化测试模式下自动隔离为进程内剪贴板，不污染开发者宿主机剪贴板。
@@ -255,7 +300,7 @@ M5 在**不新增任何下行帧协议指令**的前提下，将微内核与原�
    - 通过类型化 C11 函数表动态 `dlopen` 绑定系统 `libgtk-4.so.1`、`libpangocairo-1.0.so.0`、`libcairo.so.2` 与 `libgio-2.0.so.0`，在 macOS / Windows 上仅凭 `zig 0.17`（`*-linux-gnu.2.28`）即可直接交叉编译出 `< 1.15 MB` 的 `linux-x64` 与 `linux-arm64` 单文件 ELF64（编译期仅链接 `libc/libm/libdl/libpthread`）；`packer.ts` 同步支持 `packElfBuffer` 零编译器秒级封包（`/proc/self/exe` `O(1)` 自解压）与 `auditElf` 纯 JS 动态段审计。
    - 完整支持 Wayland / X11 三态共享输入控件（监听 `preedit-changed` 保护 IBus / Fcitx5 拼音组词）、`GdkClipboard`、`GtkPopoverMenu` 以及优先直通 `xdg-desktop-portal` 的 `GtkFileDialog`（老系统自动回退 `GtkFileChooserNative`）。
 3. **iOS 免 JIT 原生宿主（`native/platform/ios/{ios.h, ios.m}`）**：
-   - 纯解释态 `QuickJS-NG` 100% 满足 App Store 审核条款 2.5.2；文字折行、圆角边框与三次贝塞尔 `<Svg>` 由 `CoreText` / `CoreGraphics` 硬件绘制；三态 `UITextField` / 安全 `UITextField` / `UITextView` 通过 `markedTextRange` 保护中文输入法组词；`CADisplayLink` 驱动 120Hz ProMotion 惯性滑行；`KIOSAxElement` 无缝对接 iOS VoiceOver。
+   - 纯解释态 `QuickJS-NG` 100% 满足 App Store 审核条款 2.5.2；文字折行、圆角边框与三次贝塞尔 `<Svg>` 由 `CoreText` / `CoreGraphics` 绘制；三态 `UITextField` / 安全 `UITextField` / `UITextView` 通过 `markedTextRange` 保护中文输入法组词；`CADisplayLink` 驱动 120Hz ProMotion 惯性滑行；`KIOSAxElement` 无缝对接 iOS VoiceOver。
 4. **Android 单 `DirectByteBuffer` 帧协议与 `16 KB` 页对齐宿主（`native/platform/android/`）**：
    - **每帧 1 次 JNI 跨界**：`nativeStep` 在单次 JNI 调用内完成业务帧消费、120Hz 惯性步进、Yoga 布局与整帧可见绘制指令流（`KDL_CLEAR / KDL_RRECT / KDL_TEXT / KDL_SVG / KDL_CLIP_PUSH / KDL_CLIP_POP / KDL_EDIT_SYNC`）编码，`KuawView.kt` 从 `DirectByteBuffer` 顺序解码直驱硬件加速 `Canvas`；C 侧内置 512 槽位 FNV-1a 文字度量缓存，未命中时才回调 Kotlin `StaticLayout.Builder`。
    - **拼音组词、TalkBack 与 Android 15–17 16KB 页合规**：通过 `BaseInputConnection.getComposingSpanStart` 守护中文拼音组词，通过 `AccessibilityNodeProvider` 暴露虚拟无障碍树给 TalkBack，并在 `CMakeLists.txt` 与 `build-native.mjs` 默认强制 `-Wl,-z,max-page-size=16384`。
@@ -271,7 +316,7 @@ M5 在**不新增任何下行帧协议指令**的前提下，将微内核与原�
 
 M7 继续保持 `KUAW_VERSION = 1` 与 48 字节 `KStyle` 零破坏追加，新增第 21 号指令 `OP_IMAGE = 21`、第 8 类原生节点 `K_IMAGE = 8`、系统命令 `CMD_MODAL = 12`、`CMD_TRAY = 13`、`CMD_GLOBAL_KEY = 14`、`CMD_WINDOW = 15` 以及上行事件 `EV_TRAY = 16`、`EV_GLOBAL_KEY = 17`：
 
-1. **零 `libpng` / `libjpeg` 膨胀的跨端位图管线（`native/core/image.c` + 五端系统原生硬件解码）**：
+1. **零 `libpng` / `libjpeg` 膨胀的跨端位图管线（`native/core/image.c` + 五端系统自带解码器）**：
    - **O(1) 头部尺寸嗅探与 Yoga 固有纵横比推导**：`kuaw_image_sniff()` 在不解码像素的前提下从 PNG（`IHDR`）、GIF87a/89a、WebP（`VP8 ` / `VP8L` / `VP8X`）、BMP（含负高顶向下位图）、JPEG（`SOF0..SOF15`）与 ICO 头部提取 `nat_w × nat_h`，驱动 `restyle()` 在仅声明 `w-*` 或 `h-*`（或均未声明）时按固有纵横比自动计算另一轴尺寸并响应 `max-w-*` 等比钳制；`core_image_fit_rect()` 统一五端 `contain` / `cover` / `fill` 目标绘制矩形。
    - **五端 OS 内置图形栈直绘（`0` 新增第三方动态库）**：macOS / iOS 通过零拷贝 `CFDataCreateWithBytesNoCopy` → `ImageIO.framework` `CGImageSource` 解码并按 `rev` 缓存在 `Node.view`；Windows 通过 `ole32.dll` `CoCreateInstance(CLSID_WICImagingFactory)` 按需调用系统内置 WIC 转为 `32bppPBGRA` `ID2D1Bitmap`（PE 导入表 **0 新增 DLL**）；Linux 通过 `dlopen("libgdk_pixbuf-2.0.so.0")` `GdkPixbufLoader` 配合 Cairo 圆角路径裁剪绘制；Android 在 `DirectByteBuffer` 绘制流追加 `KDL_IMAGE = 8`，按 `(uintptr_t)n->view != im->rev` 门控仅在图像变更帧内联字节（`!d.oom` 后才提交标记），Kotlin 侧以 128 槽 LRU 缓存 `BitmapFactory` 位图直驱 `Canvas.drawBitmap`。
 2. **`<Tooltip>` 悬停轻提示与 `<Dialog>` 微内核级模态焦点陷阱（`CMD_MODAL = 12` + `packages/vue/src/overlay.ts`）**：

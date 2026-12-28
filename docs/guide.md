@@ -1,6 +1,6 @@
 # `kuaw` 开发者手册与全量 API 参考
 
-核对日期：2026-12-27
+核对日期：2026-12-28
 配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M17 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
@@ -178,7 +178,7 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 | 组件 | 底层节点类型 | 核心属性与行为说明 |
 | --- | --- | --- |
 | `<View>` | `K_BOX` | Flexbox 容器（默认纵向 `col`）。支持 `selectable?: boolean`（整块容器子文本可划词选中）、`floating?: boolean`（`NF_FLOAT` 顶层绝对定位层）、`@drag`（`NF_DRAG` 拖拽手柄）以及 `@file-drop` / `@file-drag-over` / `@file-drag-leave` 外部文件拖入事件。 |
-| `<Text>` | `K_TEXT` | 原生硬件排版文本（CoreText / DirectWrite / Pango / StaticLayout）。支持 `selectable?: boolean` 零控件开销鼠标拖选复制、多段插值自动合并、`wrap` 中英文折行、`ellipsis` 单行省略号及 `text-left` / `text-center` / `text-right` 水平对齐。 |
+| `<Text>` | `K_TEXT` | 系统文字引擎排版的文本（CoreText / DirectWrite / Pango / StaticLayout）。支持 `selectable?: boolean` 零控件开销鼠标拖选复制、多段插值自动合并、`wrap` 中英文折行、`ellipsis` 单行省略号及 `text-left` / `text-center` / `text-right` 水平对齐。 |
 | `<RichText>` / `<Span>` | `K_TEXT` + `OP_SPANS` | 一段文字里混排颜色、底色、粗体、等宽，支持 `selectable?: boolean` 跨分段鼠标划词复制与 `maxChars?: number`（默认 `65536` UTF-16 字符安全截断保护，`:max-chars="0"` 可关闭）。属性：`text`、`spans`、`maxChars`；`<Span>` 有 `color`、`background-color`、`bold`、`mono`。见 [3.4](#34-富文本搜索高亮与代码着色) 与 [3.5](#35-静态文字划词复制与外部文件拖放)。 |
 | `<Button>` | `K_BUTTON` | 原生自绘按钮（自带主题边框、底色与悬停/按下态反馈，支持 `hoverClass` 覆盖），文本默认水平垂直居中（可用 `text-left` / `text-right` 显式覆盖）。 |
 | `<Input>` | `K_INPUT` | 共享系统原生输入控件（完美支持中文拼音组词 `seq/ack` 防吞字、撤销栈隔离与 Tab 焦点环）。属性：`v-model` / `modelValue`、`@enter="(v: string) => void"`、`placeholder`、`multiline`、`password`；模板 `ref`（`InputHandle`）提供 `focus()`、`blur()` 与 `measure()`。 |
@@ -190,8 +190,8 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 | `<Dialog>` | `<Overlay>` + `CMD_MODAL` | 微内核模态对话框（维护 LIFO 模态栈联动 `setModalRoot` / `CMD_MODAL = 12`，将 `Tab` / `Shift+Tab` 键盘焦点环严格锁死在对话框内部、自动聚焦首个 `<Input>`、关闭自动归还 `returnFocus`，并将读屏无障碍树隔离至当前模态框及模态内点开的 `<Select>` / `<Popover>` 浮层）。属性：`v-model:open`、`title`、`description`、`width`（默认 `420`，窄屏自动按安全区内缩）、`closeOnBackdrop`、`closeOnEscape`、`autoFocus`、`returnFocus`、`showClose`，含 `#header`、默认与 `#footer` 插槽。 |
 | `<Select>` | `<Overlay>` + `CMD_RECT` | 强类型泛型下拉选择器（支持超长列表自动切换 `<ScrollView>` 与 LIFO 全键盘 `↑`/`↓`/`Enter`/`Escape` 导航）。属性：`v-model`、`options: readonly SelectOption<T>[]`、`placeholder`、`disabled`、`dropdownWidth`、`maxHeight`。 |
 | `<Transition>` | `OP_ANIM` | 给里面那一个元素加进出场动画，也叫 `<KuawTransition>`。见 [3.3](#33-进出场动画与一次性动画)。 |
-| `<Image>` | `K_IMAGE` + `OP_IMAGE` | 零第三方解码库膨胀的 OS 原生硬件位图（Apple `ImageIO` / Win32 `WIC` / Linux `GdkPixbuf` `dlopen` / Android `BitmapFactory`）。支持本地文件路径（含 `file://`）、`data:image/...;base64,...` 与内存 `Uint8Array` / `ArrayBuffer`，O(1) 嗅探 PNG / JPEG / GIF / WebP / BMP / ICO 头部尺寸供 Yoga 按固有纵横比自动推导缺省宽或高（兼容 `max-w-*` 等比缩放与 `rounded-*` 圆角裁剪）。属性：`src`、`fit?: 'contain' \| 'cover' \| 'fill'`（默认 `'contain'`）、`alt`（非空映射为读屏 `AX_IMAGE`，缺省静默）、`intrinsicWidth`、`intrinsicHeight`。 |
-| `<Svg>` | `K_SVG` | 硬件加速三次贝塞尔矢量图（默认 `16×16` 且 `flexShrink=0` 防挤压，颜色自动跟随 `text-*` 与主题热切）。属性：`d`、`content`、`viewBox`、`strokeWidth`、`fill`、`stroke`、`evenOdd`。 |
+| `<Image>` | `K_IMAGE` + `OP_IMAGE` | 零第三方解码库膨胀、系统自带解码器解出的位图（Apple `ImageIO` / Win32 `WIC` / Linux `GdkPixbuf` `dlopen` / Android `BitmapFactory`）。支持本地文件路径（含 `file://`）、`data:image/...;base64,...` 与内存 `Uint8Array` / `ArrayBuffer`，O(1) 嗅探 PNG / JPEG / GIF / WebP / BMP / ICO 头部尺寸供 Yoga 按固有纵横比自动推导缺省宽或高（兼容 `max-w-*` 等比缩放与 `rounded-*` 圆角裁剪）。属性：`src`、`fit?: 'contain' \| 'cover' \| 'fill'`（默认 `'contain'`）、`alt`（非空映射为读屏 `AX_IMAGE`，缺省静默）、`intrinsicWidth`、`intrinsicHeight`。 |
+| `<Svg>` | `K_SVG` | 三次贝塞尔矢量图（默认 `16×16` 且 `flexShrink=0` 防挤压，颜色自动跟随 `text-*` 与主题热切）。属性：`d`、`content`、`viewBox`、`strokeWidth`、`fill`、`stroke`、`evenOdd`。 |
 | `<Icon>` | `K_SVG` | 零外部包体积的内置 24×24 工作台图标组件。内置 20 个强类型图标名：`search`、`play`、`pause`、`plus`、`trash`、`sun`、`moon`、`upload`、`download`、`copy`、`filter`、`activity`、`check`、`code`、`file`、`refresh`、`chevronDown`、`chevronUp`、`sliders`、`close`。 |
 | `<VirtualList>` | `K_VLIST` | 插槽型虚拟列表（行内可放任意自定义组件）。属性：`items: readonly T[]`、`rowHeight: number`、`overscan?: number`（默认 `8`）。 |
 | `<VirtualTable>` | `K_VLIST` + `OP_VDATA` | **C 主线程托管零白屏万行级数据表**。支持内置同步表头（`Column.title`）、首尾冻结列（`pinned: 'left' \| 'right'`，自带 `1px` 分隔竖线与 0 行重传横向平移 `v-model:column-offset`）、三态列排序（`sortable` / `@sort-change`）、120Hz 零行重传拖拽调列宽（`resizable` / `@column-resize`）、桌面级多行框选（`multi-select` / `v-model:selected-rows` / `@selection-change`，支持 `Click`、`Shift+Click` 连续区间与 `Mod+Click` 增删切换，排序时自动保持选中对象身份）以及 RFC 4180 CSV / TSV 格式化与剪贴板一键导出。 |
@@ -237,7 +237,7 @@ export interface VirtualTableHandle<T> {
 }
 ```
 
-### 3.2 零 C 膨胀硬件矢量微图表（`@kuaw/charts`）
+### 3.2 零 C 膨胀矢量微图表（`@kuaw/charts`）
 
 `@kuaw/charts` 将万级时序数据经 **LTTB（Largest-Triangle-Three-Buckets）** 保峰降采样后直接编译为 `<Svg>`（`K_SVG`）单调三次贝塞尔曲线或几何柱状路径，C 微内核 `0` 字节新增，颜色通过 `class="text-accent"` 等语义 Token 自动跟随主题零延迟热切：
 
@@ -616,6 +616,8 @@ void info; void entries; void sysInfo;
 
 ### 6.3 系统状态栏托盘常驻、全局唤醒热键与跨重启窗口/`<Split>` 布局持久化
 
+> **Linux 上托盘和全局热键还没接上**：调用会返回成功，但不会出现图标，按热键也没反应。`closeToTray` 在 Linux 上一定要关掉（比如 `closeToTray: os.platform() !== 'linux'`），否则用户点关闭后窗口藏了起来，又没有图标能点回来。
+
 ```ts
 import {
   flushPersistedState, quitApp, showWindow, toggleWindow,
@@ -924,6 +926,8 @@ await pty.spawn({ cwd: '/tmp', typeAtPrompt: 'htop -d 10' });
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
 
 ### 7.1 跨平台统一无障碍属性
+
+Linux 还没接上：下面这些属性可以照写，但 Orca 读不到。
 
 C 微内核通过 `core_ax_collect` 统一向 macOS VoiceOver（`NSAccessibility`）、Windows UI Automation（`WM_GETOBJECT` / `IAccessible`）、iOS VoiceOver（`UIAccessibility`）、Android TalkBack（`AccessibilityNodeProvider`）以及 `kuaw-headless` 暴露同一棵语义树：
 
