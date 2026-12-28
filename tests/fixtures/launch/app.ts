@@ -20,6 +20,10 @@ const App = defineComponent({
           await windowControl.hide();
           setTimeout(async () => { log.push({ visible: (await getWindowState())?.visible }); await save(); }, 1500);
         }
+        if (l.args.includes('relaunch')) {
+          (globalThis as any).kuaw.relaunch('', 'relaunched');
+          setTimeout(() => void windowControl.quit(), 120); // 故意晚 120 毫秒再退出，复现旧进程还没退完、新进程已经进 launch_begin 的交叠窗口
+        }
       });
     });
     return () => h(Text, null, () => '启动测试');

@@ -53,6 +53,11 @@ static void put(const char *s) { // 加到 mine 后面
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#define WM_KUAW_RELEASE (WM_USER + 1)
+static HANDLE g_mu;
+static HWND g_mail_hwnd;
+static DWORD g_mail_tid;
+static volatile LONG g_released;
 static char *cur_dir(void) {
   wchar_t w[2048];
   char *u = malloc(8192);
@@ -60,20 +65,36 @@ static char *cur_dir(void) {
   if (GetCurrentDirectoryW(2048, w)) WideCharToMultiByte(CP_UTF8, 0, w, -1, u, 8192, NULL, NULL);
   return u;
 }
+static void win_release_here(void) {
+  if (g_mu) {
+    ReleaseMutex(g_mu);
+    CloseHandle(g_mu);
+    g_mu = NULL;
+  }
+  HWND h = g_mail_hwnd;
+  g_mail_hwnd = NULL;
+  if (h) DestroyWindow(h);
+}
 static LRESULT CALLBACK mail_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  if (m == WM_KUAW_RELEASE) {
+    win_release_here();
+    return 1;
+  }
   const COPYDATASTRUCT *d = (const COPYDATASTRUCT *)l;
   if (m != WM_COPYDATA || !d || d->dwData != 0x4B4C /* 'LK' */ || !d->lpData) return DefWindowProcW(h, m, w, l);
+  if (InterlockedCompareExchange(&g_released, 0, 0)) return 0; // 正在退出或重启：拒收转交，让新进程继续等锁放开后自己当主实例
   heard(d->lpData, d->cbData);
   return 1;
 }
 static bool first_one(void) {
   wchar_t name[48];
   swprintf(name, 48, L"Local\\kuaw-%016llx", (unsigned long long)id_hash()); // Local：每个登录用户各算各的
+  InterlockedExchange(&g_released, 0);
   HANDLE mu = CreateMutexW(NULL, FALSE, name);
   const wchar_t *cls = name + 6;
   for (int i = 0; mu && i < 150; i++) { // 第一个可能还没准备好收信，也可能正在退出
     DWORD got = WaitForSingleObject(mu, 0);
-    if (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED) break; // 占住了，一直到进程结束
+    if (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED) break; // 占住了，一直到进程结束或主动 launch_release
     HWND h = FindWindowExW(HWND_MESSAGE, NULL, cls, NULL);
     DWORD pid = 0;
     DWORD_PTR ok = 0;
@@ -81,22 +102,41 @@ static bool first_one(void) {
       COPYDATASTRUCT d = {0x4B4C, (DWORD)mine_n, mine};
       GetWindowThreadProcessId(h, &pid);
       AllowSetForegroundWindow(pid); // 前台权在我们手里（用户刚点的是我们），不让出去它只会在任务栏上闪
-      if (SendMessageTimeoutW(h, WM_COPYDATA, 0, (LPARAM)&d, SMTO_ABORTIFHUNG, 5000, &ok) && ok == 1) return false;
+      if (SendMessageTimeoutW(h, WM_COPYDATA, 0, (LPARAM)&d, SMTO_ABORTIFHUNG, 5000, &ok) && ok == 1) {
+        CloseHandle(mu);
+        return false;
+      }
     }
     if (i == 149) {
       fprintf(stderr, "已经开着一个了，但它没有回应\n");
+      CloseHandle(mu);
       return false;
     }
     Sleep(30);
   }
+  g_mu = mu;
+  g_mail_tid = GetCurrentThreadId();
   WNDCLASSW wc = {0};
   wc.lpfnWndProc = mail_proc;
   wc.hInstance = GetModuleHandleW(NULL);
   wc.lpszClassName = cls;
   RegisterClassW(&wc);
   HWND h = CreateWindowExW(0, cls, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
+  g_mail_hwnd = h;
   if (h) ChangeWindowMessageFilterEx(h, WM_COPYDATA, 1 /* 放行 */, NULL); // 第一个是管理员身份、第二个不是时，默认会被拦下
   return true;
+}
+void launch_release(void) {
+  if (InterlockedExchange(&g_released, 1)) return;
+  if (GetCurrentThreadId() == g_mail_tid) {
+    win_release_here(); // Win32 互斥体与窗口只能由占住它们的主线程自己放
+    return;
+  }
+  HWND h = g_mail_hwnd;
+  if (h) {
+    DWORD_PTR ok = 0;
+    SendMessageTimeoutW(h, WM_KUAW_RELEASE, 0, 0, SMTO_ABORTIFHUNG, 2000, &ok);
+  }
 }
 #else
 #include <fcntl.h>
@@ -134,11 +174,26 @@ static void wait_max(int fd, int sec) {
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof t);
 }
-static int srv = -1;
+static pthread_mutex_t g_launch_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_lock_fd = -1, srv = -1;
+static char g_sock_path[108];
+static bool g_released;
+static int cur_srv(bool *out_rel) {
+  pthread_mutex_lock(&g_launch_mu);
+  if (out_rel) *out_rel = g_released;
+  int s = g_released ? -1 : srv;
+  pthread_mutex_unlock(&g_launch_mu);
+  return s;
+}
 static void *mailbox(void *ud) {
+  (void)ud;
   for (;;) {
-    int c = accept(srv, NULL, NULL);
+    bool rel = false;
+    int s = cur_srv(&rel);
+    if (rel || s < 0) return NULL;
+    int c = accept(s, NULL, NULL);
     if (c < 0) {
+      if (cur_srv(&rel) < 0 || rel) return NULL;
       usleep(20000);
       continue;
     }
@@ -153,8 +208,13 @@ static void *mailbox(void *ud) {
       if (r > 0) n += (size_t)r;
     }
     if (!r && n) {
-      heard(b, n);
-      (void)!write(c, "1", 1);
+      pthread_mutex_lock(&g_launch_mu);
+      bool dead = g_released;
+      pthread_mutex_unlock(&g_launch_mu);
+      if (!dead) {
+        heard(b, n);
+        (void)!write(c, "1", 1);
+      }
     }
     free(b);
     close(c);
@@ -185,24 +245,64 @@ static bool first_one(void) {
         at += (size_t)w;
       }
       shutdown(c, SHUT_WR);
-      if (read(c, &ok, 1) == 1) return false;
+      if (read(c, &ok, 1) == 1) {
+        close(c);
+        close(lock);
+        return false;
+      }
     }
     close(c);
     if (i >= 150) {
       fprintf(stderr, "已经开着一个了，但它没有回应\n");
+      close(lock);
       return false;
     }
     usleep(30000);
   }
   unlink(a.sun_path); // 上一个留下的
-  srv = socket(AF_UNIX, SOCK_STREAM, 0);
-  fcntl(srv, F_SETFD, FD_CLOEXEC);
-  if (bind(srv, (struct sockaddr *)&a, sizeof a) || listen(srv, 64)) close(srv), srv = -1;
+  int s = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (s >= 0) {
+    fcntl(s, F_SETFD, FD_CLOEXEC);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 64)) {
+      close(s);
+      s = -1;
+    }
+  }
+  pthread_mutex_lock(&g_launch_mu);
+  g_released = false;
+  g_lock_fd = lock;
+  srv = s;
+  snprintf(g_sock_path, sizeof g_sock_path, "%s", s >= 0 ? a.sun_path : "");
+  pthread_mutex_unlock(&g_launch_mu);
   return true; // 现在就能连上来排队，等 launch_ready 了才开始收：先告诉业务自己是怎么启动的，再说后来的
 }
 static void open_mailbox(void) {
   pthread_t t;
-  if (srv >= 0 && !pthread_create(&t, NULL, mailbox, NULL)) pthread_detach(t);
+  if (cur_srv(NULL) >= 0 && !pthread_create(&t, NULL, mailbox, NULL)) pthread_detach(t);
+}
+void launch_release(void) {
+  pthread_mutex_lock(&g_launch_mu);
+  if (g_released) {
+    pthread_mutex_unlock(&g_launch_mu);
+    return;
+  }
+  g_released = true;
+  if (g_sock_path[0]) {
+    unlink(g_sock_path);
+    g_sock_path[0] = 0;
+  }
+  int s = srv, l = g_lock_fd;
+  srv = -1;
+  g_lock_fd = -1;
+  pthread_mutex_unlock(&g_launch_mu);
+  if (s >= 0) {
+    shutdown(s, SHUT_RDWR);
+    close(s);
+  }
+  if (l >= 0) {
+    flock(l, LOCK_UN);
+    close(l);
+  }
 }
 #endif
 
@@ -330,4 +430,6 @@ int launch_auto(int op, char *why, size_t cap) {
   return off ? AUTO_IS_BLOCKED : AUTO_IS_ON;
 }
 #endif
+#else
+void launch_release(void) {}
 #endif

@@ -1649,12 +1649,15 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       }
       if (a == WIN_OP_QUIT) {
         g_force_quit = true;
+        g_logical_vis = false;
+        g_tray_flags = 0;
         if (g_status_item) {
           [NSStatusBar.systemStatusBar removeStatusItem:g_status_item];
           g_status_item = nil;
         }
+        launch_release();
         host_emit(EV_REPLY, req_id, 1, "", 0);
-        if (!headless_mode()) [NSApp terminate:nil];
+        if (!st_spy && !getenv("KUAW_REPL")) [NSApp terminate:nil];
         return;
       }
       host_emit(EV_REPLY, req_id, 0, "", 0);

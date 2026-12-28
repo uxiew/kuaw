@@ -39,7 +39,7 @@ typedef struct {
   void *ud;
 } SigSlot;
 
-static SigSlot g_sigs[64];
+static SigSlot g_sigs[128];
 static int g_nsig;
 static GtkDrawingAreaDrawFunc g_draw_fn;
 static void *g_draw_area;
@@ -78,7 +78,7 @@ static void m_g_free(void *m) { free(m); }
 static void m_g_unref(void *o) { (void)o; }
 static unsigned long m_sig_connect(void *inst, const char *sig, GCallback cb, void *ud, void *destroy, int flags) {
   (void)destroy; (void)flags;
-  if (g_nsig < 64) {
+  if (g_nsig < 128) {
     g_sigs[g_nsig].inst = inst;
     snprintf(g_sigs[g_nsig].sig, sizeof g_sigs[g_nsig].sig, "%s", sig);
     g_sigs[g_nsig].cb = cb;
@@ -667,6 +667,32 @@ int main(void) {
   if (!core_file_drop(DROP_DROP, 32.f, 32.f, "/tmp/linux-drop.json", 20) || g_ev_count != 1 || g_last_ev[0] != EV_DROP || g_last_ev[2] != DROP_DROP || !strstr(g_last_payload, "/tmp/linux-drop.json")) {
     fprintf(stderr, "Linux M13 文件拖放事件异常: ev=%d kind=%u seq=%u payload=%s\n", g_ev_count, g_last_ev[0], g_last_ev[2], g_last_payload);
     return 46;
+  }
+
+  // 8. GtkGestureClick cancel：拖动 <Sortable>（NF_LAZY）中途被桌面弹窗/Alt+Tab 打断时，必须派发 EV_DRAG seq=3 取消态并清空拖拽捕获
+  FB_OP(&f, OP_STYLE, 30, 2 | ((NF_CLICK | NF_DRAG | NF_LAZY) << 16));
+  if (fb_apply(&f)) return 47;
+  core_layout(960, 640);
+  SigSlot *press_sig = NULL, *cancel_sig = NULL, *mot_sig = NULL;
+  for (int i = 0; i < g_nsig; i++) {
+    if (!strcmp(g_sigs[i].sig, "pressed")) press_sig = &g_sigs[i];
+    else if (!strcmp(g_sigs[i].sig, "cancel")) cancel_sig = &g_sigs[i];
+    else if (!strcmp(g_sigs[i].sig, "motion") && !mot_sig) mot_sig = &g_sigs[i];
+  }
+  if (!press_sig || !cancel_sig || !mot_sig) return 48;
+  g_cur_btn = 1;
+  g_ev_count = 0;
+  double gx = g_nodes[30].x + 20.0, gy = g_nodes[30].y + 20.0;
+  ((void (*)(void *, int, double, double, void *))press_sig->cb)(press_sig->inst, 1, gx, gy, press_sig->ud);
+  ((void (*)(void *, double, double, void *))mot_sig->cb)(mot_sig->inst, gx + 18.0, gy + 12.0, mot_sig->ud);
+  if (!core_dragging() || g_last_ev[0] != EV_DRAG || g_last_ev[1] != 30 || g_last_ev[2] != 1) {
+    fprintf(stderr, "Linux NF_LAZY 拖动未启动: dragging=%d kind=%u node=%u seq=%u\n", core_dragging(), g_last_ev[0], g_last_ev[1], g_last_ev[2]);
+    return 49;
+  }
+  ((void (*)(void *, void *, void *))cancel_sig->cb)(cancel_sig->inst, NULL, cancel_sig->ud);
+  if (core_dragging() || g_down_node != 0 || g_last_ev[0] != EV_DRAG || g_last_ev[1] != 30 || g_last_ev[2] != 3) {
+    fprintf(stderr, "Linux GtkGestureClick cancel 未取消拖拽: dragging=%d down=%u kind=%u seq=%u\n", core_dragging(), g_down_node, g_last_ev[0], g_last_ev[2]);
+    return 50;
   }
 
   kuaw_linux_shutdown();

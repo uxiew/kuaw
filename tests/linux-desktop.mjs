@@ -430,6 +430,9 @@ docker(['cp', join(HERE, 'reader.py'), `${NAME}:/root/reader.py`]);
   sh(`printf 'Hidden=true\\n' >> ${AUTO}; ${EXE} auto:get`); l = await got(2);
   sh(`${EXE} auto:off`); l = await got(3);
   check('开机自启：用户在系统里关掉的看得出来，也能取消登记', l[1]?.auto === 'blocked' && l[2]?.auto === 'off' && !sh(`ls ${AUTO}`).trim(), l);
+  kill();
+  daemon(`${EXE} relaunch >/tmp/relaunch.log 2>&1`); l = await got(2); await sleep(250);
+  check('单实例重启（relaunch）：旧进程还没退完，新进程也能接过单实例锁留下来', l.length === 2 && l[0]?.first === true && l[1]?.first === true && l[1]?.args?.join() === 'relaunched' && sh('pgrep -cx launch').trim() === '1', [l, sh('pgrep -af launch; cat /tmp/relaunch.log')]);
   sh('pkill -9 -x launch');
 }
 

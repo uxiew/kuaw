@@ -403,14 +403,22 @@ static HRESULT STDMETHODCALLTYPE w2_on_ctrl_created(void *self, HRESULT hr, void
   W2ComCb *cb = (W2ComCb *)self;
   if (FAILED(hr) || !ctrl) return S_OK;
   static const GUID CTRL3 = {0xf9614724, 0x5d2b, 0x41dc, {0xae, 0xf7, 0x73, 0xd6, 0x2b, 0x51, 0x54, 0x3b}}; // ICoreWebView2Controller3，包含 Controller2 的方法。很老的运行时没有，就维持系统默认
-  void *c3 = NULL, *wv2 = NULL;
+  static const GUID WV2_13 = {0xf75f09a8, 0x667e, 0x4983, {0x88, 0xd6, 0xc8, 0x77, 0x3f, 0x31, 0x5e, 0x84}}; // ICoreWebView2_13：取 Profile 固定浅色默认配色，免得深色 Windows 把没写底色的网页染成 #121212 黑底黑字
+  void *c3 = NULL, *wv2 = NULL, *wv13 = NULL, *prof = NULL;
   if (SUCCEEDED(W2_CALL2(ctrl, 0, const GUID *, &CTRL3, void **, &c3)) && c3) {
-    W2_CALL1(c3, 27, UINT32, 0xffffffffu); // 网页没写底色时用白的，和浏览器、macOS 一样。不设的话深色系统上是黑底黑字
+    W2_CALL1(c3, 27, UINT32, 0xffffffffu); // 网页没写底色时用白的，和浏览器、macOS 一样
     W2_CALL1(c3, 31, BOOL, FALSE);         // 别自己跟着显示器变缩放，由 w2_sync_slot_here 按窗口的来，两边才不会对不上
   }
   if (FAILED(W2_CALL1(ctrl, 25, void **, &wv2)) || !wv2) {
     if (c3) W2_CALL0(c3, 2);
     return S_OK;
+  }
+  if (SUCCEEDED(W2_CALL2(wv2, 0, const GUID *, &WV2_13, void **, &wv13)) && wv13) {
+    if (SUCCEEDED(W2_CALL1(wv13, 105, void **, &prof)) && prof) {
+      W2_CALL1(prof, 9, int, 1); // COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT = 1；网页写了自己的底色或 color-scheme 照旧按网页的画
+      W2_CALL0(prof, 2);
+    }
+    W2_CALL0(wv13, 2);
   }
   W2_CALL0(ctrl, 1);
 

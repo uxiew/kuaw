@@ -801,7 +801,7 @@ static const char *replace_exe_utf8(const char *staged, const char *target_arg) 
 static bool relaunch_exe_utf8(const char *target_arg, const char *raw_args) {
   char self_buf[1024];
   const char *target = (target_arg && target_arg[0]) ? target_arg : (self_exe_utf8(self_buf, sizeof self_buf) ? self_buf : NULL);
-  if (!target || !target[0]) return false;
+  if (!target || !target[0] || !exists_utf8(target)) return false;
   char *dup_args = (raw_args && raw_args[0]) ? strdup(raw_args) : NULL;
   char *argv[20];
   int argc = 0;
@@ -827,6 +827,7 @@ static bool relaunch_exe_utf8(const char *target_arg, const char *raw_args) {
       pos += (size_t)_snwprintf(cmdw + pos, 4096 - pos, L" \"%ls\"", aw);
     }
   }
+  launch_release(); // 先放开单实例锁与收信口，免得新进程在我们完全退出前把自己当成第二个实例转交后自退
   STARTUPINFOW si;
   PROCESS_INFORMATION pi;
   memset(&si, 0, sizeof si);
@@ -840,6 +841,7 @@ static bool relaunch_exe_utf8(const char *target_arg, const char *raw_args) {
   free(dup_args);
   return ok != 0;
 #elif defined(__APPLE__)
+  launch_release();
   posix_spawn_file_actions_t fa;
   posix_spawn_file_actions_init(&fa);
   posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
@@ -853,6 +855,7 @@ static bool relaunch_exe_utf8(const char *target_arg, const char *raw_args) {
   free(dup_args);
   return rc == 0;
 #else
+  launch_release();
   pid_t pid = fork();
   if (pid < 0) { free(dup_args); return false; }
   if (pid == 0) {

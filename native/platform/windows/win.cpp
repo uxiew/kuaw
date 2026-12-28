@@ -2539,6 +2539,7 @@ static void exec_async_cmd(CmdMsg *cm) {
     } else if (cm->a == WIN_OP_QUIT) {
       g_force_quit = true;
       if (g_tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray_added = false; }
+      launch_release();
       host_emit(EV_REPLY, cm->req, 1, "", 0);
       DestroyWindow(g_main_ws.win);
     } else {

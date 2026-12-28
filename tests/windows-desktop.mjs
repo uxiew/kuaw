@@ -72,6 +72,12 @@ check('没有失败项，退出码是 0', rep?.failed === 0 && r.status === 0, {
   await go(['auto:off']).done; l = await got(n + 2);
   check('开机自启：能开能关，注册表里是带引号的完整路径', l[n]?.auto === 'on' && key.includes(`"${exe3}" --kuaw-login`) && l[n + 1]?.auto === 'off' && !reg('query', RUN, '/v', 'dev.kuaw.launchprobe').includes('launchprobe'), [l.slice(n), key]);
   for (const p of alive) p.kill();
+  await nap(250);
+  rmSync(out, { force: true });
+  const old = go(['relaunch']); await old.done; l = await got(2); await nap(250);
+  const ps = spawnSync('powershell', ['-NoProfile', '-Command', `(Get-Process 'launch probe' -ErrorAction SilentlyContinue | Measure-Object).Count`], { encoding: 'utf8' }).stdout?.trim();
+  check('单实例重启（relaunch）：旧进程还没退完，新进程也能接过单实例锁留下来', old.code === 0 && l.length === 2 && l[0]?.first === true && l[1]?.first === true && l[1]?.args?.join() === 'relaunched' && ps === '1', [old.code, l, ps]);
+  spawnSync('taskkill', ['/F', '/IM', 'launch probe.exe']);
   reg('delete', 'HKCU\\Software\\Classes\\kuawwin', '/f');
 }
 finish();

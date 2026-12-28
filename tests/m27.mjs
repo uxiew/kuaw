@@ -55,6 +55,16 @@ async function suite(tag, bin) {
   await q.done; await until(() => read(out).length === 11);
   check(`${tag}：没打成 .app 时，开机自启说得清为什么不行`, read(out)[10]?.auto === 'unsupported' && read(out)[10].why.includes('.app'), read(out)[10]);
   for (const p of alive) p.kill('SIGKILL');
+  await Promise.all(alive.map(p => p.done));
+  rmSync(out);
+  const old = run(bin, ['relaunch'], { out });
+  await old.done;
+  await until(() => read(out).length === 2);
+  await sleep(180); // 等超过旧进程退出延迟，确认重启出的新进程没被旧进程当成第二实例吸走自退
+  const rl = read(out), realBin = realpathSync(bin);
+  const kept = spawnSync('pgrep', ['-f', `${realBin} relaunched`]);
+  check(`${tag}：开了单实例的应用调 relaunch 自更新重启，旧进程还没退完新进程也能当主实例留下来`, old.code === 0 && rl.length === 2 && rl[0]?.first === true && rl[1]?.first === true && rl[1]?.args?.join() === 'relaunched' && kept.status === 0, [old.code, rl, kept.stdout?.toString()]);
+  spawnSync('pkill', ['-9', '-f', `${realBin} relaunched`]);
 }
 const built = project('launch-built', { protocols: ['kuawtest'], appId: 'dev.kuaw.m27built' }), packed = project('launch-packed', { singleInstance: true, appId: 'dev.kuaw.m27packed' }), many = project('launch-many', {}), rel = project('launch-app', { protocols: ['kuawm27'], appId: 'dev.kuaw.m27app' });
 const bins = { built: join(dir, 'built'), packed: join(dir, 'packed'), many: join(dir, 'many') };

@@ -546,6 +546,7 @@ const PackInfo *pack_load(void);                   // O(1) 读取 kuaw pack 注�
 // 返回 false = 已经开着一个，参数交给它了，直接退出。front 在后台线程上调，要自己回主线程把窗口弄到前面；token 是桌面给的激活凭证
 bool launch_begin(const char *meta, int ac, char **av, void (*front)(const char *token));
 void launch_ready(bool login);                     // 业务起来之后调一次，发第一个 EV_LAUNCH
+void launch_release(void);                         // 主动重启或退出前放开单实例锁与收信口，免得拉起的新进程把参数交回正在退出的旧进程后自退
 void launch_say(const char *s, size_t n);          // 发一个 EV_LAUNCH，s 就是 payload
 void launch_links(void);                           // 登记自定义链接（只有 Windows 要自己登记）
 int launch_auto(int op, char *why, size_t cap);    // 开机自启。op 是 AUTO_*，返回 AUTO_FAIL / AUTO_IS_*

@@ -1252,6 +1252,7 @@ static int exec_cmd_idle(void *ud) {
       } else host_emit(EV_REPLY, mc->req, 0, "", 0);
     } else if (mc->a == WIN_OP_QUIT) {
       g_quit = true;
+      launch_release();
       host_emit(EV_REPLY, mc->req, 1, "", 0);
     } else {
       host_emit(EV_REPLY, mc->req, 0, "", 0);
@@ -1447,6 +1448,13 @@ static void on_released(void *gesture, int n_press, double x, double y, void *ud
   core_set_mods(0);
   lx_relayout();
   sync_cursor_gtk((float)x, (float)y);
+}
+static void on_cancel(void *gesture, void *seq, void *ud) {
+  (void)gesture; (void)seq;
+  if (!here(ud) || !(g_down_node || core_dragging())) return;
+  core_pointer_up(-1e9f, -1e9f);
+  core_set_mods(0);
+  lx_redraw();
 }
 static int on_scroll(void *ctrl, double dx, double dy, void *ud) {
   (void)ctrl; (void)dx;
@@ -1749,6 +1757,7 @@ static void lx_make(const char *title, int w, int h) {
   G.gtk_gesture_single_set_button(clk, 0);
   G.g_signal_connect_data(clk, "pressed", (GCallback)on_pressed, at, NULL, 0);
   G.g_signal_connect_data(clk, "released", (GCallback)on_released, at, NULL, 0);
+  G.g_signal_connect_data(clk, "cancel", (GCallback)on_cancel, at, NULL, 0);
   G.gtk_widget_add_controller(g_area, clk);
 
   void *scr = G.gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL_K);
