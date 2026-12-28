@@ -49,7 +49,14 @@ function exec(cmd, args, env = {}, cwd) {
   });
 }
 
-export async function fetchSources(log = () => {}) {
+const running = new Map();
+/** 同一个进程里同时开几个构建、都缺同一份源码时只下一次。各下各的会共用一个临时目录，先下完的把它搬走，后面的就报 ENOENT */
+const shared = (key, make) => {
+  if (!running.has(key)) running.set(key, make().finally(() => running.delete(key)));
+  return running.get(key);
+};
+export const fetchSources = log => shared('src', () => fetchLocked(log));
+async function fetchLocked(log = () => {}) {
   await Promise.all(Object.entries(LOCK).map(async ([name, { repo, commit }]) => {
     const dir = join(SRC, name), stamp = join(dir, '.commit');
     if (existsSync(stamp) && readFileSync(stamp, 'utf8') === commit) return;
@@ -176,7 +183,8 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
   return out;
 }
 
-export async function fetchSqliteSource(log = () => {}) {
+export const fetchSqliteSource = log => shared('sqlite', () => fetchSqlite(log));
+async function fetchSqlite(log = () => {}) {
   const dir = join(SRC, 'sqlite'), stamp = join(dir, '.sha256');
   if (existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === SQLITE_LOCK.sha256 && existsSync(join(dir, 'sqlite3.c'))) return;
   const mirror = process.env.KUAW_SQLITE_ZIP?.trim();
