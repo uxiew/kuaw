@@ -1,4 +1,4 @@
-// Linux 桌面原生宿主（Wayland / X11 GTK4 + PangoCairo + Cairo 硬件/矢量路径 + xdg-desktop-portal）：
+// Linux 桌面原生宿主（Wayland / X11 GTK4 + PangoCairo + Cairo，画在内存位图上 + xdg-desktop-portal）：
 // - 通过 dlopen 动态绑定系统 libgtk-4.so.1 / libpangocairo-1.0.so.0 / libcairo.so.2，构建期零 sysroot 依赖；
 // - 文字排版与中日韩折行由 PangoLayout 驱动，圆角边框、滚动条与 <Svg>/<Icon> 三次贝塞尔曲线由 Cairo 抗锯齿绘制；
 // - 三态共享原生输入框（GtkText 单行、GtkText 密码框、GtkTextView 多行框）原生接入 Wayland zwp_text_input_v3 / IBus / Fcitx5

@@ -1,4 +1,4 @@
-// 零 C 内核体积膨胀的跨平台硬件矢量微图表包（@kuaw/charts）：
+// 零 C 内核体积膨胀的跨平台矢量微图表包（@kuaw/charts）：
 // 直接将时序序列经 LTTB（Largest-Triangle-Three-Buckets）保峰降采样后编译为 <Svg>（K_SVG）三次贝塞尔与几何指令流，
 // 由 CoreGraphics / Direct2D / Cairo / Skia 原生矢量管线光栅化，天然继承 text-* 主题色零延迟热切。
 import { h, type FunctionalComponent } from '@vue/runtime-core';

@@ -1,4 +1,4 @@
-// @kuaw/ui 跨平台桌面、终端与生产力工作台 24×24 硬件矢量图标集（零图片资源依赖、自动跟随主题色）。
+// @kuaw/ui 跨平台桌面、终端与生产力工作台 24×24 矢量图标集（零图片资源依赖、自动跟随主题色）。
 import { h, type FunctionalComponent } from '@vue/runtime-core';
 import type { StyleProps } from '@kuaw/runtime';
 import type { AriaRole, BaseProps } from '@kuaw/vue';

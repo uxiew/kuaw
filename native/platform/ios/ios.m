@@ -1,5 +1,5 @@
 // iOS 平台层与宿主（UIKit + CoreText + CoreGraphics + CADisplayLink + UIAccessibility + NSURLSession 流式）：
-// - 文字测量、折行、圆角边框与 <Svg>/<Icon> 三次贝塞尔矢量全部由 CoreText / CoreGraphics 硬件光栅化；
+// - 文字测量、折行、圆角边框与 <Svg>/<Icon> 三次贝塞尔矢量全部由 CoreText / CoreGraphics 光栅化（在 CPU 上算）；
 // - 三态共享系统输入控件（UITextField / secureTextEntry UITextField / UITextView），通过 markedTextRange 严密保护中文拼音组词；
 // - 触屏按下/滑动/抬起接入微内核 core_touch_*，松手后由 CADisplayLink（60~120Hz ProMotion）驱动帧率无关指数衰减惯性滑行；
 // - 整包与实时流式 fetch() 统一走系统原生 NSURLSessionDataDelegate（免 libcurl，支持 HTTPS 系统证书与 AbortController 即时取消）。

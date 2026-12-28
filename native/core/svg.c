@@ -1,6 +1,6 @@
 // C11 零依赖 SVG 矢量路径编译器：支持完整 W3C SVG Path 语法（M/L/H/V/C/S/Q/T/A/Z，含椭圆弧与二次曲线升阶）
 // 以及完整 <svg viewBox="..."> 片段（<path> / <circle> / <rect> / <line> / <polyline> / <polygon>），
-// 编译为归一化三次贝塞尔指令流，交由 macOS CoreGraphics 与 Windows Direct2D 硬件矢量光栅化，体积开销 < 8 KB。
+// 编译为归一化三次贝塞尔指令流，交由 macOS CoreGraphics 与 Windows Direct2D 光栅化，体积开销 < 8 KB。
 #include "kuaw.h"
 #include <ctype.h>
 #include <math.h>

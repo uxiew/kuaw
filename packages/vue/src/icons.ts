@@ -1,4 +1,4 @@
-// 内置跨端桌面与移动工作台 24×24 硬件矢量图标库（零外部图标包体积膨胀）。
+// 内置跨端桌面与移动工作台 24×24 矢量图标库（零外部图标包体积膨胀）。
 import { h, type FunctionalComponent } from '@vue/runtime-core';
 import type { StyleProps } from '@kuaw/runtime';
 import type { AriaRole, BaseProps } from './primitives.ts';
