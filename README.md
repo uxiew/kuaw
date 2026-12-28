@@ -36,7 +36,7 @@ npm run dev        # 开窗口，改代码立刻生效
 | 平台目标 | 当前成熟度等级 | 已完成的真实工具链与宿主实证 | 晋升 `v1.0.0` 前待补齐的物理真机项 |
 | --- | --- | --- | --- |
 | **macOS (`arm64` / Universal)** | **真机真窗口已实测** | 本机 AppleClang 编译、AppKit 真窗口、`WKWebView` OAuth、`pixdiff` 零像素误差、`.app`/`.dmg` 启动与原地热自更新全绿 | Developer ID 商业证书签名与 Apple 公证（`notarytool`）异机双击实测 |
-| **Windows 11 (`x64`)** | **真机真窗口已实测** | `zig c++` 交叉编译 PE64，**Windows 11 25H2（Build 26200，150% DPI）真机**通过 Direct2D/DirectWrite、Mica/Acrylic 云母材质、RichEdit 中文输入法与 `--self-test` 全绿 | 商业 Authenticode 证书 `signtool` 签名与 Windows 真机 `WebView2` 实测 |
+| **Windows 11 (`x64`)** | **真机真窗口已实测** | `zig c++` 交叉编译 PE64，**Windows 11 25H2（Build 26200，150% DPI）真机**通过 Direct2D/DirectWrite、Mica/Acrylic 云母材质、RichEdit 中文输入法与 `--self-test` 全绿；双屏 150% / 100% 之间来回搬终端和 `WebView2` 不重载、不糊 | 商业 Authenticode 证书 `signtool` 签名 |
 | **Linux (`x64` / `arm64`)** | **Docker 里的真 GTK4 桌面已实测（待物理机）** | Docker 里起真 GTK4 桌面，X11 和 Wayland 都用模拟键鼠和 fcitx5 拼音操作过；`zig cc` 零 sysroot 产出 `glibc 2.28` 单文件 ELF64，在真实 Linux `aarch64` 内核（`glibc 2.36`）实跑 `/proc/self/exe` 2 万行首帧 `~40 ms`、SQLite 3.55.0 FTS5 + WebView 原生扩展与无 GTK4 优雅降级，`.deb` 通过真实 `dpkg-deb --info/--contents` 校验 | Ubuntu 24.04+ Wayland 物理桌面安装 `.deb`、Fcitx5/IBus 中文输入与 `WebKitGTK 6.0` 真窗口实测 |
 | **iOS (`arm64`)** | **真 Xcode `iphoneos` + `iphonesimulator` 全链路 Mach-O 已编（待真机）** | `kuaw eject ios` 通过 `plutil -lint` 与 `xcodebuild -list`，双切片 `KuawCore.xcframework`（`sqlite+keychain+webview`）经真实 Xcode `iphoneos` 与 `iphonesimulator` SDK `clang -Wall -Wextra -Werror` 完整链接出 iOS 真机与模拟器 Mach-O 可执行程序 | Apple 开发者证书签名、物理 iPhone/iPad 真机触控/软键盘/分享与 TestFlight 实测 |
 | **Android (`arm64-v8a`)** | **真 `aapt2` + `d8` + `16 KB` `STORE` + `apksigner` V2/V3 `.apk` 已编（待真机）** | `kuaw eject android` 自动探测本机 SDK 生成 `local.properties`，`CMakeLists.txt` 编出 `16 KB` 页对齐 `libkuaw.so`，经真实 `aapt2` + `javac -Werror` + `d8`（`classes.dex`）+ AOSP `0xD935` `16 KB` 未压缩对齐（`.aar`/`.apk`）+ `zipalign -c` + `apksigner verify` 产出 V2/V3 签名 `.apk` | Android 14～17（含 16KB 页设备）物理真机安装 APK 实测触控、输入法、分享与 WebView OAuth |
@@ -47,8 +47,8 @@ npm run dev        # 开窗口，改代码立刻生效
 
 | 指标 | macOS arm64 | Windows 11 x64 | Linux x64 / arm64 | iOS / Android 移动端（无 JIT） |
 | --- | --- | --- | --- | --- |
-| **默认单文件发布体积（`inspector`）** | **`1.17 MB`** (`1,226,464 B`) | **`1.34 MB`** (`1,409,024 B`) | x64 **`1.18 MB`** (`1,233,272 B`) / arm64 **`1.12 MB`** (`1,177,632 B`) | 双切片 `.xcframework` / `16 KB` 对齐 `.aar` & `.apk` |
-| **独立实战项目 [`Kex`](https://github.com/uxiew/kex)（`--ext pty,keychain` + `@kuaw/ui`）** | **`1.39 MB`** (`1,458,240 B`) | **`1.55 MB`** (`1,628,160 B`) | x64 **`1.38 MB`** (`1,450,768 B`) | 0 非系统动态库、0 本机路径泄漏 |
+| **默认单文件发布体积（`inspector`）** | **`1.11 MB`** (`1,165,136 B`) | **`1.28 MB`** (`1,343,488 B`) | x64 **`1.16 MB`** (`1,217,984 B`) / arm64 **`1.11 MB`** (`1,159,424 B`) | 双切片 `.xcframework` / `16 KB` 对齐 `.aar` & `.apk` |
+| **独立实战项目 [`Kex`](https://github.com/uxiew/kex)（`--ext pty,keychain` + `@kuaw/ui`）** | **`2.11 MB`** (`2,209,424 B`) | **`2.82 MB`** (`2,956,288 B`) | x64 **`2.76 MB`** (`2,894,808 B`) | 0 非系统动态库、0 本机路径泄漏 |
 | **系统库依赖** | 仅系统 AppKit / CoreText / ImageIO（Carbon 按需 `dlopen`） | 仅 Win10+ 系统自带 DLL（`Shell_NotifyIconW` / WIC COM） | 仅 `glibc 2.28`（GTK4 / GdkPixbuf 运行时 `dlopen`） | 仅系统 UIKit / ImageIO / Android NDK `liblog` |
 | **零 C 编译器秒级封包（`kuaw pack`）** | **`0.27～0.35 秒`**（纯 JS SHA-256 重签） | **`0.27～0.42 秒`**（PE Overlay） | **`0.27～0.61 秒`**（ELF64 Overlay） | Xcode / Android Gradle 原生集成 |
 | **冷启动至 2 万行首帧绘完** | **`134 ms`**（无头 **`12.9 ms`**） | **`79.7 ms`**（净开销 `32.3 ms`） | 同架构双线程微内核直出 | **`33.5 ms`**（390×844 @ 3x，门禁 `< 200 ms`） |
@@ -129,7 +129,7 @@ node packages/cli/bin/kuaw.mjs update-keygen --out ./keys
 node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/kuaw-update.key --base-url <静态发布目录URL> /tmp/kuaw-build/dist/
 node packages/cli/bin/kuaw.mjs npm-pack
 
-# 5. 运行全套自动化验收门禁（40 步，本机约 7 分钟）
+# 5. 运行全套自动化验收门禁（44 步，本机约 7 分钟）
 pnpm test
 ```
 

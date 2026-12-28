@@ -51,7 +51,7 @@ node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/k
 # 8. 把 @kuaw/*（含 @kuaw/ui 与 @kuaw/updater 共 7 个包）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
 node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
-# 9. 运行全套或单项自动化验收门禁（全量 39 步 1016 项）
+# 9. 运行全套或单项自动化验收门禁（全量 44 步 1,340 项）
 node packages/cli/bin/kuaw.mjs test
 node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m21 m22 m24 hygiene
 ```
@@ -845,10 +845,11 @@ void exts; void res.buffer;
      --key ./keys/kuaw-update.key \
      --base-url <静态发布目录URL> \
      --notes "修复代理规则导入性能" \
-     --out /tmp/kuaw-build/dist/latest.json \
-     /tmp/kuaw-build/dist/
+     --out ./site/latest.json \
+     ./rel/MyApp.app ./rel/my-app-1.2.0-windows-x64.exe
    ```
-   清单旁边还会多出几个 `.delta` 文件，那是**增量包**，和程序一起传上去：用户只下变了的部分。改一行业务代码，实测 Kex 的 macOS 版从 2155 KB 降到 140 KB，Windows 从 2913 KB 降到 150 KB。
+   `site` 目录里就是要上传的全部文件。macOS 要把**整个 `.app`** 交给它：程序的签名认着 `Info.plist`，只换程序的话，更新后签名失效，版本号也停在旧的。交了 `.app`，变了的那几个文件会跟着一起换。
+   其中 `.delta` 结尾的是**增量包**：用户只下变了的部分。改一行业务代码，实测 Kex 的 macOS 版从 2169 KB 降到 154 KB，Windows 从 2927 KB 降到 163 KB。
 3. **在应用中接入响应式 `useUpdater()`（或命令式 `checkUpdate` / `downloadAndInstall`）**：
    ```vue
    <script setup lang="ts">
@@ -881,6 +882,8 @@ void exts; void res.buffer;
 - **什么时候能用上**：新旧两版是同一版 kuaw 打出来的。换了 kuaw 版本、加了扩展，原生部分就变了，会自动改下整包，控制台有一行说明。
 - **没传、传错、下坏了都不影响更新**，同样自动改下整包。拼出来的文件要和签过名的整包摘要一字不差才会用。
 - 用 `kuaw pack` 或 `kuaw release` 出的程序才有。`kuaw build` 把业务代码编进了程序内部，没有能复用的部分。macOS 通用二进制（两种芯片合一）只能省一半左右，想省得多就按芯片分开发。
+- **用 `.deb` 装的 Linux 版更新不了自己**：程序在 `/usr/bin`，普通用户写不进去，要走包管理器。解压 `.tar.gz` 用的可以。
+- **开了单实例也能放心重启**：拉起新版本之前会先把锁放开，不会出现“新的以为旧的还在，自己退了”。
 - 想知道这次有没有用上，看 `downloadUpdate()` 返回的 `downloaded`，比 `size` 小就是用上了。
 
 安全边界与宿主替换行为：

@@ -453,6 +453,7 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
    - **`delta` 里的字段没有签名，也不能当真**：写坏了就当没有；下载量不许超过它自己写的大小；拼完必须和签过名的 `size`、`sha256` 对上。`stage()` 是唯一的放行口，整包和增量都走它，别另开一条。
    - **原生那一段由 `packer.ts` 的 `nativeSpan()` 算**，不含文件头（里面记着载荷大小、签名位置）和 Windows 的资源段（里面有版本号）。改封包布局时要一起看，算大了只是每次都退回整包，不会装坏。
    - **`kuaw release` 带扩展的应用，也是先编空壳再封 JS**。把 JS 编进代码段的话，改一行业务代码整个程序的字节就全变了。
+   - **macOS 的 `.app` 要连别的文件一起换**（`latest.json` 里的 `bundle`）：程序的签名里记着 `Info.plist` 的摘要，只换程序，`codesign --verify` 就报 `invalid Info.plist`，访达里的版本号也不变。每个文件各有一枚签名，签名记录的平台那一栏写成 `平台:位置`，所以拿别的文件来顶替会被拒收。客户端只下和手上不一样的，平时就是 `Info.plist` 一个。
 4. **三端运行中二进制原子替换铁律**：
    - **macOS / Linux 严禁原地 `open(exe, O_WRONLY | O_TRUNC)` 覆写**：Linux 内核对正在映射执行的 inode 直接返回 `ETXTBSY`；macOS Apple Silicon 内核按 vnode 缓存代码签名页哈希，原地改写运行中 vnode 会当场触发 `amfid` `SIGKILL`。必须先写入同目录新建临时文件（新 inode），继承可执行权限位后再调 `rename(staged, target)` 原子切换目录项（跨挂载点 `EXDEV` 时回退同目录临时副本 + `fsync` + `rename`）。
    - **Windows 双步移位与自动回滚/清理**：Windows 锁死运行中 `.exe` 的写入与删除，但允许同卷重命名。`replaceExe` 先 `MoveFileExW(target, target.old, MOVEFILE_REPLACE_EXISTING)`，再将已校验通过的新文件移入 `target`（若第二步失败立即把 `target.old` 移回 `target` 保底），新进程下次启动在 `js_run` 入口调用 `cleanup_old_exe()` 静默删除 `<exe>.old`。
@@ -560,6 +561,7 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 
 - **我们自己的参数到 `--` 为止**，登记链接时一律写成 `程序 -- "%1"`。程序认得 `--child <程序>`（开发用），少了 `--`，网页里一个带引号的链接就能让它启动任意程序。
 - **锁和套接字要带 `CLOEXEC`**，不然终端里开的程序会继承锁，应用退了也再打不开。
+- **自己重启自己时，要先放锁再拉新进程**（`launch_release`）。新进程起来时旧的往往还没退完，不放的话它会把参数交回去、自己退掉，结果两个都没了。`js.c` 通过 `g_before_relaunch` 间接调，直接调会把窗口代码链进无头宿主。
 - **先说自己是怎么启动的，再收别人转交的**：套接字一开始就能连、能排队，等业务起来（`launch_ready`）才开始收，所以 `first: true` 的那条一定在最前面。
 - **macOS 的几个系统事件要在 `NSApplicationWillFinishLaunching` 里接**。更早会被 `NSApp` 自己的盖掉，更晚赶不上带着应用启动的那个链接。
 - **Windows 转交前要让出前台权**（`AllowSetForegroundWindow`），Linux 要带上 `XDG_ACTIVATION_TOKEN`，不然窗口到不了前面，只在任务栏上闪。
@@ -568,19 +570,19 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 
 ## 22. M1–M24（`v0.7.0` Beta）量化验收门禁
 
-所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 **40 步 1,076 项**。
+所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 **44 步 1,340 项**。
 
 推到 GitHub 后三个平台同时跑，互不等待（`.github/workflows/ci.yml`）：
 
-- **macOS**：上面 40 步里的 26 步。没跑的是要安静机器才量得准的（滚动、热更新、断点）和要 Docker 的。
+- **macOS**：上面 44 步里的 31 步。没跑的是要安静机器才量得准的（滚动、热更新、断点）和要 Docker 的。
 - **Windows**：`tests/windows-desktop.mjs`，在真 Windows 上现编示例应用，开真窗口跑 `--self-test`。失败时去运行页面下载 `windows-selftest`，里面有报告和截图。
 - **Linux**：`tests/linux-desktop.mjs`，就是下面第 13 项。
 
 想在合并前先看结果，推一个 `ci/` 开头的分支。打 `v*` 标签时三个平台都过才会发布。
 
 1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、M21–M24 系统与应用原生服务、C11 VSync 旋转与循环/往返动效、`ext-pty` VT100/双宽/主备屏/OSC 7501 rev 0.4/OSC 52/OSC 7577 状态机、OS 原生位图、模态焦点陷阱、实时流式 HTTP、触屏物理、软键盘避让/生命周期/系统分享、4K 脏矩形归并与静态选区/文件拖放全覆盖**：`unit` 微内核单测 **236/236 全过**；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
-2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 & M21–M24 全栈联调及定制扩展基底秒级封包**：`vue-tsc` 严格类型反查 **74/74** 全过；`m21`（跨平台系统 API + `@kuaw/ui` `<Badge>` `+2,307 B < 2,500 B` 摇树与全组件无头交互）**4/4** 全过；`m22`（`--ext pty` + `kex`/`rex` CLI 实时协作 + 轻量示例 `examples/hello` `< 1.20 MB` 与 `examples/pty-mini` `< 1.35 MB` 单文件审计）**7/7** 全过；`m24`（15 套动态图标 + 7 种 PCM 耳标音 + `hiddenInset` 顶栏/全屏/菜单事件 + OSC 7501 `?` 握手/OSC 52/OSC 7577 + 三级 `Session -> Window -> Block` 拓扑重启恢复）**4/4** 全过；`init` **8/8**、`kuaw-headless` **26/26**（`ASan` **24/24**）、`m8` **12/12**（四端 `kuaw-stub-*` 零扩展膨胀：`1,045,872` / `1,224,192` / `1,048,600` / `992,992 B`）、`pack` **16/16**、`hygiene` **9/9** 全过。
-3. **五端体积、真实 Linux `aarch64` 内核运行、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.17 MB`** (`1,226,464 B`)、Linux arm64 **`1.12 MB`** (`1,177,632 B`)、Linux x64 **`1.18 MB`** (`1,233,272 B`)（均 `< 1.2 MB`），Windows x64 **`1.34 MB`** (`1,409,024 B`，`< 1.5 MB`)；轻量终端示例 `examples/pty-mini`（`--ext pty` + `@kuaw/ui`）macOS `< 1.35 MB`，独立生产仓库 [`Kex`](https://github.com/uxiew/kex)（`--ext pty,keychain` + `@kuaw/ui`）macOS **`1.39 MB`** (`1,458,240 B`)、Linux x64 **`1.38 MB`** (`1,450,768 B`)、Windows x64 **`1.55 MB`** (`1,628,160 B`)，均 **0 非系统动态库**；`m5` **18/18**、40 万帧 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
+2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 & M21–M24 全栈联调及定制扩展基底秒级封包**：`vue-tsc` 严格类型反查 **74/74** 全过；`m21`（跨平台系统 API + `@kuaw/ui` `<Badge>` `+2,307 B < 2,500 B` 摇树与全组件无头交互）**4/4** 全过；`m22`（`--ext pty` + `kex`/`rex` CLI 实时协作 + 轻量示例 `examples/hello` `< 1.20 MB` 与 `examples/pty-mini` `< 1.35 MB` 单文件审计）**7/7** 全过；`m24`（15 套动态图标 + 7 种 PCM 耳标音 + `hiddenInset` 顶栏/全屏/菜单事件 + OSC 7501 `?` 握手/OSC 52/OSC 7577 + 三级 `Session -> Window -> Block` 拓扑重启恢复）**4/4** 全过；`init` **8/8**、`kuaw-headless` **26/26**（`ASan` **24/24**）、`m8` **12/12**（四端 `kuaw-stub-*` 里没混进扩展，基线数字写在 `tests/m8.mjs`）、`pack` **16/16**、`hygiene` **9/9** 全过。
+3. **五端体积、真实 Linux `aarch64` 内核运行、移动端无 JIT 120Hz 满帧与内存安全验证**：各平台体积见 [README](../README.md#多端基准实测指标v070--m21m24)，每次编译都会查上限（macOS、Linux 1.2 MB，Windows 1.5 MB，不带扩展）和有没有非系统动态库；`m5` **18/18**、40 万帧 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
 4. **静态下沉、npm 包与发布包（`m9`，57 项）**：同一界面下沉开、关两种产物跑同一套操作，每步逐节点比整棵树，`ASan + UBSan` 下重跑一遍；`v-if` 装拆 50 轮节点和编号零泄漏；7 个 npm 包解到仓库外、在没有编译器的 `PATH` 里封包、开发、类型检查；五个平台的发布包逐个拆开核对，macOS 的真的启动，Windows 的模拟签名后确认载荷还在。
 5. **动画与毛玻璃（`m10`，70 项）**：无头宿主用虚拟时钟逐毫秒推进，进场、退场、中途反向、折叠面板、弹窗焦点、业务线程卡死、减弱动态效果逐项核对，`ASan + UBSan` 下重跑一遍；三种过渡同时连点 200 次，节点一个不漏、最大编号不涨；macOS 真窗口上确认帧时钟播完就停。
 6. **富文本与等宽（`m11`，46 项）**：20 个嵌套 `<Span>` 只多 1 个原生节点；中英 Emoji 混排的字节区间逐字节核对；换主题、分段增删 400 次、1200 种样式同时在用时编号不涨也不串色，`ASan + UBSan` 下重跑一遍；macOS 真窗口上数像素，确认折行的两行都有底色、截断行的底色停在省略号前、等宽输入框点进去字不跳。

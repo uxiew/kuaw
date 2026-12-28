@@ -1,6 +1,6 @@
 # `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M24 · 当前 `v0.7.0` Beta）
 
-核对日期：2026-12-28
+核对日期：2026-12-29
 配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
 
 ## 1. 核心路线辨析：`createRenderer`（V-A）与非 DOM `Vapor IR`（V-B）
@@ -66,6 +66,8 @@
 
 ## 4. 下一阶段演进规划：v1.1 → v2.0（M6 → M9）
 
+> **这里的 v1.0～v2.2 不是发布版本**，是早期内部里程碑的编号，留着只为对得上当时的报告。`kuaw` 现在是 `0.7.0`，处在 0.x 开发期，接口还会改，没有发布过 1.0。
+
 在 v1.0（M0–M5）完成五端渲染内核、响应式视口与基础开发闭环后，后续迭代必须严守**三条架构铁律**：
 1. **死守微内核体积与纯粹性红线**：主单文件体积始终控制在 macOS / Linux `< 1.2 MB`、Windows `< 1.5 MB`，**绝不把重型垂直能力硬塞进必选 C 微内核**；
 2. **能在纯 ESM + 现有 `K_SVG` / `K_VLIST` 原语之上构建的高阶组件，一律沉淀为可摇树的 `@kuaw/*` 上层包**；
@@ -86,7 +88,7 @@ M0–M9 规划的内容已全部交付。还没有在真实环境里走通、需
 
 1. **正式签名与公证**：代码路径都在，但需要 Apple Developer ID 证书和 Windows 代码签名证书才能实测。
 2. **Windows 11 真机已复核发布包**：已在 Windows 11 25H2（Build 26200，150% DPI）真机核验 `100% / 125% / 150% / 200%` 四档 32 位图标精确选档与 `--self-test` `36/36` 全绿；带真实商业证书的 `signtool` 签名待接入证书后补测。
-3. **公网标签与 `v0.5.1` Beta 版本回归治理**：远端早期曾推送 `v2.1.0`、`v2.1.1` 与 `v2.2.0` 内部里程碑标签（尚未向 `npmjs.com` 发布过包）。经总架构师审校，在 Linux Wayland 物理桌面、iOS 物理真机与 Android 物理真机终验完成前，全仓回归 **`0.x`（当前 `v0.5.1` Pre-1.0 Beta，已完成五端全部代码能力齐平及本机真实 Linux `aarch64` 内核、Xcode 双端 SDK Mach-O 链接与 Android `aapt2`+`d8`+`16 KB` `apksigner` `.apk` 闭环）** 诚实版本定级；若未配置 `NPM_TOKEN`，CI 会自动将 6 个 `.tgz` 上传至 GitHub Release。
+3. **公网标签**：远端留着 `v2.1.0`、`v2.1.1`、`v2.2.0` 三个早期内部标签，没有往 npm 发过包。版本号已经改回 `0.x`，现在是 `0.7.0`；Linux 物理机、iOS 和 Android 真机没有都验过之前，不升 1.0。
 
 ## 5. 与跨端四大流派的边界对比及演进储备
 
@@ -177,6 +179,22 @@ NSH 有个例外：它在 Windows 上也是用 Direct2D 自己画，元素没有
    - M24-Native 在六大原生宿主补齐 `WIN_OP_TITLEBAR`（`default | hiddenInset | frameless`）、`WIN_OP_FULLSCREEN`、`WIN_OP_START_DRAG`、`WIN_OP_GET` 8 字段状态及 `CMD_APP = 21` / `EV_APP_MENU = 22`（Dock 角标、注意请求、15 套程序化 SDF PNG 图标生成器、7 种 22.05kHz PCM 耳标音效合成器与原生顶部应用菜单栏），默认 `examples/inspector` 单文件严守红线（macOS `1.17 MB` / Linux arm64 `1.12 MB` & x64 `1.18 MB` / Windows `1.34 MB`）；
    - M24-Motion & UI 在 `native/core/anim.c` 新增零重排中心点旋转 `KANIM_ROTATE`（含旋转脏区外包框与逆旋转命中测试）、零 JS 唤醒 VSync 循环/往返标记 `KANIM_DLY_LOOP` / `KANIM_DLY_PINGPONG` 及全局 `MotionProfile`（`snappy | natural | off`），并在 `@kuaw/ui` 落地 `<WindowTitlebar>`、`<WindowDragRegion>`、`<KeySequenceHud>` 以及原生 VSync 驱动的 `<Spinner>` / `<Skeleton>` / `<Badge pulse>`（单 `<Badge>` 引用增量仅 `+2,307 B`）；
    - M24-Kex 根治 `vt_parser_feed` 持锁回包自死锁与跨线程 `fork()` 竞争，完整对齐 OSC 7501 rev 0.4（冒号键值、Base64 `title`/`msg`、`7501;?` 能力握手、`blocked`/`kind`）、OSC 133 `A` 提示符跳转与状态自动收敛、OSC 52 安全剪贴板、OSC 7577 恢复协议、原子括号粘贴 `--submit` 与全指令 `bin/rex`（`kex`）CLI；对齐 `nsh` 与 `nex` 的框架/产品分层准则，框架仓 `examples/` 仅保留轻量示例（`examples/hello`、`examples/pty-mini`）与压测基准 `examples/inspector`，完整三级 `Session -> Window (Tab) -> Block (Pane)` 架构原生终端工作台解耦为独立产品仓库 [**`uxiew/kex`**](https://github.com/uxiew/kex)（macOS `1.39 MB` 单文件，0 非系统动态库），全量门禁 **39 步 1,016 项**。
+
+11. **补系统能力和组件：先把地基夯实**（✅ 代码已完成，2026-12-29；版本仍是 `0.7.0`）：
+
+   | 做了什么 | 用法 | 真机情况 |
+   | --- | --- | --- |
+   | 多窗口 `<Window>`，面板能在窗口之间搬家，不重建 | [5.2](./guide.md#52-多窗口window) | macOS 真窗口；Windows 11 双屏 150% / 100% 来回搬 3 次；Linux 是 Docker 里的真桌面 |
+   | 标准 `WebSocket` | [6.1](./guide.md#61-嵌入式-web-标准全局对象开发态与单文件发布态-100-同构) | 三个桌面平台；安卓的加密连接没在真机上试过 |
+   | 单实例、自定义链接、开机自启 | [6.9](./guide.md#69-启动单实例自定义链接开机自启) | 三个桌面平台 |
+   | Linux 托盘、全局热键、读屏 | [6.3](./guide.md#63-系统状态栏托盘常驻全局唤醒热键与跨重启窗口split-布局持久化) | Docker 里的真桌面；GNOME 上的全局热键没试过 |
+   | `<Sortable>` 拖着换顺序、`<DatePicker>` / `<Calendar>` | [3.6](./guide.md#36-零默认膨胀跨平台基础组件库kuawui) | macOS 真窗口。触屏上拖动、跨列表拖、日期带时间还不支持 |
+   | 带 `:class`、`:style` 的卡片也能整片下沉 | [2.1](./guide.md#21-静态子树自动下沉不用改代码) | 100 张卡片挂载 `16.8` → `4.8 ms`。到处是图标和按钮的界面收益很小：Kex 只收进 2 个节点 |
+   | 自更新只下变了的部分（`.delta`） | [6.5](./guide.md#65-单文件安全自更新kuawupdater-与-kuaw-update-sign) | Kex 的 `.app` 真更新过：下载 `154 KB`，整包 `2169 KB`，重启后会话和程序都回来 |
+
+   这些都在 Kex 里真用了一遍：只开一个窗口、`kex://` 链接、标签搬到单独的窗口、拖着换顺序、增量更新后自己重启。用的时候又查出 5 个框架的毛病，都修了。
+
+   **按需再做，不先造**：代码编辑器、Markdown、GPU 画布这类重组件，以及给现成 C 库生成绑定的工具（ext-gen），等 Kex 真用到了再动手。
 
 ### 5.3 永久架构禁区（“三不做”红线）
 
