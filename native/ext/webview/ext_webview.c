@@ -575,12 +575,12 @@ static void wv_format_cached_inspect(uint32_t id, const char *backend, KuawExtCa
   WvStr j = {0};
   char buf[320];
   snprintf(buf, sizeof buf,
-    "{\"id\":%u,\"nodeId\":%u,\"backend\":\"%s\",\"realized\":%s,\"mounted\":%s,\"visible\":%s,\"occludedByModal\":%s,"
-    "\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f,\"clipX\":%.1f,\"clipY\":%.1f,\"clipW\":%.1f,\"clipH\":%.1f,\"url\":",
+    "{\"id\":%u,\"nodeId\":%u,\"backend\":\"%s\",\"realized\":%s,\"mounted\":%s,\"visible\":%s,\"occludedByModal\":%s,",
     id, node_id, backend, realized ? "true" : "false", realized ? "true" : "false",
-    visible ? "true" : "false", occluded ? "true" : "false",
-    box[0], box[1], box[2], box[3], cl[0], cl[1], cl[2], cl[3]);
+    visible ? "true" : "false", occluded ? "true" : "false");
   wvs_add(&j, buf);
+  wvs_add_geom(&j, box, cl);
+  wvs_add(&j, "\"url\":");
   wvs_add_json_str(&j, url ? url : "");
   wvs_add(&j, ",\"title\":");
   wvs_add_json_str(&j, title ? title : "");

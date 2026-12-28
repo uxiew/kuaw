@@ -90,8 +90,8 @@ static uint32_t find_drag_node(uint32_t deep) {
 
 static void emit_drag(uint32_t id, uint32_t phase, float dx, float dy, float x, float y) {
   char buf[64];
-  int n = snprintf(buf, sizeof buf, "%.1f,%.1f,%.1f,%.1f", dx, dy, x, y);
-  if (n > 0) host_emit(EV_DRAG, id, phase, buf, (uint32_t)n);
+  uint32_t n = kuaw_fmt_nums(buf, sizeof buf, "1,1,1,1", (float[]){dx, dy, x, y});
+  if (n) host_emit(EV_DRAG, id, phase, buf, n);
 }
 
 // 单次下钻：同时找出最深可见节点 deep、最内层可点节点 click_out、最内层滚动容器 scroll_out
@@ -435,10 +435,9 @@ uint32_t core_file_drop(uint32_t phase, float x, float y, const char *paths, uin
   if (phase == DROP_DROP && len == 0) return 0;
   char *buf = malloc((size_t)len + 48);
   if (!buf) return 0;
-  int h = snprintf(buf, 48, "%.1f,%.1f\n", x, y);
-  if (h < 0) { free(buf); return 0; }
+  uint32_t h = kuaw_fmt_nums(buf, 48, "1,1\n", (float[]){x, y});
   if (len) memcpy(buf + h, paths, len);
-  host_emit(EV_DROP, deep, phase, buf, (uint32_t)h + len);
+  host_emit(EV_DROP, deep, phase, buf, h + len);
   free(buf);
   return deep;
 }
@@ -519,7 +518,7 @@ bool core_pointer_move(float x, float y, bool *need_layout) {
     n->sp->size = size;
     n->sp->dirty = true;
     char buf[24];
-    host_emit(EV_SPLIT, drag_id, 0, buf, (uint32_t)snprintf(buf, sizeof buf, size < 1.f ? "%.4f" : "%.1f", size));
+    host_emit(EV_SPLIT, drag_id, 0, buf, kuaw_fmt_nums(buf, sizeof buf, size < 1.f ? "4" : "1", &size));
     if (need_layout) *need_layout = true;
     return true;
   }
@@ -719,7 +718,7 @@ bool core_context(float x, float y) {
     return true;
   }
   char pos[32];
-  uint32_t plen = (uint32_t)snprintf(pos, sizeof pos, "%.1f,%.1f", x, y);
+  uint32_t plen = kuaw_fmt_nums(pos, sizeof pos, "1,1", (float[]){x, y});
   uint32_t row = 0, table = core_row(deep, &row);
   if (table && (g_nodes[table].flags & NF_CTX)) {
     host_emit(EV_ROW_CTX, table, row, pos, plen);

@@ -149,6 +149,15 @@ static bool wvs_add_json_str(WvStr *s, const char *raw) {
   return wvs_add_ch(s, '"');
 }
 
+// 位置和裁剪框，写成 "x":1.0, … "clipH":4.0,
+static void wvs_add_geom(WvStr *s, const float box[4], const float clip[4]) {
+  char b[256];
+  float v[8];
+  memcpy(v, box, 4 * sizeof *v);
+  memcpy(v + 4, clip, 4 * sizeof *v);
+  wvs_add_n(s, b, kuaw_fmt_nums(b, sizeof b, "\"x\":1,\"y\":1,\"w\":1,\"h\":1,\"clipX\":1,\"clipY\":1,\"clipW\":1,\"clipH\":1,", v));
+}
+
 static char *wv_dup_n(const char *s, size_t n) {
   char *p = (char *)malloc(n + 1u);
   if (!p) return NULL;

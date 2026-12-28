@@ -1788,13 +1788,14 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
         return;
       }
       if (a == WIN_OP_SET_BOUNDS) {
-        float fx = NAN, fy = NAN, fw = 960.f, fh = 640.f;
+        float to[4] = {NAN, NAN, 960.f, 640.f};
         if (g_win) {
           NSSize cs0 = g_scroll.contentSize;
-          fw = (float)cs0.width;
-          fh = (float)cs0.height;
+          to[2] = (float)cs0.width;
+          to[3] = (float)cs0.height;
         }
-        sscanf(payload.UTF8String ?: "", "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
+        kuaw_parse_nums(payload.UTF8String, to, 4);
+        float fx = to[0], fy = to[1], fw = to[2], fh = to[3];
         if (!isfinite(fw) || fw < g_mac_min_w) fw = g_mac_min_w;
         if (!isfinite(fh) || fh < g_mac_min_h) fh = g_mac_min_h;
         if (g_win) [g_win setContentSize:NSMakeSize(fw, fh)];
@@ -1879,10 +1880,10 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
         return;
       }
       if (a == WIN_OP_MIN_SIZE) {
-        float mw = g_mac_min_w, mh = g_mac_min_h;
-        if (sscanf(payload.UTF8String ?: "", "%f,%f", &mw, &mh) == 2 && isfinite(mw) && isfinite(mh)) {
-          g_mac_min_w = fmaxf(120.f, mw);
-          g_mac_min_h = fmaxf(80.f, mh);
+        float m[2];
+        if (kuaw_parse_nums(payload.UTF8String, m, 2) == 2 && isfinite(m[0]) && isfinite(m[1])) {
+          g_mac_min_w = fmaxf(120.f, m[0]);
+          g_mac_min_h = fmaxf(80.f, m[1]);
           if (g_win) {
             g_win.contentMinSize = NSMakeSize(g_mac_min_w, g_mac_min_h);
             NSSize cs = g_scroll.contentSize;

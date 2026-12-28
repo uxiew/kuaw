@@ -24,7 +24,7 @@ const App = defineComponent({
     const report = async () => {
       const meta = (await pty.list()).find(p => p.id === pane.value);
       const s = JSON.stringify({
-        w: vp.width, h: vp.height, typed: typed.value, keys, scrollTop,
+        w: vp.width, h: vp.height, json: JSON.parse('[1.5,-0.25e1]'), typed: typed.value, keys, scrollTop,
         term: await term.value?.measure(), list: await list.value?.measure(), input: await input.value?.measure(),
         screen: await pty.capture(pane.value, { trim: true }), back: meta?.scrollOffset, cols: meta?.cols, rows: meta?.rows, cwd: meta?.cwd, fg: meta?.foreground,
       });

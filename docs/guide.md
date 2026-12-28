@@ -697,7 +697,7 @@ off();
 void exts; void res.buffer;
 ```
 
-编写自定义 C 插件只需 `#include "kuaw_ext.h"`（不耦合 QuickJS 或任何 OS GUI 头文件）并导出 `const KuawExtensionV1 *kuaw_ext_<文件名>(void)`（亦可通过 `--ext ./my_ext.c:custom_entry_fn` 指定入口符号）。
+编写自定义 C 插件只需 `#include "kuaw_ext.h"`（不耦合 QuickJS 或任何 OS GUI 头文件）并导出 `const KuawExtensionV1 *kuaw_ext_<文件名>(void)`（亦可通过 `--ext ./my_ext.c:custom_entry_fn` 指定入口符号）。插件给 JS 返回小数时别直接用 `printf("%f")`：在 Linux 的德语、法语系统上 1.5 会写成 `1,5`，JS 那边解析不了；改用整数（比如毫秒）或二进制缓冲。
 
 ### 6.5 单文件安全自更新（`@kuaw/updater` 与 `kuaw update-sign`）
 

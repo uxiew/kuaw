@@ -2368,11 +2368,12 @@ static void exec_async_cmd(CmdMsg *cm) {
       int n = win_format_bounds_ex(wbuf, cm->b != 0);
       host_emit(EV_REPLY, cm->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
     } else if (cm->a == WIN_OP_SET_BOUNDS) {
-      float fx = NAN, fy = NAN, fw = 960.f, fh = 640.f;
-      if (g_win) client(&fw, &fh);
-      sscanf(cm->s, "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
-      fw = isfinite(fw) ? hi(g_min_w, fw) : 960.f;
-      fh = isfinite(fh) ? hi(g_min_h, fh) : 640.f;
+      float to[4] = {NAN, NAN, 960.f, 640.f};
+      if (g_win) client(&to[2], &to[3]);
+      kuaw_parse_nums(cm->s, to, 4);
+      float fx = to[0], fy = to[1];
+      float fw = isfinite(to[2]) ? hi(g_min_w, to[2]) : 960.f;
+      float fh = isfinite(to[3]) ? hi(g_min_h, to[3]) : 640.f;
       UINT dpi = g_win ? GetDpiForWindow(g_win) : 96;
       RECT r = {0, 0, (LONG)lroundf(fw * g_scale), (LONG)lroundf(fh * g_scale)};
       AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi ? dpi : 96);
@@ -2430,10 +2431,10 @@ static void exec_async_cmd(CmdMsg *cm) {
       SetWindowPos(g_win, cm->b ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
       host_emit(EV_REPLY, cm->req, 1, "", 0);
     } else if (cm->a == WIN_OP_MIN_SIZE) {
-      float mw = g_min_w, mh = g_min_h;
-      if (sscanf(cm->s, "%f,%f", &mw, &mh) == 2 && isfinite(mw) && isfinite(mh)) {
-        g_min_w = hi(120.f, mw);
-        g_min_h = hi(80.f, mh);
+      float m[2];
+      if (kuaw_parse_nums(cm->s, m, 2) == 2 && isfinite(m[0]) && isfinite(m[1])) {
+        g_min_w = hi(120.f, m[0]);
+        g_min_h = hi(80.f, m[1]);
         float cw = 0.f, ch = 0.f;
         client(&cw, &ch);
         if (cw < g_min_w || ch < g_min_h) {

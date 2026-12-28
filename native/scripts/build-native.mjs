@@ -19,7 +19,7 @@ import { audit, auditElf, auditMacho, auditPe } from '../../packages/cli/src/bin
 import { ensureGhosttyVt } from './ghostty.mjs';
 
 export { audit, auditElf, auditMacho, auditPe };
-export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/pack.c', 'core/http.c'];
+export const CORE_SOURCES = ['core/core.c', 'core/damage.c', 'core/vlist.c', 'core/input.c', 'core/a11y.c', 'core/field.c', 'core/surface.c', 'core/anim.c', 'core/svg.c', 'core/image.c', 'core/pack.c', 'core/http.c', 'core/num.c'];
 
 const NATIVE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
@@ -368,6 +368,7 @@ export async function buildNative(o) {
     ['image', 'core/image.c', ['-std=c11', ...warn], 1],
     ['pack', 'core/pack.c', ['-std=c11', ...warn], 1],
     ['http', 'core/http.c', ['-std=gnu11', ...warn], 1],
+    ['num', 'core/num.c', ['-std=gnu11', ...warn], 1],
   ];
   if (withExt) {
     jobs.push(['ext_core', 'core/ext.c', ['-std=gnu11', ...warn, ...extDefs], 1]);
@@ -415,8 +416,9 @@ export async function buildNative(o) {
   }
   for (const f of walk(join(S('yoga'), 'yoga')).filter(f => f.endsWith('.cpp'))) jobs.push([`y_${basename(f, '.cpp')}`, f, [...CXX, '-w']]);
   if (withJs) {
+    // quickjs.c 的 JSON.parse 用 strtod 读小数，系统区域是德语时 1.5 会读成 1，换成不受影响的那个。mingw 的头文件把 strtod 包了一层，要换里面那个
     for (const f of ['quickjs', 'libregexp', 'libunicode', 'dtoa']) {
-      jobs.push([`q_${f}`, join(S('quickjs'), `${f}.c`), ['-std=c11', '-D_GNU_SOURCE', '-w', ...((sanitize || win || linux) ? ['-fno-sanitize=undefined'] : [])]]);
+      jobs.push([`q_${f}`, join(S('quickjs'), `${f}.c`), ['-std=c11', '-D_GNU_SOURCE', '-w', ...(f === 'quickjs' ? [win ? '-D__mingw_strtod=kuaw_strtod' : '-Dstrtod=kuaw_strtod'] : []), ...((sanitize || win || linux) ? ['-fno-sanitize=undefined'] : [])]]);
     }
     jobs.push(['js', 'js/js.c', ['-std=gnu11', ...warn, ...defs], 1]);
   }

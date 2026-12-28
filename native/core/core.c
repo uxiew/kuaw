@@ -1051,8 +1051,8 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
         float b[4] = {0}, cl[4] = {0};
         char rect[80];
         bool ok = core_alive(p[2]) && core_rest_box(p[2], b, cl); // 弹层拿它来定位，动画途中也要给落定后的位置
-        int rl = ok ? snprintf(rect, sizeof rect, "%.1f,%.1f,%.1f,%.1f", b[0], b[1], b[2], b[3]) : 0;
-        host_emit(EV_REPLY, p[0], ok && rl > 0 ? 1u : 0u, ok && rl > 0 ? rect : "", ok && rl > 0 ? (uint32_t)rl : 0u);
+        uint32_t rl = ok ? kuaw_fmt_nums(rect, sizeof rect, "1,1,1,1", b) : 0;
+        host_emit(EV_REPLY, p[0], rl ? 1u : 0u, rl ? rect : "", rl);
         p += 6;
         break;
       }
@@ -1339,12 +1339,9 @@ bool core_layout(float w, float h) {
     vp_kb = kb_pad;
     memcpy(vp_pad, safe_pad, sizeof vp_pad);
     char vp[112];
-    int n = kb_pad > 0.05f
-      ? snprintf(vp, sizeof vp, "%.1f,%.1f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f",
-                 w, h, cur_scale, safe_pad[0], safe_pad[1], safe_pad[2], safe_pad[3], kb_pad)
-      : snprintf(vp, sizeof vp, "%.1f,%.1f,%.2f,%.1f,%.1f,%.1f,%.1f",
-                 w, h, cur_scale, safe_pad[0], safe_pad[1], safe_pad[2], safe_pad[3]);
-    if (n > 0) host_emit(EV_VIEWPORT, 1, 0, vp, (uint32_t)n);
+    const float v[] = {w, h, cur_scale, safe_pad[0], safe_pad[1], safe_pad[2], safe_pad[3], kb_pad};
+    uint32_t n = kuaw_fmt_nums(vp, sizeof vp, kb_pad > 0.05f ? "1,1,2,1,1,1,1,1" : "1,1,2,1,1,1,1", v);
+    if (n) host_emit(EV_VIEWPORT, 1, 0, vp, n);
   }
 #else
   if (g_live > 1 && (fabsf(w - vp_w) > 0.05f || fabsf(h - vp_h) > 0.05f || fabsf(cur_scale - vp_scale) > 0.005f ||
@@ -1355,8 +1352,9 @@ bool core_layout(float w, float h) {
     vp_scale = cur_scale;
     memcpy(vp_pad, safe_pad, sizeof vp_pad);
     char vp[96];
-    int n = snprintf(vp, sizeof vp, "%.1f,%.1f,%.2f,%.1f,%.1f,%.1f,%.1f", w, h, cur_scale, safe_pad[0], safe_pad[1], safe_pad[2], safe_pad[3]);
-    if (n > 0) host_emit(EV_VIEWPORT, 1, 0, vp, (uint32_t)n);
+    const float v[] = {w, h, cur_scale, safe_pad[0], safe_pad[1], safe_pad[2], safe_pad[3]};
+    uint32_t n = kuaw_fmt_nums(vp, sizeof vp, "1,1,2,1,1,1,1", v);
+    if (n) host_emit(EV_VIEWPORT, 1, 0, vp, n);
   }
 #endif
   return laid;

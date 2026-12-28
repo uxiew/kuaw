@@ -680,8 +680,9 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     if (a == WIN_OP_SET_BOUNDS) {
       char tmp[128] = {0};
       snprintf(tmp, sizeof tmp, "%.*s", (int)len, s ? s : "");
-      float fx = NAN, fy = NAN, fw = g_win_w, fh = g_win_h;
-      sscanf(tmp, "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
+      float to[4] = {NAN, NAN, g_win_w, g_win_h};
+      kuaw_parse_nums(tmp, to, 4);
+      float fx = to[0], fy = to[1], fw = to[2], fh = to[3];
       if (isfinite(fx) && fx > -1e8f) g_win_x = fx;
       if (isfinite(fy) && fy > -1e8f) g_win_y = fy;
       if (isfinite(fw) && fw >= 100.f) g_win_w = fmaxf(g_min_w, fw);
@@ -712,10 +713,10 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     if (a == WIN_OP_MIN_SIZE) {
       char tmp[64] = {0};
       snprintf(tmp, sizeof tmp, "%.*s", (int)len, s ? s : "");
-      float mw = g_min_w, mh = g_min_h;
-      if (sscanf(tmp, "%f,%f", &mw, &mh) == 2 && isfinite(mw) && isfinite(mh)) {
-        g_min_w = fmaxf(100.f, mw);
-        g_min_h = fmaxf(80.f, mh);
+      float m[2];
+      if (kuaw_parse_nums(tmp, m, 2) == 2 && isfinite(m[0]) && isfinite(m[1])) {
+        g_min_w = fmaxf(100.f, m[0]);
+        g_min_h = fmaxf(80.f, m[1]);
         if (g_win_w < g_min_w || g_win_h < g_min_h) {
           g_win_w = fmaxf(g_win_w, g_min_w);
           g_win_h = fmaxf(g_win_h, g_min_h);

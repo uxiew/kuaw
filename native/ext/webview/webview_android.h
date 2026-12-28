@@ -421,17 +421,13 @@ static void and_inspect_on_main(void *ud) {
     if (live) {
       const char *nl1 = strchr(live, '\n');
       const char *nl2 = nl1 ? strchr(nl1 + 1, '\n') : NULL;
-      int m_i = 0, v_i = 0, b_i = 0, f_i = 0;
-      float lcx = 0.f, lcy = 0.f, lcw = 0.f, lch = 0.f;
-      if (sscanf(live, "%d,%d,%d,%d,%f,%f,%f,%f", &m_i, &v_i, &b_i, &f_i, &lcx, &lcy, &lcw, &lch) == 8) {
-        mounted = m_i != 0;
-        cl[0] = lcx;
-        cl[1] = lcy;
-        cl[2] = lcw;
-        cl[3] = lch;
-        back = b_i != 0;
-        fwd = f_i != 0;
-        visible = mounted && (v_i != 0) && !occluded && cl[2] > 0.5f && cl[3] > 0.5f;
+      float v[8]; // 挂上没有、可见、能后退、能前进，再加裁剪框
+      if (kuaw_parse_nums(live, v, 8) == 8) {
+        mounted = v[0] != 0.f;
+        memcpy(cl, v + 4, 4 * sizeof *v);
+        back = v[2] != 0.f;
+        fwd = v[3] != 0.f;
+        visible = mounted && v[1] != 0.f && !occluded && cl[2] > 0.5f && cl[3] > 0.5f;
       }
       if (nl1) {
         size_t ul = nl2 ? (size_t)(nl2 - (nl1 + 1)) : strlen(nl1 + 1);
@@ -451,12 +447,12 @@ static void and_inspect_on_main(void *ud) {
   WvStr j = {0};
   char buf[320];
   snprintf(buf, sizeof buf,
-    "{\"id\":%u,\"nodeId\":%u,\"backend\":\"android-webview\",\"realized\":%s,\"mounted\":%s,\"visible\":%s,\"occludedByModal\":%s,"
-    "\"x\":%.1f,\"y\":%.1f,\"w\":%.1f,\"h\":%.1f,\"clipX\":%.1f,\"clipY\":%.1f,\"clipW\":%.1f,\"clipH\":%.1f,\"url\":",
+    "{\"id\":%u,\"nodeId\":%u,\"backend\":\"android-webview\",\"realized\":%s,\"mounted\":%s,\"visible\":%s,\"occludedByModal\":%s,",
     t->wv_id, node_id, realized ? "true" : "false", mounted ? "true" : "false",
-    visible ? "true" : "false", occluded ? "true" : "false",
-    box[0], box[1], box[2], box[3], cl[0], cl[1], cl[2], cl[3]);
+    visible ? "true" : "false", occluded ? "true" : "false");
   wvs_add(&j, buf);
+  wvs_add_geom(&j, box, cl);
+  wvs_add(&j, "\"url\":");
   wvs_add_json_str(&j, url ? url : "");
   wvs_add(&j, ",\"title\":");
   wvs_add_json_str(&j, title ? title : "");

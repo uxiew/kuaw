@@ -129,6 +129,7 @@ kuaw/
 │   │   ├── image.c              # 零解码库膨胀的 PNG/JPEG/GIF/WebP/BMP/ICO 头部尺寸嗅探、RFC 4648 Base64/data:URI 解码与 object-fit 几何计算器
 │   │   ├── pack.c               # O(1) 跨平台单文件封包自解压加载器（Mach-O __LINKEDIT / PE / ELF64 Overlay）
 │   │   ├── http.c               # 零外部依赖整包与流式 HTTP/HTTPS 引擎（64 槽实时套接字中断、10 态逐字节 RFC 9112 chunked 解码、Base64 分帧）
+│   │   ├── num.c                # 不受系统区域影响的数字收发。德语系统的 printf 会把 1.5 写成 1,5，坐标和 JSON 都会乱
 │   │   └── ext.c                # 按需编译（#ifdef KUAW_WITH_EXT）的双线程 QoS 分级后台工作池、KUAW_EXT_SERIAL FIFO 调度器与 LIFO 清理引擎
 │   ├── ext/                     # 官方可选社区引擎桥接与逃生舱插件（默认不编入 kuaw-stub-*，0 字节默认膨胀）
 │   │   ├── sqlite/ext_sqlite.c  # 官方 SQLite 3.55.0 Amalgamation 桥接（WAL、FTS5、JSON1、KSQLP 参数绑定与 KSQL 零拷贝结果帧）

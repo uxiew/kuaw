@@ -15,7 +15,6 @@
 #endif
 #include <dlfcn.h>
 #include <fcntl.h>
-#include <locale.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -1220,8 +1219,9 @@ static int exec_cmd_idle(void *ud) {
                     : snprintf(wbuf, sizeof wbuf, "%d,%d,%d,%d,%d,%d", g_win_x, g_win_y, g_win_w, g_win_h, g_win_visible ? 1 : 0, is_max ? 1 : 0);
       host_emit(EV_REPLY, mc->req, n > 0 ? 1u : 0u, n > 0 ? wbuf : "", n > 0 ? (uint32_t)n : 0u);
     } else if (mc->a == WIN_OP_SET_BOUNDS) {
-      float fx = NAN, fy = NAN, fw = (float)g_win_w, fh = (float)g_win_h;
-      sscanf(mc->s, "%f,%f,%f,%f", &fx, &fy, &fw, &fh);
+      float to[4] = {NAN, NAN, (float)g_win_w, (float)g_win_h};
+      kuaw_parse_nums(mc->s, to, 4);
+      float fx = to[0], fy = to[1], fw = to[2], fh = to[3];
       if (isfinite(fx) && fx > -1e8f) g_win_x = (int)lroundf(fx);
       if (isfinite(fy) && fy > -1e8f) g_win_y = (int)lroundf(fy);
       if (isfinite(fw) && fw >= 120.f) g_win_w = (int)lroundf(fmaxf((float)g_min_w, fw));
@@ -1280,10 +1280,10 @@ static int exec_cmd_idle(void *ud) {
     } else if (mc->a == WIN_OP_START_DRAG) {
       host_emit(EV_REPLY, mc->req, 1, "", 0);
     } else if (mc->a == WIN_OP_MIN_SIZE) {
-      float mw = (float)g_min_w, mh = (float)g_min_h;
-      if (sscanf(mc->s, "%f,%f", &mw, &mh) == 2 && isfinite(mw) && isfinite(mh)) {
-        g_min_w = (int)lroundf(fmaxf(120.f, mw));
-        g_min_h = (int)lroundf(fmaxf(80.f, mh));
+      float m[2];
+      if (kuaw_parse_nums(mc->s, m, 2) == 2 && isfinite(m[0]) && isfinite(m[1])) {
+        g_min_w = (int)lroundf(fmaxf(120.f, m[0]));
+        g_min_h = (int)lroundf(fmaxf(80.f, m[1]));
         if (g_win_w < g_min_w) g_win_w = g_min_w;
         if (g_win_h < g_min_h) g_win_h = g_min_h;
         if (g_sizer) G.gtk_widget_set_size_request(g_sizer, g_min_w, g_min_h); // 窗口比它小的话 GTK 会自己撑大
@@ -1695,7 +1695,6 @@ static void on_anim_pref(void *st, void *spec, void *ud) { // GNOME 设置 → �
 }
 bool kuaw_linux_open(const char *title, int w, int h) {
   if (!load_gtk4() || !G.gtk_init_check()) return false;
-  setlocale(LC_NUMERIC, "C"); // GTK 会套用系统区域，德语、法语、俄语里 1.5 写成 1,5，而跟 JS 之间全靠这种格式传数，坐标会整个乱掉
   g_win_w = w;
   g_win_h = h;
   g_win = G.gtk_window_new();

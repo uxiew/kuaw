@@ -117,7 +117,7 @@ bool core_scroll(uint32_t id, float to) {
 void core_emit_scroll(uint32_t id) {
   if (core_alive(id) && g_nodes[id].sc) {
     char s[24];
-    host_emit(EV_SCROLL, id, 0, s, (uint32_t)snprintf(s, sizeof s, "%.1f", g_nodes[id].sc->scroll));
+    host_emit(EV_SCROLL, id, 0, s, kuaw_fmt_nums(s, sizeof s, "1", &g_nodes[id].sc->scroll));
   }
 }
 

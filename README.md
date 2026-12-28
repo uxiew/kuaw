@@ -175,7 +175,7 @@ kuaw/
 ├── .github/workflows/       # CI 门禁；打 v* 标签时发布预编译空壳、npm 包与桌面安装包
 ├── native/                  # C11 / C++20 原生微内核与六大宿主（100% 仓外构建隔离）
 │   ├── include/             # kuaw.h（微内核协议与平台钩子）+ kuaw_ext.h（宿主无关 C/C++ 扩展插件 ABI v1）
-│   ├── core/                # 正交解耦微内核：core.c、damage.c、vlist.c、anim.c、input.c、a11y.c、field.c、svg.c、image.c、http.c、pack.c 与按需编译的 ext.c(QoS 分级后台工作池)
+│   ├── core/                # 正交解耦微内核：core.c、damage.c、vlist.c、anim.c、input.c、a11y.c、field.c、svg.c、image.c、http.c、pack.c、num.c 与按需编译的 ext.c(QoS 分级后台工作池)
 │   ├── ext/                 # 官方可选引擎与逃生舱插件（默认不进 stub）：sqlite/(SQLite 3.55.0)、keychain/(系统凭据/加密库)、webview/(WvBackendOps 系统 WebView) 与 pty/(VT100/ConPTY 伪终端与 kex CLI 控制面)
 │   ├── js/js.c              # 嵌入式无 JIT QuickJS-NG 工作线程、零拷贝 ArrayBuffer 扩展直通桥与 UTF-8/Win32 宽路径文件系统桥
 │   ├── headless/headless.c  # 零 GUI 依赖纯 C11 跨平台无头测试宿主（JSON-line REPL）

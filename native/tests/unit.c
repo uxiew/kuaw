@@ -1375,6 +1375,14 @@ static void m8_ext_abi_and_plugins(void) {
     qjson_r.text && strstr(qjson_r.text, "[\"快\",\"kuaw kernel\"]") != NULL;
   kuaw_ext_result_dispose(&qjson_r);
 
+  KuawExtResult de_r = {0};
+  setlocale(LC_NUMERIC, "de_DE.UTF-8");
+  bool de_ok = ut_call_async_once("sqlite", "query", "1\nSELECT 1.5, 0.1, -2e-7, 1e300", NULL, 0, &de_r) && de_r.text && strstr(de_r.text, "[1.5,0.1,-2.0e-07,1.0e+300]") != NULL;
+  setlocale(LC_NUMERIC, "en_US.UTF-8");
+  if (!de_ok) printf("  得到 %s\n", de_r.text ? de_r.text : "(无)");
+  ok("系统区域是德语时，SQLite 查出来的小数仍然是合法的 JSON", de_ok);
+  kuaw_ext_result_dispose(&de_r);
+
   KuawExtResult qbin_r = {0};
   bool qbin_ok = ut_call_async_once("sqlite", "queryBinary", "1\nSELECT id, raw, NULL AS nil FROM items WHERE id = 42", NULL, 0, &qbin_r);
   if (qbin_ok && qbin_r.output.present && qbin_r.output.len > 24) {
@@ -3172,8 +3180,47 @@ static void m24_native_app_and_motion_loops(void) {
   core_reset();
 }
 
+// 收发坐标的文本格式不能跟着系统区域走（为什么见 core/num.c）
+static void numbers(void) {
+  static const char *pat[] = {"0", "1", "2", "4"}, *pf[] = {"%.0f", "%.1f", "%.2f", "%.4f"};
+  uint32_t s = 2463534242u, off = 0;
+  char a[64], b[64];
+  for (uint32_t i = 0; i < 200000; i++) {
+    s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+    float v = (float)(int32_t)s / (float)(1u << (s % 32)); // 从零点几到二十亿，正负都有；不少正好落在 .5 上，专查舍入
+    uint32_t n = kuaw_fmt_nums(a, sizeof a, pat[i & 3], &v);
+    snprintf(b, sizeof b, pf[i & 3], v);
+    if (n != strlen(a) || strcmp(a, b)) { if (!off++) printf("  %.9g 写成 %s，printf 是 %s\n", v, a, b); }
+  }
+  ok("写数字：20 万个随机数和 printf 一字不差", !off);
+  float odd[3] = {NAN, INFINITY, -0.04f}, got[4] = {7, 7, 7, 7};
+  ok("写数字：nan、无穷大、放不下都不会出乱子", kuaw_fmt_nums(a, sizeof a, "0,0;1", odd) == strlen("nan,900000000000000;-0.0") && !strcmp(a, "nan,900000000000000;-0.0") && !kuaw_fmt_nums(a, 5, "1,1", odd) && !a[0]);
+  ok("读数字：nan 算一个，缺的那几项保持原样", kuaw_parse_nums("nan,-1.25e1,", got, 4) == 2 && isnan(got[0]) && got[1] == -12.5f && got[2] == 7 && !kuaw_parse_nums("", got, 4) && !kuaw_parse_nums(NULL, got, 4));
+
+  bool de = setlocale(LC_NUMERIC, "de_DE.UTF-8") != NULL;
+  snprintf(b, sizeof b, "%.1f", 1.5);
+  ok("（前提）切到了小数点是逗号的区域", de && !strcmp(b, "1,5"));
+  core_reset();
+  scene_m2();
+  core_safe_insets(0, 0, 0, 0);
+  ev_n = 0;
+  core_layout(640.5f, 320.25f);
+  bool vp = ev_n >= 1 && ev_last[0] == EV_VIEWPORT && !strncmp(ev_text, "640.5,320.2,", 12);
+  Fb rf = {0};
+  sc_cmd(&rf, 101, CMD_RECT, SC_M2_LEFT, 0, "");
+  bool rect = !fb_apply(&rf) && ev_last[0] == EV_REPLY && kuaw_parse_nums(ev_text, got, 4) == 4 && fabsf(got[2] - g_nodes[SC_M2_LEFT].w) < .06f;
+  Svg *sv = svg_compile("M1.5 2.25L3.75 4", 16, SVG_FILL, 16, 16, 0);
+  bool path = sv && sv->ncmd == 2 && sv->cmds[0].p[0] == 1.5f && sv->cmds[0].p[1] == 2.25f && sv->cmds[1].p[0] == 3.75f;
+  svg_free(sv);
+  char *end;
+  ok("德语区域下：视口、控件位置、图标路径、JSON 里的小数都照样对", vp && rect && path && kuaw_strtod("0.1}", &end) == 0.1 && *end == '}');
+  setlocale(LC_NUMERIC, "en_US.UTF-8");
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
+  numbers();
   protocol();
   hidden();
   styles();

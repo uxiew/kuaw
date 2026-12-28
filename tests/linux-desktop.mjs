@@ -201,7 +201,7 @@ sh('pkill -x app');
 const german = await start({ LANG: 'de_DE.UTF-8' });
 await sleep(300);
 ({ box } = await look());
-check('德语系统（小数点是逗号）：量出来的坐标照样对', german && now.h === 600 && now.term.width === 443 && now.term.height === 554 && now.input.width === 300, now);
+check('德语系统（小数点是逗号）：量出来的坐标照样对，JSON.parse 不会把 1.5 读成 1', german && String(now.json) === '1.5,-2.5' && now.h === 600 && now.term.width === 443 && now.term.height === 554 && now.input.width === 300, now);
 sh('pkill -x app');
 
 // ---------- 6. Wayland：标题栏由 GTK 自己画，算在窗口高度里 ----------

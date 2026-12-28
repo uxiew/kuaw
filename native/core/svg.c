@@ -128,7 +128,7 @@ static bool next_num(const char **p, const char *end, float *out) {
   if (l >= sizeof tmp) l = sizeof tmp - 1;
   memcpy(tmp, s, l);
   tmp[l] = 0;
-  *out = strtof(tmp, NULL);
+  *out = (float)kuaw_strtod(tmp, NULL);
   *p = q;
   return isfinite(*out);
 }

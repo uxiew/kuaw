@@ -399,8 +399,8 @@ static void m_batch(KuawExtCall *call, KuawExtResult *res) {
   int diff = sqlite3_total_changes(db) - before;
   double ms = (double)(call->host->now_ns() - t0) / 1e6;
   char out[160];
-  int n = snprintf(out, sizeof out, "{\"changes\":%d,\"rows\":%u,\"durationMs\":%.3f}", diff > 0 ? diff : 0, prows, ms);
-  kuaw_ext_ok_text(res, call->host, out, n > 0 ? (size_t)n : 0u);
+  sqlite3_snprintf(sizeof out, out, "{\"changes\":%d,\"rows\":%u,\"durationMs\":%.3f}", diff > 0 ? diff : 0, prows, ms); // C 库的 snprintf 在德语系统上会写成 1,5，SQLite 自带的不会
+  kuaw_ext_ok_cstr(res, call->host, out);
 }
 
 static size_t b64_enc_inline(const uint8_t *src, size_t len, char *dst) {
@@ -484,8 +484,8 @@ static void m_query_json(KuawExtCall *call, KuawExtResult *res) {
         if (!isfinite(fv)) dbuf_puts(&b, "null");
         else {
           char num[48];
-          int nl = snprintf(num, sizeof num, "%.17g", fv);
-          dbuf_put(&b, num, nl > 0 ? (size_t)nl : 1u);
+          sqlite3_snprintf(sizeof num, num, "%!.17g", fv);
+          dbuf_puts(&b, num);
         }
       } else if (tp == SQLITE_TEXT) {
         const char *tx = (const char *)sqlite3_column_text(stmt, c);

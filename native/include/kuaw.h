@@ -420,6 +420,9 @@ bool core_anim_unmap(const Node *n, float *x, float *y);  // 把画面上的点�
 bool core_inert(uint32_t id);                             // 自己或祖先正在退场
 bool core_span_clip(const Node *n, const KSpan *sp, uint32_t *start_out, uint32_t *end_out); // 校验并裁剪分段到当前 UTF-8 码点边界；越界或落在续字节返回 false
 void core_span_resolve(const Node *n, const KSpan *sp, uint32_t *fg, uint32_t *bg, bool *bold, bool *mono); // 合并外层样式与分段覆盖属性
+double kuaw_strtod(const char *s, char **end);                          // 同 strtod，但不受系统区域影响（见 num.c）
+uint32_t kuaw_parse_nums(const char *s, float *out, uint32_t n);       // 读逗号隔开的一串数，返回读到几个
+uint32_t kuaw_fmt_nums(char *buf, size_t cap, const char *pat, const float *v); // 按样子写数字，"1,2" 就是一位小数、逗号、两位小数；返回字节数，放不下返回 0
 uint32_t core_u8_advance_u16(const char *s, uint32_t n, uint32_t from_b, uint32_t to_b); // 计算 UTF-8 区间 [from_b, to_b) 对应的 UTF-16 码元增量（Emoji 4 字节记 2）
 uint32_t core_u8_snap(const char *s, uint32_t n, uint32_t off);        // 夹紧并回退到合法 UTF-8 码点起始字节边界（0..n）
 uint32_t core_u16_to_u8(const char *s, uint32_t n, uint32_t u16_off);  // 将 UTF-16 码元偏移反查为合法 UTF-8 字节边界（0..n）
