@@ -119,6 +119,7 @@ export interface PtyAttachOptions {
   readonly dim?: number;
   readonly theme?: PtyTheme;
   readonly leader?: string;
+  readonly appKeys?: readonly string[];
 }
 
 export interface PtyEventMap {
@@ -232,7 +233,7 @@ export const pty = {
     batch.commit(); // 绑定走另一个线程，不等这一帧。不先把节点交出去就会扑空，终端一片空白，还没有任何报错
     const t = o.theme ?? {};
     const r = await callExtension('pty', 'attach', JSON.stringify({
-      paneId, node, fontSize: Math.round(o.fontSize ?? 13), linePct: Math.round((o.lineHeight ?? 1) * 100), padding: Math.round(o.padding ?? 8), dimPct: Math.round((o.dim ?? 0) * 100), leader: o.leader ?? '',
+      paneId, node, fontSize: Math.round(o.fontSize ?? 13), linePct: Math.round((o.lineHeight ?? 1) * 100), padding: Math.round(o.padding ?? 8), dimPct: Math.round((o.dim ?? 0) * 100), leader: o.leader ?? '', appKeys: o.appKeys?.join(' ').replaceAll('Mod+', 'Ctrl+'), // macOS 上带 ⌘ 的本来就归应用
       fg: t.foreground, bg: t.background, cursor: t.cursor, selection: t.selection, palette: t.palette?.map(c => c.slice(1, 7)).join(','),
     }));
     return (JSON.parse(r.text) as { ok: boolean }).ok;

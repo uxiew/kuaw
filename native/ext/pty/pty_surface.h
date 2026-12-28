@@ -19,8 +19,9 @@ typedef struct TermView {
   float size, line, pad;             // 字号、行高倍数、四周留白
   float dim;                         // 压暗：画完后再盖几成底色，0 不盖
   uint32_t fg, bg, cursor, select;
-  GhosttyMods leader_mods;           // 前缀键，比如 Ctrl+B：按下后键盘交给应用，直到应用说还回来
-  char leader[16];
+  // 前缀键，比如 Ctrl+B：按下后键盘交给应用，直到应用说还回来
+  char leader[48];
+  char app_keys[256];                // 归应用的组合键，空格隔开，比如 "Ctrl+, F11"
 
   GhosttyRenderState rs;
   GhosttyRenderStateRowIterator rows;
@@ -391,6 +392,20 @@ static void tv_scroll_rows(TermView *v, int rows) {
   tv_refresh(v, p);
 }
 
+/** 按下的键在不在这张表里。表是空格隔开的组合键 */
+static bool tv_key_in(const char *list, const char *name, GhosttyMods mods) {
+  for (size_t n; *list; list += n + (list[n] == ' ')) {
+    char one[32];
+    GhosttyMods m;
+    n = strcspn(list, " ");
+    if (!n || n >= sizeof one) continue;
+    memcpy(one, list, n);
+    one[n] = 0;
+    const char *key = vt_key_split(one, &m);
+    if (m == mods && strlen(key) == strlen(name) && vt_ieq_n(name, key, strlen(key))) return true;
+  }
+  return false;
+}
 static int tv_key(void *ud, const KKey *k) {
   TermView *v = (TermView *)ud;
   GhosttyMods mods = tv_mods(k->mods);
@@ -399,7 +414,8 @@ static int tv_key(void *ud, const KKey *k) {
 #ifndef __APPLE__
   if ((k->mods & KMOD_CTRL) && (k->mods & KMOD_SHIFT)) return SURF_KEY_APP; // Ctrl+字母要留给终端（Ctrl+C 是中断），应用的快捷键用 Ctrl+Shift
 #endif
-  if (v->leader[0] && !k->up && mods == v->leader_mods && strlen(k->name) == strlen(v->leader) && vt_ieq_n(k->name, v->leader, strlen(v->leader))) {
+  if (tv_key_in(v->app_keys, k->name, mods)) return SURF_KEY_APP;
+  if (!k->up && tv_key_in(v->leader, k->name, mods)) {
     v->to_app = true;
     return SURF_KEY_APP;
   }
@@ -631,7 +647,7 @@ static GhosttyColorRgb tv_to_rgb(uint32_t c) { return (GhosttyColorRgb){(uint8_t
 
 /** 绑定，或者给已经绑好的换字号、配色。ud 是 JSON 参数，用完释放 */
 static void tv_attach(void *ud) {
-  char *json = (char *)ud, leader[48] = {0}, pal[200] = {0};
+  char *json = (char *)ud, pal[200] = {0};
   uint32_t node = (uint32_t)pty_json_get_int(json, "node", 0), pane = (uint32_t)pty_json_get_int(json, "paneId", 0);
   for (int i = 0; i < KUAW_MAX_PTY_PANES; i++) { // 窗格换了地方显示（切标签、改分屏），或者这个节点改去显示别的窗格：旧的先摘掉
     TermView *old = g_tvs[i];
@@ -659,8 +675,9 @@ static void tv_attach(void *ud) {
   v->bg = tv_json_color(json, "bg", 0x0B0F19FFu);
   v->cursor = tv_json_color(json, "cursor", v->fg);
   v->select = tv_json_color(json, "selection", 0x33467CFFu);
-  pty_json_get_str(json, "leader", leader, sizeof leader);
-  snprintf(v->leader, sizeof v->leader, "%s", vt_key_split(leader, &v->leader_mods));
+  v->leader[0] = v->app_keys[0] = 0;
+  pty_json_get_str(json, "leader", v->leader, sizeof v->leader);
+  pty_json_get_str(json, "appKeys", v->app_keys, sizeof v->app_keys);
   // 配色也告诉终端本身：程序会查询底色来决定用深色还是浅色方案，不答的话 vim 之类会猜错
   GhosttyColorRgb fg = tv_to_rgb(v->fg), bg = tv_to_rgb(v->bg), cur = tv_to_rgb(v->cursor), palette[256];
   (void)ghostty_terminal_set(p->term, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg);

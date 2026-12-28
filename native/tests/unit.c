@@ -2878,6 +2878,10 @@ static void pty_surface_unit(void) {
   ut_pty("holdKeys", "{\"paneId\":1,\"on\":false}", NULL, NULL);
   keys = keys && lead == SURF_KEY_APP && next == SURF_KEY_APP && ut_key("c", "c", 0) == SURF_KEY_TEXT && ut_key("t", "", KMOD_META | KMOD_PRIMARY) == SURF_KEY_APP;
   ok("终端表面：打字走输入法，控制键编码后直达程序；前缀键和 ⌘ 组合还给应用", keys);
+  bool owned = ut_pty("attach", "{\"node\":2,\"fontSize\":10,\"appKeys\":\"Ctrl+, F11 Ctrl+-\"," UT_ATTACH "}", NULL, "true") && ut_key("F11", "", 0) == SURF_KEY_APP && ut_key(",", "", KMOD_CTRL) == SURF_KEY_APP &&
+               ut_key("-", "", KMOD_CTRL) == SURF_KEY_APP && ut_key("F1", "", 0) == SURF_KEY_EATEN && ut_key("F11", "", KMOD_CTRL) == SURF_KEY_EATEN;
+  ut_pty("attach", "{\"node\":2,\"fontSize\":10," UT_ATTACH "}", NULL, "true");
+  ok("终端表面：appKeys 里的组合键还给应用，差一个修饰键就不算；不给了就恢复发给程序", owned && ut_key("F11", "", 0) == SURF_KEY_EATEN);
 
   ut_out("\x1b[2J\x1b[Hone two https://a.b/c, end\r\n");
   float px = 22, py = 5; // 第 5 列，落在 two 上

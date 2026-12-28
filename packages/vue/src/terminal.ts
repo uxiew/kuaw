@@ -28,6 +28,11 @@ export interface TerminalProps extends Omit<BaseProps, 'onClick' | 'onDrag'> {
   theme?: PtyTheme;
   /** 前缀键，比如 "Ctrl+B"：按下它以后，后面的按键都交给应用（从 onKeydown 冒泡出来），直到调用 resumeKeys() */
   leader?: string;
+  /**
+   * 归应用的组合键，比如 ['Ctrl+,', 'F11']，终端不会再发给里面的程序，而是从 onKeydown 冒泡出来（useHotkey 也收得到）。
+   * 带 ⌘ / Win 的、以及 Windows / Linux 上 Ctrl+Shift 开头的本来就归应用，不用写
+   */
+  appKeys?: readonly string[];
   /** 挂载后就拿键盘焦点 */
   autofocus?: boolean;
   onFocus?: () => void;
@@ -46,6 +51,7 @@ const TerminalImpl = /* @__PURE__ */ defineComponent({
     dim: { type: Number, default: 0 },
     theme: { type: Object as PropType<PtyTheme>, default: undefined },
     leader: { type: String, default: '' },
+    appKeys: { type: Array as PropType<readonly string[]>, default: undefined },
     autofocus: { type: Boolean, default: false },
     onLink: { type: Function as PropType<(url: string) => void>, default: undefined },
   },
@@ -53,7 +59,7 @@ const TerminalImpl = /* @__PURE__ */ defineComponent({
   setup(p, { attrs, emit, expose }) {
     const box = shallowRef<(InputHandle & { id: number }) | null>(null);
     const attach = () => {
-      if (box.value) void pty.attach(p.paneId, box.value.id, { fontSize: p.fontSize, lineHeight: p.lineHeight, padding: p.padding, dim: p.dim, theme: p.theme, leader: p.leader }).catch(() => {}); // 窗格可能刚好关了
+      if (box.value) void pty.attach(p.paneId, box.value.id, { fontSize: p.fontSize, lineHeight: p.lineHeight, padding: p.padding, dim: p.dim, theme: p.theme, leader: p.leader, appKeys: p.appKeys }).catch(() => {}); // 窗格可能刚好关了
     };
     const focus = () => box.value?.focus() ?? Promise.resolve(false);
     const copy = async () => {
@@ -87,7 +93,7 @@ const TerminalImpl = /* @__PURE__ */ defineComponent({
       if (p.autofocus) void focus();
     });
     onBeforeUnmount(off);
-    watch(() => [p.paneId, p.fontSize, p.lineHeight, p.padding, p.dim, p.theme, p.leader], attach);
+    watch(() => [p.paneId, p.fontSize, p.lineHeight, p.padding, p.dim, p.theme, p.leader, p.appKeys?.join(' ')], attach);
     expose({ focus, copy, paste, resumeKeys: () => pty.holdKeys(p.paneId, false), blur: () => box.value?.blur(), measure: () => box.value?.measure() });
     return () => h('surface', { ...attrs, ref: box, onKeydown, onFocus: () => emit('focus'), onBlur: () => emit('blur') });
   },

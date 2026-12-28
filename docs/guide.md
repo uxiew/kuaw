@@ -898,7 +898,7 @@ onMounted(async () => { pane.value = (await pty.spawn({ cwd: '/tmp' })).id; });
 
 - 屏幕、键盘、输入法、鼠标、选字和滚动都在 C 里处理，不经过 JS，刷屏时界面照样流畅。显示着的窗格不再发 `dirty` 事件；标题、目录、智能体状态仍通过 `meta` 和 `alert` 事件通知。
 - 行列数按节点大小自动算，不用自己调 `pty.resize()`。
-- 复制粘贴：macOS 是 `⌘C` / `⌘V`，Windows 和 Linux 是 `Ctrl+Shift+C` / `V`，因为终端里 `Ctrl+C` 要留给中断程序。同样的道理，后两个系统上应用自己的快捷键要带 `Shift`，只带 `Ctrl` 的会直接发给终端里的程序。
+- 复制粘贴：macOS 是 `⌘C` / `⌘V`，Windows 和 Linux 是 `Ctrl+Shift+C` / `V`，因为终端里 `Ctrl+C` 要留给中断程序。同样的道理，后两个系统上应用自己的快捷键要以 `Ctrl+Shift` 开头；想用别的（比如 `F11`、`Ctrl+,`），写进 `:app-keys="['F11', 'Ctrl+,']"`，不写就会发给终端里的程序，应用收不到。
 - 几个终端并排时，给没焦点的加 `:dim="0.4"` 压暗。别自己在上面叠半透明的 `<View floating>`：有底色的浮动框会拦住点击，压暗的那个就点不动了。
 - 配色用 `theme`，前缀键用 `leader="Ctrl+B"`：按下前缀键后，后面的按键从 `@keydown` 交给应用，处理完调组件的 `resumeKeys()` 还回去。忘了还的话，终端看起来像是打不了字。
 - 其他操作在 `pty` 上：`pty.scroll()`、`pty.find()`、`pty.selection()`。
