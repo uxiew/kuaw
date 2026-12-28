@@ -93,7 +93,7 @@ jobs:
         if: always()
         with:
           name: windows-selftest
-          path: C:\kuaw-build\test\windows-selftest\selftest*
+          path: C:/kuaw-build/test/windows-selftest/selftest*
           if-no-files-found: warn
 
   linux:
