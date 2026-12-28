@@ -82,7 +82,9 @@ async function compare(bin, [a, b], acts) {
   const [x, y] = await Promise.all([open(bin, a.outfile), open(bin, b.outfile)]);
   let diff = null, steps = 0;
   for (const act of ['', ...acts]) {
-    const [tx, ty] = await Promise.all([x, y].map(async h => { if (act) { await h.cmd(act); await h.cmd('wait 25'); } return h.cmd('tree'); }));
+    let [tx, ty] = await Promise.all([x, y].map(async h => { if (act) { await h.cmd(act); await h.cmd('wait 25'); } return h.cmd('tree'); }));
+    // 有的按钮点完还要去量一次尺寸，多一个来回才落定。机器忙时两边快慢不一，先等它们都停下来再比
+    for (let i = 0; i < 20 && JSON.stringify(tx.nodes) !== JSON.stringify(ty.nodes); i++) [tx, ty] = await Promise.all([x, y].map(async h => { await h.cmd('wait 50'); return h.cmd('tree'); }));
     if (tx.rejects || ty.rejects) diff ??= { act, 拒收: [tx.rejects, ty.rejects], err: x.err };
     const i = tx.nodes?.findIndex((n, k) => JSON.stringify(n) !== JSON.stringify(ty.nodes[k]));
     if (i !== -1 || tx.nodes.length !== ty.nodes.length) diff ??= { act: act || '首帧', 第几个节点: i, 开: tx.nodes?.[i], 关: ty.nodes?.[i] };
