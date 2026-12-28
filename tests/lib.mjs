@@ -16,7 +16,13 @@ export const SAN = process.env.KUAW_SAN === '1'; // 用 ASan + UBSan 版宿主�
 export const host = async kind => (await buildNative({ kind, test: true, sanitize: SAN, bundle: kind === 'app' ? join(ROOT, 'tests/fixtures/empty.mjs') : undefined, out: join(BUILD_DIR, 'bin', `test-${kind}${SAN ? '-asan' : ''}-${process.pid}`) })).out;
 
 const SYS_XPC_NOISE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ [^\n]*(?:Connection [Ii]nvalid|NSXPCSharedListener|_NSActivityAssertion|com\.apple\.(?:hiservices-xpcservice|view-bridge))\b[^\n]*\n?/gm;
+// 宿主卡死时测试会一直等它回话。通过 run.mjs 跑有 3 分钟强杀，单独跑没人管，曾经留下挂了 12 小时的进程。所以测试自己到点就退，走之前把起过的宿主都结束掉
+const hosts = new Set();
+process.on('exit', () => { for (const p of hosts) p.kill('SIGKILL'); });
+let dog;
 export function drive(p) {
+  hosts.add(p);
+  dog ??= setTimeout(() => { console.log('失败 测试超过 170 秒，多半是宿主卡住了'); process.exit(1); }, 170000).unref(); // 起了宿主才计时：run.mjs 也引用这个文件，它自己要跑 5 分钟
   const wait = [];
   let err = '';
   const cleanErr = () => err.replace(SYS_XPC_NOISE, '');
@@ -29,7 +35,7 @@ export function drive(p) {
   };
   p.stderr.on('data', d => { err += d; if (process.env.VERBOSE) process.stderr.write(d); });
   createInterface({ input: p.stdout }).on('line', l => { if (l[0] === '{') wait.shift()?.(JSON.parse(l)); });
-  p.on('exit', c => { h.exited = c ?? -1; while (wait.length) wait.shift()({ ok: false, why: `宿主退出 ${c}\n${err}` }); });
+  p.on('exit', c => { hosts.delete(p); h.exited = c ?? -1; while (wait.length) wait.shift()({ ok: false, why: `宿主退出 ${c}\n${err}` }); });
   return h;
 }
 let launchSeq = 0;
