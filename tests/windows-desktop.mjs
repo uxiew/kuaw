@@ -2,6 +2,7 @@
 // 没有显卡的机器也能跑，Direct2D 会退回系统自带的软件渲染。真输入法、真显卡、高分屏要在真机上看。
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { build } from '../packages/cli/src/build.ts';
 import { prepare } from './fixtures/ws/run.mjs';
@@ -79,5 +80,40 @@ check('没有失败项，退出码是 0', rep?.failed === 0 && r.status === 0, {
   check('单实例重启（relaunch）：旧进程还没退完，新进程也能接过单实例锁留下来', old.code === 0 && l.length === 2 && l[0]?.first === true && l[1]?.first === true && l[1]?.args?.join() === 'relaunched' && ps === '1', [old.code, l, ps]);
   spawnSync('taskkill', ['/F', '/IM', 'launch probe.exe']);
   reg('delete', 'HKCU\\Software\\Classes\\kuawwin', '/f');
+}
+
+// 网页：系统切成深色再看。内联 HTML 没写底色时要是白底；普通网页要知道系统是深色，才能自己变深
+{
+  const app = join(TMP, 'windows-webview'), out = join(app, 'web.json'), exe4 = join(app, 'web.exe'), KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize';
+  rmSync(app, { recursive: true, force: true });
+  mkdirSync(join(app, 'src'), { recursive: true });
+  cpSync(join(ROOT, 'tests/fixtures/webview/dark.ts'), join(app, 'src/main.ts'));
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'web', version: '1.0.0', type: 'module', kuaw: { title: 'WebProbe', width: 600, height: 300, extensions: ['webview'] }, dependencies: { '@kuaw/vue': 'workspace:*', vue: '3.5.48' } }));
+  await build(app, 'windows', 'x64', exe4);
+  const srv = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><style>body{background:#fff}@media(prefers-color-scheme:dark){body{background:#003300}}</style><b id=a>page</b>'); });
+  await new Promise(ok => srv.listen(0, '127.0.0.1', ok));
+  const was = /AppsUseLightTheme\s+REG_DWORD\s+0x(\d)/.exec(spawnSync('reg', ['query', KEY, '/v', 'AppsUseLightTheme'], { encoding: 'utf8' }).stdout ?? '')?.[1];
+  const theme = v => (v === undefined ? spawnSync('reg', ['delete', KEY, '/v', 'AppsUseLightTheme', '/f']) : spawnSync('reg', ['add', KEY, '/v', 'AppsUseLightTheme', '/t', 'REG_DWORD', '/d', v, '/f']));
+  const read = () => { try { return JSON.parse(readFileSync(out, 'utf8')); } catch { return {}; } };
+  const wait = async (ok, ms) => { for (const end = Date.now() + ms; !ok(read()) && Date.now() < end;) await new Promise(r => setTimeout(r, 100)); return read(); };
+  theme('0');
+  const kid = spawn(exe4, [], { cwd: app, env: { ...process.env, PROBE_OUT: out.replaceAll('\\', '/'), PROBE_URL: `http://127.0.0.1:${srv.address().port}/` } });
+  try {
+    let w = await wait(x => x.left && x.right, 60000);
+    await new Promise(r => setTimeout(r, 1000)); // 事件先到，画面后到
+    const ps = `Add-Type -AssemblyName System.Drawing; Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class W { public struct P { public int X, Y; } public struct R { public int L, T, Rr, B; } [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r); [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p); }';
+[void][W]::SetProcessDPIAware(); $h = (Get-Process -Id ${kid.pid}).MainWindowHandle; $r = New-Object W+R; $p = New-Object W+P; [void][W]::GetClientRect($h, [ref]$r); [void][W]::ClientToScreen($h, [ref]$p);
+$b = New-Object Drawing.Bitmap $r.Rr, $r.B; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen($p.X, $p.Y, 0, 0, $b.Size); $b.Save('${join(dir, 'selftest-webview-dark.png')}');
+foreach ($f in 0.25, 0.75) { $c = $b.GetPixel([int]($r.Rr * $f), [int]($r.B * 0.85)); "$($c.R),$($c.G),$($c.B)" }`;
+    const shot = spawnSync('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8', timeout: 60000 }), [left, right] = (shot.stdout ?? '').trim().split(/\r?\n/);
+    check('深色系统：没写底色的内联网页是白底，中文没乱，对外报 about:blank', left === '255,255,255' && w.left?.text === '中文 emoji 😀' && w.left.url === 'about:blank', [left, w, shot.stderr]);
+    check('深色系统：普通网页知道系统是深色，照自己的深色样式画', right === '0,51,0' && w.right?.dark === true && w.left?.dark === true, [right, w]);
+    w = await wait(x => x.big || x.error, 30000);
+    check('1.5 MB 的内联网页也打得开', w.big?.text === '大网页' && w.big.size > 1_500_000 && !w.error, w);
+  } finally {
+    kid.kill();
+    srv.close();
+    theme(was);
+  }
 }
 finish();

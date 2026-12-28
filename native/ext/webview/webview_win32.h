@@ -283,6 +283,28 @@ static HRESULT STDMETHODCALLTYPE w2_on_msg_recv(void *self, void *sender, void *
 }
 static void *W2_VT_MSG[4] = {(void *)w2_cb_qi, (void *)w2_cb_addref, (void *)w2_cb_release, (void *)w2_on_msg_recv};
 
+// 内联 HTML 换成 data: 网址再打开。用 NavigateToString 的话网页算在 about:blank 名下，深色系统上 Chromium 会把
+// about:blank 的底色染成 #121212，字还是黑的，看不清。对外仍报 about:blank，和 macOS、Linux 一样。
+#define W2_HTML_URL "data:text/html;charset=utf-8;by=kuaw;base64,"
+static void w2_load_html(void *wv2, const char *html) {
+  const char *h = html ? html : "";
+  size_t n = strlen(h), head = sizeof W2_HTML_URL - 1, cap = head + (n + 2) / 3 * 4 + 1;
+  char *u = cap < 2u * 1024 * 1024 ? (char *)malloc(cap) : NULL; // 网址最长 2 MB，超过的（约 1.5 MB 以上的 HTML）只能走老办法
+  if (u) {
+    memcpy(u, W2_HTML_URL, head);
+    kuaw_base64_encode((const uint8_t *)h, n, u + head);
+  }
+  wchar_t *w = w2_wide(u ? u : h);
+  if (w) W2_CALL1(wv2, u ? 5 : 6, LPCWSTR, w);
+  free(w);
+  free(u);
+}
+static char *w2_page_url(const wchar_t *ws) {
+  char *u = w2_utf8(ws);
+  if (u && !strncmp(u, W2_HTML_URL, sizeof W2_HTML_URL - 1)) strcpy(u, "about:blank");
+  return u;
+}
+
 static HRESULT STDMETHODCALLTYPE w2_on_title_changed(void *self, void *sender, void *args) {
   (void)args;
   W2ComCb *cb = (W2ComCb *)self;
@@ -290,7 +312,7 @@ static HRESULT STDMETHODCALLTYPE w2_on_title_changed(void *self, void *sender, v
   LPWSTR wt = NULL, wu = NULL;
   W2_CALL1(sender, 48, LPWSTR *, &wt);
   W2_CALL1(sender, 4, LPWSTR *, &wu);
-  char *t = w2_utf8(wt), *u = w2_utf8(wu);
+  char *t = w2_utf8(wt), *u = w2_page_url(wu);
   if (wt) g_w2.CoTaskMemFree_fn(wt);
   if (wu) g_w2.CoTaskMemFree_fn(wu);
   uint32_t node_id = 0;
@@ -324,7 +346,7 @@ static HRESULT STDMETHODCALLTYPE w2_on_nav_done(void *self, void *sender, void *
   W2_CALL1(sender, 48, LPWSTR *, &wt);
   W2_CALL1(sender, 38, BOOL *, &back);
   W2_CALL1(sender, 39, BOOL *, &fwd);
-  char *u = w2_utf8(wu), *t = w2_utf8(wt);
+  char *u = w2_page_url(wu), *t = w2_utf8(wt);
   if (wu) g_w2.CoTaskMemFree_fn(wu);
   if (wt) g_w2.CoTaskMemFree_fn(wt);
 
@@ -403,22 +425,14 @@ static HRESULT STDMETHODCALLTYPE w2_on_ctrl_created(void *self, HRESULT hr, void
   W2ComCb *cb = (W2ComCb *)self;
   if (FAILED(hr) || !ctrl) return S_OK;
   static const GUID CTRL3 = {0xf9614724, 0x5d2b, 0x41dc, {0xae, 0xf7, 0x73, 0xd6, 0x2b, 0x51, 0x54, 0x3b}}; // ICoreWebView2Controller3，包含 Controller2 的方法。很老的运行时没有，就维持系统默认
-  static const GUID WV2_13 = {0xf75f09a8, 0x667e, 0x4983, {0x88, 0xd6, 0xc8, 0x77, 0x3f, 0x31, 0x5e, 0x84}}; // ICoreWebView2_13：取 Profile 固定浅色默认配色，免得深色 Windows 把没写底色的网页染成 #121212 黑底黑字
-  void *c3 = NULL, *wv2 = NULL, *wv13 = NULL, *prof = NULL;
+  void *c3 = NULL, *wv2 = NULL;
   if (SUCCEEDED(W2_CALL2(ctrl, 0, const GUID *, &CTRL3, void **, &c3)) && c3) {
-    W2_CALL1(c3, 27, UINT32, 0xffffffffu); // 网页没写底色时用白的，和浏览器、macOS 一样
+    W2_CALL1(c3, 27, UINT32, 0xffffffffu); // 网页没写底色时用白的，和浏览器、macOS 一样。别改成固定浅色配色（put_PreferredColorScheme）：会让所有网站的深色模式失效
     W2_CALL1(c3, 31, BOOL, FALSE);         // 别自己跟着显示器变缩放，由 w2_sync_slot_here 按窗口的来，两边才不会对不上
   }
   if (FAILED(W2_CALL1(ctrl, 25, void **, &wv2)) || !wv2) {
     if (c3) W2_CALL0(c3, 2);
     return S_OK;
-  }
-  if (SUCCEEDED(W2_CALL2(wv2, 0, const GUID *, &WV2_13, void **, &wv13)) && wv13) {
-    if (SUCCEEDED(W2_CALL1(wv13, 105, void **, &prof)) && prof) {
-      W2_CALL1(prof, 9, int, 1); // COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT = 1；网页写了自己的底色或 color-scheme 照旧按网页的画
-      W2_CALL0(prof, 2);
-    }
-    W2_CALL0(wv13, 2);
   }
   W2_CALL0(ctrl, 1);
 
@@ -483,8 +497,7 @@ static HRESULT STDMETHODCALLTYPE w2_on_ctrl_created(void *self, HRESULT hr, void
   w2_sync_slot_on_main(cb->wv_id);
   if (do_nav) {
     if (is_html) {
-      wchar_t *wh = w2_wide(html ? html : "");
-      if (wh) { W2_CALL1(wv2, 6, LPCWSTR, wh); free(wh); }
+      w2_load_html(wv2, html);
     } else if (url && url[0]) {
       wchar_t *wu = w2_wide(url);
       if (wu) { W2_CALL1(wv2, 5, LPCWSTR, wu); free(wu); }
@@ -642,8 +655,7 @@ static void w2_sync_slot_here(uint32_t wv_id) {
 
   if (do_nav && st && st->wv2) {
     if (is_html) {
-      wchar_t *wh = w2_wide(html ? html : "");
-      if (wh) { W2_CALL1(st->wv2, 6, LPCWSTR, wh); free(wh); }
+      w2_load_html(st->wv2, html);
     } else if (url && url[0]) {
       wchar_t *wu = w2_wide(url);
       if (wu) { W2_CALL1(st->wv2, 5, LPCWSTR, wu); free(wu); }
