@@ -15,6 +15,7 @@
 #endif
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <locale.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -1691,6 +1692,7 @@ static void on_anim_pref(void *st, void *spec, void *ud) { // GNOME 设置 → �
 }
 bool kuaw_linux_open(const char *title, int w, int h) {
   if (!load_gtk4() || !G.gtk_init_check()) return false;
+  setlocale(LC_NUMERIC, "C"); // GTK 会套用系统区域，德语、法语、俄语里 1.5 写成 1,5，而跟 JS 之间全靠这种格式传数，坐标会整个乱掉
   g_win_w = w;
   g_win_h = h;
   g_win = G.gtk_window_new();
