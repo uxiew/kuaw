@@ -275,6 +275,9 @@ createApp(defineComponent({ setup() {
   const sent = runKex(rexBin, ['send', '--pane', String(newPaneId), '--submit', 'echo KEX_MULTI_AGENT_READY_42']);
   const waited = runKex(kexBin, ['wait', '--pane', String(newPaneId), '--pattern', 'KEX_MULTI_AGENT_READY_42', '--timeout', '6000']);
   const waitedObj = JSON.parse(waited.stdout || '{}');
+  // 说明里写的是 --timeout-ms、--idle-ms；曾经只认 --timeout，剩下的全当成要等的文字，白等到超时
+  const asDoc = runKex(kexBin, ['wait', '--pane', String(newPaneId), '--pattern', 'KEX_MULTI_AGENT_READY_42', '--idle-ms', '50', '--timeout-ms', '3000']), typo = runKex(kexBin, ['wait', '--pane', String(newPaneId), '--patern', 'x']);
+  check('kex wait：说明里写的参数都认；写错的当场报错', JSON.parse(asDoc.stdout || '{}').matched === true && typo.status === 2 && typo.stderr.includes('--patern'), [asDoc.stdout, asDoc.stderr, typo.status, typo.stderr]);
   const captured = runKex(kexBin, ['capture', '--pane', String(newPaneId), '--trim', '--scrollback']);
 
   const agRes = runKex(kexBin, ['agent', '--pane', String(newPaneId), '--name', 'claude', '--state', 'attention', '--msg', 'Patch ready for review']);

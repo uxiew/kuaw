@@ -404,9 +404,10 @@ static const char *KEX_POSIX_SCRIPT =
   "      case \"$1\" in\n"
   "        --pane|-t|-b) PANE=\"$2\"; shift 2 ;;\n"
   "        --pattern|-p) PAT=\"$2\"; shift 2 ;;\n"
-  "        --idle) IDLE=\"$2\"; shift 2 ;;\n"
+  "        --idle|--idle-ms) IDLE=\"$2\"; shift 2 ;;\n"
   "        --exit) WEXIT=\"true\"; shift ;;\n"
-  "        --timeout) TMO=\"$2\"; shift 2 ;;\n"
+  "        --timeout|--timeout-ms) TMO=\"$2\"; shift 2 ;;\n"
+  "        --*) echo \"kex wait: unknown option $1\" >&2; exit 2 ;;\n" // 不拦的话它会被当成要等的文字，白等到超时
   "        *) PAT=\"$1\"; shift ;;\n"
   "      esac\n"
   "    done\n"
