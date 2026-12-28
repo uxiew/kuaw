@@ -830,22 +830,31 @@ void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgb
   SurfPen *p = (SurfPen *)g;
   if (rgba & 255) fill(p->rt, p->b, D2D1::RectF(x, y, x + w, y + h), 0, rgba, 0, 0);
 }
-static float surf_advance(float size, float *h) { // 等宽字体自己的字宽
+struct SurfFont { float size, adv, h, base; }; // 等宽字体自己的字宽、行高、基线
+static const SurfFont &surf_font(float size) {
+  static SurfFont f; // 同一字号只量一次，否则每画一段字都要多建一个排版对象
+  if (f.size == size) return f;
   DWRITE_TEXT_METRICS m = DWRITE_TEXT_METRICS();
+  DWRITE_LINE_METRICS lm = DWRITE_LINE_METRICS();
+  UINT32 nl = 0;
   IDWriteTextLayout *l = make_layout("M", 1, size, false, true, 1e4f, 1e4f, false);
-  if (l) l->GetMetrics(&m);
+  if (!l) return f;
+  l->GetMetrics(&m);
+  l->GetLineMetrics(&lm, 1, &nl);
   drop(l);
-  if (h) *h = m.height;
-  return m.widthIncludingTrailingWhitespace;
+  f = {size, m.widthIncludingTrailingWhitespace, m.height, lm.baseline};
+  return f;
 }
 void plat_surface_cell(float size, float *w, float *h) {
-  float k = g_scale > 0 ? g_scale : 1, ht = 0, adv = surf_advance(size, &ht);
-  *w = roundf(adv * k) / k; // 对齐到物理像素，否则每列的字清晰度不一样
-  *h = ceilf(ht);
+  float k = g_scale > 0 ? g_scale : 1;
+  const SurfFont &f = surf_font(size);
+  *w = roundf(f.adv * k) / k; // 对齐到物理像素，否则每列的字清晰度不一样
+  *h = ceilf(f.h);
 }
 void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
   SurfPen *p = (SurfPen *)g;
-  float right = x, base = 0, col = 0, gap = cell_w > 0 ? cell_w - surf_advance(size, nullptr) : 0;
+  const SurfFont &sf = surf_font(size);
+  float right = x, base = sf.base, col = 0, gap = cell_w > 0 ? cell_w - sf.adv : 0;
   for (uint32_t i = 0; i < n;) {
     uint32_t from = i, cols = 1;
     if (cell_w <= 0) i = n;
@@ -859,18 +868,15 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
     if (!l) return;
     DWRITE_TEXT_RANGE all = {0, 0xffffffffu};
     if (flags & SURF_ITALIC) l->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, all);
+    if (sf.h > 0) l->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, sf.h, sf.base); // 后备字体（中文、emoji）的上沿不一样高，不定死基线的话中文会比英文低几像素
     IDWriteTextLayout1 *l1 = nullptr;
     if (cols > 1 && fabsf(gap) > .001f && SUCCEEDED(l->QueryInterface(__uuidof(IDWriteTextLayout1), (void **)&l1))) l1->SetCharacterSpacing(0, gap, 0, all);
     drop(l1);
     p->rt->DrawTextLayout(D2D1::Point2F(x + col * cell_w, y), l, ink(p->b, rgba), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-    if (flags & (SURF_UNDERLINE | SURF_STRIKE)) {
-      DWRITE_LINE_METRICS lm = DWRITE_LINE_METRICS();
+    if (cell_w <= 0) {
       DWRITE_TEXT_METRICS tm = DWRITE_TEXT_METRICS();
-      UINT32 nl = 0;
-      l->GetLineMetrics(&lm, 1, &nl);
       l->GetMetrics(&tm);
-      base = lm.baseline;
-      if (cell_w <= 0) right = x + tm.widthIncludingTrailingWhitespace;
+      right = x + tm.widthIncludingTrailingWhitespace;
     }
     drop(l);
     col += (float)cols;

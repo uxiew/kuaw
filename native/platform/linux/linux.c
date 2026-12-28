@@ -172,6 +172,9 @@ static bool load_gtk4(void) {
   REQ(pango_font_description_set_weight); REQ(pango_font_description_free);
   REQ(pango_layout_set_font_description); REQ(pango_layout_set_text); REQ(pango_layout_set_width);
   REQ(pango_layout_set_wrap); REQ(pango_layout_set_ellipsize); REQ(pango_layout_set_alignment); REQ(pango_layout_get_pixel_size);
+#ifdef KUAW_WITH_EXT
+  REQ(pango_layout_get_baseline);
+#endif
   REQ(pango_attr_list_new); REQ(pango_attr_list_unref); REQ(pango_attr_list_insert); REQ(pango_layout_set_attributes);
   REQ(pango_attr_foreground_new); REQ(pango_attr_foreground_alpha_new); REQ(pango_attr_background_new); REQ(pango_attr_background_alpha_new);
   REQ(pango_attr_weight_new); REQ(pango_attr_family_new);
@@ -408,6 +411,7 @@ static void draw_str_cairo(void *cr, Node *n, const char *s_ptr, uint32_t s_len,
   G.g_object_unref(lay);
 }
 // ---------- 自绘表面的画笔 ----------
+#ifdef KUAW_WITH_EXT
 void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
   if (!(rgba & 255)) return;
   G.cairo_new_path(g);
@@ -424,7 +428,19 @@ void plat_surface_cell(float size, float *w, float *h) {
   *w = (float)pw / 10.f;
   *h = (float)ph;
 }
-static float surf_draw(void *cr, float x, float y, const char *s, uint32_t n, float size, uint32_t flags, uint32_t rgba) {
+static float surf_base(float size) { // 等宽字体自己的基线，同一字号只量一次
+  static float at, base;
+  if (at != size) {
+    ensure_measure_cr();
+    void *lay = build_pango(g_meas_cr, "M", 1, size, false, true, 0, false, false, KTA_LEFT);
+    base = (float)G.pango_layout_get_baseline(lay) / PANGO_SCALE_K;
+    G.g_object_unref(lay);
+    at = size;
+  }
+  return base;
+}
+// base：这一行的基线。后备字体（中文、emoji）的上沿和主字体不一样高，按顶边对齐的话中文会比英文低几像素，还会被下一行的底色切掉一截
+static float surf_draw(void *cr, float x, float base, const char *s, uint32_t n, float size, uint32_t flags, uint32_t rgba) {
   int pw = 0, ph = 0;
   void *lay = build_pango(cr, s, n, size, (flags & SURF_BOLD) != 0, true, 0, false, false, KTA_LEFT);
   if ((flags & SURF_ITALIC) && G.pango_font_description_set_style) {
@@ -437,14 +453,14 @@ static float surf_draw(void *cr, float x, float y, const char *s, uint32_t n, fl
     G.pango_font_description_free(d);
   }
   G.pango_layout_get_pixel_size(lay, &pw, &ph);
-  G.cairo_move_to(cr, x, y);
+  G.cairo_move_to(cr, x, base - (float)G.pango_layout_get_baseline(lay) / PANGO_SCALE_K);
   set_rgba(cr, rgba);
   G.pango_cairo_show_layout(cr, lay);
   G.g_object_unref(lay);
   return (float)pw;
 }
 void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
-  float col = 0, right = x;
+  float col = 0, right = x, base = y + roundf(surf_base(size));
   for (uint32_t i = 0; i < n;) {
     uint32_t from = i, cols = 1;
     if (cell_w <= 0) i = n;
@@ -454,7 +470,7 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
     } else { // 可能来自后备字体，宽度说不准，逐个钉在自己的格子里
       for (i++; i < n && ((uint8_t)s[i] & 0xC0) == 0x80;) i++;
     }
-    float w = surf_draw(g, x + col * cell_w, y, s + from, i - from, size, flags, rgba);
+    float w = surf_draw(g, x + col * cell_w, base, s + from, i - from, size, flags, rgba);
     if (cell_w <= 0) right = x + w;
     col += (float)cols;
   }
@@ -462,6 +478,7 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
   if (flags & SURF_UNDERLINE) plat_surface_fill(g, x, y + size * 1.15f, right - x, 1, rgba);
   if (flags & SURF_STRIKE) plat_surface_fill(g, x, y + size * .75f, right - x, 1, rgba);
 }
+#endif
 
 static void draw_svg_cairo(void *cr, Node *n, float al) {
   Svg *sv = n->svg;

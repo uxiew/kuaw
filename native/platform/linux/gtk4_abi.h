@@ -140,6 +140,9 @@ typedef struct Gtk4Api {
   void (*pango_layout_set_ellipsize)(void *layout, int ellipsize);
   void (*pango_layout_set_alignment)(void *layout, int align);
   void (*pango_layout_get_pixel_size)(void *layout, int *w, int *h);
+#ifdef KUAW_WITH_EXT
+  int (*pango_layout_get_baseline)(void *layout); // 首行基线到顶边，单位是 1/1024 像素
+#endif
   void *(*pango_attr_list_new)(void);
   void (*pango_attr_list_unref)(void *list);
   void (*pango_attr_list_insert)(void *list, PangoAttrHead *attr); // 属性归列表所有，不用再释放
