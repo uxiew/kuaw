@@ -583,6 +583,13 @@ await win.setAlwaysOnTop(true);
     console.log(row.seq, row.delta);
   }
   ```
+- **`WebSocket`**：和浏览器里的用法一样，VueUse 的 `useWebSocket`（自带断线重连、心跳）这类库可以直接用。连接在后台线程，业务卡住也不丢消息。
+  ```ts
+  const ws = new WebSocket('wss://example.com/live', { protocols: ['v1'], headers: { Authorization: 'Bearer …' } }); // 第二个参数也可以像浏览器那样只写子协议
+  ws.onmessage = e => { /* 文字是 string，二进制是 ArrayBuffer */ };
+  ws.onerror = e => console.error((e as ErrorEvent).message); // 说得出原因，比如“服务端没有升级成 WebSocket，回的是 HTTP 403”
+  ```
+  和浏览器不同的地方：能带自己的请求头；二进制只给 `ArrayBuffer`，没有 `Blob`；一条消息最大 32 MB；不压缩。macOS、iOS、Windows 跟着系统代理走，Linux 只认 `https_proxy` 这类环境变量，而且只对 `wss://` 有效。macOS 和 iOS 用的是苹果自带的实现，服务端回的 `Connection` 头如果带了多个值（如 `keep-alive, Upgrade`）它会拒绝，要在服务端改。iOS 上架的应用默认只许 `wss://`。Linux 连 `wss://` 要系统装了 libcurl：`kuaw release` 出的 `.deb` 把它写成推荐安装，用 `apt` 装会一起装上，用 `dpkg -i` 不会。
 - **`URL` 与 `URLSearchParams`**：支持 RFC 3986 相对路径解析、`origin` / `pathname` / `port` / `hash` 提取，以及 `url.searchParams` 与 `url.href` / `url.search` 实时双向联动。
 - **`TextEncoder` / `TextDecoder`**（支持 `{ stream: true }` 跨分片多字节 UTF-8 状态保持续接）、**`btoa` / `atob`**（RFC 4648 Latin1 Base64 编解码，越界码点抛 `InvalidCharacterError`）、**`structuredClone`**（支持循环引用、`Map`、`Set`、`Date`、`RegExp`、`ArrayBuffer` 与 TypedArray 深拷贝）、**`performance.now()`**（高精度单调时钟）与 **`AbortController` / `AbortSignal`**。
 - 若需直接调用底层回调式流通道或整包接口，也可从 `@kuaw/vue` 导入 `httpStream`、`httpAbort` 与 `httpRequest`。

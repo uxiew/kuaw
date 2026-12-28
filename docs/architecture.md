@@ -115,7 +115,7 @@ kuaw/
 │   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用、M0–M15 演进与后续储备
 ├── native/                      # 原生微内核与跨平台宿主（零 Rust，C11 + C++20）
 │   ├── include/
-│   │   ├── kuaw.h               # 跨平台微内核公共 ABI、KUAW v1 二进制协议（25 条指令）、17 类系统/扩展命令与封包契约
+│   │   ├── kuaw.h               # 跨平台微内核公共 ABI、KUAW v1 二进制协议（25 条指令）、22 类系统/扩展命令与封包契约
 │   │   └── kuaw_ext.h           # 宿主无关原生 C/C++ 扩展插件稳定 ABI（KUAW_EXT_ABI_V1 = 1，零 QuickJS/GUI 耦合）
 │   ├── core/                    # 正交解耦的纯 C11 微内核子系统（按文件独立增量编译 .o，单一职责物理隔离）
 │   │   ├── internal.h           # 微内核内部私有契约（仅限 native/core/*.c 包含，不向平台宿主暴露）
@@ -133,6 +133,8 @@ kuaw/
 │   │   ├── inflate.c            # 解压程序里那份 JS。打包时压过（packages/cli/src/payload.ts），每个应用省 110 KB 左右，启动多 2 毫秒
 │   │   ├── pack.c               # O(1) 跨平台单文件封包自解压加载器（Mach-O __LINKEDIT / PE / ELF64 Overlay）
 │   │   ├── http.c               # 零外部依赖整包与流式 HTTP/HTTPS 引擎（64 槽实时套接字中断、10 态逐字节 RFC 9112 chunked 解码、Base64 分帧）
+│   │   ├── ws.c                 # WebSocket（RFC 6455）：前半是不碰网络的拆帧，后半是 POSIX 和 WinHTTP 两套收发。苹果平台不编它，用 platform/apple_ws.h
+│   │   ├── net.h                # http.c 和 ws.c 共用的零件：缓冲、网址、响应头、libcurl 加载
 │   │   ├── num.c                # 不受系统区域影响的数字收发。德语系统的 printf 会把 1.5 写成 1,5，坐标和 JSON 都会乱
 │   │   └── ext.c                # 按需编译（#ifdef KUAW_WITH_EXT）的双线程 QoS 分级后台工作池、KUAW_EXT_SERIAL FIFO 调度器与 LIFO 清理引擎
 │   ├── ext/                     # 官方可选社区引擎桥接与逃生舱插件（默认不编入 kuaw-stub-*，0 字节默认膨胀）
@@ -154,7 +156,7 @@ kuaw/
 │   │   └── android/             # jni_abi.h + android_jni.c + KuawView.kt + CMakeLists.txt（单 DirectByteBuffer JNI + StaticLayout + BitmapFactory LRU + 16KB 页对齐 + TalkBack）
 │   ├── tests/
 │   │   ├── unit.c               # 微内核与原生扩展 ABI 全子系统单元测试（231 项）
-│   │   ├── fuzz.c               # 协议畸形帧模糊测试器（40 万帧 ASan+UBSan 覆盖全部 25 条指令、18 类命令、选区/拖放、触屏、键盘与无障碍树）
+│   │   ├── fuzz.c               # 协议畸形帧模糊测试器（40 万帧 ASan+UBSan 覆盖全部 25 条指令、22 类命令、选区/拖放、触屏、键盘与无障碍树）
 │   │   ├── m5_linux_smoke.c     # Linux GTK4 + PangoCairo + Wayland IME + Portal ASan+UBSan 全路径自检
 │   │   ├── m5_ios_smoke.m       # iOS UIKit + 真 CoreGraphics/CoreText 光栅化 + 120Hz 惯性 + VoiceOver ASan+UBSan 自检
 │   │   ├── m5_android_smoke.c   # Android 单缓冲绘制流 + 512 槽测量缓存 + TalkBack JNI ASan+UBSan 自检
@@ -513,7 +515,28 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 
 测试：`tests/m25.mjs`（同一套步骤在无头、无头 ASan、macOS 真窗口上各跑一遍）、`tests/linux-desktop.mjs`（真 GTK4，X11 和 Wayland）、Windows 的 `--self-test`。
 
-## 20. M1–M24（`v0.7.0` Beta）量化验收门禁
+## 20. WebSocket（`CMD_WS = 22` / `EV_WS = 25`）
+
+发布后的 JS 引擎里没有 `WebSocket`，由 `packages/runtime/src/prelude/websocket.ts` 补一个标准的类；开发时直接用 Node 自带的。JS 只管状态和事件，连接都在 C 的后台线程里，每条连接一个线程（Windows 是一收一发两个）。
+
+| 平台 | 谁来连 | 谁来拆帧 |
+| --- | --- | --- |
+| macOS、iOS | 系统的 `NSURLSessionWebSocketTask` | 系统 |
+| Windows | 系统的 WinHTTP | 系统 |
+| Linux、无头宿主 | 普通套接字；加密的走系统 libcurl，只借它连上和加解密 | `core/ws.c` |
+| Android | 同上；加密的由 Java 的 `SSLSocket` 连，再用一对本地套接字和 C 互相转发 | `core/ws.c` |
+
+改的时候注意：
+
+- **别用 libcurl 自带的 `curl_ws_*`**。Ubuntu 22.04 没有，24.04 的 8.5 里还是实验功能，编译时没打开的话符号在、调用却报错。现在这条路所有版本都能用。
+- **libcurl 必须限定 HTTP/1.1**。不限的话加密握手时会和服务端谈成 HTTP/2，后面的升级请求对方看不懂。
+- **系统自带的实现有默认超时**（WinHTTP 收数据 30 秒，苹果的请求 60 秒），两边都要显式关掉，不然长时间没消息的连接可能被断开。
+- **Windows 关闭有顺序**：先 `WinHttpWebSocketShutdown`，等收的线程退出再关句柄。对方 5 秒不应才直接关句柄。
+- **macOS 发布包的 `Info.plist` 要放开 `NSAppTransportSecurity`**，否则打成 `.app` 后系统会拦下连域名的 `ws://`。开发时不拦，只有用户那边才坏。
+
+测试：`tests/m26.mjs`（无头、无头 ASan、macOS 系统实现），`tests/linux-desktop.mjs`（真 libcurl），`tests/windows-desktop.mjs`（WinHTTP，含空闲 65 秒）；`fuzz.c` 会把乱字节切碎了喂给拆帧的部分。
+
+## 21. M1–M24（`v0.7.0` Beta）量化验收门禁
 
 所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 **40 步 1,076 项**。
 
