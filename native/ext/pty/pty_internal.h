@@ -260,6 +260,7 @@ typedef struct PtyPane {
   pid_t fg_told;     // 上次告诉前端的是哪个
   uint64_t fg_since; // fg_pid 从什么时候起没再变
   char os_cwd[512];  // 上次问系统时，shell 在哪个目录
+  char *type_first;  // 等 shell 出现第一个提示符时，替用户敲进去的命令
   pthread_t reader_thread;
   bool reader_started;
   PtyWaker waker; // 要关窗格、有积压的输入要写时叫醒读线程

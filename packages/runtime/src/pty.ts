@@ -31,6 +31,11 @@ export interface PtySpawnOptions {
   readonly cwd?: string;
   readonly shell?: string;
   readonly cmd?: string;
+  /**
+   * 开一个正常的 shell，等它出现第一个提示符时，替用户敲进这行命令再回车。和 cmd 的区别：命令退出后还留在 shell 里，
+   * 用户在 shell 配置里定义的别名、函数、环境变量也都有效。Windows 上不支持，写了等于没写
+   */
+  readonly typeAtPrompt?: string;
   readonly sessionId?: string;
   readonly windowId?: string;
   readonly title?: string;

@@ -903,6 +903,22 @@ onMounted(async () => { pane.value = (await pty.spawn({ cwd: '/tmp' })).id; });
 - 配色用 `theme`，前缀键用 `leader="Ctrl+B"`：按下前缀键后，后面的按键从 `@keydown` 交给应用，处理完调组件的 `resumeKeys()` 还回去。忘了还的话，终端看起来像是打不了字。
 - 其他操作在 `pty` 上：`pty.scroll()`、`pty.find()`、`pty.selection()`。
 
+重启后接着跑程序（macOS / Linux；Windows 上 `foreground` 一直是 `null`）：
+
+```ts
+// 记下来：标题、目录、前台程序一变就会来 meta 事件，这时取一次存盘
+const [p] = await pty.list();
+p.foreground; // { pid, argv: ['htop', '-d', '10'], cwd: '/tmp', wrapped: false, report: null }
+
+// 下次启动时
+await pty.spawn({ cwd: '/tmp', typeAtPrompt: 'htop -d 10' });
+```
+
+- `typeAtPrompt` 会等 shell 出现提示符再敲，所以启动脚本里有提问也不会被答掉，用户的别名、函数、环境变量都有效，程序退出后还留在 shell 里。用 `cmd` 的话这些都没有。
+- **拼命令时每个参数都要自己加引号**，参数里的 `$(…)`、`;` 会被 shell 当真。也别什么都重跑：`rm`、`git push` 这种跑第二遍会出事，只放行你认得的程序。
+- `wrapped` 为真时别重跑：它外面还套着沙箱之类的程序，单独跑等于脱掉那一层。
+- `report` 是程序自己用 [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume) 报的恢复命令。只收签名正确、一分钟以内、来自当前前台程序的；`cat` 一个藏了这种序列的文件不会有任何效果。以 root 运行时一律不收。
+
 约 120 行的最小接入示例见仓内 **`examples/pty-mini/`**（`pnpm dev:pty` / `pnpm build:pty:macos`）；完整生产级原生终端与多智能体工作台见独立仓库 [**`uxiew/kex`**](https://github.com/uxiew/kex)（集成三级 `Session -> Window -> Block` 拓扑持久化恢复、15 套程序化应用图标、7 种合成耳标音效、10 套内置配色及 4 种外部终端配色文件一键导入）。
 
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试

@@ -96,6 +96,7 @@ static uint32_t pty_create_pane_internal(
   const char *cwd,
   const char *shell_bin,
   const char *cmd_str,
+  const char *type_first,
   const char *session_id,
   const char *window_id,
   const char *title,
@@ -140,6 +141,9 @@ static uint32_t pty_create_pane_internal(
   if (title && title[0]) snprintf(slot->title, sizeof slot->title, "%s", title);
   snprintf(slot->agent_state, sizeof slot->agent_state, "idle");
   (void)pty_csprng_hex(slot->osc7577_token);
+#if !defined(_WIN32) && !KUAW_PTY_MOBILE
+  if (type_first && type_first[0]) slot->type_first = strdup(type_first);
+#endif
   slot->seq = 1;
   slot->last_output_ns = st->host && st->host->now_ns ? st->host->now_ns() : 0;
 
@@ -325,7 +329,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
     char err[256];
     uint32_t nid = pty_create_pane_internal(
       st, KUAW_PTY_DEFAULT_COLS, KUAW_PTY_DEFAULT_ROWS, KUAW_PTY_DEFAULT_SCROLLBACK,
-      cwd[0] ? cwd : NULL, NULL, (cmd_str && cmd_str[0]) ? cmd_str : NULL,
+      cwd[0] ? cwd : NULL, NULL, (cmd_str && cmd_str[0]) ? cmd_str : NULL, NULL,
       sess[0] ? sess : "main",
       win_id[0] ? win_id : "win-1",
       title[0] ? title : (cmd_str && cmd_str[0] ? cmd_str : NULL), err
@@ -918,6 +922,7 @@ static void pty_m_spawn(KuawExtCall *call, KuawExtResult *res) {
   pty_json_get_str(call->text, "windowId", win_id, sizeof win_id);
   pty_json_get_str(call->text, "title", title, sizeof title);
   char *cmd_str = pty_json_alloc_str(call->text, "cmd", NULL);
+  char *type_first = pty_json_alloc_str(call->text, "typeAtPrompt", NULL);
 
   char err[256];
   uint32_t id = pty_create_pane_internal(
@@ -925,12 +930,14 @@ static void pty_m_spawn(KuawExtCall *call, KuawExtResult *res) {
     cwd[0] ? cwd : NULL,
     shell_bin[0] ? shell_bin : NULL,
     (cmd_str && cmd_str[0]) ? cmd_str : NULL,
+    type_first,
     sess[0] ? sess : "main",
     win_id[0] ? win_id : "win-1",
     title[0] ? title : NULL,
     err
   );
   free(cmd_str);
+  free(type_first);
   if (!id) {
     kuaw_ext_err(res, call->host, err);
     return;

@@ -523,6 +523,10 @@ static void vt_free(PtyPane *p) {
   pty_buf_free(&p->resume);
   free(p->clip);
   p->clip = NULL;
+#ifndef _WIN32
+  free(p->type_first);
+  p->type_first = NULL;
+#endif
 }
 
 static bool vt_init(PtyPane *p, int cols, int rows, int scrollback) {

@@ -163,6 +163,19 @@ static void pty_track_cwd(PtyPane *p) {
   if (realpath(p->cwd, real) && !strcmp(real, dir)) return; // 系统给的是解开符号链接后的路径，/tmp 会变成 /private/tmp；同一个目录就别改用户看惯的写法
   vt_set_cwd(p, dir);
 }
+
+/**
+ * shell 是不是正停在提示符上等人敲命令，持锁调用。早了不行：启动脚本里可能有"要不要更新？[Y/n]"，敲进去的字会被它吃掉。
+ * zsh、fish 和新版 bash 一到提示符就打开括号粘贴，看这个最准；老 bash（macOS 自带 3.2）不会，就看它有没有关掉系统的整行输入。
+ */
+static bool pty_at_prompt(PtyPane *p) {
+  const char *name = strrchr(p->shell_path, '/');
+  struct termios t;
+  name = name ? name + 1 : p->shell_path;
+  if (tcgetpgrp(p->master_fd) != p->child_pid) return false;
+  if (vt_mode(p, GHOSTTY_MODE_BRACKETED_PASTE)) return true;
+  return strcmp(name, "zsh") && strcmp(name, "fish") && tcgetattr(p->master_fd, &t) == 0 && !(t.c_lflag & ICANON);
+}
 #endif
 
 /** 返回多久之后要去 pty_on_idle 看一次（纳秒） */
@@ -201,6 +214,14 @@ static uint64_t pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) 
   if (ev & VT_EV_ALERT) snprintf(alert, sizeof alert, "%s", p->last_alert);
   if (ev & VT_EV_AGENT) snprintf(state, sizeof state, "%s", p->agent_state);
   if (ev & VT_EV_CLIP) { clip = p->clip; p->clip = NULL; }
+#if !defined(_WIN32) && !KUAW_PTY_MOBILE
+  if (p->type_first && pty_at_prompt(p)) {
+    vt_encode_paste(p, p->type_first, strlen(p->type_first), true, &reply);
+    pty_buf_putc(&reply, '\r');
+    free(p->type_first);
+    p->type_first = NULL;
+  }
+#endif
   pty_mutex_unlock(&p->mu);
 
   if (reply.len > 0) (void)pty_os_write_raw(p, reply.data, reply.len);

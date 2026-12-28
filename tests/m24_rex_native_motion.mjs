@@ -304,6 +304,99 @@ createApp(App).mount();
 }
 
 // ============================================================================
+// 2b. 重启后接着跑程序要用到的：查前台程序、等提示符再敲命令、OSC 7577 上报、cd 之后目录跟得上
+// ============================================================================
+{
+  const zd = join(W, 'resume-zd'), bin = join(W, 'resume-bin'), src = join(W, 'pty-resume.ts'), out = join(W, 'pty-resume.mjs');
+  mkdirSync(zd, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  // 启动脚本先问一句，再定义同名函数和别名：命令敲早了会被这句提问吃掉；不经过 shell 直接起程序，函数和别名就都没了
+  writeFileSync(join(zd, '.zshrc'), 'read -k1 "?ASK> "\necho\nprog() { echo "FN[$1][$2]"; command prog "$@"; }\nalias al="command prog ALIAS"\n');
+  const sh = (name, text) => writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  sh('prog', 'echo "REAL[$1][$2]"; exec sleep 41');
+  // 和规范里的 resume-wrap 一样：报告里写的是自己，然后变成目标程序，进程号不变
+  sh('wrap', `body="pid=$$:time=$(date +%s):argv=d3JhcA==,YSdiIGM="
+mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)
+printf '\\033]7577;%s:mac=%s\\033\\\\' "$body" "$mac"; exec sleep 42`);
+  writeFileSync(src, `import { defineComponent, h, onMounted, ref } from 'vue';
+import { createApp, pty, Text, View, type PtyPaneMeta } from '@kuaw/vue';
+const sleep = (n: number) => new Promise(r => setTimeout(r, n));
+const get = async (id: number) => (await pty.list()).find(p => p.id === id)!;
+const until = async (id: number, ok: (p: PtyPaneMeta, text: string) => boolean) => {
+  let p = await get(id), text = '';
+  for (let i = 0; i < 150; i++) {
+    p = await get(id);
+    text = await pty.capture(id);
+    if (ok(p, text)) return { p, text };
+    await sleep(40);
+  }
+  throw Error('没等到：' + JSON.stringify(p.foreground) + text);
+};
+const runs = (cmd: string) => (p: PtyPaneMeta) => p.foreground?.argv.join(' ') === cmd;
+const zsh = ${JSON.stringify(existsSync('/bin/zsh') ? '/bin/zsh' : '/usr/bin/zsh')};
+createApp(defineComponent({ setup() {
+  const res = ref('BOOT');
+  onMounted(async () => {
+    try {
+      const r: Record<string, unknown> = {};
+      let metas = 0;
+      pty.on('meta', () => { metas++; });
+      // 同名函数：先答掉启动脚本的提问，命令才会敲进去，而且走的是函数
+      const a = (await pty.spawn({ cwd: '/usr', shell: zsh, typeAtPrompt: "prog x 'y z'" })).id;
+      await until(a, (_, t) => t.includes('ASK>'));
+      await sleep(400);
+      r.waits = !(await pty.capture(a)).includes('prog');
+      await pty.write(a, 'n');
+      const fn = await until(a, runs('sleep 41'));
+      r.fn = fn.text.includes('FN[x][y z]') && fn.text.includes('REAL[x][y z]');
+      await sleep(700);
+      r.told = metas > 0;
+      await pty.write(a, '\\x03');
+      await until(a, p => p.foreground?.pid === p.pid); // 程序退出后还在 shell 里
+      await pty.write(a, 'cd /usr/lib\\r');
+      r.cwd = !!(await until(a, p => p.cwd === '/usr/lib'));
+      // 程序自己上报；退出后记录作废
+      await pty.write(a, 'wrap\\r');
+      const w = (await until(a, runs('sleep 42'))).p.foreground!;
+      r.report = JSON.stringify(w.report) === JSON.stringify({ argv: ['wrap', "a'b c"] }) && w.cwd === '/usr/lib' && !w.wrapped;
+      await pty.write(a, '\\x03');
+      r.gone = (await until(a, p => p.foreground?.pid === p.pid)).p.foreground!.report === null;
+      // 中间夹着不是 shell 的程序
+      await pty.write(a, ${JSON.stringify(`'${process.execPath}' -e 'require("child_process").spawnSync("/bin/sh",["-i"],{stdio:"inherit"})'\r`)});
+      await sleep(900);
+      await pty.write(a, 'sleep 43\\r');
+      r.wrapped = (await until(a, runs('sleep 43'))).p.foreground!.wrapped;
+      await pty.close(a);
+      // 别名
+      const b = (await pty.spawn({ shell: zsh, typeAtPrompt: 'al q' })).id;
+      await pty.write(b, 'n');
+      r.alias = (await until(b, runs('sleep 41'))).text.includes('REAL[ALIAS][q]');
+      await pty.close(b);
+      // macOS 自带的 bash 3.2 不开括号粘贴
+      const c = (await pty.spawn({ shell: '/bin/bash', typeAtPrompt: 'prog bash 3' })).id;
+      r.bash = (await until(c, runs('sleep 41'))).text.includes('REAL[bash][3]');
+      await pty.close(c);
+      res.value = 'RES ' + JSON.stringify(r);
+    } catch (e: any) { res.value = 'RES ' + (e?.message ?? e); }
+  });
+  return () => h(View, { class: 'col p-8' }, [h(Text, null, () => res.value)]);
+} })).mount();
+`);
+  await bundleApp({ dir: ROOT, name: 'm24-pty-resume', entry: src }, out);
+  const h = launch(hlAsan, [out], { KUAW_NEX_HOME: join(W, 'nex-home-resume'), ZDOTDIR: zd, HOME: zd, HISTFILE: '/dev/null', PATH: `${bin}:${process.env.PATH}` });
+  await h.cmd('start');
+  let line = '';
+  for (let i = 0; i < 800 && !line; i++) {
+    await h.cmd('wait 50');
+    line = (await h.text()).find(s => s.startsWith('RES ')) ?? '';
+  }
+  await h.quit();
+  const want = { waits: true, fn: true, told: true, cwd: true, report: true, gone: true, wrapped: true, alias: true, bash: true };
+  check('M24 重启后接着跑程序：查得到前台程序和它的启动目录，命令等到提示符才敲、经过用户的函数和别名，OSC 7577 上报退出即作废，cd 后目录跟得上',
+    line === `RES ${JSON.stringify(want)}` && h.err === '', { line, err: h.err });
+}
+
+// ============================================================================
 // 3. 自包含三级拓扑（Session -> Window -> Block）+ rex CLI 全指令 + 会话拓扑持久化恢复（ASan + UBSan）
 // ============================================================================
 {
