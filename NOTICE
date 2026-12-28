@@ -1,14 +1,14 @@
 kuaw
 Copyright (c) 2026 uXiew
-kuaw 自己的代码用 MIT 许可证，见 LICENSE。
+kuaw 自己的代码也用 MIT 许可证，条款就是下面 MIT 那一节的全文。
 
-下面这些第三方代码会编进 kuaw 或者用 kuaw 做出来的应用。对外分发应用时，请把这个文件一起带上。
+下面这些第三方代码会编进 kuaw 或者用 kuaw 做出来的应用。对外分发应用时要把这个文件一起带上，kuaw release 出的包里已经有了。
 
 ----------------------------------------------------------------------
 Apache License 2.0（全文在本文件末尾）
 
 Raven    https://github.com/oscar-soirey/Raven
-    用在哪：Linux 版。native/platform/linux/atspi.h 改写自它的 src/platform/atspi.c，改了什么写在那个文件开头。
+    用在哪：Linux 版。native/platform/linux/atspi.h 于 2026-12-28 改写自它的 src/platform/atspi.c，改了什么写在那个文件开头。
     它的 NOTICE 原文：
         Raven
         Copyright 2026 Oscar Soirey

@@ -251,6 +251,10 @@ const footerAt = (b, at) => (at >= 0 && b.toString('latin1', at, at + 8) === 'KU
 const payloadOk = (b, f) => !!f && f.w === 520 && f.title === '发布 & 自检' && b[f.js + f.len] === 0 && b.toString('utf8', f.js + f.len + 1, f.js + f.len + 1 + f.meta) === 'com.example.proof\n0\n' && jsIn(b.subarray(f.js, f.js + f.len + 1)).includes('发布载荷标记');
 const checkSums = d => { const l = readFileSync(join(d, 'SHA256SUMS.txt'), 'utf8').trimEnd().split('\n').map(s => [s.slice(0, 64), s.slice(66)]); return { ok: l.length > 0 && l.every(([h, f]) => sha(readFileSync(join(d, f))) === h), names: l.map(x => x[1]) }; };
 
+const NOTICE = readFileSync(join(ROOT, 'NOTICE')), noticed = {};
+/** 每种包里都要有第三方许可证，和仓库里那份一字不差 */
+const sameNotice = f => existsSync(f) && readFileSync(f).equals(NOTICE);
+const inZip = f => spawnSync('unzip', ['-p', f, 'NOTICE.txt'], { maxBuffer: 1 << 24 }).stdout?.equals(NOTICE);
 async function macPart() {
   const out = join(REL, 'mac'), r = await kuaw(['release', proof, '--target', 'macos', '--arch', 'universal', '--out', out]), app = join(out, '发布 & 自检.app');
   const plist = existsSync(app) ? JSON.parse(spawnSync('plutil', ['-convert', 'json', '-o', '-', join(app, 'Contents/Info.plist')], { encoding: 'utf8' }).stdout) : {};
@@ -259,6 +263,7 @@ async function macPart() {
   const dmg = join(out, 'proof-app-1.2.3-macos-universal.dmg'), tar = dmg.replace(/dmg$/, 'app.tar.gz'), icon = existsSync(app) ? readFileSync(join(app, 'Contents/Resources/AppIcon.icns')) : Buffer.alloc(8);
   if (r.code === 0) note(`macOS universal（${r.ms} ms）：.app 主程序 ${(b.length / 1048576).toFixed(2)} MB，${existsSync(dmg) ? '.dmg' : '.app.tar.gz'} ${(statSync(existsSync(dmg) ? dmg : tar).size / 1048576).toFixed(2)} MB`);
   check('macOS .app：Info.plist 字段、icns 图标、可执行权限齐全，另出 .dmg（或 .app.tar.gz）', r.code === 0 && plist.CFBundleIdentifier === 'com.example.proof' && plist.CFBundleShortVersionString === '1.2.3' && plist.CFBundleVersion === '1.2.3' && plist.CFBundleExecutable === 'proof-app' && plist.CFBundleName === '发布 & 自检' && plist.NSHighResolutionCapable === true && plist.LSMinimumSystemVersion === '13.0' && icon.toString('latin1', 0, 4) === 'icns' && icon.readUInt32BE(4) === icon.length && icon.includes('ic08') && (statSync(bin).mode & 0o111) !== 0 && (existsSync(dmg) || existsSync(tar)), [r.out, plist]);
+  noticed.app = sameNotice(join(app, 'Contents/Resources/NOTICE.txt'));
   check('通用二进制：0xcafebabe，x86_64 + arm64 两片，都从 16 KB 边界开始，每片 < 1.2 MB、签名有效', slices.length === 2 && slices[0].cpu === 0x01000007 && slices[1].cpu === 0x0100000c && slices.every(s => s.align === 14 && s.off % 16384 === 0 && s.thin.readUInt32LE(0) === 0xfeedfacf && s.len < 1.2 * 1048576) && spawnSync('codesign', ['--verify', '--deep', '--strict', app]).status === 0, slices.map(({ thin, ...s }) => s));
   for (const arch of ['arm64', 'x86_64']) {
     if (spawnSync('arch', [`-${arch}`, '/usr/bin/true']).status !== 0) { note(`这台机器跑不了 ${arch}，这一片没有实际启动过`); continue; }
@@ -304,6 +309,7 @@ async function winPart() {
   }
   check('写完资源之后 JS 载荷完好：footer 在文件末尾，偏移指着 .rsrc 之后的完整 JS 包', payloadOk(b, f) && f.js >= p.rsrc.at + p.rsrc.raw, f);
   const un = join(W, 'unzip'); check('.zip 能正常解开，里面的 .exe 和单独那个逐字节相同', spawnSync('unzip', ['-tq', z]).status === 0 && spawnSync('unzip', ['-q', z, '-d', un]).status === 0 && sha(readFileSync(join(un, 'proof-app.exe'))) === sha(b));
+  noticed.win = inZip(z);
 
   // 模拟 signtool：补齐到 8 字节、把证书追加到末尾、登记进数据目录第 4 项
   const signer = join(W, 'fake-sign.mjs'), out2 = join(REL, 'win-signed');
@@ -329,6 +335,7 @@ async function linuxPart() {
     const control = readFileSync(join(C, 'control'), 'utf8'), bin = join(D, 'usr/bin/proof-app'), el = audit(bin), eb = readFileSync(bin), desk = readFileSync(join(D, 'usr/share/applications/com.example.proof.desktop'), 'utf8'), png = readFileSync(join(D, 'usr/share/icons/hicolor/256x256/apps/proof-app.png'));
     const md5 = readFileSync(join(C, 'md5sums'), 'utf8').trim().split('\n').every(l => createHash('md5').update(readFileSync(join(D, l.slice(34)))).digest('hex') === l.slice(0, 32)), list = spawnSync('tar', ['tzvf', tar], { encoding: 'utf8' }).stdout;
     const pass = b.toString('latin1', 0, 8) === '!<arch>\n' && Object.keys(mem).join() === 'debian-binary,control.tar.gz,data.tar.gz' && mem['debian-binary'].toString() === '2.0\n' && at === b.length && /^Package: proof-app$/m.test(control) && /^Version: 1\.2\.3$/m.test(control) && control.includes(`\nArchitecture: ${deb}\n`) && control.includes('\nDepends: libc6 (>= 2.28), libgtk-4-1\n') && control.includes('\nMaintainer: Demo <demo@example.com>\n') && (statSync(bin).mode & 0o777) === 0o755 && el.kind === 'ELF' && el.arch === arch && !el.bad.length && !el.leak && el.bytes < 1.2 * 1048576 && payloadOk(eb, footerAt(eb, eb.length - 128)) && desk.includes('\nExec=proof-app\n') && desk.includes('\nName=发布 & 自检\n') && png.readUInt32BE(16) === 256 && md5 && /-rwxr-xr-x[^\n]*\/proof-app\n/.test(list);
+    noticed[deb] = sameNotice(join(D, 'usr/share/doc/proof-app/NOTICE.txt')); noticed[`tar-${arch}`] = spawnSync('tar', ['xzOf', tar, `proof-app-1.2.3-linux-${arch}/NOTICE.txt`], { maxBuffer: 1 << 24 }).stdout?.equals(NOTICE);
     if (!pass) ok.push([deb, control, el, desk, list]); note(`Linux ${arch}：.deb ${(b.length / 1024).toFixed(0)} KB，.tar.gz ${(statSync(tar).size / 1024).toFixed(0)} KB`);
   }
   check('Linux .deb（amd64 / arm64）：三个成员顺序正确，0755 的 ELF64、.desktop、图标、md5 全对，便携 .tar.gz 能解', !ok.length, ok);
@@ -342,6 +349,7 @@ async function mobilePart() {
   spawnSync('unzip', ['-q', aar, '-d', d]);
   const has = f => existsSync(join(d, f)), xml = has('AndroidManifest.xml') ? readFileSync(join(d, 'AndroidManifest.xml'), 'utf8') : '';
   check('Android .aar：清单、R.txt、proguard.txt、classes.jar、KuawView.kt、arm64 的 .so 齐全，段对齐 16384', r.code === 0 && xml.includes('package="com.example.proof"') && ['R.txt', 'proguard.txt', 'KuawView.kt'].every(has) && spawnSync('unzip', ['-tq', join(d, 'classes.jar')]).status === 0 && audit(join(d, 'jni/arm64-v8a/libkuaw.so')).pageAlign === 16384 && checkSums(out).ok, r.out);
+  noticed.aar = inZip(aar);
   const thin = await kuaw(['release', proof, '--target', 'android', '--prebuilt-android', join(so, 'p4096.so'), '--out', out]), { ANDROID_NDK_HOME: _, ANDROID_NDK_ROOT: __, ...noNdk } = process.env, none = await kuaw(['release', proof, '--target', 'android', '--out', out], { env: noNdk });
   check('4 KB 对齐的 .so 拒收；没有 NDK 又没给现成的库时明确报错，不出一个装上跑不起来的包', thin.code !== 0 && thin.out.includes('16384') && none.code !== 0 && none.out.includes('--prebuilt-android'), [thin.out, none.out]);
 
@@ -350,6 +358,7 @@ async function mobilePart() {
   note(`iOS：${sdk ? '本机有 SDK，从源码编译' : '本机没有 iOS SDK，用 --prebuilt-ios 只验打包结构'}`);
   const ri = await kuaw(['release', proof, '--target', 'ios', ...(sdk ? [] : ['--prebuilt-ios', pre]), '--out', io]), xc = join(io, '发布 & 自检.xcframework'), info = existsSync(xc) ? JSON.parse(spawnSync('plutil', ['-convert', 'json', '-o', '-', join(xc, 'Info.plist')], { encoding: 'utf8' }).stdout) : { AvailableLibraries: [] };
   check('iOS .xcframework：Info.plist 登记的每个架构都有静态库和三个头文件，另出 .zip', ri.code === 0 && info.XCFrameworkFormatVersion === '1.0' && info.AvailableLibraries.some(l => l.LibraryIdentifier === 'ios-arm64') && info.AvailableLibraries.every(l => readFileSync(join(xc, l.LibraryIdentifier, l.LibraryPath)).toString('latin1', 0, 8) === '!<arch>\n' && ['kuaw.h', 'kuaw_ext.h', 'ios.h'].every(h => existsSync(join(xc, l.LibraryIdentifier, l.HeadersPath, h)))) && ['kuaw.h', 'kuaw_ext.h', 'ios.h'].every(h => existsSync(join(xc, 'Headers', h))) && spawnSync('unzip', ['-tq', join(io, 'proof-app-1.2.3.xcframework.zip')]).status === 0 && checkSums(io).ok, [ri.out.slice(-800), info]);
+  noticed.ios = inZip(join(io, 'proof-app-1.2.3.xcframework.zip'));
 }
 async function metaPart() {
   const d = join(W, 'meta'); cpSync(proof, d, { recursive: true });
@@ -363,5 +372,6 @@ async function metaPart() {
 }
 await npmPart(); // 有封包耗时要求，单独跑
 await Promise.all([macPart(), winPart(), linuxPart(), mobilePart()]);
+check('每种发布包里都带着第三方许可证 NOTICE', Object.keys(noticed).length === 8 && Object.values(noticed).every(Boolean), noticed);
 await Promise.all([extPart(), metaPart()]);
 finish();

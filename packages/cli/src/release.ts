@@ -87,6 +87,9 @@ async function program(m: Meta, target: 'macos' | 'windows' | 'linux', arch: Tar
   return readFileSync(out);
 }
 
+/** 编进应用的第三方代码的许可证，每种包里都要带一份 */
+const notice = () => readFileSync(join(ROOT, 'NOTICE'));
+
 // ---------- macOS ----------
 /** 两种芯片的程序拼成一个通用二进制。每一片从 16 KB 边界开始：Apple 芯片的内存页是 16 KB，不对齐系统拒绝启动 */
 export function fatMacho(slices: Buffer[]): Buffer {
@@ -125,6 +128,7 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
   put(`Contents/MacOS/${m.bin}`, exe);
   chmodSync(join(app, 'Contents/MacOS', m.bin), 0o755);
   put('Contents/Resources/AppIcon.icns', icns(m.icon));
+  put('Contents/Resources/NOTICE.txt', notice());
 
   const stem = `${m.bin}-${m.version}-macos-${arch}`, mac = process.platform === 'darwin', id = process.env.KUAW_APPLE_SIGN_IDENTITY?.trim() || '-', real = id !== '-', notary = process.env.KUAW_APPLE_NOTARY_PROFILE?.trim();
   if (!mac && (real || notary)) throw Error('Developer ID 签名和公证只能在 macOS 上做');
@@ -174,7 +178,7 @@ async function windows(m: Meta, out: string, tmp: string): Promise<string[]> {
     if (r.status !== 0) throw Error(`Windows 签名失败（KUAW_WIN_SIGN_CMD 退出码 ${r.status}）\n${r.stdout}${r.stderr}`);
   }
   const z = join(out, `${stem}.zip`);
-  writeFileSync(z, zip([{ name: `${m.bin}.exe`, data: readFileSync(exe), mode: 0o755 }]));
+  writeFileSync(z, zip([{ name: `${m.bin}.exe`, data: readFileSync(exe), mode: 0o755 }, { name: 'NOTICE.txt', data: notice() }]));
   return [exe, z];
 }
 
@@ -188,6 +192,7 @@ async function linux(m: Meta, arch: TargetArch, out: string, tmp: string): Promi
     { name: `usr/bin/${m.bin}`, data: exe, mode: 0o755 },
     { name: `usr/share/applications/${m.appId}.desktop`, data: desktop },
     { name: `usr/share/icons/hicolor/256x256/apps/${m.bin}.png`, data: png },
+    { name: `usr/share/doc/${m.bin}/NOTICE.txt`, data: notice() },
   ];
   const dirs = [...new Set(files.flatMap(f => f.name.split('/').slice(0, -1).map((_, i, a) => `${a.slice(0, i + 1).join('/')}/`)))].sort(); // 目录要写全：dpkg 不会自己建，最小化安装的系统上没有 hicolor 目录
   const none = Buffer.alloc(0), control = `Package: ${m.bin}
@@ -208,7 +213,7 @@ Description: ${m.description}
     { name: 'control.tar.gz', data: tgz([{ name: './', data: none }, { name: './control', data: Buffer.from(control) }, { name: './md5sums', data: Buffer.from(md5) }]) },
     { name: 'data.tar.gz', data: tgz([{ name: './', data: none }, ...dirs.map(name => ({ name: `./${name}`, data: none })), ...files.map(f => ({ ...f, name: `./${f.name}` }))]) },
   ]));
-  writeFileSync(tar, tgz([{ name: `${stem}/${m.bin}`, data: exe, mode: 0o755 }, { name: `${stem}/${m.appId}.desktop`, data: desktop }, { name: `${stem}/${m.bin}.png`, data: png }]));
+  writeFileSync(tar, tgz([{ name: `${stem}/${m.bin}`, data: exe, mode: 0o755 }, { name: `${stem}/${m.appId}.desktop`, data: desktop }, { name: `${stem}/${m.bin}.png`, data: png }, { name: `${stem}/NOTICE.txt`, data: notice() }]));
   return [debFile, tar];
 }
 
@@ -265,7 +270,7 @@ async function ios(m: Meta, out: string, tmp: string, prebuilt: string | undefin
   const dir = join(out, `${fileName(m.title)}.xcframework`);
   await writeIosXcframework(m, dir, tmp, prebuilt, log);
   const z = join(out, `${m.bin}-${m.version}.xcframework.zip`);
-  writeFileSync(z, zip(entriesOf(dir)));
+  writeFileSync(z, zip([...entriesOf(dir), { name: 'NOTICE.txt', data: notice() }]));
   return [dir, z];
 }
 
@@ -292,6 +297,7 @@ async function android(m: Meta, out: string, tmp: string, prebuilt: string | und
     { name: 'AndroidManifest.xml', data: Buffer.from(`<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}" android:versionName="${m.version}">\n  <uses-sdk android:minSdkVersion="24" />\n  <application>\n    <provider android:name="dev.kuaw.KuawFileProvider" android:authorities="\${applicationId}.kuaw.fileprovider" android:exported="false" android:grantUriPermissions="true" />\n  </application>\n</manifest>\n`) },
     { name: 'classes.jar', data: zip([{ name: 'META-INF/MANIFEST.MF', data: Buffer.from(`Manifest-Version: 1.0\r\nCreated-By: kuaw\r\n\r\n`) }]) },
     { name: 'R.txt', data: Buffer.alloc(0) }, // 没有资源，但文件必须在
+    { name: 'NOTICE.txt', data: notice() },
     { name: 'proguard.txt', data: Buffer.from('# JNI 与 WebView @JavascriptInterface 按名字反射回调，混淆改名或剥离注解会导致崩溃或消息桥失效\n-keepattributes JavascriptInterface,*Annotation*\n-keep class dev.kuaw.** { *; }\n-keepclassmembers class dev.kuaw.** { @android.webkit.JavascriptInterface <methods>; }\n') },
     { name: 'KuawView.kt', data: readFileSync(join(ROOT, 'native/platform/android/KuawView.kt')) },
     { name: 'jni/arm64-v8a/libkuaw.so', data: so, mode: 0o755, store: true, align: 16384 },

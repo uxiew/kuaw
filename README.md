@@ -216,4 +216,4 @@ kuaw/
 
 ## 许可证
 
-[MIT](./LICENSE)。编进应用里的第三方代码列在 [NOTICE](./NOTICE)，对外分发应用时请一起带上。
+[MIT](./LICENSE)。编进应用里的第三方代码列在 [NOTICE](./NOTICE)，对外分发应用时要一起带上：`kuaw release` 出的包里已经有了，自己分发 `kuaw build` 出来的单文件时别忘了。

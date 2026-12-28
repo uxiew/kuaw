@@ -4,8 +4,9 @@
 // 我们只报自己画的节点：在 GTK 的树里放一个 GtkAtSpiSocket（GTK 4.14 起有，意思是“这底下接一棵别人的树”，WebKitGTK 也这么用），指到这里登记的对象。
 // 更老的 GTK 上没有它，读屏只看得到窗口标题和正在编辑的输入框。
 //
-// 角色和状态的编号对照、要回答哪些方法、事件的写法，改写自 Raven 的 src/platform/atspi.c（Apache-2.0，见根目录 NOTICE）。
-// 改动：libdbus 换成 GIO，换成我们自己的节点，不再自己登记成一个应用，而是接到 GTK 的树下。
+// 角色和状态的编号对照、要回答哪些方法、事件的写法，改写自 Raven 的 src/platform/atspi.c
+// （https://github.com/oscar-soirey/Raven，Copyright 2026 Oscar Soirey，Apache License 2.0，全文见根目录 NOTICE）。
+// 2026-12-28 改动：libdbus 换成 GIO，换成我们自己的节点，不再自己登记成一个应用，而是接到 GTK 的树下。
 #pragma once
 #include "dbus.h"
 #define AX_BASE "/org/a11y/atspi/accessible"
