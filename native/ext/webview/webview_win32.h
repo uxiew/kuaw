@@ -20,6 +20,8 @@ typedef struct {
   BOOL (WINAPI *SetWindowPos_fn)(HWND, HWND, int, int, int, int, UINT);
   BOOL (WINAPI *ShowWindow_fn)(HWND, int);
   BOOL (WINAPI *IsWindowVisible_fn)(HWND);
+  HWND (WINAPI *GetParent_fn)(HWND);
+  HWND (WINAPI *SetParent_fn)(HWND, HWND);
   BOOL (WINAPI *GetClientRect_fn)(HWND, LPRECT);
   int (WINAPI *SetWindowRgn_fn)(HWND, HRGN, BOOL);
   ATOM (WINAPI *RegisterClassExW_fn)(const WNDCLASSEXW *);
@@ -147,6 +149,8 @@ static bool win_wv2_load(uint32_t platform) {
   g_w2.SetWindowPos_fn = (BOOL (WINAPI *)(HWND, HWND, int, int, int, int, UINT))(void *)GetProcAddress(g_w2.u32, "SetWindowPos");
   g_w2.ShowWindow_fn = (BOOL (WINAPI *)(HWND, int))(void *)GetProcAddress(g_w2.u32, "ShowWindow");
   g_w2.IsWindowVisible_fn = (BOOL (WINAPI *)(HWND))(void *)GetProcAddress(g_w2.u32, "IsWindowVisible");
+  g_w2.GetParent_fn = (HWND (WINAPI *)(HWND))(void *)GetProcAddress(g_w2.u32, "GetParent");
+  g_w2.SetParent_fn = (HWND (WINAPI *)(HWND, HWND))(void *)GetProcAddress(g_w2.u32, "SetParent");
   g_w2.GetClientRect_fn = (BOOL (WINAPI *)(HWND, LPRECT))(void *)GetProcAddress(g_w2.u32, "GetClientRect");
   g_w2.SetWindowRgn_fn = (int (WINAPI *)(HWND, HRGN, BOOL))(void *)GetProcAddress(g_w2.u32, "SetWindowRgn");
   g_w2.RegisterClassExW_fn = (ATOM (WINAPI *)(const WNDCLASSEXW *))(void *)GetProcAddress(g_w2.u32, "RegisterClassExW");
@@ -491,7 +495,7 @@ static HRESULT STDMETHODCALLTYPE w2_on_env_created(void *self, HRESULT hr, void 
 }
 static void *W2_VT_ENV[4] = {(void *)w2_cb_qi, (void *)w2_cb_addref, (void *)w2_cb_release, (void *)w2_on_env_created};
 
-static void w2_sync_slot_on_main(uint32_t wv_id) {
+static void w2_sync_slot_here(uint32_t wv_id) {
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
   if (!ui || !ui->get_root_view || !win_wv2_load(KUAW_EXT_UI_WINDOWS)) return;
   HWND parent = (HWND)ui->get_root_view();
@@ -586,6 +590,7 @@ static void w2_sync_slot_on_main(uint32_t wv_id) {
               (vis_r.left = b.left > c.left ? b.left : c.left) < (vis_r.right = b.right < c.right ? b.right : c.right) &&
               (vis_r.top = b.top > c.top ? b.top : c.top) < (vis_r.bottom = b.bottom < c.bottom ? b.bottom : c.bottom);
 
+  if (host_hwnd && g_w2.GetParent_fn && g_w2.SetParent_fn && g_w2.GetParent_fn(host_hwnd) != parent) g_w2.SetParent_fn(host_hwnd, parent); // 面板搬到别的窗口了：网页原样挪过去，不重新加载
   if (host_hwnd) {
     if (!show) {
       g_w2.ShowWindow_fn(host_hwnd, SW_HIDE);
@@ -625,6 +630,11 @@ static void w2_sync_slot_on_main(uint32_t wv_id) {
   }
   free(url);
   free(html);
+}
+static void w2_sync_slot_on_main(uint32_t wv_id) {
+  KWin *was = wv_goto(wv_id);
+  w2_sync_slot_here(wv_id);
+  g_kw = was;
 }
 
 typedef struct {

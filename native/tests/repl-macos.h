@@ -60,7 +60,7 @@ static uint32_t find_nth_input(uint32_t id, int *rem) {
   }
   return 0;
 }
-static uint32_t nth_input(int idx) { return g_cap > 1 ? find_nth_input(1, &idx) : 0; }
+static uint32_t nth_input(int idx) { return g_cap > 1 ? find_nth_input(g_kw->root, &idx) : 0; }
 static NSString *hex(uint32_t c) { return [NSString stringWithFormat:@"%08x", c]; }
 static NSDictionary *frame_info(uint64_t t0) {
   return @{@"ok" : @YES, @"js" : @(g_fi.cpu_ns / 1e6), @"bytes" : @(g_fi.bytes), @"ops" : @(g_fi.ops), @"decode" : @(g_fi.decode_ms), @"layout" : @(g_fi.layout_ms), @"draw" : @(g_fi.draw_ms), @"laid" : @(g_fi.laid), @"measured" : @(g_fi.measured), @"total" : @((t_done - t0) / 1e6), @"live" : @(g_live)};
@@ -169,7 +169,7 @@ static NSDictionary *run(NSString *line) {
   }
   if ([c isEqual:@"dump"]) {
     NSMutableArray *t = [NSMutableArray array];
-    dump(1, t);
+    dump(g_kw->root, t);
     return @{@"ok" : @YES, @"text" : t, @"live" : @(g_live), @"field" : @(g_field), @"shown" : @(mac_edit_visible()), @"rejects" : @(g_rejects), @"styles" : @(g_nstyle)};
   }
   if ([c isEqual:@"focus"]) {
@@ -350,6 +350,23 @@ static NSDictionary *run(NSString *line) {
     BOOL ok = mac_sim_tray_click(a.length ? a.UTF8String : NULL);
     st_pump(35);
     return @{@"ok" : @(ok), @"visible" : @(mac_win_logical_visible())};
+  }
+  if ([c isEqual:@"win"]) { // win [编号]：切到第几个窗口，之后的命令都对着它。和无头宿主的同名命令回一样的东西
+    bool ok = !a.length || core_win_use((uint32_t)a.intValue);
+    NSSize z = g_scroll.contentSize;
+    return @{@"ok" : @(ok), @"win" : @(core_win()), @"count" : @(g_win_n), @"root" : @(g_kw->root), @"w" : @(z.width), @"h" : @(z.height), @"scale" : @(g_kw->scale), @"title" : g_win.title ?: @"",
+             @"system" : @(g_win != nil && g_win.windowNumber > 0), @"views" : @(g_doc.subviews.count)}; // views：输入框的外壳 1 个，加上 WebView
+  }
+  if ([c isEqual:@"winfocus"]) {
+    core_win_active(core_win());
+    st_pump(15);
+    return OK;
+  }
+  if ([c isEqual:@"tree"]) return @{@"ok" : @YES, @"live" : @(g_live)};
+  if ([c isEqual:@"winclose"] && core_win()) { // 走系统的关闭流程：窗口代理会拦下来转告业务
+    [g_win performClose:nil];
+    st_pump(35);
+    return @{@"ok" : @YES, @"count" : @(g_win_n)};
   }
   if ([c isEqual:@"winclose"]) {
     BOOL intercepted = mac_sim_win_close();

@@ -117,7 +117,7 @@ void field_sync(void) {
     core_notify_damage(g_field);
   }
 }
-void field_enter(uint32_t id) {
+static void enter(uint32_t id) {
   if (g_field == id) return;
   core_clear_selection();
   field_leave(true);
@@ -134,4 +134,9 @@ void field_enter(uint32_t id) {
   if (!g_field) return;
   set_control(g_nodes[id].text ? g_nodes[id].text : "", g_nodes[id].len);
   core_notify_damage(id);
+}
+void field_enter(uint32_t id) { // 用节点所在窗口的那套控件：记到别的窗口名下的话，字会打进不相干的地方
+  KWin *was = core_goto(id);
+  enter(id);
+  g_kw = was;
 }

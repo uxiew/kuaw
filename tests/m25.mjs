@@ -1,18 +1,18 @@
-// M25 多窗口（<Window>）。无头宿主里每个窗口有自己的尺寸、缩放、输入框，用 win 命令切；普通版和 ASan + UBSan 版各跑一遍。
+// M25 多窗口（<Window>）。每个窗口有自己的尺寸、缩放、输入框，用 win 命令切。同一套步骤跑三遍：无头、无头 ASan + UBSan、macOS 真窗口。
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildNative } from '../native/scripts/build-native.mjs';
 import { bundleApp } from '../packages/cli/src/compiler.ts';
-import { BUILD_DIR, check, finish, launch, ROOT, TMP } from './lib.mjs';
+import { BUILD_DIR, check, finish, host, launch, ROOT, TMP } from './lib.mjs';
 
 const id = process.pid, FIX = join(ROOT, 'tests/fixtures/m25'), hl = join(BUILD_DIR, 'bin', `m25-hl-${id}`), hlSan = join(BUILD_DIR, 'bin', `m25-hl-asan-${id}`);
-await Promise.all([buildNative({ kind: 'headless', out: hl }), buildNative({ kind: 'headless', sanitize: true, out: hlSan })]);
+const [mac] = await Promise.all([host('app'), buildNative({ kind: 'headless', out: hl }), buildNative({ kind: 'headless', sanitize: true, out: hlSan })]);
 const entry = join(TMP, `m25-${id}.ts`);
 writeFileSync(entry, `import { createApp } from '@kuaw/vue';\nimport A from ${JSON.stringify(join(FIX, 'App.vue'))};\ncreateApp(A).mount();`);
 const js = (await bundleApp({ dir: FIX, entry, name: 'm25' }, join(TMP, `m25-${id}.mjs`))).outfile;
 
-async function suite(tag, bin) {
-  const h = launch(bin, [js, '--size', '900x600', '--scale', '2']), c = h.cmd;
+async function suite(tag, bin, args = ['--scale', '2']) {
+  const h = launch(bin, [js, '--size', '900x600', ...args]), c = h.cmd;
   /** 切到 win 号窗口，等到它的文字满足条件（最多约 20 秒）。返回那一刻的文字 */
   const sees = async (win, ...want) => {
     let t = [];
@@ -95,5 +95,46 @@ async function suite(tag, bin) {
   check(`反复开关 30 次：节点一个不漏，0 帧被拒收，0 报错${tag}`, new Set(live).size === 1 && !(await on(0, 'dump')).rejects && !h.err, [live, h.err]);
   await h.quit();
 }
-await Promise.all([suite('', hl), suite('（ASan + UBSan）', hlSan)]);
+// 真窗口上画得对不对：两个窗口来回操作，每一步都拿增量画出来的和整窗重画的逐像素比
+async function pixels() {
+  const h = launch(mac, [js, '--size', '900x600']), c = h.cmd, bad = [];
+  const on = async (win, cmd) => { await c(`win ${win}`); return c(cmd); };
+  await c('start'); await c('wait 60');
+  await on(0, 'click 开关窗口'); await c('wait 120');
+  const two = await on(1, 'win');
+  await on(0, 'pixdiff on'); await on(1, 'pixdiff on');
+  for (const [win, act] of [[1, 'click 副窗口加一'], [0, 'click 改标题'], [1, 'hover 副窗口加一'], [0, 'hover 切主题'], [1, 'click 副弹窗'], [0, 'click 搬面板'], [0, 'click 切主题'], [1, 'click 副知道了'], [1, 'focus 0'], [1, 'type 你好'], [0, 'click 搬面板'], [1, 'size 520 400'], [0, 'click 切主题']]) {
+    const r = await on(win, act); await c('wait 60');
+    const a = await on(0, 'pixdiff'), b = await on(1, 'pixdiff');
+    if (!r.ok || a.diffOver1 || b.diffOver1 || a.canvasOver1 || b.canvasOver1) bad.push([win, act, r.ok, a.diffOver1, a.canvasOver1, b.diffOver1, b.canvasOver1]);
+  }
+  await on(1, 'hover 副弹窗'); await c('wait 30'); // 先把鼠标移进副窗口：主窗口里原来悬停的按钮要变回去，那一次重画是应该的
+  await on(0, 'damage reset'); await on(1, 'damage reset');
+  await on(1, 'hover 副窗口加一'); await c('wait 30');
+  const quiet = await on(0, 'damage'), busy = await on(1, 'damage');
+  check('macOS 真窗口：开出来的是两个系统窗口；13 步操作里两个窗口都和整窗重画一个像素不差', two.system && two.count === 2 && !bad.length, [two, bad]);
+  check('macOS 真窗口：在副窗口里动鼠标，主窗口一次都不重画', quiet.batches === 0 && busy.batches > 0, [quiet.batches, busy.batches]);
+  await h.quit();
+}
+// 真 WKWebView 跟着面板搬窗口
+async function web() {
+  const src = join(TMP, `m25-web-${id}.ts`), out = join(BUILD_DIR, 'bin', `m25-web-${id}`);
+  writeFileSync(src, `import { createApp } from '@kuaw/vue';\nimport A from ${JSON.stringify(join(FIX, 'Web.vue'))};\ncreateApp(A).mount();`);
+  const bundle = (await bundleApp({ dir: FIX, entry: src, name: 'm25-web' }, join(TMP, `m25-web-${id}.mjs`))).outfile;
+  await buildNative({ kind: 'app', test: true, exts: ['webview'], bundle, out });
+  const h = launch(out, ['--size', '700x500']), c = h.cmd;
+  const on = async (win, cmd) => { await c(`win ${win}`); return c(cmd); };
+  const wait = async (win, ok) => { let r; for (let i = 0; i < 1000; i++) { r = await on(win, 'win'); if (r.ok && await ok(r)) return r; await c('wait 20'); } return { ...r, timeout: true }; };
+  /** 点“读页面”，直到读出来的结果是想要的 */
+  const page = async want => { for (let i = 0; i < 200; i++) { await on(0, 'click 读页面'); await c('wait 60'); if ((await on(0, 'dump')).text.some(t => t.includes(want))) return true; } return false; };
+  await c('start'); await c('wait 100');
+  const a = [await wait(0, r => r.count === 2 && r.views === 2), await page('还是那一个')];
+  await on(0, 'click 搬网页');
+  const b = [await wait(1, r => r.views === 2), await on(0, 'win'), await page('还是那一个')];
+  await on(1, 'winclose');
+  const d = [await wait(0, r => r.count === 1 && r.views === 2), await page('还是那一个')];
+  check('真 WKWebView 跟着面板搬到副窗口，再随着关窗口收回来：视图真的换了窗口，页面没有重新加载', !a[0].timeout && a[1] && !b[0].timeout && b[1].views === 1 && b[2] && !d[0].timeout && d[1] && !h.err, { a, b, d, err: h.err });
+  await h.quit();
+}
+await Promise.all([web(), suite('', hl), suite('（ASan + UBSan）', hlSan), suite('（macOS 真窗口）', mac, []), pixels()]);
 finish();

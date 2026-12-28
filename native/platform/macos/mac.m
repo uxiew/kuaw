@@ -12,16 +12,15 @@
 static bool mac_should_close(NSWindow *sender);
 static void mac_flush_damage(void);
 
-NSWindow *g_win;
-NSView *g_doc;
-NSTextField *g_edit;
+#define MW_START .logical_vis = true, .logical_x = 120.f, .logical_y = 80.f, .min_w = 320.f, .min_h = 200.f, .dark = -1, .front = -1, .last_doc_w = -1, .last_doc_h = -1
+MacWin g_main_mw = {MW_START};
+#define g_secure (mw()->secure)
+#define g_clip (mw()->clip)
+#define g_glass (mw()->glass)
+#define g_active_secure (mw()->active_secure)
 FrameInfo g_fi;
 uint32_t g_frames, g_rejects, g_draws;
-static NSSecureTextField *g_secure;
-static NSView *g_clip; // 只露一半时把输入框裁掉
-static NSScrollView *g_scroll;
-static NSVisualEffectView *g_glass; // 毛玻璃，垫在 g_scroll 后面。没开就是 nil
-static bool g_active_secure, g_switching;
+static bool g_switching;
 
 static NSTextField *active_tf(void) { return g_active_secure && g_secure ? g_secure : g_edit; }
 NSTextView *mac_editor(void) { return (NSTextView *)active_tf().currentEditor; }
@@ -150,10 +149,17 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
 @end
 @implementation KAxNode
 - (BOOL)accessibilityPerformPress {
-  return core_ax_press(_node);
+  KWin *was = core_goto(_node);
+  bool ok = core_ax_press(_node);
+  g_kw = was;
+  return ok;
 }
 - (void)setAccessibilityFocused:(BOOL)on {
-  if (on && _node < g_cap && g_nodes[_node].used && g_nodes[_node].kind == K_INPUT) field_enter(_node);
+  if (on && _node < g_cap && g_nodes[_node].used && g_nodes[_node].kind == K_INPUT) {
+    KWin *was = core_goto(_node);
+    field_enter(_node);
+    g_kw = was;
+  }
 }
 @end
 
@@ -174,30 +180,30 @@ static NSString *mac_drag_paths(id<NSDraggingInfo> sender) {
 // 一张整窗 IOSurface 和 Metal 的管线缓存。1240×800 @2x 的窗口点一下按钮，峰值从 36 MB 涨到 80 MB。
 // 这里自己拿着 IOSurface：画在没上屏的那张上，画完整张换上去，所以看不到半帧；停画 0.5 秒就只留屏幕上那一张。
 // 画布和窗口一样大，不和内容一样高：整页滚动时重画可见部分，否则一万像素高的页面光画布就要 100 MB。
-#define CANVAS_MAX 3 // 屏幕上一张、正在画一张；系统还没放手上一张时才会用到第三张
-#define CANVAS_STALE 8
 static void mac_clear_bg(CGContextRef ctx, NSRect r);
-static NSView *g_canvas;
 bool g_mac_capturing; // 正在截图：走 drawRect 按当前状态现画，不拿屏幕上那张
-static IOSurface *cv_surf[CANVAS_MAX];
-static CGContextRef cv_ctx[CANVAS_MAX];
-static NSRect cv_stale[CANVAS_MAX][CANVAS_STALE]; // 这张画布落后于屏幕的区域，用之前要从屏幕那张补过来
-static uint32_t cv_nstale[CANVAS_MAX];
-static int cv_front = -1;
-static size_t cv_w, cv_h;
-static CGFloat cv_scale;
-static NSPoint cv_org; // 文档原点在画布里的位置，整页滚动时会变
-static CFRunLoopTimerRef cv_idle;
+#define g_canvas (mw()->canvas)
+#define cv_surf (mw()->surf)
+#define cv_ctx (mw()->ctx)
+#define cv_stale (mw()->stale)
+#define cv_nstale (mw()->nstale)
+#define cv_front (mw()->front)
+#define cv_w (mw()->cw)
+#define cv_h (mw()->ch)
+#define cv_scale (mw()->cscale)
+#define cv_org (mw()->org)
+#define cv_idle (mw()->idle)
 
-static void canvas_drop(int i) {
-  if (cv_ctx[i]) CGContextRelease(cv_ctx[i]);
-  cv_ctx[i] = NULL;
-  cv_surf[i] = nil;
-  cv_nstale[i] = 0;
+static void canvas_drop(MacWin *m, int i) {
+  if (m->ctx[i]) CGContextRelease(m->ctx[i]);
+  m->ctx[i] = NULL;
+  m->surf[i] = nil;
+  m->nstale[i] = 0;
 }
 static void on_canvas_idle(CFRunLoopTimerRef t, void *x) {
+  MacWin *m = x;
   for (int i = 0; i < CANVAS_MAX; i++)
-    if (i != cv_front) canvas_drop(i);
+    if (i != m->front) canvas_drop(m, i);
 }
 static bool canvas_make(int i) {
   IOSurface *s = [[IOSurface alloc] initWithProperties:@{
@@ -253,7 +259,7 @@ static void canvas_present(const KDamage *dmg) {
   if (!pw || !ph) return;
   bool full = dmg->full || canvas_outdated();
   if (pw != cv_w || ph != cv_h || k != cv_scale) {
-    for (int i = 0; i < CANVAS_MAX; i++) canvas_drop(i); // 屏幕上那张由图层继续留着，换上新的才放
+    for (int i = 0; i < CANVAS_MAX; i++) canvas_drop(mw(), i); // 屏幕上那张由图层继续留着，换上新的才放
     cv_front = -1;
     cv_w = pw;
     cv_h = ph;
@@ -296,22 +302,25 @@ static void canvas_present(const KDamage *dmg) {
   g_canvas.layer.contents = s;
   g_draws++;
   if (!cv_idle) {
-    cv_idle = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, on_canvas_idle, NULL);
+    cv_idle = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, on_canvas_idle, &(CFRunLoopTimerContext){.info = mw()});
     CFRunLoopAddTimer(CFRunLoopGetMain(), cv_idle, kCFRunLoopCommonModes);
   }
   CFRunLoopTimerSetNextFireDate(cv_idle, CFAbsoluteTimeGetCurrent() + .5);
 }
 @interface KCanvas : NSView
+@property uint32_t at; // 是第几个窗口的
 @end
 @implementation KCanvas
 - (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)p { return nil; }
 - (BOOL)wantsUpdateLayer { return !g_mac_capturing; }
 - (void)updateLayer {
+  IN_WIN(_at);
   if (cv_front >= 0) self.layer.contents = cv_surf[cv_front];
 }
 - (void)drawRect:(NSRect)r {
   if (!g_cap) return;
+  IN_WIN(_at);
   CGContextRef c = NSGraphicsContext.currentContext.CGContext;
   NSPoint o = canvas_origin();
   CGContextSaveGState(c);
@@ -323,13 +332,16 @@ static void canvas_present(const KDamage *dmg) {
 @end
 
 #ifdef KUAW_WITH_EXT
-static NSString *g_marked; // 自绘表面里正在组的拼音。输入框的归系统控件管，不在这里
-static uint32_t g_marked_for;
+#define g_marked (mw()->marked)
+#define g_marked_for (mw()->marked_for)
 @interface KView : NSView <NSTextFieldDelegate, NSWindowDelegate, NSDraggingDestination, NSTextInputClient> // 少了最后这个协议，系统就不会把输入法接过来
 #else
 @interface KView : NSView <NSTextFieldDelegate, NSWindowDelegate, NSDraggingDestination>
 #endif
+@property uint32_t at; // 是第几个窗口的
 @end
+// 事件是哪个窗口的就切到哪个，之后一直停在那儿：右键菜单、对话框这类没指明窗口的命令，用在最后收到事件的窗口上
+#define HERE core_win_use(_at)
 @implementation KView {
   NSArray *_ax;
   NSTrackingArea *_track;
@@ -344,6 +356,7 @@ static uint32_t g_marked_for;
 // 无障碍树只在有人来问时才建，内容变了就作废；底层由 core_ax_collect 统一产出，双端与无头宿主零分叉
 - (NSArray *)accessibilityChildren {
   if (_ax) return _ax;
+  IN_WIN(_at);
   NSMutableArray *a = [NSMutableArray array];
   AxItem *items = NULL;
   uint32_t count = core_ax_collect(&items);
@@ -405,23 +418,27 @@ static uint32_t g_marked_for;
   [self addTrackingArea:_track];
 }
 - (void)mouseMoved:(NSEvent *)e {
+  HERE;
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   bool nl = false;
   if (core_pointer_move(p.x, p.y, &nl) || nl) mac_render();
   [self syncCursor:p];
 }
 - (void)mouseDragged:(NSEvent *)e {
+  HERE;
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   bool nl = false;
   if (core_pointer_move(p.x, p.y, &nl) || nl) mac_render();
   [self syncCursor:p];
 }
 - (void)mouseExited:(NSEvent *)e {
+  HERE;
   core_pointer_leave();
   mac_render();
   [NSCursor.arrowCursor set];
 }
 - (void)rightMouseDown:(NSEvent *)e {
+  HERE;
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   core_context(p.x, p.y);
 }
@@ -434,6 +451,7 @@ static uint32_t mac_mods(NSEventModifierFlags f) {
   return m;
 }
 - (void)mouseDown:(NSEvent *)e {
+  HERE;
   if (e.modifierFlags & NSEventModifierFlagControl) {
     [self rightMouseDown:e];
     return;
@@ -454,6 +472,7 @@ static uint32_t mac_mods(NSEventModifierFlags f) {
   [self syncCursor:p];
 }
 - (void)mouseUp:(NSEvent *)e {
+  HERE;
   core_set_mods(mac_mods(e.modifierFlags));
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   core_pointer_up(p.x, p.y);
@@ -462,6 +481,7 @@ static uint32_t mac_mods(NSEventModifierFlags f) {
   [self syncCursor:p];
 }
 - (void)scrollWheel:(NSEvent *)e {
+  HERE;
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   float d = e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 20);
   if (core_wheel(p.x, p.y, -d)) mac_render();
@@ -508,6 +528,7 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   return NULL;
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
+  HERE;
   if (!(e.modifierFlags & NSEventModifierFlagCommand)) return [super performKeyEquivalent:e];
   char buf[16];
   const char *k = mac_key_name(e, buf);
@@ -523,7 +544,7 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
 }
 #ifdef KUAW_WITH_EXT
 // ---------- 自绘表面的键盘与输入法 ----------
-- (NSTextInputContext *)inputContext { return g_surface ? super.inputContext : nil; } // 没有表面拿着焦点时，别让系统以为这里能打字
+- (NSTextInputContext *)inputContext { IN_WIN(_at); return g_surface ? super.inputContext : nil; } // 没有表面拿着焦点时，别让系统以为这里能打字
 - (void)surfaceKey:(NSEvent *)e {
   if (!g_marked.length) { // 正在组词时所有按键先归输入法：方向键是选词，回车是上屏
     char buf[16];
@@ -536,6 +557,7 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   [self interpretKeyEvents:@[ e ]];
 }
 - (void)insertText:(id)s replacementRange:(NSRange)r {
+  HERE;
   NSString *t = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
   if (g_marked) core_surface_preedit("", 0);
   g_marked = nil;
@@ -543,6 +565,7 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   core_surface_text(u, (uint32_t)strlen(u));
 }
 - (void)setMarkedText:(id)s selectedRange:(NSRange)sel replacementRange:(NSRange)r {
+  HERE;
   NSString *t = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
   g_marked = t.length ? [t copy] : nil;
   g_marked_for = g_surface;
@@ -550,16 +573,18 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   core_surface_preedit(u, (uint32_t)strlen(u));
 }
 - (void)unmarkText {
+  HERE;
   if (g_marked) core_surface_preedit("", 0);
   g_marked = nil;
 }
-- (BOOL)hasMarkedText { return g_marked.length > 0; }
-- (NSRange)markedRange { return g_marked.length ? NSMakeRange(0, g_marked.length) : NSMakeRange(NSNotFound, 0); }
+- (BOOL)hasMarkedText { IN_WIN(_at); return g_marked.length > 0; }
+- (NSRange)markedRange { IN_WIN(_at); return g_marked.length ? NSMakeRange(0, g_marked.length) : NSMakeRange(NSNotFound, 0); }
 - (NSRange)selectedRange { return NSMakeRange(0, 0); }
 - (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRangePointer)a { return nil; }
 - (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
 - (NSUInteger)characterIndexForPoint:(NSPoint)p { return 0; }
 - (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a {
+  HERE;
   float b[4];
   if (!core_surface_caret(b)) return NSZeroRect;
   return [self.window convertRectToScreen:[self convertRect:NSMakeRect(b[0], b[1], b[2], b[3]) toView:nil]];
@@ -567,9 +592,11 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
 - (void)doCommandBySelector:(SEL)s {} // 默认实现会响提示音
 #endif
 - (void)paste:(id)sender {
+  HERE;
   if (g_surface && core_key("v", KMOD_META | KMOD_PRIMARY)) mac_render();
 }
 - (void)keyDown:(NSEvent *)e {
+  HERE;
 #ifdef KUAW_WITH_EXT
   if (g_surface) {
     [self surfaceKey:e];
@@ -583,14 +610,17 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   // 未消费的按键不传给 super，避免 AppKit 触发系统提示音
 }
 - (void)copy:(id)sender {
+  HERE;
   (void)sender;
   if (core_key("c", KMOD_META | KMOD_PRIMARY)) mac_render();
 }
 - (void)selectAll:(id)sender {
+  HERE;
   (void)sender;
   if (core_key("a", KMOD_META | KMOD_PRIMARY)) mac_render();
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+  HERE;
   NSString *joined = mac_drag_paths(sender);
   if (!joined) return NSDragOperationNone;
   NSPoint p = [self convertPoint:sender.draggingLocation fromView:nil];
@@ -599,6 +629,7 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   return NSDragOperationCopy;
 }
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+  HERE;
   NSString *joined = mac_drag_paths(sender);
   if (!joined) return NSDragOperationNone;
   NSPoint p = [self convertPoint:sender.draggingLocation fromView:nil];
@@ -607,10 +638,12 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   return NSDragOperationCopy;
 }
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
+  HERE;
   NSPoint p = sender ? [self convertPoint:sender.draggingLocation fromView:nil] : NSZeroPoint;
   core_file_drop(DROP_LEAVE, (float)p.x, (float)p.y, "", 0);
 }
 - (BOOL)performDraggingOperation:(id<NSDraggingInfo>)sender {
+  HERE;
   NSString *joined = mac_drag_paths(sender);
   if (!joined) return NO;
   NSPoint p = [self convertPoint:sender.draggingLocation fromView:nil];
@@ -620,16 +653,19 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
 }
 // ---------- 输入框代理 ----------
 - (void)controlTextDidChange:(NSNotification *)x {
+  IN_WIN(_at);
   field_changed();
   if (g_field_veiled) mac_flush_damage();
 }
 - (void)controlTextDidEndEditing:(NSNotification *)x {
+  IN_WIN(_at);
   if (!g_switching) {
     field_leave(true);
     mac_flush_damage();
   }
 }
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)t doCommandBySelector:(SEL)s {
+  HERE;
   if (s == @selector(insertTab:) || s == @selector(insertBacktab:)) {
     if (core_key("Tab", s == @selector(insertBacktab:) ? KMOD_SHIFT : 0)) mac_render();
     return YES;
@@ -646,11 +682,25 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   return NO;
 }
 - (void)windowDidResize:(NSNotification *)n { mac_render(); }
-- (void)windowDidChangeBackingProperties:(NSNotification *)n {
-  core_scale(g_win.backingScaleFactor);
+- (void)windowDidChangeBackingProperties:(NSNotification *)n { // 拖到另一块屏幕：只有这个窗口换缩放
+  {
+    IN_WIN(_at);
+    core_scale(g_win.backingScaleFactor);
+  }
   mac_render();
 }
-- (BOOL)windowShouldClose:(NSWindow *)sender { return mac_should_close(sender) ? YES : NO; }
+- (void)windowDidBecomeKey:(NSNotification *)n {
+  HERE;
+  core_win_active(_at);
+}
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+  HERE;
+  if (_at) { // 不自己关：告诉业务，业务把节点删了才真关
+    host_emit(EV_WINDOW, g_kw->root, WINEV_CLOSE, "", 0);
+    return NO;
+  }
+  return mac_should_close(sender) ? YES : NO;
+}
 - (void)windowWillClose:(NSNotification *)n { [NSApp terminate:nil]; }
 @end
 
@@ -705,14 +755,13 @@ bool plat_edit_show(uint32_t id, const float box[4], const float clip[4], bool r
   NSRect c = NSIntersectionRect(NSMakeRect(box[0], box[1], box[2], box[3]), NSMakeRect(clip[0], clip[1], clip[2], clip[3]));
   if (NSIsEmptyRect(NSIntersectionRect(c, g_doc.visibleRect))) return false;
   bool multi = is_multi_input(n), pass = is_pass_input(n);
-  static bool was_multi;
   if (pass) ensure_secure();
-  if (pass != g_active_secure || multi != was_multi) {
+  if (pass != g_active_secure || multi != mw()->was_multi) {
     g_switching = true;
     if (mac_editor()) [g_win makeFirstResponder:g_doc];
     g_switching = false;
     g_active_secure = pass;
-    was_multi = multi;
+    mw()->was_multi = multi;
     g_edit.hidden = pass;
     if (g_secure) g_secure.hidden = !pass;
     if (!pass) {
@@ -765,9 +814,18 @@ extern bool st_spy;
 static NSString *g_mock_menu, *g_mock_dialog, *g_last_menu, *g_mem_clip, *g_last_tray;
 static NSStatusItem *g_status_item;
 static NSSound *g_active_sound;
-static uint32_t g_tray_flags, g_mac_titlebar;
-static bool g_force_quit, g_logical_vis = true, g_logical_max, g_logical_full, g_has_logical_pos, g_logical_topmost;
-static float g_logical_x = 120.f, g_logical_y = 80.f, g_mac_min_w = 320.f, g_mac_min_h = 200.f;
+static uint32_t g_tray_flags;
+static bool g_force_quit;
+#define g_mac_titlebar (mw()->titlebar)
+#define g_logical_vis (mw()->logical_vis)
+#define g_logical_max (mw()->logical_max)
+#define g_logical_full (mw()->logical_full)
+#define g_has_logical_pos (mw()->has_logical_pos)
+#define g_logical_topmost (mw()->logical_topmost)
+#define g_logical_x (mw()->logical_x)
+#define g_logical_y (mw()->logical_y)
+#define g_mac_min_w (mw()->min_w)
+#define g_mac_min_h (mw()->min_h)
 static bool headless_mode(void) { return st_spy || getenv("KUAW_REPL") != NULL || getenv("KUAW_HIDDEN") != NULL; }
 static NSMenu *menu(void);
 
@@ -1087,7 +1145,7 @@ uint32_t mac_sim_global_key(const char *q) {
   }
   return 0;
 }
-static int g_dark = -1; // 上一次按页面底色判断出来的深浅；-1 = 还没判断过，或者要重新刷一遍
+#define g_dark (mw()->dark)
 static void match_theme(void);
 static void mac_backdrop(uint32_t kind) {
   static const NSVisualEffectMaterial M[WIN_BACKDROP_MAX] = {0, NSVisualEffectMaterialUnderWindowBackground, NSVisualEffectMaterialHUDWindow, NSVisualEffectMaterialHeaderView};
@@ -1114,10 +1172,11 @@ static void mac_backdrop(uint32_t kind) {
 }
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
   NSString *payload = str(s ?: "", len);
+  uint32_t at = core_win(); // 命令是给哪个窗口的。菜单、对话框要等主循环，那时候当前窗口可能已经换了
   if (cmd == CMD_TITLE) {
     if (!st_spy) {
       if (NSThread.isMainThread) g_win.title = payload;
-      else dispatch_async(dispatch_get_main_queue(), ^{ g_win.title = payload; });
+      else dispatch_async(dispatch_get_main_queue(), ^{ IN_WIN(at); g_win.title = payload; });
     }
     host_emit(EV_REPLY, req_id, 1, "", 0);
     return;
@@ -1154,6 +1213,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     if (a != 0xffffffffu) memcpy(&fx, &a, 4);
     if (b != 0xffffffffu) memcpy(&fy, &b, 4);
     dispatch_async(dispatch_get_main_queue(), ^{
+      IN_WIN(at);
       KMenuTarget *tgt = [KMenuTarget new];
       NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
       m.autoenablesItems = NO;
@@ -1193,6 +1253,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
+      IN_WIN(at);
       NSArray<NSString *> *lines = [payload componentsSeparatedByString:@"\n"];
       NSSavePanel *panel = cmd == CMD_OPEN_FILE ? [NSOpenPanel openPanel] : [NSSavePanel savePanel];
       panel.canCreateDirectories = YES;
@@ -1323,6 +1384,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
+      IN_WIN(at);
       if (!(a & TRAY_ENABLE)) {
         if (g_status_item) {
           [NSStatusBar.systemStatusBar removeStatusItem:g_status_item];
@@ -1421,6 +1483,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   }
   if (cmd == CMD_WINDOW) {
     void (^applyWin)(void) = ^{
+      IN_WIN(at);
       char wbuf[96];
       if (a == WIN_OP_GET) {
         int n = mac_format_bounds_ex(wbuf, b != 0);
@@ -1596,6 +1659,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       if (!kuaw_safe_ext_url(s, len)) { host_emit(EV_REPLY, req_id, 0, "", 0); return; }
       if (headless_mode()) { host_emit(EV_REPLY, req_id, 1, "", 0); return; }
       dispatch_async(dispatch_get_main_queue(), ^{
+      IN_WIN(at);
         NSURL *u = [NSURL URLWithString:payload];
         BOOL ok = u != nil && [NSWorkspace.sharedWorkspace openURL:u];
         host_emit(EV_REPLY, req_id, ok ? 1u : 0u, "", 0);
@@ -1609,6 +1673,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       }
       if (headless_mode()) { host_emit(EV_REPLY, req_id, 1, "", 0); return; }
       dispatch_async(dispatch_get_main_queue(), ^{
+      IN_WIN(at);
         NSURL *fu = [NSURL fileURLWithPath:payload];
         BOOL ok = NO;
         if (fu) {
@@ -1637,6 +1702,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
+      IN_WIN(at);
       if (a == ALERT_NOTIFY) {
         BOOL sent = NO;
         if (NSBundle.mainBundle.bundleIdentifier.length > 0) {
@@ -1672,6 +1738,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   }
   if (cmd == CMD_APP) {
     dispatch_async(dispatch_get_main_queue(), ^{
+      IN_WIN(at);
       if (a == APP_OP_BADGE) {
         if (!headless_mode()) {
           NSApp.dockTile.badgeLabel = payload.length ? payload : nil;
@@ -1769,67 +1836,129 @@ static NSMenu *menu(void) {
 @implementation KWindow
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s { return s ? [super constrainFrameRect:r toScreen:s] : r; }
 @end
-void mac_open(const char *title, int w, int h, bool visible) {
-  [NSApplication sharedApplication];
-  NSApp.activationPolicy = visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
-  NSApp.mainMenu = menu();
-  NSRect at = NSMakeRect(200, 200, w, h);
-  g_win = [[KWindow alloc] initWithContentRect:at styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-  g_win.title = @(title);
-  g_win.releasedWhenClosed = NO;
-  g_win.contentMinSize = NSMakeSize(320, 200);
-  g_win.colorSpace = NSColorSpace.sRGBColorSpace;
-  g_win.depthLimit = NSWindowDepthTwentyfourBitRGB;
-  if (visible) [g_win center];
+// 给当前窗口建系统窗口和里面的视图。at：第几个窗口
+static void win_make(uint32_t at, NSString *title, CGFloat w, CGFloat h, bool visible) {
+  MacWin *m = mw();
+  NSWindow *win = [[KWindow alloc] initWithContentRect:NSMakeRect(200, 200, w, h) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
+  m->win = win;
+  win.title = title;
+  win.releasedWhenClosed = NO;
+  win.tabbingMode = NSWindowTabbingModeDisallowed; // 用户在系统设置里选了“总是用标签页打开”时，系统会把第二个窗口并进第一个，两个的大小都会变
+  win.contentMinSize = NSMakeSize(m->min_w, m->min_h);
+  win.colorSpace = NSColorSpace.sRGBColorSpace;
+  win.depthLimit = NSWindowDepthTwentyfourBitRGB;
+  if (visible) [win center];
   else {
-    g_win.alphaValue = 0;
-    g_win.ignoresMouseEvents = YES;
+    win.alphaValue = 0;
+    win.ignoresMouseEvents = YES;
   }
   NSScrollView *s = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
   s.hasVerticalScroller = YES;
   s.autohidesScrollers = YES;
   s.drawsBackground = NO;
   KView *doc = [[KView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+  doc.at = at;
   [doc registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
-  g_doc = doc;
+  m->doc = doc;
   s.documentView = doc;
   s.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-  g_scroll = s;
+  m->scroll = s;
   NSView *box = [[NSView alloc] initWithFrame:s.frame]; // 多垫一层，毛玻璃才有地方插到滚动视图后面
-  g_canvas = [[KCanvas alloc] initWithFrame:box.bounds];
-  g_canvas.wantsLayer = YES;
-  g_canvas.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-  g_canvas.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft; // 拖窗口时新画面到之前，旧画面贴左上角，不拉伸
-  [box addSubview:g_canvas];
+  KCanvas *canvas = [[KCanvas alloc] initWithFrame:box.bounds];
+  canvas.at = at;
+  m->canvas = canvas;
+  canvas.wantsLayer = YES;
+  canvas.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  canvas.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft; // 拖窗口时新画面到之前，旧画面贴左上角，不拉伸
+  [box addSubview:canvas];
   [box addSubview:s];
   s.contentView.postsBoundsChangedNotifications = YES; // 整页滚动：画布不跟着内容走，要重画
-  [NSNotificationCenter.defaultCenter addObserverForName:NSViewBoundsDidChangeNotification object:s.contentView queue:nil usingBlock:^(NSNotification *x) { mac_flush_damage(); }];
-  g_win.contentView = box;
-  [g_win setContentSize:NSMakeSize(w, h)];
-  g_win.delegate = doc;
-  g_clip = [KClip new];
-  g_clip.hidden = YES;
-  g_edit = [NSTextField textFieldWithString:@""];
-  setup_tf(g_edit, doc);
-  [g_clip addSubview:g_edit];
-  [doc addSubview:g_clip];
+  m->scroll_watch = [NSNotificationCenter.defaultCenter addObserverForName:NSViewBoundsDidChangeNotification object:s.contentView queue:nil usingBlock:^(NSNotification *x) {
+    IN_WIN(at);
+    mac_flush_damage();
+  }];
+  win.contentView = box;
+  [win setContentSize:NSMakeSize(w, h)];
+  win.delegate = doc;
+  m->clip = [KClip new];
+  m->clip.hidden = YES;
+  m->edit = [NSTextField textFieldWithString:@""];
+  setup_tf(m->edit, doc);
+  [m->clip addSubview:m->edit];
+  [doc addSubview:m->clip];
+}
+static void win_front(bool visible) {
+  [g_win makeFirstResponder:g_doc];
+  if (visible) [g_win makeKeyAndOrderFront:nil];
+  else [g_win orderFrontRegardless];
+}
+void mac_open(const char *title, int w, int h, bool visible) {
+  [NSApplication sharedApplication];
+  NSApp.activationPolicy = visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+  NSApp.mainMenu = menu();
+  win_make(0, @(title), w, h, visible);
   core_reset();
   core_scale(g_win.backingScaleFactor);
   core_set_reduce_motion(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
   [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
     core_set_reduce_motion(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
   }];
-  [g_win makeFirstResponder:doc];
-  if (visible) {
-    [g_win makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
-  } else [g_win orderFrontRegardless];
+  win_front(visible);
+  if (visible) [NSApp activateIgnoringOtherApps:YES];
 }
-static uint32_t g_bg_rgba;
+void plat_win_open(uint32_t win) {
+  KWin *k = core_win_at(win);
+  MacWin *m = calloc(1, sizeof *m);
+  *m = (MacWin){MW_START};
+  k->plat = m;
+  m->min_w = fmaxf(k->min_w, 160.f);
+  m->min_h = fmaxf(k->min_h, 100.f);
+  bool visible = !headless_mode();
+  win_make(win, @(k->title ?: ""), k->want_w > 0 ? k->want_w : 640, k->want_h > 0 ? k->want_h : 480, visible);
+  NSWindow *from = g_main_mw.win;
+  if (visible && from.isVisible) { // 叠在主窗口右下方一点，不要正好盖住
+    NSRect f = from.frame, r = m->win.frame;
+    [m->win setFrameOrigin:[m->win constrainFrameRect:NSMakeRect(NSMinX(f) + 40, NSMaxY(f) - 40 - r.size.height, r.size.width, r.size.height) toScreen:from.screen].origin];
+  }
+  core_scale(m->win.backingScaleFactor);
+  win_front(visible);
+}
+void plat_win_change(uint32_t win) {
+  KWin *k = core_win_at(win);
+  g_win.title = @(k->title ?: "");
+  g_mac_min_w = fmaxf(k->min_w, 160.f);
+  g_mac_min_h = fmaxf(k->min_h, 100.f);
+  g_win.contentMinSize = NSMakeSize(g_mac_min_w, g_mac_min_h);
+  if (k->resize && k->want_w > 0 && k->want_h > 0) [g_win setContentSize:NSMakeSize(MAX(k->want_w, g_mac_min_w), MAX(k->want_h, g_mac_min_h))];
+}
+void plat_win_close(uint32_t win) {
+  KWin *k = core_win_at(win);
+  MacWin *m = k->plat;
+  if (!m) return;
+  [NSNotificationCenter.defaultCenter removeObserver:m->scroll_watch];
+  m->win.delegate = nil;
+  m->edit.delegate = nil;
+  m->secure.delegate = nil;
+  ((KView *)m->doc).at = ((KCanvas *)m->canvas).at = KWIN_NONE; // 之后晚到的事件不再认领任何窗口
+  [m->win close];
+  if (m->idle) {
+    CFRunLoopTimerInvalidate(m->idle);
+    CFRelease(m->idle);
+  }
+  for (int i = 0; i < CANVAS_MAX; i++) canvas_drop(m, i);
+  if (m->inc_ctx) CGContextRelease(m->inc_ctx);
+  free(m->inc_px);
+  k->plat = NULL;
+  *m = (MacWin){0}; // 先放掉里面的对象，再还内存
+  free(m);
+}
+#define g_bg_rgba (mw()->bg_rgba)
 static void match_theme(void) {
   if (g_dark < 0) g_bg_rgba = 0;
-  uint32_t c = g_cap > 1 && g_nodes[1].used ? bg_of(&g_nodes[1]) : 0u;
-  for (uint32_t k = g_cap > 1 && g_nodes[1].used ? g_nodes[1].first : 0; k && !(c & 255); k = g_nodes[k].next)
+  uint32_t top = g_kw->root;
+  bool on = top && top < g_cap && g_nodes[top].used;
+  uint32_t c = on ? bg_of(&g_nodes[top]) : 0u;
+  for (uint32_t k = on ? g_nodes[top].first : 0; k && !(c & 255); k = g_nodes[k].next)
     if (!(g_nodes[k].flags & NF_HIDE)) c = bg_of(&g_nodes[k]);
   if (!(c & 255)) return;
   int dark = (c >> 24) * 3 + (c >> 16 & 255) * 6 + (c >> 8 & 255) < 1280;
@@ -1843,13 +1972,15 @@ static void match_theme(void) {
   }
 }
 
-static MacDamageStats g_dmg_stats;
-static CGFloat g_last_doc_w = -1, g_last_doc_h = -1;
-static bool g_inc_on;
-static CGContextRef g_inc_ctx;
-static uint8_t *g_inc_px;
-static size_t g_inc_pw, g_inc_ph;
-static CGFloat g_inc_scale;
+#define g_dmg_stats (mw()->stats)
+#define g_last_doc_w (mw()->last_doc_w)
+#define g_last_doc_h (mw()->last_doc_h)
+#define g_inc_on (mw()->inc_on)
+#define g_inc_ctx (mw()->inc_ctx)
+#define g_inc_px (mw()->inc_px)
+#define g_inc_pw (mw()->inc_pw)
+#define g_inc_ph (mw()->inc_ph)
+#define g_inc_scale (mw()->inc_scale)
 
 static CGContextRef mac_make_srgb_ctx(size_t pw, size_t ph, CGFloat scale, uint8_t **out_px) {
   uint8_t *px = calloc(pw * ph, 4);
@@ -2061,35 +2192,52 @@ bool mac_golden_region(float x, float y, float w, float h, int corrupt_dx, MacGo
   return cnt > 0;
 }
 
-void plat_win_open(uint32_t win) { (void)win; }
-void plat_win_change(uint32_t win) { (void)win; }
-void plat_win_close(uint32_t win) { (void)win; }
 static double ms(uint64_t a) { return (kuaw_now() - a) / 1e6; }
-void mac_render(void) {
-  NSSize v = g_scroll.contentSize;
-  uint64_t t = kuaw_now();
-  g_measured = 0;
-  g_fi.laid = core_layout(v.width, v.height);
-  g_fi.measured = g_measured;
-  if (g_fi.laid) {
-    [g_doc setFrameSize:NSMakeSize(v.width, MAX(v.height, g_nodes[1].h))];
+// 挨个切到每个开着的窗口做一遍，做完切回来
+static void each_win(void (^f)(void)) {
+  if (g_win_n == 1) {
+    f();
+    return;
   }
-  field_sync();
-#ifdef KUAW_WITH_EXT
-  if (g_marked && g_marked_for != g_surface) { // 组到一半焦点走了：半截拼音作废，不能带到别处去
-    g_marked = nil;
-    [NSTextInputContext.currentInputContext discardMarkedText];
-  }
-#endif
-  match_theme();
-  g_fi.layout_ms = ms(t);
-  t = kuaw_now();
+  IN_WIN(core_win());
+  for (uint32_t i = 0; i < KWIN_MAX; i++)
+    if (core_win_use(i) && (!i || g_kw->opened)) f();
+}
+static void show_now(void) {
   mac_flush_damage();
-  [(KView *)g_doc stale];
   @autoreleasepool {
     [g_win displayIfNeeded];
   }
-  g_fi.draw_ms = ms(t);
+}
+void mac_render(void) {
+  g_measured = 0;
+  __block bool laid = false;
+  __block double lay = 0, draw = 0;
+  each_win(^{
+    uint64_t t = kuaw_now();
+    NSSize v = g_scroll.contentSize;
+    if (core_layout(v.width, v.height)) {
+      laid = true;
+      [g_doc setFrameSize:NSMakeSize(v.width, MAX(v.height, g_nodes[g_kw->root].h))];
+    }
+    field_sync();
+#ifdef KUAW_WITH_EXT
+    if (g_marked && g_marked_for != g_surface) { // 组到一半焦点走了：半截拼音作废，不能带到别处去
+      g_marked = nil;
+      [NSTextInputContext.currentInputContext discardMarkedText];
+    }
+#endif
+    match_theme();
+    lay += ms(t);
+    t = kuaw_now();
+    [(KView *)g_doc stale];
+    show_now();
+    draw += ms(t);
+  });
+  g_fi.laid = laid;
+  g_fi.measured = g_measured;
+  g_fi.layout_ms = lay;
+  g_fi.draw_ms = draw;
 }
 // ---------- 动画时钟：有动画才走，播完就停，平时一次都不唤醒 ----------
 static id g_link; // CADisplayLink，macOS 14 起窗口才给
@@ -2110,11 +2258,10 @@ static void anim_step(void) {
   g_anim_steps++;
   if (nl || !on) mac_render();
   else { // 只有合成通道在动：不用重排，挪一下输入框、重画动过的地方就行
-    field_sync();
-    mac_flush_damage();
-    @autoreleasepool {
-      [g_win displayIfNeeded];
-    }
+    each_win(^{
+      field_sync();
+      show_now();
+    });
   }
   g_anim_ms += ms(t);
   g_anim_max = MAX(g_anim_max, ms(t));
@@ -2141,8 +2288,9 @@ void mac_anim_clock(void) {
     return;
   }
   SEL make = NSSelectorFromString(@"displayLinkWithTarget:selector:");
-  if ([g_win respondsToSelector:make]) {
-    g_link = ((id (*)(id, SEL, id, SEL))objc_msgSend)(g_win, make, [KTicker new], @selector(tick:));
+  NSWindow *main = g_main_mw.win; // 时钟跟主窗口的显示器走。主窗口藏起来时由下面的定时器接管
+  if ([main respondsToSelector:make]) {
+    g_link = ((id (*)(id, SEL, id, SEL))objc_msgSend)(main, make, [KTicker new], @selector(tick:));
     ((void (*)(id, SEL, id, id))objc_msgSend)(g_link, NSSelectorFromString(@"addToRunLoop:forMode:"), NSRunLoop.mainRunLoop, NSRunLoopCommonModes);
   }
   // 显示器时钟正常走时每次都会把定时器往后推 40 ms，不会重踩；窗口隐藏、被完全挡住或息屏停摆时以 60Hz 接管把动画播完
@@ -2173,7 +2321,7 @@ typedef struct {
 static void mac_ext_invoke_main(void *ctx) {
   MacExtMainCall *c = (MacExtMainCall *)ctx;
   if (!c) return;
-  if (g_doc != nil) mac_drain_pending();
+  if (g_main_mw.doc) mac_drain_pending();
   if (c->fn) c->fn(c->ud);
   free(c);
 }
@@ -2186,7 +2334,7 @@ static float mac_ext_page_scroll(void) { return 0.f; }
 static bool mac_ext_is_main(void) { return NSThread.isMainThread; }
 static void mac_ext_run_main(void (*fn)(void *), void *ud) {
   if (!fn) return;
-  if (NSThread.isMainThread && g_doc != nil) {
+  if (NSThread.isMainThread && g_main_mw.doc) {
     mac_drain_pending();
     fn(ud);
     return;

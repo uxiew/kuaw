@@ -385,7 +385,7 @@ static void awk_apply_geom_on_main(void *clip, void *wk, const WvGeom *g) {
   ((void (*)(void *, void *, signed char))g_awk.objc_msgSend_fn)(clip, awk_sel("setHidden:"), 0);
 }
 
-static void awk_realize_or_sync_slot_on_main(uint32_t wv_id) {
+static void awk_realize_or_sync_slot_here(uint32_t wv_id) {
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
   if (!ui || !ui->get_root_view || !apple_wk_load(ui->platform)) return;
   void *root = ui->get_root_view();
@@ -421,6 +421,8 @@ static void awk_realize_or_sync_slot_on_main(uint32_t wv_id) {
   if (!node_id) goto cleanup_strs;
 
   WvGeom geom = wv_calc_geom_main(node_id);
+  if (!need_create && clip && ((void *(*)(void *, void *))g_awk.objc_msgSend_fn)(clip, awk_sel("superview")) != root) // 面板搬到别的窗口了：网页原样挪过去，不重新加载
+    ((void (*)(void *, void *, void *))g_awk.objc_msgSend_fn)(root, awk_sel("addSubview:"), clip);
 
   if (need_create) {
     void *cfg = ((void *(*)(void *, void *))g_awk.objc_msgSend_fn)(
@@ -557,6 +559,11 @@ cleanup_strs:
   free(url);
   free(html);
   free(base_url);
+}
+static void awk_realize_or_sync_slot_on_main(uint32_t wv_id) {
+  KWin *was = wv_goto(wv_id);
+  awk_realize_or_sync_slot_here(wv_id);
+  g_kw = was;
 }
 
 typedef struct {

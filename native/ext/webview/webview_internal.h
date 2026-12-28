@@ -557,6 +557,14 @@ static void wv_emit_error(uint32_t id, uint32_t node_id, const char *url, const 
 }
 
 // ---------- 几何与模态遮挡计算（仅在主线程调用） ----------
+// 切到这个 WebView 所在的窗口再干活：父视图、缩放、整页滚动各个窗口都不同。返回原来的窗口，用完还原
+static KWin *wv_goto(uint32_t wv_id) {
+  wv_mu_lock(&g_wv_mu);
+  WvSlot *s = wv_find_locked(wv_id);
+  uint32_t node = s ? s->node_id : 0;
+  wv_mu_unlock(&g_wv_mu);
+  return core_goto(node);
+}
 typedef struct {
   bool has_box;
   bool occluded;

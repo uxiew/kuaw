@@ -37,7 +37,7 @@ static _Atomic int ev_waiting, ev_dropped;
 
 static void drain(void *x) {
   @autoreleasepool {
-    if (!g_doc) return; // 窗口还没开好，开好后会主动来取
+    if (!g_main_mw.doc) return; // 窗口还没开好，开好后会主动来取
     bool any = false;
     for (;;) {
       pthread_mutex_lock(&mu);

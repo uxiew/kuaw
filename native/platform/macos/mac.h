@@ -1,8 +1,47 @@
 #import <AppKit/AppKit.h>
 #include "kuaw.h"
-extern NSWindow *g_win;
-extern NSView *g_doc;
-extern NSTextField *g_edit;
+#import <IOSurface/IOSurfaceObjC.h>
+// 每个窗口一份：系统窗口、画布、输入框控件，挂在 KWin.plat 上。下面的 g_win、g_doc 这些名字说的都是当前窗口（g_kw）的
+#define CANVAS_MAX 3 // 屏幕上一张、正在画一张；系统还没放手上一张时才会用到第三张
+#define CANVAS_STALE 8
+typedef struct {
+  uint32_t batches, full_batches;
+  double area_sum, vp_sum;
+  KDamage last;
+} MacDamageStats;
+typedef struct {
+  NSWindow *win;
+  NSView *doc, *clip, *canvas; // clip：输入框只露一半时把它裁掉
+  NSScrollView *scroll;
+  NSVisualEffectView *glass; // 毛玻璃，垫在 scroll 后面。没开就是 nil
+  NSTextField *edit;
+  NSSecureTextField *secure;
+  NSString *marked; // 自绘表面里正在组的拼音。输入框的归系统控件管，不在这里
+  id scroll_watch;
+  uint32_t marked_for, titlebar, bg_rgba;
+  bool active_secure, was_multi, logical_vis, logical_max, logical_full, has_logical_pos, logical_topmost, inc_on;
+  float logical_x, logical_y, min_w, min_h;
+  int dark, front; // dark：上一次按页面底色判断出来的深浅，-1 = 还没判断过，或者要重新刷一遍。front：屏幕上是哪张画布
+  IOSurface *surf[CANVAS_MAX];
+  CGContextRef ctx[CANVAS_MAX], inc_ctx;
+  NSRect stale[CANVAS_MAX][CANVAS_STALE]; // 这张画布落后于屏幕的区域，用之前要从屏幕那张补过来
+  uint32_t nstale[CANVAS_MAX];
+  size_t cw, ch, inc_pw, inc_ph;
+  CGFloat cscale, inc_scale, last_doc_w, last_doc_h;
+  NSPoint org; // 文档原点在画布里的位置，整页滚动时会变
+  CFRunLoopTimerRef idle;
+  uint8_t *inc_px; // inc_*：测试用，另攒一份增量画面和整窗重画比
+  MacDamageStats stats;
+} MacWin;
+extern MacWin g_main_mw;
+static inline MacWin *mw(void) { return g_kw->plat ? (MacWin *)g_kw->plat : &g_main_mw; }
+#define g_win (mw()->win)
+#define g_doc (mw()->doc)
+#define g_edit (mw()->edit)
+#define g_scroll (mw()->scroll)
+// 临时切到第 i 个窗口，出了这个作用域自动切回来。中间可能收帧、关窗口，所以记编号不记指针
+static inline void mac_back(uint32_t *was) { if (!core_win_use(*was)) core_win_use(0); }
+#define IN_WIN(i) __attribute__((cleanup(mac_back), unused)) uint32_t was_win_ = core_win(); core_win_use(i)
 extern FrameInfo g_fi; // 最近一帧的耗时
 extern uint32_t g_frames, g_rejects, g_draws;
 extern bool g_mac_capturing; // 截图期间置 true：画布按当前状态现画
@@ -27,11 +66,6 @@ bool mac_sim_tray_click(const char *id);    // 模拟点击托盘图标（NULL/"
 bool mac_sim_win_close(void);               // 模拟点击窗口关闭按钮（返回 true 表示被 closeToTray 拦截隐藏）
 uint32_t mac_sim_global_key(const char *q); // 模拟触发全局热键（传槽位号或组合键如 Mod+Shift+K，返回命中的槽位号）
 
-typedef struct {
-  uint32_t batches, full_batches;
-  double area_sum, vp_sum;
-  KDamage last;
-} MacDamageStats;
 typedef struct {
   uint32_t pw, ph, diff_exact, diff_over1, max_diff, first_x, first_y;
   uint32_t canvas_over1; // 屏幕上那张画布和全新重画相差超过 1 级的像素数；尺寸对不上记 UINT32_MAX

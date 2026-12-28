@@ -83,7 +83,7 @@ static const char *st_num2(float s) { // 报告是 JSON，不能用 %.2f：小�
 static bool st_live(uint32_t i) {
   if (!g_nodes[i].used || core_inert(i)) return false; // 正在退场的不算
   while (g_nodes[i].parent) i = g_nodes[i].parent;
-  return i == 1;
+  return i == g_kw->root;
 }
 static uint32_t st_find(const char *s, bool part) {
   for (uint32_t i = 1; i < g_cap; i++)

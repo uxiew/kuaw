@@ -130,6 +130,13 @@ static void wins_flush(void) { // 一帧收完、节点都到位了再动系统�
   if (!wins_dirty) return;
   wins_dirty = false;
   KWin *was = g_kw;
+#ifdef KUAW_WITH_EXT
+  for (uint32_t i = 1; i < KWIN_MAX; i++)
+    if (wins[i] && !wins[i]->root) { // 要关窗口了：先让搬出去的 WebView 换好父窗口，不然 Windows、GTK 会把它跟着旧窗口一起销毁
+      kuaw_ext_ui_sync();
+      break;
+    }
+#endif
   for (uint32_t i = 1; i < KWIN_MAX; i++) {
     KWin *w = g_kw = wins[i];
     if (!w) continue;

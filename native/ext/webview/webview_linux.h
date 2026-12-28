@@ -29,6 +29,9 @@ typedef struct {
   void *(*eval_js_finish)(void *wv, void *res, void **err);
   char *(*jsc_to_string)(void *jsc_val);
   void (*fixed_remove)(void *fixed, void *widget);
+  void *(*get_parent)(void *widget);
+  void *(*object_ref)(void *);
+  void (*object_unref)(void *);
 } LinuxWkApi;
 
 static LinuxWkApi g_lwk;
@@ -70,6 +73,9 @@ static bool lx_wk_load(uint32_t platform) {
   g_lwk.eval_js_finish = (void *(*)(void *, void *, void **))dlsym(g_lwk.lib, "webkit_web_view_evaluate_javascript_finish");
   g_lwk.jsc_to_string = (char *(*)(void *))dlsym(RTLD_DEFAULT, "jsc_value_to_string");
   g_lwk.fixed_remove = (void (*)(void *, void *))dlsym(RTLD_DEFAULT, "gtk_fixed_remove");
+  g_lwk.get_parent = (void *(*)(void *))dlsym(RTLD_DEFAULT, "gtk_widget_get_parent");
+  g_lwk.object_ref = (void *(*)(void *))dlsym(RTLD_DEFAULT, "g_object_ref");
+  g_lwk.object_unref = (void (*)(void *))dlsym(RTLD_DEFAULT, "g_object_unref");
   g_lwk.ok = g_lwk.web_view_new && g_lwk.get_ucm && g_lwk.user_script_new && g_lwk.ucm_add_script &&
              g_lwk.ucm_reg_handler && g_lwk.load_uri && g_lwk.load_html && g_lwk.reload &&
              g_lwk.eval_js && g_lwk.eval_js_finish && g_lwk.jsc_to_string;
@@ -191,7 +197,7 @@ static void lwk_deliver_queued_on_main(uint32_t wv_id, void *wk) {
   }
 }
 
-static void lwk_sync_slot_on_main(uint32_t wv_id) {
+static void lwk_sync_slot_here(uint32_t wv_id) {
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
   Gtk4Api *G = (ui && ui->get_aux_api) ? (Gtk4Api *)ui->get_aux_api() : NULL;
   void *fixed = (ui && ui->get_root_view) ? ui->get_root_view() : NULL;
@@ -265,6 +271,13 @@ static void lwk_sync_slot_on_main(uint32_t wv_id) {
   }
 
   WvGeom geom = wv_calc_geom_main(node_id);
+  void *held = wk && g_lwk.get_parent ? g_lwk.get_parent(wk) : fixed;
+  if (wk && held && held != fixed && g_lwk.fixed_remove && g_lwk.object_ref && g_lwk.object_unref) { // 面板搬到别的窗口了：网页原样挪过去，不重新加载
+    g_lwk.object_ref(wk); // 摘下来那一刻没人拿着它，不多留一份引用就被销毁了
+    g_lwk.fixed_remove(held, wk);
+    G->gtk_fixed_put(fixed, wk, 0.0, 0.0);
+    g_lwk.object_unref(wk);
+  }
   if (wk) {
     if (!geom.visible) {
       G->gtk_widget_set_visible(wk, 0);
@@ -296,12 +309,17 @@ out:
   free(html);
   free(base_url);
 }
+static void lwk_sync_slot_on_main(uint32_t wv_id) {
+  KWin *was = wv_goto(wv_id);
+  lwk_sync_slot_here(wv_id);
+  g_kw = was;
+}
 
 static void lwk_destroy_on_main(void *wk) {
   if (!wk) return;
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
   Gtk4Api *G = (ui && ui->get_aux_api) ? (Gtk4Api *)ui->get_aux_api() : NULL;
-  void *fixed = (ui && ui->get_root_view) ? ui->get_root_view() : NULL;
+  void *fixed = g_lwk.get_parent ? g_lwk.get_parent(wk) : (ui && ui->get_root_view) ? ui->get_root_view() : NULL;
   if (fixed && g_lwk.fixed_remove) g_lwk.fixed_remove(fixed, wk);
   else if (G && G->gtk_widget_unparent) G->gtk_widget_unparent(wk);
 }
