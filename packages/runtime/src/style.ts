@@ -55,7 +55,8 @@ const blank = (): Spec => ({ flags: 0, w: 0, h: 0, minW: 0, minH: 0, maxW: 0, pa
 const more = (s: Spec): More => (s.more ??= {});
 
 const warned = new Set<string>();
-function warn(s: string) { if (!warned.has(s)) { warned.add(s); console.warn(`[kuaw] ${s}`); } }
+let sink: ((s: string) => void) | null = null;
+function warn(s: string) { if (sink) return sink(s); if (!warned.has(s)) { warned.add(s); console.warn(`[kuaw] ${s}`); } }
 /** 协议里这几样只有 8 位（边框、圆角）或 16 位（间距、字号） */
 function fit(v: number, max: number, what: string): number {
   if (!(v >= 0 && v <= max)) { warn(`${what} 只能是 0～${max}，写的是 ${v}`); return v > max ? max : 0; }
@@ -152,6 +153,13 @@ function atom(s: Spec, c: string) {
     if (k === 'aspect') { more(s).aspect = ratio(v, c); return; }
   }
   warn(`不认识的样式类 "${c}"`);
+}
+/** 这个样式类有没有写错，写错了返回说明。给编译器用：不等那块界面显示出来就能发现。规则就是运行时这一份，不会两边对不上 */
+export function classProblem(c: string): string | undefined {
+  let bad: string | undefined;
+  sink = s => { bad ??= s; };
+  try { atom(blank(), c); } finally { sink = null; }
+  return bad;
 }
 const px = (v: unknown) => (typeof v === 'string' ? parseFloat(v) : (v as number)); // 模板里写 style="width: 10px" 时拿到的是字符串
 const PROPS: { [K in keyof Required<StyleProps>]: (s: Spec, v: never) => void } = {

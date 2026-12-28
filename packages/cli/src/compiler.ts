@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type * as Esbuild from 'esbuild';
 import type * as Sfc from '@vue/compiler-sfc';
 import { staticBlueprints, type LowerStats } from './blueprint.ts';
@@ -44,6 +45,27 @@ const idOf = (f: string) => createHash('sha1').update(relative(ROOT, f)).digest(
 export interface VueScriptCache { key: string; code: string; map: any; bindings: any; own: string[] }
 export interface Compiled { code: string; map: any; scriptCache?: VueScriptCache; template?: () => { code: string; map: any } }
 
+let classProblem: ((c: string) => string | undefined) | undefined;
+/** 模板里写死的 class、hover-class 有没有拼错。运行时也会警告，但要等那块界面真的显示出来；藏在少用的分支里就一直没人知道。
+ *  :class 里的和 .tsx 里的查不到，仍靠运行时。样式解析坏了不该拦住编译，所以加载不到就跳过 */
+async function checkClasses(file: string, source: string, ast: any) {
+  const main = ALIAS()['@kuaw/runtime'];
+  if (!main) return;
+  classProblem ??= (await import(pathToFileURL(main.replace(/index(\.\w+)$/, 'style$1')).href)).classProblem;
+  const seen = new Set<string>();
+  const visit = (n: any) => {
+    for (const p of n.props ?? []) if (p.type === 6 && (p.name === 'class' || p.name === 'hover-class') && p.value) for (const c of p.value.content.split(/\s+/)) {
+      const why = c && !seen.has(c) && classProblem!(c);
+      if (!why) continue;
+      seen.add(c);
+      const at = Math.max(p.loc.start.offset, source.indexOf(c, p.loc.start.offset)), head = source.slice(0, at);
+      console.warn(`${relative(process.cwd(), file)}:${head.split('\n').length}:${at - head.lastIndexOf('\n')} ${why}`);
+    }
+    for (const c of n.children ?? []) visit(c);
+  };
+  visit(ast);
+}
+
 /** 一个 .vue 文件。split（开发态）时模板单独成一个模块、带自己的 sourcemap，这样模板行上也能打断点。
  *  给了 stats 就做静态子树下沉（见 blueprint.ts），只在非 split 时有效：下沉后模板行和代码对不上，断点会失准 */
 export async function compileVue(file: string, source: string, split: boolean, stats?: LowerStats, prevScript?: VueScriptCache): Promise<Compiled> {
@@ -55,6 +77,7 @@ export async function compileVue(file: string, source: string, split: boolean, s
   if (r.errors.length) throw r.errors[0];
   if (!r.descriptor.script && !r.descriptor.scriptSetup) r = parse((src = `${source}\n<script setup lang="ts">/**/</script>`), t => TAGS.has(t)); // 只有模板的组件；补在末尾，行号不变
   if (r.descriptor.styles.length) console.warn(`${relative(ROOT, file)}：<style> 不起作用，样式写在 class 或 style 上`);
+  if (r.descriptor.template?.ast) await checkClasses(file, source, r.descriptor.template.ast);
   const id = idOf(file);
   const scriptKey = `${r.descriptor.script?.loc.start.line ?? 0}:${r.descriptor.script?.lang ?? ''}:${r.descriptor.script?.content ?? ''}\0${r.descriptor.scriptSetup?.loc.start.line ?? 0}:${r.descriptor.scriptSetup?.lang ?? ''}:${r.descriptor.scriptSetup?.content ?? ''}`;
   if (split && prevScript && prevScript.key === scriptKey) {
