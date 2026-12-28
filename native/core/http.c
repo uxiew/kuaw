@@ -547,11 +547,6 @@ bool net_win_header(NetAddHeaders add, void *req, const char *line, size_t n) {
   wchar_t *w = net_wide(line, (int)n);
   bool ok = add(req, w, (unsigned long)-1, how);
   free(w);
-  if (ok) return true;
-  w = calloc(n + 1, sizeof *w); // 带中文的它不收：把 UTF-8 的每个字节当成一个字符再试，发出去的字节和别的平台一样
-  for (size_t i = 0; i < n; i++) w[i] = (uint8_t)line[i];
-  ok = add(req, w, (unsigned long)-1, how);
-  free(w);
   return ok;
 }
 static unsigned __stdcall http_worker_win(void *arg) {

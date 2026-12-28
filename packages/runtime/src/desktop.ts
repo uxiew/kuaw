@@ -738,6 +738,13 @@ export interface HttpStreamController {
   abort(reason?: unknown): void;
 }
 
+/** 一行请求头。标准不许带中文，Node 和浏览器都当场报错；这里不拦的话，开发时报错、打包后 macOS 和 Linux 能发、Windows 又不行 */
+export function headerLine(k: string, v: unknown): string {
+  const name = String(k).replace(/[\r\n:]/g, '').trim(), line = `${name}: ${String(v).replace(/[\r\n]/g, ' ')}`;
+  if (/[^\x00-\xff]/.test(line)) throw TypeError(`请求头 ${name} 里不能有中文这类字符，先用 encodeURIComponent 转一下`);
+  return name ? line : '';
+}
+
 function buildHttpEnvelope(options: HttpRequestOptions): { method: string; url: string; timeout: number; envelope: string } {
   const method = (options.method ?? 'GET').trim().toUpperCase() || 'GET';
   const url = String(options.url ?? '').trim();
@@ -745,8 +752,8 @@ function buildHttpEnvelope(options: HttpRequestOptions): { method: string; url: 
   const hdrLines: string[] = [];
   if (options.headers) {
     for (const [k, v] of Object.entries(options.headers)) {
-      const ck = k.replace(/[\r\n:]/g, '').trim();
-      if (ck && v != null) hdrLines.push(`${ck}: ${String(v).replace(/[\r\n]/g, ' ')}`);
+      const line = v != null && headerLine(k, v);
+      if (line) hdrLines.push(line);
     }
   }
   const envelope = `${method} ${url}\n${hdrLines.join('\n')}${hdrLines.length ? '\n' : ''}\n${options.body ?? ''}`;

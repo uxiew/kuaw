@@ -26,7 +26,7 @@ export function verify(tag, r, log, { strict = true, tls = false, idle = false }
   check(`${tag}：bufferedAmount 发出去之前算得准，发完归零`, String(r.buffered?.at(-1)) === `seen,${6 + (8 << 20)},0,${'关了还发'.length * 3}`, r.buffered);
   if (idle) check(`${tag}：65 秒没有任何消息，连接还在`, msgs('idle')?.[0] === '还在' && clean('idle', 1000), r.idle);
   const fh = log.headers.fetch ?? {};
-  check(`${tag}：fetch 的请求头里有中文，也不会连累别的头一起丢`, r.fetch?.[0]?.[1] === 403 && fh.authorization?.startsWith('Bearer') && fh['x-last'] === 'z' && 'x-first' in fh, [r.fetch, fh]);
+  check(`${tag}：fetch 的请求头一个不少；头里有中文就当场报 TypeError，和 Node、浏览器一样`, r.fetch?.[0]?.[1] === 403 && fh.authorization === 'Bearer t' && fh['x-first'] === 'a' && fh['x-last'] === 'z' && String(r.fetch[1]) === '中文,TypeError,TypeError', [r.fetch, fh]);
   const S = 'SyntaxError';
   check(`${tag}：参数不对当场报错，错误名和浏览器一致；一个监听出错不影响别的`, JSON.stringify(r.rules) === JSON.stringify([['bad url', S, S, S, S, S], ['early send', 'InvalidStateError', 0, 1, true], ['bad close', 'InvalidAccessError', S], ['order', '属性,对象']]), r.rules);
   if (tls) check(`${tag}：wss:// 加密连接能收发`, msgs('tls')?.[0] === '加密的' && clean('tls', 1000), r.tls);

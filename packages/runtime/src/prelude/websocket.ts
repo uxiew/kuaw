@@ -1,6 +1,6 @@
 // 嵌入式引擎里的标准 WebSocket。连接和收发在 C 的后台线程（native/core/ws.c、platform/apple_ws.h），这里只管状态和事件。
 // 和浏览器不同的两处：第二个参数可以是 { protocols, headers }（和 Node 一样，能带自己的请求头）；binaryType 默认是 'arraybuffer'，因为这里没有 Blob。
-import { bindWsDispatcher } from '../desktop.ts';
+import { bindWsDispatcher, headerLine } from '../desktop.ts';
 import { batch, CMD, OP, WS_EV, WS_OP } from '../protocol.ts';
 import { base64ToBytes, bytesToBase64, utf8Encode } from './encoding.ts';
 
@@ -55,10 +55,10 @@ if (!g.WebSocket) {
       const ps = (typeof o.protocols === 'string' ? [o.protocols] : [...(o.protocols ?? [])]).map(String);
       if (ps.some((p, i) => !/^[!#$%&'*+\-.^_`|~\w]+$/.test(p) || ps.indexOf(p) !== i)) throw fail('SyntaxError', `子协议名不合法，或者重复了：${ps.join(', ')}`);
       const hs = o.headers ? [...(typeof (o.headers as any)[Symbol.iterator] === 'function' ? o.headers as Iterable<[string, string]> : Object.entries(o.headers))] : [];
+      const head = hs.map(([k, v]) => headerLine(k, v)).filter(Boolean).map(l => `${l}\n`).join('');
       this.url = u.href;
       this.id = last = last >= 0x3fffffff ? 1 : last + 1;
       all.set(this.id, this);
-      const head = hs.map(([k, v]) => `${String(k).replace(/[\r\n:]/g, '').trim()}: ${String(v).replace(/[\r\n]/g, ' ')}\n`).join('');
       this.cmd(WS_OP.OPEN, `${this.url}\n${ps.join(', ')}\n${head}`);
     }
 

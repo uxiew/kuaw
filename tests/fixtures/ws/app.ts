@@ -39,7 +39,7 @@ const jobs: Record<string, () => Promise<unknown>> = {
     });
     res.echo = [res.echo!.at(-1)!, ['got', at, bad]];
   },
-  proto: () => talk('proto', `${base}/proto`, (w, t) => { if (t === 'open') w.close(); }, { protocols: ['v1', 'v2'], headers: { Authorization: 'Bearer 测试', Host: 'evil', 'X-Two': 'a\r\nX-Inject: 1' } }),
+  proto: () => talk('proto', `${base}/proto`, (w, t) => { if (t === 'open') w.close(); }, { protocols: ['v1', 'v2'], headers: { Authorization: 'Bearer t', Host: 'evil', 'X-Two': 'a\r\nX-Inject: 1' } }),
   glued: () => talk('glued', `${base}/glued`, (w, t) => { if (t === 'msg') w.close(1000); }),
   multi: () => talk('multi', `${base}/multi`, once('嗨')),
   drip: () => talk('drip', `${base}/drip`, (w, t) => { if (t === 'msg') w.close(1000); }),
@@ -90,7 +90,7 @@ const jobs: Record<string, () => Promise<unknown>> = {
 for (const b of ['refuse', 'garbage', 'forged', 'odd', ...bad]) jobs[b] = () => talk(b, `${base}/${b}`);
 if (system) jobs.huge = () => talk('huge', `${base}/huge`); // 真发 33 MB：系统的实现不看帧头里报的长度，收到了才知道超没超
 else jobs.drip1 = () => talk('drip1', `${base}/drip1`, (w, t) => { if (t === 'msg') w.close(1000); });
-jobs.fetch = async () => { res.fetch = [['status', (await fetch(`${base.replace('ws', 'http')}/fetch`, { headers: { 'X-First': '一', Authorization: 'Bearer 令牌', 'X-Last': 'z' } })).status]]; };
+jobs.fetch = async () => { res.fetch = [['status', (await fetch(`${base.replace('ws', 'http')}/fetch`, { headers: { 'X-First': 'a', Authorization: 'Bearer t', 'X-Last': 'z' } })).status], ['中文', await fetch(base.replace('ws', 'http'), { headers: { 'X-A': '一' } }).then(() => '发出去了', e => e.name), err(() => new WebSocket(base, { headers: { 'X-A': '一' } }))]]; };
 if (tls) jobs.tls = () => talk('tls', `${tls}/echo`, once('加密的'));
 
 if (idle) jobs.idle = () => talk('idle', `${base}/idle`, (w, t) => { if (t === 'msg') w.close(1000); }); // 系统自带的实现默认 30～60 秒没消息就断开
