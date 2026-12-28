@@ -60,10 +60,19 @@ const jobs: Record<string, () => Promise<unknown>> = {
     });
     res.order = [['got', n, wrong], res.order!.at(-1)!];
   },
-  async many() { // 40 条同时开
-    await Promise.all(Array.from({ length: 40 }, (_, i) => talk(`many${i}`, `${base}/many`, (w, t, d) => { if (t === 'open') w.send(`我是 ${i}`); if (t === 'msg' && d === `我是 ${i}`) w.close(1000); })));
-    res.many = [['ok', Array.from({ length: 40 }, (_, i) => res[`many${i}`]!).filter(l => (l.at(-1) as any)[1] === 1000 && l.length === 3).length]];
-    for (let i = 0; i < 40; i++) delete res[`many${i}`];
+  async many() { // 40 条同时开，来 5 轮。偶尔才坏一条的问题，要留下那一条的全过程
+    let ok = 0;
+    const odd: Step[] = [];
+    for (let round = 0; round < 5; round++) {
+      const names = Array.from({ length: 40 }, (_, i) => `many${round}-${i}`);
+      await Promise.all(names.map(n => talk(n, `${base}/many`, (w, t, d) => { if (t === 'open') w.send(n); if (t === 'msg' && d === n) w.close(1000); })));
+      for (const n of names) {
+        const l = res[n]!;
+        if (l.length === 3 && (l[2] as any)[1] === 1000) ok++; else odd.push([n, l] as never);
+        delete res[n];
+      }
+    }
+    res.many = [['ok', ok], ...odd];
   },
   async buffered() {
     const seen: number[] = [];
