@@ -3,6 +3,8 @@
 // 这里的函数都只在界面主线程上调。
 #include "internal.h"
 
+#ifdef KUAW_WITH_EXT // 没有扩展就没人能绑定，整个不编
+
 typedef struct {
   uint32_t id;
   const KSurfaceOps *ops;
@@ -141,3 +143,4 @@ bool core_surface_wheel(uint32_t id, float wx, float wy, float dy) {
   if (!b || !b->ops->wheel || !core_node_local(id, wx, wy, &x, &y)) return false;
   return b->ops->wheel(b->ud, x, y, dy, core_mods());
 }
+#endif

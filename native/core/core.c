@@ -269,7 +269,7 @@ void core_restyle(uint32_t id) {
       YGNodeStyleSetHeight(y, dh);
     }
   }
-  if ((n->kind == K_VLIST || n->kind == K_SCROLL || n->kind == K_SURFACE) && !s->h) {
+  if ((n->kind == K_VLIST || n->kind == K_SCROLL || is_surface(n)) && !s->h) {
     YGNodeStyleSetFlexGrow(y, 1);
     YGNodeStyleSetFlexShrink(y, 1);
     YGNodeStyleSetFlexBasis(y, 0);
@@ -561,7 +561,7 @@ static void drop(uint32_t id) {
   }
   if (id == g_field) field_leave(false);
   if (id == g_modal_id) g_modal_id = 0;
-  if (n->kind == K_SURFACE) core_surface_drop(id);
+  if (is_surface(n)) core_surface_drop(id);
   core_forget_interaction(id);
   core_anim_drop(id);
   plat_destroy(id);

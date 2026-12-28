@@ -465,7 +465,7 @@ static void paint_in(CGContextRef c, uint32_t id, NSRect r, float al) {
     draw_node_text(c, id, n, al);
     if (n->kind == K_SVG) draw_svg(c, n, al);
     if (n->kind == K_IMAGE) draw_image(c, n, rad, al);
-    if (n->kind == K_SURFACE) {
+    if (is_surface(n)) {
       CGContextSaveGState(c);
       CGContextClipToRect(c, f);
       core_surface_paint(id, c, (float[4]){(float)r.origin.x, (float)r.origin.y, (float)r.size.width, (float)r.size.height}, al);
@@ -673,9 +673,13 @@ static void canvas_present(const KDamage *dmg) {
 }
 @end
 
+#ifdef KUAW_WITH_EXT
 static NSString *g_marked; // 自绘表面里正在组的拼音。输入框的归系统控件管，不在这里
 static uint32_t g_marked_for;
-@interface KView : NSView <NSTextFieldDelegate, NSWindowDelegate, NSDraggingDestination, NSTextInputClient>
+@interface KView : NSView <NSTextFieldDelegate, NSWindowDelegate, NSDraggingDestination, NSTextInputClient> // 少了最后这个协议，系统就不会把输入法接过来
+#else
+@interface KView : NSView <NSTextFieldDelegate, NSWindowDelegate, NSDraggingDestination>
+#endif
 @end
 @implementation KView {
   NSArray *_ax;
@@ -868,6 +872,7 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   }
   return [super performKeyEquivalent:e];
 }
+#ifdef KUAW_WITH_EXT
 // ---------- 自绘表面的键盘与输入法 ----------
 - (NSTextInputContext *)inputContext { return g_surface ? super.inputContext : nil; } // 没有表面拿着焦点时，别让系统以为这里能打字
 - (void)surfaceKey:(NSEvent *)e {
@@ -911,15 +916,18 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   return [self.window convertRectToScreen:[self convertRect:NSMakeRect(b[0], b[1], b[2], b[3]) toView:nil]];
 }
 - (void)doCommandBySelector:(SEL)s {} // 默认实现会响提示音
+#endif
 - (void)paste:(id)sender {
   if (g_surface && core_key("v", KMOD_META | KMOD_PRIMARY)) mac_render();
 }
 - (void)keyDown:(NSEvent *)e {
+#ifdef KUAW_WITH_EXT
   if (g_surface) {
     [self surfaceKey:e];
     mac_render();
     return;
   }
+#endif
   char buf[16];
   const char *k = mac_key_name(e, buf);
   if (k && core_key(k, mac_mods(e.modifierFlags))) mac_render();
@@ -2429,10 +2437,12 @@ void mac_render(void) {
     [g_doc setFrameSize:NSMakeSize(v.width, MAX(v.height, g_nodes[1].h))];
   }
   field_sync();
+#ifdef KUAW_WITH_EXT
   if (g_marked && g_marked_for != g_surface) { // 组到一半焦点走了：半截拼音作废，不能带到别处去
     g_marked = nil;
     [NSTextInputContext.currentInputContext discardMarkedText];
   }
+#endif
   match_theme();
   g_fi.layout_ms = ms(t);
   t = kuaw_now();

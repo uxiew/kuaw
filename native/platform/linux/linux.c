@@ -206,9 +206,11 @@ static bool load_gtk4(void) {
   BIND(gtk_file_dialog_select_folder); BIND(gtk_file_dialog_select_folder_finish);
   BIND(gtk_file_dialog_save); BIND(gtk_file_dialog_save_finish);
   BIND(gtk_event_controller_get_current_event_state);
+#ifdef KUAW_WITH_EXT // 只有自绘表面用到
   BIND(pango_font_description_set_style); BIND(gtk_event_controller_get_current_event); BIND(gdk_keyval_to_unicode);
   BIND(gtk_im_multicontext_new); BIND(gtk_im_context_set_client_widget); BIND(gtk_im_context_focus_in); BIND(gtk_im_context_focus_out);
   BIND(gtk_im_context_reset); BIND(gtk_im_context_filter_keypress); BIND(gtk_im_context_get_preedit_string); BIND(gtk_im_context_set_cursor_location);
+#endif
   BIND(gtk_file_chooser_native_new); BIND(gtk_native_dialog_show);
   BIND(gtk_file_chooser_get_file); BIND(gtk_file_chooser_set_current_name);
   BIND(cairo_scale); BIND(cairo_rotate); BIND(cairo_paint); BIND(cairo_paint_with_alpha); BIND(g_timeout_add);
@@ -612,7 +614,7 @@ static void paint_in(void *cr, uint32_t id, float left, float top, float right, 
       }
     }
     if (n->kind == K_SVG) draw_svg_cairo(cr, n, al);
-    if (n->kind == K_SURFACE) {
+    if (is_surface(n)) {
       float x, y, w, h;
       core_inner(n, &x, &y, &w, &h);
       G.cairo_save(cr);
@@ -1473,6 +1475,7 @@ static const char *gdk_key_name(unsigned int kv, char buf[16]) {
   if (kv > 0x20 && kv < 0x7f) { buf[0] = (char)kv; buf[1] = 0; return buf; }
   return NULL;
 }
+#ifdef KUAW_WITH_EXT
 // ---------- 自绘表面的输入法 ----------
 static void *g_im;           // GtkIMContext
 static uint32_t g_im_for;    // 输入法现在服务哪个表面
@@ -1525,6 +1528,7 @@ static void surface_key(void *ctrl, unsigned int keyval, const char *name, uint3
   KKey k = {.name = name ? name : "", .text = text, .mods = mods};
   if (core_surface_key(&k) == SURF_KEY_TEXT && !im_filter(ctrl)) core_surface_text(text, (uint32_t)strlen(text));
 }
+#endif
 static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int state, void *ud) {
   (void)keycode; (void)ud;
   uint32_t mods = 0;
@@ -1534,11 +1538,13 @@ static int on_key(void *ctrl, unsigned int keyval, unsigned int keycode, int sta
   if ((state & GDK_SHIFT_MASK_K) || keyval == GDK_KEY_ISO_Left_Tab_K) mods |= KMOD_SHIFT;
   char buf[16];
   const char *kn = gdk_key_name(keyval, buf);
+#ifdef KUAW_WITH_EXT
   if (g_surface) {
     surface_key(ctrl, keyval, kn, mods);
     lx_relayout();
     return 1;
   }
+#endif
   if (kn && core_key(kn, mods)) {
     lx_relayout();
     return 1;
@@ -1680,6 +1686,7 @@ bool kuaw_linux_open(const char *title, int w, int h) {
   void *key = G.gtk_event_controller_key_new();
   G.g_signal_connect_data(key, "key-pressed", (GCallback)on_key, NULL, NULL, 0);
   G.gtk_widget_add_controller(g_win, key);
+#ifdef KUAW_WITH_EXT
   if (G.gtk_im_multicontext_new && G.gtk_im_context_set_client_widget && G.gtk_im_context_focus_in && G.gtk_im_context_focus_out && G.gtk_im_context_reset &&
       G.gtk_im_context_filter_keypress && G.gtk_im_context_get_preedit_string && G.gtk_im_context_set_cursor_location) {
     g_im = G.gtk_im_multicontext_new();
@@ -1687,6 +1694,7 @@ bool kuaw_linux_open(const char *title, int w, int h) {
     G.g_signal_connect_data(g_im, "commit", (GCallback)on_im_commit, NULL, NULL, 0);
     G.g_signal_connect_data(g_im, "preedit-changed", (GCallback)on_im_preedit, NULL, NULL, 0);
   }
+#endif
 
   if (G.gtk_drop_target_new && G.gdk_file_list_get_type && G.gdk_file_list_get_files && G.g_value_get_boxed) {
     void *dt = G.gtk_drop_target_new(G.gdk_file_list_get_type(), 1 /* GDK_ACTION_COPY */);

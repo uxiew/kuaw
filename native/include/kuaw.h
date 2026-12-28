@@ -516,6 +516,8 @@ typedef struct KSurfaceOps {
   void (*focus)(void *ud, bool on);
   void (*drop)(void *ud); // 节点没了，之后不会再调任何回调
 } KSurfaceOps;
+#ifdef KUAW_WITH_EXT
+static inline bool is_surface(const Node *n) { return n->kind == K_SURFACE; }
 extern uint32_t g_surface; // 拿着键盘焦点的表面，0 = 没有。和 g_field 不会同时有
 bool core_surface_bind(uint32_t id, const KSurfaceOps *ops, void *ud); // ops 为 NULL 是解绑；false = 不是表面节点
 void core_surface_focus(uint32_t id);                                  // 0 = 收起焦点
@@ -526,6 +528,18 @@ int core_surface_key(const KKey *k);                   // 发给当前焦点表�
 void core_surface_text(const char *s, uint32_t n);
 void core_surface_preedit(const char *s, uint32_t n);
 bool core_surface_caret(float out[4]); // 窗口坐标
+#else
+// 只有原生扩展能绑定表面。没编进扩展的程序里这些全是空的，编译器会把相关分支整个去掉，体积一个字节都不涨（m8 会查）
+#define g_surface 0u
+static inline bool is_surface(const Node *n) { (void)n; return false; }
+static inline void core_surface_focus(uint32_t id) { (void)id; }
+static inline void core_surface_sync(void) {}
+static inline void core_surface_paint(uint32_t id, void *g, const float dirty[4], float alpha) { (void)id; (void)g; (void)dirty; (void)alpha; }
+static inline int core_surface_key(const KKey *k) { (void)k; return SURF_KEY_APP; }
+static inline void core_surface_text(const char *s, uint32_t n) { (void)s; (void)n; }
+static inline void core_surface_preedit(const char *s, uint32_t n) { (void)s; (void)n; }
+static inline bool core_surface_caret(float out[4]) { (void)out; return false; }
+#endif
 
 // ---------- 平台层要实现的 ----------
 // 表面的画笔，只在 paint 回调里能用。cell_w > 0：第 i 个码点固定画在 x + i × cell_w，字体自己的字宽不算数，每列才对得齐；

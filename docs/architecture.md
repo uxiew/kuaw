@@ -79,6 +79,7 @@ kuaw/
 │   │   ├── input.c              # 命中检测、指针修饰键透传、LCA 悬停链、分栏/列宽/滚动条拖拽、8-DIP 触屏防误触、120Hz 指数惯性与模态隔离键盘焦点环
 │   │   ├── a11y.c               # 跨平台统一语义无障碍树合成器（core_ax_collect/press，含模态子树隔离与顶层浮层透出）与 UTF-8 码点密码掩码
 │   │   ├── field.c              # 跨平台共享原生输入框状态机（seq/ack 版本号、IME 组词保护、离树自动收起）
+│   │   ├── surface.c            # 自绘表面 K_SURFACE：一块由原生扩展自己画、自己收键盘/鼠标/输入法的区域（<Terminal> 就是它）。只有编进扩展时才有，否则头文件里全是空实现
 │   │   ├── svg.c                # 零依赖 C11 W3C SVG Path / <svg> 三次贝塞尔编译器
 │   │   ├── image.c              # 零解码库膨胀的 PNG/JPEG/GIF/WebP/BMP/ICO 头部尺寸嗅探、RFC 4648 Base64/data:URI 解码与 object-fit 几何计算器
 │   │   ├── pack.c               # O(1) 跨平台单文件封包自解压加载器（Mach-O __LINKEDIT / PE / ELF64 Overlay）

@@ -922,7 +922,7 @@ static void paint_in(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *b, uint32_t id
     }
   }
   if (clip) rt->PushAxisAlignedClip(&f, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-  if (self_vis && n->kind == K_SURFACE) {
+  if (self_vis && is_surface(n)) {
     SurfPen pen = {rt, b};
     float x, y, w, h, dirty[4] = {left, top, right - left, bot - top};
     core_inner(n, &x, &y, &w, &h);
