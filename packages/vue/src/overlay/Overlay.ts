@@ -8,6 +8,7 @@ import type { StyleProps } from '@kuaw/runtime';
 import { KUAW_MODAL_SCOPE, useHotkey } from '../hotkeys.ts';
 import type { ClickEvent } from '../primitives.ts';
 import { root as overlayRoot } from '../renderer.ts';
+import { useWindowScope } from '../scope.ts';
 import { KuawTransition, type TransitionPreset } from '../transition.ts';
 
 export { overlayRoot };
@@ -59,7 +60,7 @@ export const Overlay = defineComponent({
   emits: ['update:open', 'close'],
   slots: Object as SlotsType<{ default: { close: () => void } }>,
   setup(p, { emit, slots }) {
-    const inheritedScopeId = inject(KUAW_MODAL_SCOPE, 0);
+    const inheritedScopeId = inject(KUAW_MODAL_SCOPE, 0), win = useWindowScope();
     let stopEsc: (() => void) | null = null;
     const close = () => {
       emit('update:open', false);
@@ -79,7 +80,7 @@ export const Overlay = defineComponent({
           stopEsc = useHotkey('Escape', e => {
             e.stopPropagation();
             close();
-          }, { allowInInput: true, scopeId: inheritedScopeId });
+          }, { allowInInput: true, scopeId: inheritedScopeId, win });
         }
       },
       { immediate: true },
@@ -118,7 +119,7 @@ export const Overlay = defineComponent({
             style: p.style,
           }, slots.default?.({ close })) : null));
 
-      return h(Teleport, { to: overlayRoot as any }, [
+      return h(Teleport, { to: (win.node ?? overlayRoot) as any }, [
         p.backdrop
           ? wrap('fade', () => (p.open ? h('view', {
               floating: true,

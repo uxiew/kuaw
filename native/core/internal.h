@@ -24,6 +24,7 @@ typedef struct {
 extern Blueprint *g_core_bps;
 
 static inline bool core_alive(uint32_t id) { return id && id < g_cap && g_nodes[id].used; }
+static inline bool core_is_root(uint32_t id) { return id == 1 || g_nodes[id].kind == K_WINDOW; } // 窗口的根
 static inline uint32_t core_edge(uint32_t v, int i) { return (v >> (i * 8)) & 255u; }
 // i：左右上下
 static inline float pad_of(const Node *n, int i) { const KStyleMore *e = more_of(n); return e ? e->pad[i] : (float)core_edge(style_of(n)->pad, i); }
@@ -100,7 +101,10 @@ void core_clear_selection_on(uint32_t id);
 bool core_node_local(uint32_t id, float wx, float wy, float *lx_out, float *ly_out); // 窗口坐标 → 节点内容区坐标
 
 // surface.c
+bool core_win_is_active(void); // core.c：当前窗口是不是系统把键盘给了的那个
 #ifdef KUAW_WITH_EXT
+void core_surface_tell(bool on);     // 当前窗口拿到、失去键盘：告诉它里面有焦点的表面
+void core_surface_moved(KWin *to);   // 当前窗口里有焦点的表面跟着面板搬走了：焦点带到 to 去，不用用户再点一下。NULL = 只是摘下来
 static inline bool core_is_surface(uint32_t id) { return core_alive(id) && g_nodes[id].kind == K_SURFACE; }
 void core_surface_drop(uint32_t id);
 bool core_surface_pointer(uint32_t id, uint32_t phase, uint32_t button, float wx, float wy);
@@ -108,6 +112,8 @@ bool core_surface_wheel(uint32_t id, float wx, float wy, float dy);
 #else
 static inline bool core_is_surface(uint32_t id) { (void)id; return false; }
 static inline void core_surface_drop(uint32_t id) { (void)id; }
+static inline void core_surface_tell(bool on) { (void)on; }
+static inline void core_surface_moved(KWin *to) { (void)to; }
 static inline bool core_surface_pointer(uint32_t id, uint32_t phase, uint32_t button, float wx, float wy) { (void)id; (void)phase; (void)button; (void)wx; (void)wy; return false; }
 static inline bool core_surface_wheel(uint32_t id, float wx, float wy, float dy) { (void)id; (void)wx; (void)wy; (void)dy; return false; }
 #endif

@@ -1,9 +1,14 @@
 // 细粒度脏矩形代数累加器：维护最多 KDAMAGE_MAX=4 个两两不相交的物理整像素子矩形与延迟求值脏节点队列。
 #include "internal.h"
 
-static float dmg_r[KDAMAGE_MAX][4]; // {x0, y0, x1, y1}，保持两两不相交
-static uint32_t dmg_n, dmg_page_bg = 0xffffffffu, *dirty_ids, dirty_n, dirty_cap;
-static bool dmg_full = true;
+// 都在当前窗口里：换了窗口，这几个名字指的就是另一份
+#define dmg_r (g_kw->dmg)
+#define dmg_n (g_kw->dmg_n)
+#define dmg_page_bg (g_kw->dmg_bg)
+#define dirty_ids (g_kw->dirty)
+#define dirty_n (g_kw->dirty_n)
+#define dirty_cap (g_kw->dirty_cap)
+#define dmg_full (g_kw->dmg_full)
 
 bool core_dmg_is_full(void) { return dmg_full; }
 
@@ -109,7 +114,7 @@ void core_dmg_add_clipped(const float box[4], const float clip[4]) {
 
 static void dmg_subtree_walk(uint32_t id) {
   if (dmg_full || !core_alive(id) || (g_nodes[id].flags & NF_HIDE)) return;
-  if (id == 1) {
+  if (core_is_root(id)) {
     core_damage_all();
     return;
   }
@@ -121,9 +126,9 @@ static void dmg_subtree_walk(uint32_t id) {
   for (uint32_t c = g_nodes[id].first; c; c = g_nodes[c].next) dmg_subtree_walk(c);
 }
 
-void core_dmg_node(uint32_t id, uint8_t mode) {
+static void dmg_node(uint32_t id, uint8_t mode) {
   if (dmg_full || !core_alive(id)) return;
-  if (id == 1) {
+  if (core_is_root(id)) {
     core_damage_all();
     return;
   }
@@ -137,13 +142,17 @@ void core_dmg_node(uint32_t id, uint8_t mode) {
   if ((wide ? core_paint_box : core_box)(id, box, clip)) core_dmg_add_clipped(box, clip);
 }
 
-void core_dmg_before(uint32_t id, uint8_t mode) {
-  core_dmg_node(id, mode);
+// 下面这些按节点报脏，节点不一定在当前窗口里（比如鼠标从一个窗口移到另一个，两边的悬停都要变）
+void core_dmg_node(uint32_t id, uint8_t mode) {
+  KWin *was = core_goto(id);
+  dmg_node(id, mode);
+  g_kw = was;
 }
+void core_dmg_before(uint32_t id, uint8_t mode) { core_dmg_node(id, mode); }
 
-void core_dmg_queue(uint32_t id, uint8_t mode) {
+static void dmg_queue(uint32_t id, uint8_t mode) {
   if (dmg_full || !core_alive(id)) return;
-  if (id == 1) {
+  if (core_is_root(id)) {
     core_damage_all();
     return;
   }
@@ -159,9 +168,15 @@ void core_dmg_queue(uint32_t id, uint8_t mode) {
   n->damaged = mode;
 }
 
+void core_dmg_queue(uint32_t id, uint8_t mode) {
+  KWin *was = core_goto(id);
+  dmg_queue(id, mode);
+  g_kw = was;
+}
+
 static void dmg_flush_pending(void) {
-  uint32_t bg = core_alive(1) ? bg_of(&g_nodes[1]) : 0u;
-  for (uint32_t k = core_alive(1) ? g_nodes[1].first : 0; k && !(bg & 255u); k = g_nodes[k].next)
+  uint32_t top = g_kw->root, bg = core_alive(top) ? bg_of(&g_nodes[top]) : 0u;
+  for (uint32_t k = core_alive(top) ? g_nodes[top].first : 0; k && !(bg & 255u); k = g_nodes[k].next)
     if (!(g_nodes[k].flags & NF_HIDE)) bg = bg_of(&g_nodes[k]);
   if (bg != dmg_page_bg) {
     dmg_page_bg = bg;
@@ -176,10 +191,10 @@ static void dmg_flush_pending(void) {
   }
   for (uint32_t i = 0; i < dirty_n; i++) {
     uint32_t id = dirty_ids[i];
-    if (!core_alive(id)) continue;
+    if (!core_alive(id) || (g_win_n > 1 && core_win_at(core_win_of(id)) != g_kw)) continue; // 搬去别的窗口了，归那边管
     uint8_t m = g_nodes[id].damaged;
     g_nodes[id].damaged = 0;
-    if (m) core_dmg_node(id, m);
+    if (m) dmg_node(id, m);
   }
   dirty_n = 0;
 }
@@ -209,14 +224,20 @@ void core_notify_subtree_damage(uint32_t id) {
   plat_damage(id);
 }
 
-void core_damage_paint_now(uint32_t id) {
+static void paint_now(uint32_t id) {
   if (dmg_full || !core_alive(id)) return;
-  if (id == 1) {
+  if (core_is_root(id)) {
     core_damage_all();
     return;
   }
   float box[4], clip[4];
   if (core_paint_box(id, box, clip)) core_dmg_add_clipped(box, clip);
+}
+
+void core_damage_paint_now(uint32_t id) {
+  KWin *was = core_goto(id);
+  paint_now(id);
+  g_kw = was;
 }
 
 bool core_peek_damage(float w, float h, KDamage *out) {

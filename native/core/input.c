@@ -101,8 +101,8 @@ static void emit_drag(uint32_t id, uint32_t phase, float dx, float dy, float x, 
 
 // 单次下钻：同时找出最深可见节点 deep、最内层可点节点 click_out、最内层滚动容器 scroll_out
 static uint32_t walk_at(float x, float y, uint32_t *click_out, uint32_t *scroll_out) {
-  uint32_t click = 0, scr = 0, deep = 0, id = 1;
-  if (node_gone(&g_nodes[1]) || !core_anim_unmap(&g_nodes[1], &x, &y)) {
+  uint32_t click = 0, scr = 0, deep = 0, id = g_kw->root;
+  if (!core_alive(id) || node_gone(&g_nodes[id]) || !core_anim_unmap(&g_nodes[id], &x, &y)) {
     if (click_out) *click_out = 0;
     if (scroll_out) *scroll_out = 0;
     return 0;
@@ -408,7 +408,7 @@ bool core_node_local(uint32_t id, float wx, float wy, float *lx_out, float *ly_o
   uint32_t chain[MAX_DEPTH];
   int d = 0;
   for (uint32_t k = id; k && d < MAX_DEPTH; k = g_nodes[k].parent) chain[d++] = k;
-  if (!d || chain[d - 1] != 1) return false;
+  if (!d || !core_is_root(chain[d - 1])) return false;
   float x = wx, y = wy;
   for (int i = d - 1; i >= 0; i--) {
     const Node *n = &g_nodes[chain[i]];
@@ -438,7 +438,7 @@ uint32_t core_file_drop(uint32_t phase, float x, float y, const char *paths, uin
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   if (!deep || !core_in_modal_scope(deep)) {
     uint32_t m = core_modal_root();
-    deep = m ? m : 1;
+    deep = m ? m : g_kw->root;
   }
   if (!paths) len = 0;
   while (len > 0 && (paths[len - 1] == '\n' || paths[len - 1] == '\r')) len--;
@@ -463,7 +463,7 @@ int core_cursor(float x, float y) {
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   if (find_bar_at(x, y, deep, NULL, NULL, NULL, NULL, NULL)) return CUR_ARROW;
   if (find_drag_node(deep)) return CUR_COL_RESIZE;
-  uint32_t sp = find_split_at(1, x, y, NULL);
+  uint32_t sp = find_split_at(g_kw->root, x, y, NULL);
   if (sp && nearest_float(sp) == nearest_float(deep)) return (style_of(&g_nodes[sp])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
   if ((click && g_nodes[click].kind == K_INPUT) || core_is_surface(deep)) return CUR_IBEAM;
   if (!click && core_is_selectable(deep)) return CUR_IBEAM;
@@ -535,7 +535,7 @@ bool core_pointer_move(float x, float y, bool *need_layout) {
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   uint32_t nb = find_bar_at(x, y, deep, NULL, NULL, NULL, NULL, NULL);
   uint32_t dn = nb ? 0 : find_drag_node(deep);
-  uint32_t bar_node = 0, ns = (nb || dn) ? 0 : find_split_at(1, x, y, &bar_node);
+  uint32_t bar_node = 0, ns = (nb || dn) ? 0 : find_split_at(g_kw->root, x, y, &bar_node);
   if (ns && nearest_float(ns) != nearest_float(deep)) ns = bar_node = 0;
   bool dirty = false;
   if (nb != hot_bar) {
@@ -588,7 +588,7 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
     if (out_id) *out_id = dn;
     return DOWN_DRAG;
   }
-  uint32_t sp_bar = 0, sp = find_split_at(1, x, y, &sp_bar);
+  uint32_t sp_bar = 0, sp = find_split_at(g_kw->root, x, y, &sp_bar);
   if (sp && nearest_float(sp) == nearest_float(deep)) {
     Node *n = &g_nodes[sp];
     bool row = (style_of(n)->flags & S_ROW) != 0;
@@ -700,6 +700,7 @@ void core_pointer_up(float x, float y) {
 
 void core_pointer_leave(void) {
   if (drag_kind != DRAG_NONE) return;
+  if (g_win_n > 1 && g_hot_leaf && core_win_at(core_win_of(g_hot_leaf)) != g_kw) return; // 已经移进别的窗口了，那边的悬停不能清
   if (core_alive(hot_bar)) core_notify_damage(hot_bar);
   hot_bar = hot_split = 0;
   update_hover_chain(0, 0);
@@ -806,7 +807,7 @@ int core_touch_down(float x, float y, uint64_t t_ns, uint32_t *out_id) {
     if (out_id) *out_id = dn;
     return DOWN_DRAG;
   }
-  uint32_t sp_bar = 0, sp = find_split_pad(1, x, y, 12.f, &sp_bar);
+  uint32_t sp_bar = 0, sp = find_split_pad(g_kw->root, x, y, 12.f, &sp_bar);
   if (sp && nearest_float(sp) == nearest_float(deep)) {
     Node *n = &g_nodes[sp];
     bool row = (style_of(n)->flags & S_ROW) != 0;
@@ -955,7 +956,7 @@ bool core_fling_tick(uint64_t t_ns) {
 
 // ---------- 跨平台键盘焦点环、拼音预编辑回车保护与快捷键派发 ----------
 uint32_t core_next_field(uint32_t from, bool back) {
-  uint32_t first = 0, last = 0, prev = 0, next = 0, id = 1;
+  uint32_t first = 0, last = 0, prev = 0, next = 0, id = g_kw->root;
   bool seen = false;
   while (id) {
     Node *n = &g_nodes[id];
@@ -1031,6 +1032,6 @@ bool core_key(const char *key, uint32_t mods) {
       return true;
     }
   }
-  host_emit(EV_KEY, 0, mods, key, klen);
+  host_emit(EV_KEY, g_kw->root == 1 ? 0 : g_kw->root, mods, key, klen); // 别的窗口报窗口编号，业务才知道是在哪个窗口按的
   return true;
 }

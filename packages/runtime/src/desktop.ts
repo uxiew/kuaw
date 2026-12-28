@@ -333,6 +333,8 @@ export async function unregisterAllGlobalHotkeys(): Promise<boolean> {
 }
 
 // ---------- 原生窗口几何与显隐控制（CMD_WINDOW） ----------
+// 下面各函数最后的 win 是 <Window> 的节点编号，0 = 主窗口。一般不用自己传，在 <Window> 里用 useWindow()
+const at = (op: number, win: number) => op | ((win | 0) << 8); // 直接写 @click="minimizeWindow" 时 win 收到的是事件对象，| 0 之后就是主窗口
 export interface WindowBounds {
   readonly x: number;
   readonly y: number;
@@ -376,34 +378,34 @@ function parseWindowExtendedBounds(raw: string): WindowExtendedBounds | null {
 }
 
 /** 查询当前主窗口屏幕坐标、内容区逻辑尺寸（DIP）、可见态与最大化状态 */
-export async function getWindowBounds(): Promise<WindowBounds | null> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.GET, 0, '');
+export async function getWindowBounds(win = 0): Promise<WindowBounds | null> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.GET, win), 0, '');
   return r.ok ? parseWindowBounds(r.text) : null;
 }
 
 /** 查询包含全屏状态与标题栏形态的主窗口完整状态 */
-export async function getWindowState(): Promise<WindowExtendedBounds | null> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.GET, 1, '');
+export async function getWindowState(win = 0): Promise<WindowExtendedBounds | null> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.GET, win), 1, '');
   return r.ok ? parseWindowExtendedBounds(r.text) : null;
 }
 
 /** 设置主窗口屏幕位置与内容区逻辑尺寸（x/y 缺省保持原位置；各桌面端自动执行离屏显示器边界钳制） */
-export async function setWindowBounds(patch: WindowBoundsPatch): Promise<WindowBounds | null> {
+export async function setWindowBounds(patch: WindowBoundsPatch, win = 0): Promise<WindowBounds | null> {
   const fmt = (v: number | undefined) => (typeof v === 'number' && Number.isFinite(v) ? String(Math.round(v)) : 'nan');
   const payload = `${fmt(patch.x)},${fmt(patch.y)},${fmt(patch.width)},${fmt(patch.height)}`;
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.SET_BOUNDS, 0, payload);
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.SET_BOUNDS, win), 0, payload);
   return r.ok ? parseWindowBounds(r.text) : null;
 }
 
 /** 显示并激活主窗口（从后台托盘隐藏或最小化态拉回前台） */
-export async function showWindow(): Promise<boolean> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.SHOW, 0, '');
+export async function showWindow(win = 0): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.SHOW, win), 0, '');
   return r.ok;
 }
 
 /** 隐藏主窗口至后台/托盘（不退出宿主进程） */
-export async function hideWindow(): Promise<boolean> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.HIDE, 0, '');
+export async function hideWindow(win = 0): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.HIDE, win), 0, '');
   return r.ok;
 }
 
@@ -418,18 +420,18 @@ export async function toggleWindow(): Promise<boolean> {
   return true;
 }
 
-export async function minimizeWindow(): Promise<boolean> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.MINIMIZE, 0, '');
+export async function minimizeWindow(win = 0): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.MINIMIZE, win), 0, '');
   return r.ok;
 }
 
-export async function maximizeWindow(): Promise<boolean> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.MAXIMIZE, 0, '');
+export async function maximizeWindow(win = 0): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.MAXIMIZE, win), 0, '');
   return r.ok;
 }
 
-export async function restoreWindow(): Promise<boolean> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.RESTORE, 0, '');
+export async function restoreWindow(win = 0): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.RESTORE, win), 0, '');
   return r.ok;
 }
 
@@ -437,28 +439,28 @@ export type WindowBackdrop = 'none' | 'mica' | 'acrylic' | 'tabbed';
 const BACKDROPS: Record<WindowBackdrop, number> = { none: 0, mica: 1, acrylic: 2, tabbed: 3 };
 /** 窗口背后的系统毛玻璃材质（macOS、Windows 11 22H2 起）。页面底色要带透明度才透得出来，比如 bg-#ffffffb0。
  *  返回 false = 这个系统没有，界面照常显示，底色别只靠它撑着 */
-export async function setWindowBackdrop(backdrop: WindowBackdrop): Promise<boolean> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.SET_BACKDROP, BACKDROPS[backdrop] ?? 0, '');
+export async function setWindowBackdrop(backdrop: WindowBackdrop, win = 0): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.SET_BACKDROP, win), BACKDROPS[backdrop] ?? 0, '');
   return r.ok;
 }
 
 /** 将主窗口在当前所在显示器工作区内居中，并返回最新几何信息 */
-export async function centerWindow(): Promise<WindowBounds | null> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.CENTER, 0, '');
+export async function centerWindow(win = 0): Promise<WindowBounds | null> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.CENTER, win), 0, '');
   return r.ok ? parseWindowBounds(r.text) : null;
 }
 
 /** 设置主窗口置顶（Always-on-Top / Floating）状态 */
-export async function setWindowAlwaysOnTop(alwaysOnTop: boolean): Promise<boolean> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.ALWAYS_ON_TOP, alwaysOnTop ? 1 : 0, '');
+export async function setWindowAlwaysOnTop(alwaysOnTop: boolean, win = 0): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.ALWAYS_ON_TOP, win), alwaysOnTop ? 1 : 0, '');
   return r.ok;
 }
 
 /** 设置主窗口最小内容区逻辑尺寸（DIP） */
-export async function setWindowMinSize(minWidth: number, minHeight: number): Promise<boolean> {
+export async function setWindowMinSize(minWidth: number, minHeight: number, win = 0): Promise<boolean> {
   if (!Number.isFinite(minWidth) || !Number.isFinite(minHeight)) return false;
   const payload = `${Math.max(100, Math.round(minWidth))},${Math.max(80, Math.round(minHeight))}`;
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.MIN_SIZE, 0, payload);
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.MIN_SIZE, win), 0, payload);
   return r.ok;
 }
 
@@ -469,16 +471,16 @@ const TITLEBAR_MAP: Record<WindowTitlebarStyle, number> = {
 };
 
 /** 切换主窗口原生标题栏形态（macOS hiddenInset 内嵌红绿灯沉浸式顶栏 / Windows & Linux 无边框自定义顶栏） */
-export async function setWindowTitlebar(style: WindowTitlebarStyle): Promise<boolean> {
+export async function setWindowTitlebar(style: WindowTitlebarStyle, win = 0): Promise<boolean> {
   const code = TITLEBAR_MAP[style] ?? WIN_TITLEBAR.DEFAULT;
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.TITLEBAR, code, '');
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.TITLEBAR, win), code, '');
   return r.ok;
 }
 
 /** 进入、退出或切换主窗口系统原生全屏模式（不传参数时自动切换） */
-export async function setWindowFullscreen(fullscreen?: boolean): Promise<boolean> {
+export async function setWindowFullscreen(fullscreen?: boolean, win = 0): Promise<boolean> {
   const mode = fullscreen === undefined ? 2 : fullscreen ? 1 : 0;
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.FULLSCREEN, mode, '');
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.FULLSCREEN, win), mode, '');
   return r.ok;
 }
 
@@ -490,8 +492,8 @@ export async function toggleWindowFullscreen(): Promise<boolean> {
 }
 
 /** 在自定义沉浸式顶栏（如 <WindowDragRegion>）按下鼠标时触发操作系统原生窗口拖拽移动 */
-export async function startWindowDrag(): Promise<boolean> {
-  const r = await sendCmd(CMD.WINDOW, WIN_OP.START_DRAG, 0, '');
+export async function startWindowDrag(win = 0): Promise<boolean> {
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.START_DRAG, win), 0, '');
   return r.ok;
 }
 
@@ -670,9 +672,9 @@ export async function focusNode(nodeId: number): Promise<boolean> {
 export const blurField = (): Promise<boolean> => focusNode(0);
 
 /** 动态更新系统原生窗口标题（macOS NSWindow / Windows HWND / Linux GtkWindow / iOS UIViewController / Android Activity） */
-export async function setWindowTitle(title: string): Promise<boolean> {
+export async function setWindowTitle(title: string, win = 0): Promise<boolean> {
   const clean = String(title ?? '').replace(/[\r\n]+/g, ' ').trim();
-  const r = await sendCmd(CMD.TITLE, 0, 0, clean);
+  const r = await sendCmd(CMD.TITLE, win | 0, 0, clean);
   return r.ok;
 }
 
@@ -694,10 +696,10 @@ export async function measureNode(nodeId: number): Promise<NodeRect | null> {
   return { x: x!, y: y!, width: width!, height: height! };
 }
 
-/** 设定或解除微内核模态焦点陷阱与读屏隔离根节点（nodeId = 0 时解除模态锁定） */
-export async function setModalRoot(nodeId: number): Promise<boolean> {
+/** 设定或解除微内核模态焦点陷阱与读屏隔离根节点（nodeId = 0 时解除模态锁定，这时 win 说明是哪个 <Window>，0 = 主窗口） */
+export async function setModalRoot(nodeId: number, win = 0): Promise<boolean> {
   const id = Math.max(0, nodeId | 0) >>> 0;
-  const r = await sendCmd(CMD.MODAL, id, 0, '');
+  const r = await sendCmd(CMD.MODAL, id, win | 0, '');
   return r.ok;
 }
 

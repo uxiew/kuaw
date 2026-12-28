@@ -3499,6 +3499,181 @@ static void reach_out(void) {
   core_reset();
 }
 
+// 多窗口：一个节点池、一张样式表，每个窗口各排各的
+static void mw_grid(Fb *f, uint32_t base, uint32_t up) { // 三个平分宽度的格子，除不尽，专看对齐到哪种像素
+  sc_node(f, base, K_BOX, 3, up, NULL);
+  for (uint32_t i = 1; i <= 3; i++) sc_node(f, base + i, K_BOX, 4 | NF_CLICK << 16, base, NULL);
+}
+static bool on_pixels(uint32_t base, float scale) {
+  for (uint32_t i = 1; i <= 3; i++) {
+    const Node *n = &g_nodes[base + i];
+    float a = n->x * scale, b = (n->x + n->w) * scale;
+    if (fabsf(a - roundf(a)) > .002f || fabsf(b - roundf(b)) > .002f) return false;
+  }
+  return true;
+}
+static void windows(void) {
+  static const KSurfaceOps OPS = {.resize = us_resize, .focus = us_focus, .drop = us_drop};
+  enum { WIN = 50, HALL = 60, TERM = 74, FLD = 20, FLD2 = 58 };
+  core_reset();
+  core_scale(2);
+  win_log[0] = 0;
+  Fb f = {0};
+  sc_style(&f, 1, 0, 0, 0, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 2, 0, 0, 24, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 3, S_ROW, 0, 40, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 4, S_GROW, 0, 0, 0, 0, 0xff0000ffu, SC_INK);
+  sc_style(&f, 5, 0, 0, 80, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 6, 0, 0, 300, 0, 0, 0x00ff00ffu, SC_INK);
+  mw_grid(&f, 10, 1);
+  sc_node(&f, FLD, K_INPUT, 2, 1, "主");
+  FB_OP(&f, OP_CREATE, WIN, K_WINDOW, 1);
+  FB_OP(&f, OP_WINDOW, WIN, sc_f(200), sc_f(100), 0, 0);
+  fb_s(&f, "日志");
+  mw_grid(&f, 51, WIN);
+  sc_node(&f, FLD2, K_INPUT, 2, WIN, "副");
+  bool quiet = !win_log[0];
+  FB_OP(&f, OP_INSERT, 1, WIN, 0);
+  const char *e = fb_apply(&f);
+  if (e) printf("  %s\n", e);
+  KWin *w = core_win_at(1);
+  ok("建窗口节点就开一个系统窗口，标题和大小带得过去；一帧收完才开", !e && quiet && !strcmp(win_log, "开1(日志) ") && g_win_n == 2 && w && w->root == WIN && w->want_w == 200 && w->want_h == 100);
+
+  core_layout(400, 300);
+  ev_n = 0;
+  ok("切到第二个窗口", core_win_use(1) && core_win() == 1 && !core_win_use(2) && core_win() == 1);
+  core_scale(1.5f);
+  core_layout(200, 100);
+  bool vp = ev_last[0] == EV_VIEWPORT && ev_last[1] == WIN && !strncmp(ev_text, "200.0,100.0,1.50,", 17);
+  ok("两个窗口各排各的：大小不同，互不影响，也没跑进对方的内容里", vp && g_nodes[WIN].w == 200 && g_nodes[10].w == 400 && g_nodes[51].w == 200 && g_nodes[51].y == 0 && g_nodes[FLD].y == 40 && g_nodes[1].h == 300);
+  ok("缩放不同：一个对齐 1.5 倍的像素，一个对齐 2 倍的", on_pixels(51, 1.5f) && !on_pixels(51, 2) && on_pixels(10, 2) && !on_pixels(10, 1.5f));
+  ok("点击只落在当前窗口里", core_hit(10, 10, NULL) == 52 && core_win_use(0) && core_hit(10, 10, NULL) == 11);
+
+  KDamage d;
+  core_take_damage(400, 300, &d);
+  core_win_use(1), core_take_damage(200, 100, &d);
+  Fb g = {0};
+  FB_OP(&g, OP_STYLE, 52, 3 | NF_CLICK << 16);
+  core_win_use(0);
+  fb_apply(&g);
+  bool main_clean = core_win() == 0 && !core_take_damage(400, 300, &d);
+  core_win_use(1);
+  ok("副窗口里改颜色：只有副窗口要重画，而且只画那一块", main_clean && core_take_damage(200, 100, &d) && !d.full && d.bounds[2] < 80);
+  Fb th = {0};
+  sc_style(&th, 4, S_GROW, 0, 0, 0, 0, 0x0000ffffu, SC_INK);
+  fb_apply(&th);
+  bool both = core_take_damage(200, 100, &d);
+  core_win_use(0);
+  ok("换主题（重发样式）：两个窗口都要重画", both && core_take_damage(400, 300, &d));
+  bool only = strstr(paint_log(false, 0, 0, 400, 300, 0), "#0000ffff") && !strstr(pl, "副") && strstr(pl, "主");
+  core_win_use(1);
+  ok("画哪个窗口就只画它自己的内容", only && strstr(paint_log(false, 0, 0, 200, 100, 0), "副") && !strstr(pl, "主"));
+
+  core_win_use(0);
+  field_enter(FLD);
+  core_win_use(1);
+  bool sep = !g_field;
+  field_enter(FLD2);
+  sep = sep && g_field == FLD2 && core_next_field(FLD2, false) == FLD2;
+  core_win_use(0);
+  ok("输入框各管各的：副窗口开始打字，主窗口那个还开着；Tab 不会跳到别的窗口", sep && g_field == FLD && core_next_field(FLD, false) == FLD);
+  AxItem *ax = NULL;
+  uint32_t an = core_ax_collect(&ax), in_win = 0;
+  for (uint32_t i = 0; i < an; i++) in_win += ax[i].id >= WIN;
+  core_ax_free(ax, an);
+  ok("读屏只报当前窗口的内容", an && !in_win);
+
+  Fb m = {0};
+  sc_node(&m, 57, K_BOX, 2, WIN, NULL);
+  sc_cmd(&m, 900, CMD_MODAL, 57, 0, "");
+  fb_apply(&m);
+  bool shut = core_in_modal_scope(11) && !core_in_modal_scope(52) && core_in_modal_scope(57) && !core_modal_root();
+  core_win_use(1);
+  shut = shut && core_modal_root() == 57;
+  Fb un = {0};
+  sc_cmd(&un, 901, CMD_MODAL, 0, WIN, "");
+  fb_apply(&un);
+  ok("副窗口里弹对话框：只挡副窗口，主窗口照样能点；关掉时说明是哪个窗口", shut && !core_modal_root() && core_in_modal_scope(52));
+
+  field_leave(true);
+  ev_n = 0;
+  core_key("F5", 0);
+  ok("副窗口里没有输入框时按快捷键：带上窗口编号", ev_last[0] == EV_KEY && ev_last[1] == WIN);
+  bool nl;
+  core_pointer_move(10, 10, &nl);
+  core_win_use(0);
+  core_pointer_leave();
+  bool kept = g_nodes[52].hot;
+  core_pointer_move(10, 10, &nl);
+  ok("鼠标移到另一个窗口：原来那个晚到的“移出”不会清掉新窗口的悬停；移回来两边都对", kept && !g_nodes[52].hot && g_nodes[11].hot);
+
+  // 带着终端的面板从主窗口搬到副窗口
+  SurfLog l = {0};
+  Fb p = {0};
+  sc_node(&p, HALL, K_BOX, 1, 1, NULL);
+  mw_grid(&p, 61, HALL);
+  sc_node(&p, 70, K_SCROLL, 5, HALL, NULL);
+  sc_node(&p, 71, K_BOX, 6, 70, NULL);
+  sc_node(&p, TERM, K_SURFACE, 5, HALL, NULL);
+  e = fb_apply(&p);
+  core_surface_bind(TERM, &OPS, &l);
+  core_layout(400, 300);
+  core_surface_sync();
+  core_scroll(70, 33);
+  core_surface_focus(TERM);
+  core_take_damage(400, 300, &d);
+  core_win_use(1), core_take_damage(200, 100, &d), core_win_use(0);
+  bool lit = !e && l.focus == 1 && !l.blur && g_surface == TERM && l.w == 400;
+  destroyed = 0;
+  Fb mv = {0};
+  FB_OP(&mv, OP_INSERT, WIN, HALL, 0);
+  e = fb_apply(&mv);
+  ok("面板搬到另一个窗口：终端没被解绑，滚动位置还在，绑在旧画布上的缓存全清了", lit && !e && !l.drop && core_scroll_pos(70) == 33 && destroyed == 8 && core_win_of(TERM) == 1);
+  bool here = core_take_damage(400, 300, &d);
+  core_layout(400, 300);
+  core_win_use(1);
+  core_layout(200, 100);
+  core_surface_sync();
+  ok("搬完两个窗口都要重画；面板按新窗口的宽度和像素重新排", here && core_take_damage(200, 100, &d) && l.w == 200 && on_pixels(61, 1.5f) && !on_pixels(61, 2));
+  bool carried = g_surface == TERM && l.blur == 1 && l.focus == 1;
+  ev_n = 0;
+  core_win_active(1);
+  ok("键盘焦点跟着终端走：新窗口一激活就能接着打字", carried && l.focus == 2 && ev_last[0] == EV_WINDOW && ev_last[1] == WIN && ev_last[2] == WINEV_FOCUS && ev_n == 4 - 1 && core_win_use(0) && !g_surface);
+
+  // 摘下来放着（KeepAlive），窗口关了，再挂回主窗口
+  Fb k = {0};
+  FB_OP(&k, OP_CREATE, 80, K_BOX, 1);
+  FB_OP(&k, OP_INSERT, 80, HALL, 0);
+  FB_OP(&k, OP_REMOVE, WIN);
+  core_win_use(1);
+  e = fb_apply(&k);
+  bool closed = !e && strstr(win_log, "关1(日志)") && g_win_n == 1 && core_win() == 0 && !core_win_at(1) && !g_nodes[52].used;
+  Fb b = {0};
+  FB_OP(&b, OP_INSERT, 1, HALL, 0);
+  fb_apply(&b);
+  core_layout(400, 300);
+  core_scale(1.5f);
+  core_layout(400, 300);
+  ok("窗口关了：当前窗口退回主窗口；之前搬出来的面板还能接着用", closed && !l.drop && on_pixels(61, 1.5f) && core_box(TERM, (float[4]){0}, (float[4]){0}));
+
+  Fb bad1 = {0}, bad2 = {0}, bad3 = {0}, gone = {0};
+  FB_OP(&bad1, OP_CREATE, 90, K_WINDOW, 1);
+  FB_OP(&bad1, OP_INSERT, HALL, 90, 0);
+  bool no1 = fb_apply(&bad1) != NULL;
+  FB_OP(&bad2, OP_WINDOW, HALL, 0, 0, 0, 0);
+  fb_s(&bad2, "");
+  bool no2 = fb_apply(&bad2) != NULL;
+  FB_OP(&bad3, OP_WINDOW, 90, 0x7fc00000u, 0, 0, 0);
+  fb_s(&bad3, "");
+  bool no3 = fb_apply(&bad3) != NULL;
+  sc_cmd(&gone, 902, CMD_WINDOW, WIN_OP_GET | WIN << 8, 0, "");
+  bool no4 = !fb_apply(&gone) && ev_last[0] == EV_REPLY && ev_last[1] == 902 && !ev_last[2];
+  ok("窗口只能插在根下；不是窗口的节点、NaN 大小拒收；命令发给刚关掉的窗口只回失败，不拒收整帧", no1 && no2 && no3 && no4);
+  win_log[0] = 0;
+  core_reset();
+  ok("重置：没打开过的窗口直接回收，不去关系统窗口", g_win_n == 1 && !win_log[0]);
+}
+
 typedef struct { // 和 zlib.h 的 z_stream 一样，免得为了测试多一个依赖
   const uint8_t *next_in; uint32_t avail_in; unsigned long total_in;
   uint8_t *next_out; uint32_t avail_out; unsigned long total_out;
@@ -3575,6 +3750,7 @@ int main(void) {
   paint_walk();
   more_styles();
   reach_out();
+  windows();
   m13_selection_and_drop();
   m16_webview_ext();
   m17_mobile_keyboard_lifecycle_share();

@@ -96,7 +96,16 @@ uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
   return line == want_line ? (hit_x ? line_best : nd->len) : nd->len;
 }
 uint32_t last_damaged;
-void plat_destroy(uint32_t id) { (void)id; }
+static uint32_t destroyed; // plat_destroy 调了几次
+void plat_destroy(uint32_t id) { (void)id, destroyed++; }
+static char win_log[256]; // 开、改、关窗口的先后
+static void win_note(const char *what, uint32_t win) {
+  size_t n = strlen(win_log);
+  snprintf(win_log + n, sizeof win_log - n, "%s%u(%s) ", what, win, core_win_at(win)->title ? core_win_at(win)->title : "");
+}
+void plat_win_open(uint32_t win) { win_note("开", win); }
+void plat_win_change(uint32_t win) { win_note("改", win); }
+void plat_win_close(uint32_t win) { win_note("关", win); }
 // 自绘表面的假画笔：把画了什么记成一行行文字，"字@列x坐标,行y坐标#颜色"和"块:x,y,宽,高#颜色"
 static char surf_log[16384];
 static int surf_frames;

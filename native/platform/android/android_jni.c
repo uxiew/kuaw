@@ -416,6 +416,10 @@ void plat_edit_hide(void) {
   g_ed_composing = false;
 }
 void plat_destroy(uint32_t id) { g_nodes[id].view = NULL; }
+// 手机上只有一个窗口
+void plat_win_open(uint32_t win) { (void)win; }
+void plat_win_change(uint32_t win) { (void)win; }
+void plat_win_close(uint32_t win) { (void)win; }
 void plat_damage(uint32_t id) { (void)id; }
 
 // ---------- 业务帧队列与原生平台能力队列（剪贴板 / PopupMenu / SAF 文件框 / 分享 / 系统 TLS 流式 HTTP）----------

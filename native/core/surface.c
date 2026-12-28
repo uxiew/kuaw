@@ -13,7 +13,6 @@ typedef struct {
 } Bound;
 static Bound *bound;
 static uint32_t nbound, cap_bound;
-uint32_t g_surface;
 
 static Bound *find(uint32_t id) {
   for (uint32_t i = 0; id && i < nbound; i++)
@@ -26,7 +25,9 @@ static void tell_focus(uint32_t id, bool on) {
   host_emit(EV_SURFACE, id, on, "", 0);
 }
 static void sync_one(uint32_t id) {
+  KWin *was = core_goto(id);
   float x, y, w, h, s = core_cur_scale();
+  g_kw = was;
   core_inner(&g_nodes[id], &x, &y, &w, &h);
   Bound *b = find(id);
   if (!b || w <= 0.f || h <= 0.f || (w == b->w && h == b->h && s == b->scale)) return;
@@ -56,7 +57,9 @@ bool core_surface_bind(uint32_t id, const KSurfaceOps *ops, void *ud) {
   }
   *b = (Bound){.id = id, .ops = ops, .ud = ud};
   sync_one(id);
-  if (id == g_surface && ops->focus) ops->focus(ud, true); // 先拿到焦点、后绑上扩展：补一次
+  KWin *was = core_goto(id);
+  if (id == g_surface && core_win_is_active() && ops->focus) ops->focus(ud, true); // 先拿到焦点、后绑上扩展：补一次
+  g_kw = was;
   core_notify_damage(id);
   return true;
 }
@@ -68,16 +71,38 @@ void core_surface_drop(uint32_t id) { // 节点正在被删：先摘掉再通知
   *b = bound[--nbound];
   if (was.ops->drop) was.ops->drop(was.ud);
 }
-void core_surface_focus(uint32_t id) {
+static void focus_here(uint32_t id) {
   if (id == g_surface || (id && !core_is_surface(id))) return;
   uint32_t was = g_surface;
-  if (id) { // 键盘只有一个主人：输入框、划词选区都让出来
+  if (id) { // 一个窗口里键盘只有一个主人：输入框、划词选区都让出来
     field_leave(true);
     core_clear_selection();
   }
   g_surface = id;
+  if (!core_win_is_active()) return; // 窗口不在最前面，键盘还没到它手里。等 core_win_active 再说
   if (was) tell_focus(was, false);
   if (id) tell_focus(id, true);
+}
+void core_surface_focus(uint32_t id) {
+  KWin *was = core_goto(id);
+  focus_here(id);
+  g_kw = was;
+}
+void core_surface_tell(bool on) {
+  if (g_surface) tell_focus(g_surface, on);
+}
+void core_surface_moved(KWin *to) {
+  uint32_t id = g_surface;
+  bool lit = core_win_is_active(), now = false;
+  g_surface = 0;
+  if (to && !to->field && !to->surface) {
+    KWin *was = g_kw;
+    g_kw = to;
+    g_surface = id;
+    now = core_win_is_active();
+    g_kw = was;
+  }
+  if (lit != now) tell_focus(id, now);
 }
 void core_surface_sync(void) {
   float box[4], clip[4];
@@ -100,10 +125,12 @@ void core_surface_damage(uint32_t id, const float *r) {
     return;
   }
   if (!core_box(id, box, clip)) return;
+  KWin *was = core_goto(id);
   float x, y, w, h;
   core_inner(&g_nodes[id], &x, &y, &w, &h);
   float part[4] = {box[0] + (x - g_nodes[id].x) + r[0], box[1] + (y - g_nodes[id].y) + r[1], r[2], r[3]};
   core_dmg_add_clipped(part, clip);
+  g_kw = was;
 }
 
 int core_surface_key(const KKey *k) {

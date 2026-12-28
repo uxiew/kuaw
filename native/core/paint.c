@@ -238,13 +238,14 @@ static void paint_node(Pen *p, uint32_t id, const float v[4], float al) {
 
 void core_paint(const KPaintOps *o, void *g, const float seen[4], uint32_t editing) {
   Pen p = {o, g, editing, 0};
-  if (g_cap && g_nodes[1].used) paint_node(&p, 1, seen, 1.f);
+  if (core_alive(g_kw->root)) paint_node(&p, g_kw->root, seen, 1.f);
 }
 
 uint32_t core_page_bg(void) {
-  if (!g_cap || !g_nodes[1].used) return 0xffffffffu;
-  uint32_t c = bg_of(&g_nodes[1]);
-  for (uint32_t k = g_nodes[1].first; k && !(c & 255u); k = g_nodes[k].next)
+  uint32_t top = g_kw->root;
+  if (!core_alive(top)) return 0xffffffffu;
+  uint32_t c = bg_of(&g_nodes[top]);
+  for (uint32_t k = g_nodes[top].first; k && !(c & 255u); k = g_nodes[k].next)
     if (!(g_nodes[k].flags & NF_HIDE)) c = bg_of(&g_nodes[k]);
   return (c & 255u) ? (c | 255u) : 0xffffffffu;
 }

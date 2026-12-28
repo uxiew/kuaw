@@ -357,6 +357,9 @@ static ID2D1Bitmap *wic_bitmap(ID2D1RenderTarget *rt, Node *n, float *out_w, flo
   *out_h = c->bmp_h;
   return c->bmp;
 }
+void plat_win_open(uint32_t win) { (void)win; }
+void plat_win_change(uint32_t win) { (void)win; }
+void plat_win_close(uint32_t win) { (void)win; }
 void plat_destroy(uint32_t id) {
   Cache *c = (Cache *)g_nodes[id].view;
   if (!c) return;

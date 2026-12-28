@@ -5,6 +5,7 @@ import {
 } from '@vue/runtime-core';
 import type { StyleProps } from '@kuaw/runtime';
 import { allocHotkeyModalScope, KUAW_MODAL_SCOPE, popHotkeyModalScope, pushHotkeyModalScope } from '../hotkeys.ts';
+import { useWindowScope } from '../scope.ts';
 import { Icon } from '../icons.ts';
 import type { InputHandle } from '../primitives.ts';
 import type { HostNode } from '../renderer.ts';
@@ -71,6 +72,7 @@ export const Dialog = defineComponent({
     const selfInst = getCurrentInstance();
     const dialogEl = ref<HostNode | null>(null);
     const modalScopeId = allocHotkeyModalScope();
+    const win = useWindowScope();
     provide(KUAW_MODAL_SCOPE, modalScopeId);
     let lockedId = 0;
     let openSeq = 0;
@@ -91,7 +93,7 @@ export const Dialog = defineComponent({
       popHotkeyModalScope(modalScopeId);
       const wasLocked = lockedId;
       lockedId = 0;
-      if (wasLocked) popModalRoot(wasLocked);
+      if (wasLocked) popModalRoot(wasLocked, win.node?.id ?? 0);
       if (restore) {
         const target = resolveReturnTarget();
         if (target) void target.focus();
@@ -107,15 +109,15 @@ export const Dialog = defineComponent({
           if (was || lockedId) unlockModal(!!was);
           return;
         }
-        pushHotkeyModalScope(modalScopeId, detectDialogWrapperUid(selfInst));
+        pushHotkeyModalScope(modalScopeId, win, detectDialogWrapperUid(selfInst));
         await nextTick();
         if (mySeq !== openSeq || !p.open) return;
-        pushHotkeyModalScope(modalScopeId, detectDialogWrapperUid(selfInst));
+        pushHotkeyModalScope(modalScopeId, win, detectDialogWrapperUid(selfInst));
         const el = dialogEl.value;
         if (el?.id) {
-          if (lockedId && lockedId !== el.id) popModalRoot(lockedId);
+          if (lockedId && lockedId !== el.id) popModalRoot(lockedId, win.node?.id ?? 0);
           lockedId = el.id;
-          pushModalRoot(el.id);
+          pushModalRoot(el.id, win.node?.id ?? 0);
           if (p.autoFocus) {
             const firstInput = findFirstInput(el);
             if (firstInput) void firstInput.focus();

@@ -5,7 +5,7 @@
 // 后者很要紧：.tsx 里写 <Text>共 {n} 条</Text> 会产生三段文字，C 端不允许文字节点有子节点，
 // 所以在这里拼成一整段，只发一条 OP_TEXT。
 import { createRenderer, type App, type Component, type ObjectDirective, type VNode } from '@vue/runtime-core';
-import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchAppMenuFromNative, dispatchExtEventFromNative, dispatchHttpStream, dispatchLifecycleFromNative, dispatchSystemGlobalKey, dispatchTrayEvent, drop, dropAnimation, encodeRichSpans, ensureBlueprint, EV, extractSpanPatch, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, MAX_RICH_TEXT_CHARS, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, spanRangesToRaw, staticBlueprint, SVG_MODE, TAG_STYLE, truncateRichText, type Color, type NodeRect, type RawPatchSpan, type SpanPatch, type SpanRange, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
+import { ACK_FORCE, alloc, AX_ROLE, batch, blurField, bytesToBase64, dispatchAnimDone, dispatchAppMenuFromNative, dispatchExtEventFromNative, dispatchHttpStream, dispatchLifecycleFromNative, dispatchSystemGlobalKey, dispatchTrayEvent, drop, dropAnimation, encodeRichSpans, ensureBlueprint, EV, extractSpanPatch, f, FLAG, focusNode, hold, IMG_FIT, KIND, KMOD, MAX_RICH_TEXT_CHARS, measureNode, OP, release, resolveCmdReply, ROOT, sidOf, spanRangesToRaw, staticBlueprint, SVG_MODE, TAG_STYLE, truncateRichText, WIN_EV, type Color, type NodeRect, type RawPatchSpan, type SpanPatch, type SpanRange, type StaticBlueprint, type StyleProps } from '@kuaw/runtime';
 import { dispatchFileDropFromNative, resetFileDropState } from './drop.ts';
 import { dispatchGlobalKey, type KeyEvent } from './hotkeys.ts';
 import type { PointerModifiers } from './primitives.ts';
@@ -32,6 +32,7 @@ interface ImgState {
   sentIw?: number;
   sentIh?: number;
 }
+interface WinState { title: string; width: number; height: number; minWidth: number; minHeight: number }
 interface AriaState {
   role: number;
   label?: string;
@@ -67,6 +68,7 @@ export interface HostNode {
   row?: number;
   svg?: SvgState;
   img?: ImgState;
+  win?: WinState;
   aria?: AriaState;
   bp?: StaticBlueprint;
   /** 蓝图各动态文字槽当前的内容 */
@@ -92,7 +94,7 @@ export interface HostNode {
 const STR = -1, SPAN = -2;
 const TAGS: Record<string, number> = {
   view: KIND.BOX, text: KIND.TEXT, richtext: KIND.TEXT, span: SPAN, button: KIND.BUTTON, input: KIND.INPUT, vlist: KIND.VLIST, scroll: KIND.SCROLL, split: KIND.SPLIT, svg: KIND.SVG,
-  image: KIND.IMAGE, img: KIND.IMAGE, surface: KIND.SURFACE,
+  image: KIND.IMAGE, img: KIND.IMAGE, surface: KIND.SURFACE, window: KIND.WINDOW,
   View: KIND.BOX, Text: KIND.TEXT, RichText: KIND.TEXT, Span: SPAN, Button: KIND.BUTTON, Input: KIND.INPUT, ScrollView: KIND.SCROLL, Svg: KIND.SVG, Image: KIND.IMAGE,
 };
 const leaf = (n: HostNode | null) => !!n && (n.kind === KIND.TEXT || n.kind === KIND.BUTTON);
@@ -157,10 +159,11 @@ function create(n: HostNode) {
   hold(n.sid);
   batch.op(OP.CREATE, n.id, n.kind === STR ? KIND.TEXT : n.kind, n.sid | n.flags);
 }
-/** c 后面第一个有原生节点的兄弟，0 = 插到末尾 */
+/** c 后面第一个有原生节点的兄弟，0 = 插到末尾。窗口不算：在 C 那边它不是根的子节点，拿它定位会被拒收 */
 function anchorOf(c: HostNode): number {
+  if (c.kind === KIND.WINDOW) return 0;
   let a = c.next;
-  while (a && !a.id) a = a.next;
+  while (a && (!a.id || a.kind === KIND.WINDOW)) a = a.next;
   return a ? a.id : 0;
 }
 function attach(c: HostNode) { batch.op(OP.INSERT, c.parent!.id, c.id, anchorOf(c)); }
@@ -191,7 +194,7 @@ function materialize(n: HostNode) {
 }
 
 // ---------- 文字拼接、SVG、位图与无障碍属性合并 ----------
-const dirty = new Set<HostNode>(), dirtySvg = new Set<HostNode>(), dirtyImg = new Set<HostNode>(), dirtyAria = new Set<HostNode>();
+const dirty = new Set<HostNode>(), dirtySvg = new Set<HostNode>(), dirtyImg = new Set<HostNode>(), dirtyWin = new Set<HostNode>(), dirtyAria = new Set<HostNode>();
 function touch(n: HostNode) { dirty.add(n); batch.schedule(); }
 function touchSvg(n: HostNode) { dirtySvg.add(n); batch.schedule(); }
 function touchImg(n: HostNode) { dirtyImg.add(n); batch.schedule(); }
@@ -257,7 +260,10 @@ function flushLeaf(n: HostNode) {
     else batch.op(OP.SPANS, n.id, 0);
   }
 }
+const closing = new Set<HostNode>();
 batch.beforeCommit.push(() => {
+  for (const w of closing) { batch.op(OP.REMOVE, w.id); recycle(w); }
+  closing.clear();
   for (const n of dirty) if (n.id) flushLeaf(n);
   dirty.clear();
   for (const n of dirtySvg) {
@@ -278,6 +284,10 @@ batch.beforeCommit.push(() => {
     batch.words(OP.IMAGE, [n.id, im.fit, f(im.iw), f(im.ih), im.src]);
   }
   dirtyImg.clear();
+  for (const n of dirtyWin) {
+    if (n.id) batch.words(OP.WINDOW, [n.id, f(n.win!.width), f(n.win!.height), f(n.win!.minWidth), f(n.win!.minHeight), n.win!.title]);
+  }
+  dirtyWin.clear();
   for (const n of dirtyAria) {
     if (!n.id || !n.aria) continue;
     const a = n.aria, role = a.hidden ? AX_ROLE.NONE : a.role;
@@ -373,7 +383,7 @@ const ROLES: Record<string, number> = {
   image: AX_ROLE.IMAGE, img: AX_ROLE.IMAGE,
   splitter: AX_ROLE.SPLITTER, separator: AX_ROLE.SPLITTER,
 };
-const IGNORED = new Set(['key', 'ref', 'modelModifiers']);
+const IGNORED = new Set(['key', 'ref', 'modelModifiers', 'bind']);
 
 const options = {
   createElement(tag: string, _ns?: unknown, _is?: unknown, props?: Record<string, any> | null): HostNode {
@@ -415,6 +425,7 @@ const options = {
     if (kind === KIND.BUTTON) n.flags |= FLAG.CLICK; // 按钮总是接住点击，不会漏给后面的
     n.sid = styleOf(n);
     create(n);
+    if (kind === KIND.WINDOW) { props?.bind?.(n); dirtyWin.add(n); n.win = { title: '', width: 0, height: 0, minWidth: 0, minHeight: 0 }; }
     if (leaf(n) && props) {
       if (props.text !== undefined) { n.propText = props.text == null ? '' : String(props.text); touch(n); }
       if (props.spans !== undefined) { n.propSpans = Array.isArray(props.spans) ? props.spans : undefined; touch(n); }
@@ -458,6 +469,11 @@ const options = {
     if (inlineBox(from)) changed(from);
   },
   remove(c: HostNode) {
+    if (c.kind === KIND.WINDOW) { // 关窗口的同时把里面的面板搬回主窗口：Vue 先删窗口、后搬面板。等这一轮都改完再真删，不然面板的编号已经作废了
+      unlink(c);
+      closing.add(c);
+      return batch.schedule();
+    }
     const p = c.parent;
     if (c.id && p) batch.op(OP.REMOVE, c.id);
     unlink(c);
@@ -497,6 +513,7 @@ const options = {
       syncEventFlags(n);
       return;
     }
+    if (n.win && key in n.win) { (n.win as any)[key] = key === 'title' ? String(next ?? '') : Math.max(0, +next || 0); dirtyWin.add(n); return batch.schedule(); }
     if (n.kind === KIND.INPUT) {
       if (key === 'value' || key === 'modelValue') return setValue(n, next);
       if (key === 'placeholder') return setHint(n, next);
@@ -584,6 +601,11 @@ const decodeMods = (raw: string): PointerModifiers => {
     modKey: (m & (KMOD.PRIMARY | KMOD.CTRL | KMOD.META)) !== 0,
   };
 };
+/** 节点在哪个 <Window> 里，null = 主窗口 */
+function windowOf(n: HostNode | null | undefined): HostNode | null {
+  for (let t = n; t; t = t.parent) if (t.kind === KIND.WINDOW) return t;
+  return null;
+}
 /** 测试用：宿主发来 EV.TEST 时调 */
 export const testHooks: Record<number, (seq: number, text: string) => void> = {};
 /** 按钮编号 → 影子节点。蓝图里的按钮没有自己的影子节点，往前找到包着它的蓝图根，点击才能照常冒泡给外层。
@@ -650,7 +672,8 @@ kuaw.onevent = (kind, id, seq, text) => {
       case EV.LIFECYCLE: return dispatchLifecycleFromNative(seq, text);
       case EV.APP_MENU: return dispatchAppMenuFromNative(text);
       case EV.SURFACE: return call(seq ? n?.on?.onFocus : n?.on?.onBlur);
-      case EV.VIEWPORT: return updateViewportFromNative(text);
+      case EV.VIEWPORT: return updateViewportFromNative(text, windowOf(n));
+      case EV.WINDOW: return call(seq === WIN_EV.CLOSE ? n?.on?.onClose : seq === WIN_EV.FOCUS ? n?.on?.onFocus : n?.on?.onBlur);
       case EV.KEY: {
         let stop = false;
         const e: KeyEvent = {
@@ -662,7 +685,7 @@ kuaw.onevent = (kind, id, seq, text) => {
           altKey: (seq & KMOD.ALT) !== 0,
           shiftKey: (seq & KMOD.SHIFT) !== 0,
           modKey: (seq & KMOD.PRIMARY) !== 0,
-          inputFocused: id !== 0,
+          inputFocused: id !== 0 && n?.kind !== KIND.WINDOW, // 别的窗口里没有焦点时，编号给的是窗口自己
           stopPropagation: () => { stop = true; },
         };
         if (n && n.kind === KIND.INPUT && text === 'Enter' && (seq & (KMOD.CTRL | KMOD.META | KMOD.ALT)) === 0) {
@@ -672,7 +695,7 @@ kuaw.onevent = (kind, id, seq, text) => {
           if (t.on?.onKeydown) call(t.on.onKeydown, e);
           if (!stop && t.on?.onKeyDown) call(t.on.onKeyDown, e);
         }
-        if (!stop) dispatchGlobalKey(e, () => stop);
+        if (!stop) dispatchGlobalKey(e, () => stop, windowOf(n));
         return;
       }
       case EV.BLOCK: { const end = kuaw.now() + seq * 1e6; while (kuaw.now() < end); return; }

@@ -684,6 +684,9 @@ void plat_edit_hide(void) {
   g_im_composing = false;
   if (g_active_ed) G.gtk_widget_set_visible(g_active_ed, 0);
 }
+void plat_win_open(uint32_t win) { (void)win; }
+void plat_win_change(uint32_t win) { (void)win; }
+void plat_win_close(uint32_t win) { (void)win; }
 void plat_destroy(uint32_t id) {
   LinuxImgCache *c = (LinuxImgCache *)g_nodes[id].view;
   if (!c) return;

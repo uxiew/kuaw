@@ -14,6 +14,7 @@ import { Terminal, type TerminalHandle, type TerminalProps } from './terminal.ts
 import { useGlobalHotkey, useTray, type GlobalHotkeyOptions, type UseTrayConfig } from './tray.ts';
 import { useViewport, type SafeInsets, type ViewportState } from './viewport.ts';
 import { WebView, type WebViewHandle, type WebViewProps } from './webview.ts';
+import { useWindow, Window, type WindowProps } from './window.ts';
 
 /** createApp(App).mount()：根节点就是窗口，不用传挂载点 */
 export const createApp = (root: Component, props?: Record<string, unknown> | null) =>
@@ -37,7 +38,7 @@ export {
   Button, Dialog, flushPersistedState, Icon, ICONS, Image, Input, KUAW_MODAL_SCOPE, KuawTransition, Overlay, overlayRoot, Popover,
   readPersistedValue, RichText, ScrollView, Select, Span, Split, Svg, Terminal, Text, Tooltip, Transition,
   useAnimate, useAppLifecycle, useFileDrop, useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
-  View, VirtualList, VirtualTable, WebView, writePersistedValue,
+  useWindow, View, VirtualList, VirtualTable, WebView, Window, writePersistedValue,
 };
 export type {
   Animate, AnimateTarget, AriaRole, BaseProps, ButtonProps, ClickEvent, Column, ColumnPin, ContextEvent, DelimitedExportOptions, DelimitedFormat,
@@ -47,7 +48,7 @@ export type {
 } from './components.ts';
 export type {
   FileDropState, GlobalHotkeyOptions, HotkeyOptions, KeyEvent, PersistedStateOptions, PersistedWindowState,
-  SafeInsets, TerminalHandle, TerminalProps, UseAppLifecycleState, UseFileDropOptions, UseTrayConfig, ViewportState, WebViewHandle, WebViewProps, WindowPersistHandle, WindowPersistOptions,
+  SafeInsets, TerminalHandle, TerminalProps, UseAppLifecycleState, UseFileDropOptions, UseTrayConfig, ViewportState, WebViewHandle, WebViewProps, WindowPersistHandle, WindowPersistOptions, WindowProps,
 };
 export {
   alertDialog, APP_ICON_VARIANTS, base64ToBytes, basename, blurField, bytesToBase64, callExtension, callExtensionSync, centerWindow, clipboard, confirmDialog, createStorage, currentTheme, defineTheme, dirname,

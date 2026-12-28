@@ -5,10 +5,13 @@
 // - <Dialog> 模态框打开期间自动将快捷键作用域隔离至栈顶模态子树（除非显式声明 global: true），防止穿透误触背景页面；组件卸载时自动注销监听。
 import { getCurrentInstance, inject, onBeforeUnmount, type InjectionKey } from '@vue/runtime-core';
 import { KMOD } from '@kuaw/runtime';
+import type { HostNode } from './renderer.ts';
+import { useWindowScope, type WindowScope } from './scope.ts';
 
 export const KUAW_MODAL_SCOPE: InjectionKey<number> = Symbol('kuaw-modal-scope');
 interface ModalScopeEntry {
   scopeId: number;
+  win: WindowScope;
   wrapperUid: number;
 }
 const activeModalScopes: ModalScopeEntry[] = [];
@@ -18,11 +21,11 @@ export function allocHotkeyModalScope(): number {
   return nextModalScope++;
 }
 
-export function pushHotkeyModalScope(scopeId: number, wrapperUid = -1): void {
+export function pushHotkeyModalScope(scopeId: number, win: WindowScope, wrapperUid = -1): void {
   if (!scopeId) return;
   const idx = activeModalScopes.findIndex(x => x.scopeId === scopeId);
   if (idx >= 0) activeModalScopes.splice(idx, 1);
-  activeModalScopes.push({ scopeId, wrapperUid });
+  activeModalScopes.push({ scopeId, win, wrapperUid });
 }
 
 export function popHotkeyModalScope(scopeId: number): void {
@@ -35,9 +38,8 @@ export function topHotkeyModalScope(): number {
   return activeModalScopes[activeModalScopes.length - 1]?.scopeId ?? 0;
 }
 
-function topHotkeyModalEntry(): ModalScopeEntry | undefined {
-  return activeModalScopes[activeModalScopes.length - 1];
-}
+/** 这个窗口里最上面的对话框。别的窗口开着对话框，不影响这个窗口的快捷键 */
+const topHotkeyModalEntry = (win: HostNode | null) => activeModalScopes.findLast(x => x.win.node === win);
 
 export interface KeyEvent {
   readonly type: 'keydown';
@@ -59,10 +61,12 @@ export interface HotkeyOptions {
   allowInInput?: boolean;
   /** 动态启用条件（支持布尔值或响应式谓词 () => boolean） */
   enabled?: boolean | (() => boolean);
-  /** 为 true 时跨出 <Dialog> 模态焦点陷阱始终响应（默认 false，模态打开时自动暂停背景层快捷键） */
+  /** 为 true 时不管在哪个窗口、有没有开着 <Dialog> 都响应（默认 false：只在组件自己的窗口里响应，对话框打开时暂停背景层的快捷键） */
   global?: boolean;
   /** 显式绑定所属模态作用域编号（供异步事件或 watch 回调中使用 setup 期捕获的作用域） */
   scopeId?: number;
+  /** 同上，所属的窗口 */
+  win?: WindowScope;
 }
 
 interface ParsedChord {
@@ -159,15 +163,18 @@ interface Entry {
   chords: ParsedChord[];
   handler: (e: KeyEvent) => void;
   scopeId: number;
+  win: WindowScope;
   ownerUid: number;
   opts?: HotkeyOptions;
 }
 const listeners: Entry[] = [];
 
-export function dispatchGlobalKey(e: KeyEvent, isStopped: () => boolean) {
-  const top = topHotkeyModalEntry();
+/** win：按键发生在哪个窗口，null = 主窗口 */
+export function dispatchGlobalKey(e: KeyEvent, isStopped: () => boolean, win: HostNode | null) {
+  const top = topHotkeyModalEntry(win);
   for (let i = listeners.length - 1; i >= 0 && !isStopped(); i--) {
     const it = listeners[i]!;
+    if (it.win.node !== win && !it.opts?.global) continue;
     if (top && !it.opts?.global) {
       const inTop = it.scopeId === top.scopeId || (top.wrapperUid >= 0 && it.ownerUid === top.wrapperUid);
       if (!inTop) continue;
@@ -195,7 +202,7 @@ export function useHotkey(
   const scopeId = options?.scopeId !== undefined ? options.scopeId : (inst ? inject(KUAW_MODAL_SCOPE, 0) : 0);
   const ownerUid = inst ? inst.uid : -1;
   const specs = typeof combo === 'string' ? [combo] : combo;
-  const entry: Entry = { chords: specs.map(parseChord), handler, scopeId, ownerUid, opts: options };
+  const entry: Entry = { chords: specs.map(parseChord), handler, scopeId, win: options?.win ?? useWindowScope(), ownerUid, opts: options };
   listeners.push(entry);
   const stop = () => {
     const idx = listeners.indexOf(entry);

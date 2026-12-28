@@ -3,25 +3,26 @@ import { Comment, type ComponentInternalInstance } from '@vue/runtime-core';
 import { FLAG, KIND, setModalRoot } from '@kuaw/runtime';
 import type { HostNode } from '../renderer.ts';
 
-const modalStack: number[] = [];
+const stacks = new Map<number, number[]>(); // 每个窗口一摞（键是 <Window> 的编号，0 = 主窗口）：一个窗口里弹对话框，不能挡住别的窗口
+const stackOf = (win: number) => stacks.get(win) ?? stacks.set(win, []).get(win)!;
 
-export function pushModalRoot(id: number): void {
+export function pushModalRoot(id: number, win = 0): void {
   if (!id) return;
-  const idx = modalStack.indexOf(id);
+  const modalStack = stackOf(win), idx = modalStack.indexOf(id);
   if (idx >= 0) modalStack.splice(idx, 1);
   modalStack.push(id);
-  void setModalRoot(id);
+  void setModalRoot(id, win);
 }
 
-export function popModalRoot(id: number): void {
+export function popModalRoot(id: number, win = 0): void {
   if (!id) return;
-  const wasTop = modalStack[modalStack.length - 1] === id;
-  const idx = modalStack.indexOf(id);
+  const modalStack = stackOf(win), wasTop = modalStack[modalStack.length - 1] === id, idx = modalStack.indexOf(id);
   if (idx >= 0) modalStack.splice(idx, 1);
   if (wasTop) {
     const nextTop = modalStack[modalStack.length - 1] ?? 0;
-    void setModalRoot(nextTop);
+    void setModalRoot(nextTop, win);
   }
+  if (!modalStack.length) stacks.delete(win);
 }
 
 export function findFirstInput(node: HostNode | null): HostNode | null {

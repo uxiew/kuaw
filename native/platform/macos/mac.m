@@ -2061,6 +2061,9 @@ bool mac_golden_region(float x, float y, float w, float h, int corrupt_dx, MacGo
   return cnt > 0;
 }
 
+void plat_win_open(uint32_t win) { (void)win; }
+void plat_win_change(uint32_t win) { (void)win; }
+void plat_win_close(uint32_t win) { (void)win; }
 static double ms(uint64_t a) { return (kuaw_now() - a) / 1e6; }
 void mac_render(void) {
   NSSize v = g_scroll.contentSize;

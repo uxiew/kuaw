@@ -3,12 +3,11 @@
 #include "kuaw_ext.h"
 #endif
 
-uint32_t g_field;
-bool g_field_veiled;
+// 每个窗口有自己的一套系统输入框，下面这几个和 g_field 一样都是当前窗口的
+#define dressed (g_kw->dressed)
+#define dressed_mode (g_kw->dressed_mode)
+#define dress (g_kw->dress)
 static bool muted; // 程序在改控件，不算用户输入
-static uint16_t dressed;
-static uint8_t dressed_mode;
-static KStyle dress; // 控件现在穿的样式，换主题或切密码/多行模式后要跟着换
 
 static void keep(Node *n, const char *s, uint32_t len) {
   char *t = malloc(len + 1);

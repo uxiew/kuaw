@@ -84,14 +84,46 @@ static void hl_sleep_ms(int ms) {
 }
 #endif
 
-static float g_win_x = 120.f, g_win_y = 80.f, g_win_w = KUAW_W, g_win_h = KUAW_H, g_min_w = 100.f, g_min_h = 100.f, g_scale = 2.0f;
-static bool g_win_visible = true, g_win_minimized, g_win_maximized, g_win_topmost, g_win_fullscreen;
-static uint32_t g_backdrop, g_win_titlebar, g_win_drags, g_anim_done; // 当前毛玻璃材质 / 标题栏形态 / 拖拽计数 / 播完了几段动画
+// 每个窗口一份：假的系统窗口和假的系统输入框。下面的 g_win_w、ed_buf 这些名字说的都是当前窗口
+typedef struct {
+  float x, y, w, h, min_w, min_h, scale;
+  bool visible, minimized, maximized, topmost, fullscreen;
+  uint32_t backdrop, titlebar, drags; // 毛玻璃材质 / 标题栏形态 / 拖拽计数
+  char title[128];
+  bool shown, veiled; // veiled：弹窗还在淡入，控件暂时遮着
+  char *buf, *mark;
+  uint32_t len, cap, caret;
+} HlWin;
+static HlWin g_hw[KWIN_MAX] = {{120.f, 80.f, KUAW_W, KUAW_H, 100.f, 100.f, 2.f, .visible = true, .title = KUAW_TITLE}};
+static HlWin *hw(void) { return &g_hw[core_win()]; }
+#define g_win_x (hw()->x)
+#define g_win_y (hw()->y)
+#define g_win_w (hw()->w)
+#define g_win_h (hw()->h)
+#define g_min_w (hw()->min_w)
+#define g_min_h (hw()->min_h)
+#define g_scale (hw()->scale)
+#define g_win_visible (hw()->visible)
+#define g_win_minimized (hw()->minimized)
+#define g_win_maximized (hw()->maximized)
+#define g_win_topmost (hw()->topmost)
+#define g_win_fullscreen (hw()->fullscreen)
+#define g_backdrop (hw()->backdrop)
+#define g_win_titlebar (hw()->titlebar)
+#define g_win_drags (hw()->drags)
+#define g_title (hw()->title)
+#define ed_shown (hw()->shown)
+#define ed_veiled (hw()->veiled)
+#define ed_buf (hw()->buf)
+#define ed_mark (hw()->mark)
+#define ed_len (hw()->len)
+#define ed_cap (hw()->cap)
+#define ed_caret (hw()->caret)
+static uint32_t g_anim_done; // 播完了几段动画
 static char g_app_badge[64];
 static uint32_t g_app_attentions, g_app_icon_bytes, g_app_sounds, g_last_sound_vol;
 static char *g_app_menu_spec;
 static uint64_t g_vclock = 1; // 动画用的虚拟时钟（纳秒）。只有 tick、wait 这类命令会推进它，机器忙不忙都不影响动画走到哪
-static char g_title[128] = KUAW_TITLE;
 static FrameInfo g_fi;
 static uint32_t g_frames, g_rejects, g_draws, g_tray_flags;
 static uint64_t g_t0_boot, g_t_done;
@@ -260,10 +292,6 @@ uint32_t plat_text_hit(uint32_t id, float lx, float ly) {
 }
 
 // ---------- 纯内存系统输入框与输入法预编辑状态机 ----------
-static bool ed_shown, ed_veiled; // veiled：弹窗还在淡入，控件暂时遮着
-static char *ed_buf, *ed_mark;
-static uint32_t ed_len, ed_cap, ed_caret;
-
 static void ed_set_buf(const char *s, uint32_t n) {
   if (n + 1 > ed_cap) {
     ed_cap = ed_cap ? ed_cap * 2 : 64;
@@ -336,6 +364,26 @@ void plat_edit_hide(void) {
   ed_mark = NULL;
 }
 void plat_destroy(uint32_t id) { (void)id; }
+void plat_win_open(uint32_t win) {
+  const KWin *k = core_win_at(win);
+  HlWin *h = &g_hw[win];
+  *h = (HlWin){160.f + 40.f * (float)win, 120.f, k->want_w >= 100.f ? k->want_w : 640.f, k->want_h >= 100.f ? k->want_h : 480.f, fmaxf(100.f, k->min_w), fmaxf(100.f, k->min_h), g_hw[0].scale, .visible = true};
+  snprintf(h->title, sizeof h->title, "%s", k->title ? k->title : "");
+  core_scale(h->scale);
+}
+void plat_win_change(uint32_t win) {
+  const KWin *k = core_win_at(win);
+  HlWin *h = &g_hw[win];
+  if (k->title) snprintf(h->title, sizeof h->title, "%s", k->title);
+  h->min_w = fmaxf(100.f, k->min_w), h->min_h = fmaxf(100.f, k->min_h);
+  if (k->resize && k->want_w >= 100.f) h->w = k->want_w;
+  if (k->resize && k->want_h >= 100.f) h->h = k->want_h;
+}
+void plat_win_close(uint32_t win) {
+  free(g_hw[win].buf);
+  free(g_hw[win].mark);
+  g_hw[win] = (HlWin){0};
+}
 void plat_damage(uint32_t id) { (void)id; }
 void plat_frame(void) {}
 void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) { (void)g, (void)x, (void)y, (void)w, (void)h, (void)rgba; }
@@ -887,13 +935,26 @@ static void hl_flush_damage(void) {
   g_dmg_vp_sum += (double)g_win_w * g_win_h;
 }
 static double elapsed_ms(uint64_t t0) { return (double)(kuaw_now() - t0) / 1e6; }
+/** 挨个切到每个开着的窗口，做完切回来 */
+#define EACH_WIN(...)                                                     \
+  do {                                                                    \
+    KWin *was_ = g_kw;                                                    \
+    for (uint32_t i_ = 0; i_ < (g_win_n > 1 ? KWIN_MAX : 1u); i_++) {     \
+      if (g_win_n > 1 && (!core_win_use(i_) || (i_ && !g_kw->opened))) continue; \
+      __VA_ARGS__;                                                        \
+    }                                                                     \
+    g_kw = was_;                                                          \
+  } while (0)
 static void hl_render(void) {
   uint64_t t = kuaw_now();
   g_measured = 0;
-  g_fi.laid = core_layout(g_win_w, g_win_h);
+  g_fi.laid = false;
+  EACH_WIN({
+    if (core_layout(g_win_w, g_win_h)) g_fi.laid = true;
+    field_sync();
+    hl_flush_damage();
+  });
   g_fi.measured = g_measured;
-  field_sync();
-  hl_flush_damage();
   g_fi.layout_ms = elapsed_ms(t);
   g_fi.draw_ms = 0.0;
   g_draws++;
@@ -906,10 +967,7 @@ static void hl_advance(uint64_t to) {
     g_vclock = to - g_vclock > frame ? g_vclock + frame : to;
     core_anim_tick(g_vclock, &nl);
     if (nl) hl_render();
-    else {
-      field_sync();
-      hl_flush_damage();
-    }
+    else EACH_WIN({ field_sync(); hl_flush_damage(); });
   }
   g_vclock = to;
 }
@@ -988,7 +1046,7 @@ static bool hl_live(uint32_t i) {
   if (!i || i >= g_cap || !g_nodes[i].used) return false;
   if (core_inert(i)) return false; // 正在退场的不算
   while (g_nodes[i].parent) i = g_nodes[i].parent;
-  return i == 1;
+  return i == g_kw->root;
 }
 static uint32_t hl_find(const char *s, bool part) {
   uint32_t fallback = 0;
@@ -1021,7 +1079,7 @@ static uint32_t find_nth_input(uint32_t id, int *rem) {
   }
   return 0;
 }
-static uint32_t nth_input(int idx) { return g_cap > 1 ? find_nth_input(1, &idx) : 0; }
+static uint32_t nth_input(int idx) { return g_cap > 1 ? find_nth_input(g_kw->root, &idx) : 0; }
 
 static void hl_click_xy(float x, float y) {
   uint32_t id = 0;
@@ -1360,7 +1418,7 @@ static void run_cmd(const char *line) {
   if (!strcmp(cmd, "dump")) {
     fputs("{\"ok\":true,\"text\":[", stdout);
     int cnt = 0;
-    if (g_cap > 1) dump_walk(1, &cnt);
+    if (g_cap > 1) dump_walk(g_kw->root, &cnt);
     fputs("],\"title\":", stdout);
     jstr(g_title);
     fprintf(stdout, ",\"live\":%u,\"field\":%u,\"shown\":%s,\"rejects\":%u,\"styles\":%u,\"modal\":%u}\n",
@@ -1373,7 +1431,7 @@ static void run_cmd(const char *line) {
       if (g_nodes[i].used) top = i;
     fprintf(stdout, "{\"ok\":true,\"live\":%u,\"top\":%u,\"bps\":%u,\"rejects\":%u,\"nodes\":[", g_live, top, g_nbp, g_rejects); // top：在用的最大节点编号。反复开关还在涨，就是编号没还干净
     int cnt = 0;
-    if (g_cap > 1) tree_walk(1, 0, &cnt);
+    if (g_cap > 1) tree_walk(g_kw->root, 0, &cnt);
     fputs("]}\n", stdout);
     goto done;
   }
@@ -1855,6 +1913,25 @@ static void run_cmd(const char *line) {
     }
     hl_pump(35);
     fprintf(stdout, "{\"ok\":true,\"visible\":%s}\n", g_win_visible ? "true" : "false");
+    goto done;
+  }
+  if (!strcmp(cmd, "win")) { // win [编号]：切到第几个窗口，之后的命令都对着它；不给编号只查有几个。回当前窗口的编号、标题和大小
+    bool ok = nw < 1 || core_win_use((uint32_t)atoi(w[0]));
+    fprintf(stdout, "{\"ok\":%s,\"win\":%u,\"count\":%u,\"root\":%u,\"w\":%.0f,\"h\":%.0f,\"scale\":%.2f,\"title\":", ok ? "true" : "false", core_win(), g_win_n, g_kw->root, g_win_w, g_win_h, g_scale);
+    jstr(g_title);
+    fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "winfocus")) { // 系统把键盘给了当前窗口
+    core_win_active(core_win());
+    hl_pump(15);
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "winclose") && core_win()) { // 用户点了关闭按钮：只告诉业务，业务把节点删了才真关
+    host_emit(EV_WINDOW, g_kw->root, WINEV_CLOSE, "", 0);
+    hl_pump(35);
+    fprintf(stdout, "{\"ok\":true,\"count\":%u}\n", g_win_n);
     goto done;
   }
   if (!strcmp(cmd, "winclose")) {

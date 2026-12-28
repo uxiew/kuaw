@@ -60,6 +60,10 @@ bool plat_edit_composing(void) {
   UITextField *tf = g_ios_use_pass ? g_tf_pass : g_tf_plain;
   return tf && tf.markedTextRange != nil;
 }
+// 手机上只有一个窗口
+void plat_win_open(uint32_t win) { (void)win; }
+void plat_win_change(uint32_t win) { (void)win; }
+void plat_win_close(uint32_t win) { (void)win; }
 void plat_edit_end_composition(bool commit) {
   (void)commit;
   if (g_ios_use_multi) [g_tv_multi unmarkText];

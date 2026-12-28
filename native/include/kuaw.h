@@ -53,9 +53,10 @@ enum {
   OP_ANIM,       // id, seq（0 = 播完不用通知）, cfg（见 KANIM_*）, 延迟毫秒, 按通道从低位到高位各一对 {from, to}。同一节点再发一条就整个换掉上一段
   OP_SPANS,      // id, count, count×{start_byte, byte_len, sid | mask<<16}（内联富文本字节分段样式表；count=0 清空）
   OP_STYLE_MORE, // sid, KX_* 掩码, 按位从低到高各自的字。紧跟在同一个 sid 的 DEFSTYLE 后面；重发 DEFSTYLE 会清掉它
+  OP_WINDOW,     // id（K_WINDOW）, 宽, 高, 最小宽, 最小高（都是 f32，0 = 不指定）, off, len（标题）。打开之后重发就是改标题、改大小
   OP_MAX
 };
-enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG, K_IMAGE, K_SURFACE };
+enum { K_BOX, K_TEXT, K_BUTTON, K_INPUT, K_VLIST, K_SCROLL, K_SPLIT, K_SVG, K_IMAGE, K_SURFACE, K_WINDOW }; // K_WINDOW：桌面上的另一个系统窗口，只能插到 1 号根下
 enum {
   NF_CLICK = 1,   // 可左键点击（@click）
   NF_HIDE = 2,    // 隐藏（v-show="false"）
@@ -93,11 +94,13 @@ enum {
   EV_LIFECYCLE,   // 应用前后台与系统内存告警生命周期：seq 为 LIFE_* 阶段，payload 为 "active"|"inactive"|"background"|"memory-warning"
   EV_APP_MENU,    // 系统顶部原生菜单栏点击事件：payload 为菜单项 id
   EV_SURFACE,     // 自绘表面的键盘焦点变了：node 为表面 ID，seq 1=拿到，0=失去
+  EV_WINDOW,      // 窗口：node 为 K_WINDOW 编号（主窗口是 1），seq 见 WINEV_*
   EV_BLOCK = 91,
   EV_MEM = 92,
   EV_TEST = 93
 };
 enum { DROP_OVER = 1, DROP_LEAVE = 2, DROP_DROP = 3 };
+enum { WINEV_CLOSE = 1, WINEV_FOCUS = 2, WINEV_BLUR = 3 }; // CLOSE 是用户点了关闭，窗口还开着，业务把节点删了才真关
 enum { LIFE_ACTIVE = 1, LIFE_INACTIVE = 2, LIFE_BACKGROUND = 3, LIFE_MEMORY_WARNING = 4 };
 enum {
   KMOD_CTRL = 1,
@@ -373,6 +376,37 @@ typedef struct {
   size_t chunk_rem, total_out;
 } KuawChunkDecoder;
 
+// ---------- 窗口 ----------
+// 所有窗口的节点都在同一个 g_nodes 里，样式表也只有一张；每个窗口各有自己的尺寸、缩放、脏区、模态层和输入框，就是这个结构。
+// 带坐标的函数（core_layout、core_hit、core_paint……）和 g_field、g_surface 说的都是“当前窗口” g_kw。
+// 平台收到某个窗口的事件，要先 core_win_use 切过去；忘了切，点击会落到别的窗口里。只有主窗口时不用管，它一直是当前窗口
+typedef struct {
+  uint32_t root;             // 1 = 主窗口，其余是 K_WINDOW 节点；0 = 节点已经删了，等着关
+  uint32_t field, surface, modal;
+  float w, h, scale, pad[4]; // 上次排版的大小、缩放、安全区
+  float vp[7];               // 上次告诉业务的大小、缩放、安全区
+  void *cfg;                 // YGConfigRef。缩放不同，对齐物理像素的格子就不同，不能共用
+  float dmg[KDAMAGE_MAX][4]; // {x0, y0, x1, y1}，两两不相交
+  uint32_t dmg_n, dmg_bg, *dirty, dirty_n, dirty_cap;
+  bool dmg_full, veiled;
+  uint8_t dressed_mode;
+  uint16_t dressed;
+  KStyle dress;              // 输入框控件现在穿的样式，换主题或切密码、多行之后要跟着换
+  bool attached, opened, changed, resize; // resize：业务改了宽高。只改标题时不能动大小，用户可能自己拖过
+  float want_w, want_h, min_w, min_h; // 业务要的大小，0 = 不指定
+  char *title;
+  void *plat;                         // 平台自己的那份：系统窗口、画布、输入框控件
+} KWin;
+enum { KWIN_MAX = 64, KWIN_NONE = 0xffffffffu };
+extern KWin *g_kw;
+extern uint32_t g_win_n;                // 有几个窗口，1 = 只有主窗口
+KWin *core_win_at(uint32_t win);        // 第几个窗口，0 是主窗口；NULL = 没有
+uint32_t core_win(void);                // 当前窗口是第几个
+bool core_win_use(uint32_t win);        // 切过去；false = 没有这个窗口，这时当前窗口不变
+uint32_t core_win_of(uint32_t id);      // 节点在哪个窗口；KWIN_NONE = 还没挂上
+KWin *core_goto(uint32_t id);           // 切到节点所在的窗口，返回原来那个。用完把 g_kw 还原回去
+void core_win_active(uint32_t win);     // 系统把键盘焦点给了这个窗口
+
 // ---------- 内核 ----------
 extern Node *g_nodes; // 1 号节点是根，永远在
 extern KStyle *g_styles;
@@ -380,7 +414,7 @@ extern KStyleMore **g_mores; // 和 g_styles 同下标，绝大多数是 NULL
 extern uint32_t g_cap, g_live, g_measured, g_nstyle, g_nbp, g_hot_leaf, g_down_node; // g_nstyle、g_nbp：样式、蓝图的最大编号 + 1
 uint64_t kuaw_now(void), kuaw_cpu(void);
 const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi); // 返回 NULL 表示成功，否则是拒收原因
-bool core_layout(float w, float h);                                // 返回是否真的重排过
+bool core_layout(float w, float h);                                // 排当前窗口，返回是否真的重排过
 void core_reset(void);
 void core_scale(float s);                                                     // 1 个布局单位 = 几个物理像素
 bool core_scroll(uint32_t list, float to);                                    // 主线程直接滚（支持 K_VLIST 与 K_SCROLL）
@@ -532,9 +566,9 @@ static inline bool kuaw_safe_ext_url(const char *s, uint32_t len) {
 
 // ---------- 共享原生输入框状态机（core/field.c）----------
 // 全窗口按模式（单行 / 多行 / 密码）共享常数个系统输入控件，谁被点中就归谁。版本号、预编辑、收起时机都在公共代码里。
-extern uint32_t g_field; // 正在编辑的输入框，0 = 没有
+#define g_field (g_kw->field) // 当前窗口里正在编辑的输入框，0 = 没有
 // 系统输入控件不能半透明、不能缩放。所在的弹窗正在淡入或缩放时先把它遮住，文字由各端自己画，跟着弹窗一起变；动画落定再露出来
-extern bool g_field_veiled;
+#define g_field_veiled (g_kw->veiled)
 static inline bool field_native(uint32_t id) { return id == g_field && !g_field_veiled; } // 这个输入框的文字现在由系统控件显示，不用自己画
 void field_text(uint32_t id, const char *s, uint32_t n, uint32_t ack); // 业务写入输入框
 void field_hint(uint32_t id);                                          // 占位提示语或输入模式改变时刷新活跃控件
@@ -568,7 +602,7 @@ typedef struct KSurfaceOps {
 } KSurfaceOps;
 #ifdef KUAW_WITH_EXT
 static inline bool is_surface(const Node *n) { return n->kind == K_SURFACE; }
-extern uint32_t g_surface; // 拿着键盘焦点的表面，0 = 没有。和 g_field 不会同时有
+#define g_surface (g_kw->surface) // 当前窗口里拿着键盘焦点的表面，0 = 没有。和 g_field 不会同时有
 bool core_surface_bind(uint32_t id, const KSurfaceOps *ops, void *ud); // ops 为 NULL 是解绑；false = 不是表面节点
 void core_surface_focus(uint32_t id);                                  // 0 = 收起焦点
 void core_surface_sync(void);                                          // 布局之后调：尺寸变了告诉扩展，藏起来了收焦点
@@ -610,6 +644,10 @@ void plat_edit_set(const char *s, uint32_t n);  // 程序改内容，不能当�
 char *plat_edit_get(uint32_t *n);               // 返回的内存由调用方 free（换行统一规范化为 '\n'）
 bool plat_edit_composing(void);                 // 有没有半截拼音
 void plat_edit_end_composition(bool commit);
+// 开、改、关 win 号窗口，标题和大小在 core_win_at(win) 里。都在一帧收完之后才调，可以放心发同步消息。关的时候节点已经没了
+void plat_win_open(uint32_t win);
+void plat_win_change(uint32_t win);
+void plat_win_close(uint32_t win);
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len); // 原生桌面能力调用，完成后发 EV_REPLY
 
 // ---------- 宿主 ----------

@@ -162,18 +162,18 @@ static void ax_walk(uint32_t id, AxVec *out) {
 
 uint32_t core_ax_collect(AxItem **out) {
   AxVec v = {0};
-  if (core_alive(1)) {
+  if (core_alive(g_kw->root)) {
     uint32_t m = core_modal_root();
     if (m) {
       ax_walk(m, &v);
       uint32_t top = m;
-      while (top && g_nodes[top].parent && g_nodes[top].parent != 1) top = g_nodes[top].parent;
-      if (top && g_nodes[top].parent == 1) {
+      while (top && g_nodes[top].parent && g_nodes[top].parent != g_kw->root) top = g_nodes[top].parent;
+      if (top && g_nodes[top].parent == g_kw->root) {
         for (uint32_t c = g_nodes[top].next; c; c = g_nodes[c].next)
           if (g_nodes[c].flags & NF_FLOAT) ax_walk(c, &v);
       }
     } else {
-      ax_walk(1, &v);
+      ax_walk(g_kw->root, &v);
     }
   }
   *out = v.v;

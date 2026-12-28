@@ -49,11 +49,12 @@ int main(int ac, char **av) {
 #define STR_() (P = rnd(pool), w[p++] = v(P), w[p++] = v(rnd(pool - P + 1)))
 #define SF() v(sid() | rnd(512) << 16)
     switch (op) {
-    case OP_CREATE: w[p++] = v(fresh(1)), w[p++] = v(rnd(9)), w[p++] = SF(); break;
+    case OP_CREATE: w[p++] = v(fresh(1)), w[p++] = v(rnd(30) ? rnd(10) : K_WINDOW), w[p++] = SF(); break; // 窗口少建一点，不然很快就占满了
     case OP_STYLE: w[p++] = v(live(-1)), w[p++] = SF(); break;
     case OP_INSERT: {
-      int pk = rnd(4);
-      uint32_t a = live(pk == 0 ? K_VLIST : pk == 1 ? K_SCROLL : pk == 2 ? K_SPLIT : K_BOX), b = live(-1);
+      int pk = rnd(5);
+      uint32_t a = live(pk == 0 ? K_VLIST : pk == 1 ? K_SCROLL : pk == 2 ? K_SPLIT : pk == 3 ? K_WINDOW : K_BOX), b = live(-1);
+      if (g_nodes[b].kind == K_WINDOW && rnd(8)) a = 1;
       w[p++] = v(a), w[p++] = v(b), w[p++] = v(rnd(2) ? g_nodes[a].first : 0);
       break;
     }
@@ -101,6 +102,7 @@ int main(int ac, char **av) {
       break;
     }
     case OP_SCROLL: w[p++] = v(live(rnd(2) ? K_VLIST : K_SCROLL)), w[p++] = v(F(rnd(90000))); break;
+    case OP_WINDOW: w[p++] = v(live(rnd(9) ? K_WINDOW : -1)); for (int k = 0; k < 4; k++) w[p++] = v(F(rnd(900))); STR_(); break;
     case OP_HINT: w[p++] = v(live(K_INPUT)), STR_(); break;
     case OP_HOVER: w[p++] = v(live(-1)), w[p++] = v(rnd(4) ? sid() : 0); break;
     case OP_SPLIT: w[p++] = v(live(K_SPLIT)), w[p++] = v(F(rnd(400))), w[p++] = v(F(rnd(120))), w[p++] = v(F(rnd(120))); break;
@@ -111,7 +113,8 @@ int main(int ac, char **av) {
                   : (ck == CMD_RECT || ck == CMD_MODAL) ? (rnd(4) ? live(-1) : 0)
                   : ck == CMD_TRAY ? rnd(4)
                   : ck == CMD_GLOBAL_KEY ? rnd(GKEY_MAX_SLOTS + 1)
-                  : ck == CMD_WINDOW ? rnd(WIN_OP_MAX + 1)
+                  : ck == CMD_WINDOW ? rnd(WIN_OP_MAX + 1) | (rnd(2) ? 0 : live(K_WINDOW) << 8)
+                  : ck == CMD_TITLE ? (rnd(2) ? 0 : live(K_WINDOW))
                   : ck == CMD_APP ? rnd(APP_OP_MAX + 1)
                   : (rnd(2) ? 0xffffffffu : F(rnd(400)));
       uint32_t cb = ck == CMD_GLOBAL_KEY ? ((rnd(3) ? GKEY_REG_BIT : 0u) | rnd(32)) : ck == CMD_WINDOW ? rnd(WIN_BACKDROP_MAX + 1) : (rnd(2) ? 0xffffffffu : F(rnd(400)));
@@ -158,7 +161,13 @@ int main(int ac, char **av) {
     free(b);
     if (g_nstyle > top) top = g_nstyle;
     if (g_nbp > top_bp) top_bp = g_nbp;
+    core_win_use(rnd(5)); // 事件来自哪个窗口。没有这个窗口就还是原来那个
+    if (!rnd(30)) core_win_active(rnd(5));
     if (!rnd(3)) core_layout(300 + rnd(400), 200 + rnd(300)), field_sync();
+    if (!rnd(6)) {
+      KDamage d;
+      core_take_damage(500, 400, &d);
+    }
     float mx = (float)rnd(600), my = (float)rnd(600);
     bool nl = false;
     uint32_t out_id = 0, l, row;
@@ -223,7 +232,7 @@ int main(int ac, char **av) {
     if (g_live > 250 || !rnd(3000)) {
       core_reset();
       resets++;
-      if (g_live != 1 || g_nstyle != 1 || g_nbp || g_field || core_animating()) {
+      if (g_live != 1 || g_nstyle != 1 || g_nbp || g_field || core_animating() || g_win_n != 1 || core_win()) {
         printf("重置后不干净：节点 %u 样式 %u 蓝图 %u 焦点 %u\n", g_live, g_nstyle, g_nbp, g_field);
         return 1;
       }
