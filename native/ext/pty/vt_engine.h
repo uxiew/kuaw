@@ -604,7 +604,13 @@ static void vt_encode_paste(PtyPane *p, const char *text, size_t n, bool always,
 }
 
 // ---------- 屏幕转 JSON ----------
+/** scroll：往回翻了几行；-1 表示报 <Terminal> 现在翻到的位置 */
 static void vt_meta_json(PtyPane *p, int scroll, PtyBuf *out) {
+  if (scroll < 0) {
+    GhosttyTerminalScrollbar bar = {0};
+    (void)ghostty_terminal_get(p->term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar);
+    scroll = (int)(bar.total - bar.len - bar.offset);
+  }
   GhosttyTerminalScreen scr = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
   uint16_t cx = 0, cy = 0;
   bool visible = true;

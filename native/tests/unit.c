@@ -2907,10 +2907,10 @@ static void pty_surface_unit(void) {
   size_t n = 0;
   for (int i = 1; i <= 200; i++) n += (size_t)snprintf(many + n, sizeof many - n, "L%d.\r\n", i);
   ut_out(many);
-  bool scroll = ut_painted("L200.@0,280") && core_wheel(10, 10, -300) && ut_painted("L142.@0,0") && ut_painted("块:394,") && !strstr(surf_log, "L200.@"); // 往回翻 30 行
+  bool scroll = ut_painted("L200.@0,280") && core_wheel(10, 10, -300) && ut_painted("L142.@0,0") && ut_painted("块:394,") && !strstr(surf_log, "L200.@") && ut_pty("list", "{}", NULL, "\"scrollOffset\":30,"); // 往回翻 30 行
   scroll = scroll && ut_pty("find", "{\"paneId\":1,\"query\":\"50.\"}", NULL, "{\"count\":2,\"index\":1}") && ut_pty("find", "{\"paneId\":1,\"query\":\"50.\",\"step\":1}", NULL, "\"index\":2") && ut_painted("L50.@");
   core_surface_text("q", 1); // 一打字就回到最底下
-  scroll = scroll && ut_painted("L200.@0,280");
+  scroll = scroll && ut_painted("L200.@0,280") && ut_pty("list", "{}", NULL, "\"scrollOffset\":0,");
   ok("终端表面：滚轮翻历史、查找跳转、一打字就回到底部", scroll);
 
   ut_out("\x1b[2J\x1b[H\x1b[?1000h\x1b[?1006h");

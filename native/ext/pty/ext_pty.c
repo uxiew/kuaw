@@ -269,7 +269,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
     } else {
       pty_mutex_lock(&p->mu);
       pty_buf_puts(&out, "{\"ok\":true,");
-      vt_meta_json(p, 0, &out);
+      vt_meta_json(p, -1, &out);
       pty_buf_putc(&out, '}');
       pty_mutex_unlock(&p->mu);
       pty_mutex_unlock(&st->reg_mu);
@@ -285,7 +285,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       if (cnt++) pty_buf_putc(&out, ',');
       pty_mutex_lock(&p->mu);
       pty_buf_putc(&out, '{');
-      vt_meta_json(p, 0, &out);
+      vt_meta_json(p, -1, &out);
       pty_buf_putc(&out, '}');
       pty_mutex_unlock(&p->mu);
     }
@@ -941,7 +941,7 @@ static void pty_m_spawn(KuawExtCall *call, KuawExtResult *res) {
   if (p) {
     pty_mutex_lock(&p->mu);
     pty_buf_putc(&b, '{');
-    vt_meta_json(p, 0, &b);
+    vt_meta_json(p, -1, &b);
     pty_buf_puts(&b, ",\"nexHome\":");
     pty_buf_json_str(&b, st->nex_home);
     pty_buf_putc(&b, '}');
@@ -1196,7 +1196,7 @@ static void pty_m_list(KuawExtCall *call, KuawExtResult *res) {
     if (cnt++) pty_buf_putc(&b, ',');
     pty_mutex_lock(&p->mu);
     pty_buf_putc(&b, '{');
-    vt_meta_json(p, 0, &b);
+    vt_meta_json(p, -1, &b);
     pty_buf_putc(&b, '}');
     pty_mutex_unlock(&p->mu);
   }
