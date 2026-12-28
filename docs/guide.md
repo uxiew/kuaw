@@ -505,6 +505,63 @@ useHotkey('ArrowDown', () => { tableRef.value?.scrollTo(nextIndex); });
 useHotkey('Escape', () => { clearSelection(); }, { allowInInput: true });
 ```
 
+### 5.2 多窗口（`<Window>`）
+
+macOS、Windows、Linux 上，挂载一个 `<Window>` 就打开一个系统窗口，卸载就关掉。它写在模板哪里都行，不占位置；里面还是同一棵 Vue 组件树，`ref`、`Pinia`、`provide` 都直接能用。
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue';
+import { Button, Text, View, Window } from '@kuaw/vue'; // Window 要自己导入，不用的应用不会变大
+
+const show = ref(false), count = ref(0);
+</script>
+
+<template>
+  <View class="col p-16 gap-8">
+    <Button @click="show = true">打开日志窗口</Button>
+    <Window v-if="show" title="日志" :width="640" :height="400" class="col p-12" @close="show = false">
+      <Text>两个窗口看到的是同一个数：{{ count }}</Text>
+      <Button @click="count++">加一</Button>
+    </Window>
+  </View>
+</template>
+```
+
+| 属性 / 事件 | 说明 |
+| --- | --- |
+| `title`、`width`、`height` | 标题和内容区大小（默认 640×480，不含标题栏）。打开之后再改，窗口跟着变；用户自己拖过的大小不会写回来 |
+| `minWidth`、`minHeight` | 最小能缩到多小，不写是 160×100 |
+| `v-model:open` | 不写：点关闭按钮就关。写了：开不开由它说了算，点关闭只发事件，适合先问“要不要保存” |
+| `@close`、`@focus`、`@blur` | 用户点了关闭；键盘到了这个窗口、离开了这个窗口 |
+
+**哪些东西各管各的**：`<Dialog>`、`<Select>` 这些弹层开在自己所在的窗口里，对话框只挡住自己的窗口；`useViewport()` 给的是组件所在窗口的大小和缩放；`useHotkey()` 只在组件所在的窗口里响，想到处都响就加 `{ global: true }`。`windowControl` 管的始终是主窗口，要操作组件所在的窗口用 `useWindow()`：
+
+```ts
+import { useWindow } from '@kuaw/vue';
+
+const win = useWindow(); // 要在 setup 里调；用在主窗口里拿到的就是主窗口
+await win.setBounds({ width: 800, height: 600 });
+await win.setAlwaysOnTop(true);
+```
+
+**把面板搬到另一个窗口**：用 Vue 自带的 `<Teleport>` 换目标，不要用 `v-if` 在两边各写一份。`v-if` 会把面板销毁重建，终端里的画面、输入框里没提交的字都没了；`<Teleport>` 只是搬家。
+
+```vue
+<View :ref="el => (home = el)" class="col grow" />
+<Window v-if="show" title="终端" @close="show = false">
+  <View :ref="el => (away = el)" class="col grow" />
+</Window>
+<Teleport v-if="home" :to="show && away ? away : home">
+  <Terminal :pane-id="id" class="grow" />
+</Teleport>
+```
+
+- 关掉主窗口，整个应用就退出，其他窗口跟着关。
+- 一个应用最多 64 个窗口。
+- 手机上只有一个窗口，`<Window>` 不显示，控制台提醒一次。
+- Linux 的 Wayland 桌面不许应用决定自己的窗口摆在哪，`setBounds` 里的 `x`、`y` 在那里不起作用。
+
 ## 6. 原生系统服务与嵌入式 Web 标准网络栈
 
 ### 6.1 嵌入式 Web 标准全局对象（开发态与单文件发布态 100% 同构）

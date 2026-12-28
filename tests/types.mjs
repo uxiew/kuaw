@@ -25,6 +25,7 @@ const good = run('all', [
   `${ROOT}/tests/fixtures/m15`,
   `${ROOT}/tests/fixtures/m16`,
   `${ROOT}/tests/fixtures/m17`,
+  `${ROOT}/tests/fixtures/m25`,
 ]);
 const errsIn = tag => good.errors.filter(l => l.includes(tag));
 const coreErrs = good.errors.filter(l => !l.includes('tests/fixtures/'));
@@ -38,6 +39,7 @@ for (const [tag, title] of [
   ['fixtures/m15/', 'M15 单文件安全自更新工作台（@kuaw/updater useUpdater）严格模板类型检查：0 错误'],
   ['fixtures/m16/', 'M16 系统 WebView 逃生舱（<WebView> .vue + .tsx + WebViewHandle）严格模板类型检查：0 错误'],
   ['fixtures/m17/', 'M17 移动端软键盘避让、前后台生命周期与系统分享（.vue + .tsx）严格模板类型检查：0 错误'],
+  ['fixtures/m25/', 'M25 多窗口（<Window> / useWindow）严格模板类型检查：0 错误'],
 ]) {
   const sub = errsIn(tag);
   check(title, good.ok && sub.length === 0, sub.join('\n') || good.out.slice(0, 3000));

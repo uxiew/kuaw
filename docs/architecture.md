@@ -115,7 +115,7 @@ kuaw/
 │   └── roadmap.md               # Vue 接入路线辨析、社区轮子复用、M0–M15 演进与后续储备
 ├── native/                      # 原生微内核与跨平台宿主（零 Rust，C11 + C++20）
 │   ├── include/
-│   │   ├── kuaw.h               # 跨平台微内核公共 ABI、KUAW v1 二进制协议（24 条指令）、17 类系统/扩展命令与封包契约
+│   │   ├── kuaw.h               # 跨平台微内核公共 ABI、KUAW v1 二进制协议（25 条指令）、17 类系统/扩展命令与封包契约
 │   │   └── kuaw_ext.h           # 宿主无关原生 C/C++ 扩展插件稳定 ABI（KUAW_EXT_ABI_V1 = 1，零 QuickJS/GUI 耦合）
 │   ├── core/                    # 正交解耦的纯 C11 微内核子系统（按文件独立增量编译 .o，单一职责物理隔离）
 │   │   ├── internal.h           # 微内核内部私有契约（仅限 native/core/*.c 包含，不向平台宿主暴露）
@@ -154,7 +154,7 @@ kuaw/
 │   │   └── android/             # jni_abi.h + android_jni.c + KuawView.kt + CMakeLists.txt（单 DirectByteBuffer JNI + StaticLayout + BitmapFactory LRU + 16KB 页对齐 + TalkBack）
 │   ├── tests/
 │   │   ├── unit.c               # 微内核与原生扩展 ABI 全子系统单元测试（231 项）
-│   │   ├── fuzz.c               # 协议畸形帧模糊测试器（40 万帧 ASan+UBSan 覆盖全部 24 条指令、18 类命令、选区/拖放、触屏、键盘与无障碍树）
+│   │   ├── fuzz.c               # 协议畸形帧模糊测试器（40 万帧 ASan+UBSan 覆盖全部 25 条指令、18 类命令、选区/拖放、触屏、键盘与无障碍树）
 │   │   ├── m5_linux_smoke.c     # Linux GTK4 + PangoCairo + Wayland IME + Portal ASan+UBSan 全路径自检
 │   │   ├── m5_ios_smoke.m       # iOS UIKit + 真 CoreGraphics/CoreText 光栅化 + 120Hz 惯性 + VoiceOver ASan+UBSan 自检
 │   │   ├── m5_android_smoke.c   # Android 单缓冲绘制流 + 512 槽测量缓存 + TalkBack JNI ASan+UBSan 自检
@@ -170,7 +170,7 @@ kuaw/
 │   │       └── prelude/         # timers.ts(时钟/队列)、encoding.ts(流式 UTF-8/高速 Base64/深拷贝)、url.ts(RFC 3986 URL)、fetch.ts(ReadableStream/流式 fetch)
 │   ├── vue/                     # @kuaw/vue：Vue 3 createRenderer + 分层组件与纯算法引擎 + 托盘/全局热键 + 布局持久化 + 响应式视口/快捷键 + HMR + 严格 TSX 运行时
 │   │   └── src/
-│   │       ├── renderer.ts, primitives.ts, icons.ts, split.ts, transition.ts, webview.ts, components.ts, tray.ts, persist.ts, viewport.ts, lifecycle.ts, hotkeys.ts, hmr.ts, jsx-runtime.ts, vue.ts, env.d.ts
+│   │       ├── renderer.ts, primitives.ts, icons.ts, split.ts, transition.ts, webview.ts, components.ts, tray.ts, persist.ts, viewport.ts, window.ts(<Window> 与 useWindow), scope.ts, lifecycle.ts, hotkeys.ts, hmr.ts, jsx-runtime.ts, vue.ts, env.d.ts
 │   │       ├── overlay/         # position.ts(纯视口翻转夹紧几何)、modal.ts(LIFO 模态栈与 CMD_MODAL)、{Overlay,Popover,Tooltip,Dialog,Select}.ts + barrel overlay.ts
 │   │       └── virtual/         # delimited.ts(RFC 4180 CSV/TSV 纯格式化)、pool.ts(跨挂载蓝图与可变 sid 复用池)、{VirtualList,VirtualTable}.ts + barrel virtual.ts
 │   ├── ui/                      # @kuaw/ui：零默认膨胀（sideEffects:false）跨平台基础组件库（src/{tokens,icons,display,forms,navigation,overlays,tree,index}.ts）
@@ -494,7 +494,26 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
    - **C11 VSync 零 JS 唤醒循环与中心旋转几何契约**：`KANIM_ROTATE` 绕节点中心顺时针旋转，由 `xform_rect_aabb` 计算旋转后轴对齐外包脏矩形并由 `core_anim_unmap` 执行逆旋转指针命中反算，一次 Yoga 重排都不触发；`KANIM_DLY_LOOP` 与 `KANIM_DLY_PINGPONG` 借用 `OP_ANIM` `delay` 字高 2 位驱动主线程 VSync 周期取模，系统开启“减弱动态效果”且未显式加 `KANIM_FORCE` 时自动单帧收敛终态，杜绝后台空转。
    - **PTY 状态机回包防自死锁与跨线程池 `spawn_mu` 串行契约**：libghostty-vt 自己不加锁，所以对它的所有调用都在 `p->mu` 之内；它解析时会同步触发回调（设备应答、`ESC ] 7501 ; ? ST` 握手等），回调里只把要回写的字节攒进 `p->reply`，等 `pty_on_chunk_received` 释放 `p->mu` 后再调 `pty_os_write_raw`，严禁在回调里加锁或写 PTY；同时 `PtyState.spawn_mu` 将 HTTP IPC 控制线程（`/v1/run`）与 QuickJS 扩展工作线程（`pty.spawn` / `pty.close`）的 `fork()` 与描述符回收严格互斥串行化。
 
-## 19. M1–M24（`v0.7.0` Beta）量化验收门禁
+## 19. 多窗口（`K_WINDOW` / `OP_WINDOW = 25` / `EV_WINDOW = 24`）
+
+所有窗口的节点都在同一个 `g_nodes` 里，样式表也只有一张。每个窗口多出来的只有一个 `KWin`（`kuaw.h`）：尺寸、缩放、Yoga 配置、脏区、模态层、正在编辑的输入框。1 号根就是主窗口，不写 `<Window>` 的应用走的还是原来那条路。
+
+改这块代码要记住四件事：
+
+1. **先切窗口再干活。** 带坐标的函数（`core_layout`、`core_hit`、`core_paint`……）和 `g_field`、`g_surface` 说的都是“当前窗口” `g_kw`。平台收到某个窗口的事件要先 `core_win_use(编号)`。忘了切不会报错，表现是点击落到别的窗口里。临时切用 `IN_WIN(编号)`，出作用域自动切回来；每个窗口都要做一遍用 `EACH_WIN(i)`。平台自己的窗口状态挂在 `KWin.plat` 上，`g_win`、`g_scale` 这些名字都是指向它的宏，**别的线程不能用**，那边“当前窗口”随时在变。
+2. **`K_WINDOW` 节点自己就是一棵树的顶**，父节点编号始终是 0，不在 1 号根的子节点里。所以从根往下走的排版、绘制、点中、读屏、Tab 切换天然看不到别的窗口，不用到处加判断。
+3. **一帧收完才动系统窗口**（`wins_flush`）。开关窗口时系统会当场发回一堆消息，收到一半就开，消息处理会撞上还没建好的节点。
+4. **搬家不重建，但要换两样东西**（`rehome`）：Yoga 配置换成新窗口的，因为缩放不同，对齐物理像素的格子就不同；平台缓存用 `plat_destroy` 清掉，下次画的时候重建。`<Terminal>` 的内容和子进程不碰。WebView 由扩展把系统视图挪到新窗口，必须赶在旧窗口销毁之前，不然 Windows 和 GTK 会把它跟着旧窗口一起销毁。没挂在任何窗口上的节点一律用主窗口的 Yoga 配置，否则窗口一关就是野指针。
+
+各平台的不同之处：
+
+- **Windows**：画布（`ID2D1DCRenderTarget`）整个程序共用，画之前绑到各窗口自己的内存位图；每个窗口一张的话，搬过去的图片会报 `D2DERR_WRONG_RESOURCE_DOMAIN`。`SetFocus` 会把整个窗口激活到前台，所以后台窗口里的输入框要等窗口被激活再给焦点，不然用户打着字会被抢走。
+- **Linux**：GTK 的样式表整个程序共用，每个窗口的输入框有自己的类名（`kuaw-ed`、`kuaw-ed1`……），不然会互相改字号和颜色。帧时钟挂在某个窗口的画布上，那个窗口关了要在别的窗口上重开。
+- **macOS**：系统设置里选了“总是以标签页打开”时，新窗口会被并进主窗口，两个的大小都会变，所以关掉了自动合并。
+
+测试：`tests/m25.mjs`（同一套步骤在无头、无头 ASan、macOS 真窗口上各跑一遍）、`tests/linux-desktop.mjs`（真 GTK4，X11 和 Wayland）、Windows 的 `--self-test`。
+
+## 20. M1–M24（`v0.7.0` Beta）量化验收门禁
 
 所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 **40 步 1,076 项**。
 
@@ -507,7 +526,7 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 想在合并前先看结果，推一个 `ci/` 开头的分支。打 `v*` 标签时三个平台都过才会发布。
 
 1. **微内核、原生 C 扩展 ABI（`kuaw_ext_v1`）、M21–M24 系统与应用原生服务、C11 VSync 旋转与循环/往返动效、`ext-pty` VT100/双宽/主备屏/OSC 7501 rev 0.4/OSC 52/OSC 7577 状态机、OS 原生位图、模态焦点陷阱、实时流式 HTTP、触屏物理、软键盘避让/生命周期/系统分享、4K 脏矩形归并与静态选区/文件拖放全覆盖**：`unit` 微内核单测 **236/236 全过**；Linux GTK4、iOS UIKit 与 Android 单缓冲 JNI 三大宿主全部在 `ASan + UBSan`（`-Wall -Wextra -Werror`）下实跑通过。
-2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 & M21–M24 全栈联调及定制扩展基底秒级封包**：`vue-tsc` 严格类型反查 **73/73** 全过；`m21`（跨平台系统 API + `@kuaw/ui` `<Badge>` `+2,307 B < 2,500 B` 摇树与全组件无头交互）**4/4** 全过；`m22`（`--ext pty` + `kex`/`rex` CLI 实时协作 + 轻量示例 `examples/hello` `< 1.20 MB` 与 `examples/pty-mini` `< 1.35 MB` 单文件审计）**7/7** 全过；`m24`（15 套动态图标 + 7 种 PCM 耳标音 + `hiddenInset` 顶栏/全屏/菜单事件 + OSC 7501 `?` 握手/OSC 52/OSC 7577 + 三级 `Session -> Window -> Block` 拓扑重启恢复）**4/4** 全过；`init` **8/8**、`kuaw-headless` **26/26**（`ASan` **24/24**）、`m8` **12/12**（四端 `kuaw-stub-*` 零扩展膨胀：`1,045,872` / `1,224,192` / `1,048,600` / `992,992 B`）、`pack` **16/16**、`hygiene` **9/9** 全过。
+2. **开发体验（DX）、严格 JSX/SFC 类型校验、M6–M8 & M21–M24 全栈联调及定制扩展基底秒级封包**：`vue-tsc` 严格类型反查 **74/74** 全过；`m21`（跨平台系统 API + `@kuaw/ui` `<Badge>` `+2,307 B < 2,500 B` 摇树与全组件无头交互）**4/4** 全过；`m22`（`--ext pty` + `kex`/`rex` CLI 实时协作 + 轻量示例 `examples/hello` `< 1.20 MB` 与 `examples/pty-mini` `< 1.35 MB` 单文件审计）**7/7** 全过；`m24`（15 套动态图标 + 7 种 PCM 耳标音 + `hiddenInset` 顶栏/全屏/菜单事件 + OSC 7501 `?` 握手/OSC 52/OSC 7577 + 三级 `Session -> Window -> Block` 拓扑重启恢复）**4/4** 全过；`init` **8/8**、`kuaw-headless` **26/26**（`ASan` **24/24**）、`m8` **12/12**（四端 `kuaw-stub-*` 零扩展膨胀：`1,045,872` / `1,224,192` / `1,048,600` / `992,992 B`）、`pack` **16/16**、`hygiene` **9/9** 全过。
 3. **五端体积、真实 Linux `aarch64` 内核运行、移动端无 JIT 120Hz 满帧与内存安全验证**：不启用 `--ext` 时默认单文件体积 macOS arm64 **`1.17 MB`** (`1,226,464 B`)、Linux arm64 **`1.12 MB`** (`1,177,632 B`)、Linux x64 **`1.18 MB`** (`1,233,272 B`)（均 `< 1.2 MB`），Windows x64 **`1.34 MB`** (`1,409,024 B`，`< 1.5 MB`)；轻量终端示例 `examples/pty-mini`（`--ext pty` + `@kuaw/ui`）macOS `< 1.35 MB`，独立生产仓库 [`Kex`](https://github.com/uxiew/kex)（`--ext pty,keychain` + `@kuaw/ui`）macOS **`1.39 MB`** (`1,458,240 B`)、Linux x64 **`1.38 MB`** (`1,450,768 B`)、Windows x64 **`1.55 MB`** (`1,628,160 B`)，均 **0 非系统动态库**；`m5` **18/18**、40 万帧 `ASan + UBSan` Fuzz **0 崩溃、0 越界、0 泄漏**；`~/.cache/zig` 增长 `0` 字节。
 4. **静态下沉、npm 包与发布包（`m9`，57 项）**：同一界面下沉开、关两种产物跑同一套操作，每步逐节点比整棵树，`ASan + UBSan` 下重跑一遍；`v-if` 装拆 50 轮节点和编号零泄漏；7 个 npm 包解到仓库外、在没有编译器的 `PATH` 里封包、开发、类型检查；五个平台的发布包逐个拆开核对，macOS 的真的启动，Windows 的模拟签名后确认载荷还在。
 5. **动画与毛玻璃（`m10`，70 项）**：无头宿主用虚拟时钟逐毫秒推进，进场、退场、中途反向、折叠面板、弹窗焦点、业务线程卡死、减弱动态效果逐项核对，`ASan + UBSan` 下重跑一遍；三种过渡同时连点 200 次，节点一个不漏、最大编号不涨；macOS 真窗口上确认帧时钟播完就停。
