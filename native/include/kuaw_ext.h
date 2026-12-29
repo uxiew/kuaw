@@ -198,6 +198,7 @@ uint32_t kuaw_ext_count(void);
 bool kuaw_ext_has(const char *name);
 size_t kuaw_ext_list_json(char *out, size_t cap);
 void kuaw_ext_set_event_sink(KuawExtEventSinkFn sink);
+void kuaw_ext_set_js_lifecycle(void (*quiesce_fn)(void), void (*dispose_fn)(void));
 bool kuaw_ext_call_sync(const char *ext_name, const char *method_name, const char *text, size_t text_len,
                         const uint8_t *input, size_t input_len, KuawExtResult *out_res);
 bool kuaw_ext_call_async(uint32_t req_id, const char *ext_name, const char *method_name, const char *text, size_t text_len,

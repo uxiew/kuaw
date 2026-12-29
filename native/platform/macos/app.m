@@ -380,6 +380,9 @@ int main(int ac, char **av) {
     }
     // 业务先跑起来再开窗口，两边同时进行；窗口一好就把已经到的帧画出来，不等系统走完应用启动流程（那要再等几十毫秒）
     mac_open(title, w, h, !getenv("KUAW_HIDDEN"));
+#ifdef KUAW_WITH_EXT
+    if (kid) kuaw_ext_init_all();
+#endif
     drain(NULL);
     mac_launch_hooks();
     if (test) later(self_test);

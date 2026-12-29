@@ -479,6 +479,11 @@ pub struct KuawExtHostApi {
     pub data_dir: unsafe extern "C" fn(app_name: *const c_char, out_utf8: *mut c_char, cap: usize) -> usize,
     pub log: unsafe extern "C" fn(msg_utf8: *const c_char),
     pub emit_event: unsafe extern "C" fn(ext_name: *const c_char, event_name: *const c_char, json_utf8: *const c_char, json_len: usize),
+    pub get_ui_bridge: Option<unsafe extern "C" fn() -> *const c_void>,
+    pub add_ui_hooks: Option<unsafe extern "C" fn(on_sync: *const c_void, on_node_drop: *const c_void)>,
+    pub surface_bind: Option<unsafe extern "C" fn(id: u32, ops: *const c_void, ud: *mut c_void) -> bool>,
+    pub surface_focus: Option<unsafe extern "C" fn(id: u32)>,
+    pub surface_damage: Option<unsafe extern "C" fn(id: u32, rect: *const f32)>,
 }
 
 #[repr(C)]
@@ -570,7 +575,7 @@ unsafe extern "C" fn method_ping(call: *mut KuawExtCall, res: *mut KuawExtResult
     let msg = if c.text.is_null() || c.text_len == 0 {
         ""
     } else {
-        std::str::from_utf8_unchecked(slice::from_raw_parts(c.text as *const u8, c.text_len))
+        std::str::from_utf8(slice::from_raw_parts(c.text as *const u8, c.text_len)).unwrap_or("")
     };
     set_text(&mut *res, c.host, true, &format!("pong:${pluginId}:{msg}"));
 }
@@ -581,7 +586,14 @@ unsafe extern "C" fn method_xor_transform(call: *mut KuawExtCall, res: *mut Kuaw
     let key: u8 = if !c.text.is_null() && c.text_len > 0 {
         std::str::from_utf8(slice::from_raw_parts(c.text as *const u8, c.text_len))
             .ok()
-            .and_then(|s| s.trim().parse::<u8>().ok())
+            .and_then(|s| {
+                let t = s.trim();
+                if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                    u8::from_str_radix(hex, 16).ok()
+                } else {
+                    t.parse::<u8>().ok()
+                }
+            })
             .unwrap_or(0x5a)
     } else {
         0x5a
@@ -690,8 +702,12 @@ static void m_ping(KuawExtCall *call, KuawExtResult *res) {
 }
 
 static void m_xor_transform(KuawExtCall *call, KuawExtResult *res) {
-  uint8_t key = (call->text && call->text_len > 0) ? (uint8_t)atoi(call->text) : 0x5au;
-  if (!key && (!call->text || call->text[0] != '0')) key = 0x5au;
+  uint8_t key = 0x5au;
+  if (call->text && call->text_len > 0) {
+    char *end = NULL;
+    long parsed = strtol(call->text, &end, 0);
+    if (end && end != call->text) key = (uint8_t)(parsed & 0xff);
+  }
   uint8_t *out = kuaw_ext_ok_alloc_buf(res, call->host, call->input_len);
   if (!out) return;
   for (size_t i = 0; i < call->input_len; i++) out[i] = call->input[i] ^ key;
@@ -982,6 +998,11 @@ pub const KuawExtHostApi = extern struct {
     data_dir: *const fn (app_name: [*:0]const u8, out_utf8: [*]u8, cap: usize) callconv(.c) usize,
     log: *const fn (msg_utf8: [*:0]const u8) callconv(.c) void,
     emit_event: *const fn (ext_name: [*:0]const u8, event_name: [*:0]const u8, json_utf8: [*]const u8, json_len: usize) callconv(.c) void,
+    get_ui_bridge: ?*const fn () callconv(.c) ?*const anyopaque,
+    add_ui_hooks: ?*const fn (on_sync: ?*const anyopaque, on_node_drop: ?*const anyopaque) callconv(.c) void,
+    surface_bind: ?*const fn (id: u32, ops: ?*const anyopaque, ud: ?*anyopaque) callconv(.c) bool,
+    surface_focus: ?*const fn (id: u32) callconv(.c) void,
+    surface_damage: ?*const fn (id: u32, rect: ?[*]const f32) callconv(.c) void,
 };
 
 pub const KuawExtCall = extern struct {

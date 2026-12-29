@@ -1888,6 +1888,9 @@ int main(int ac, char **av) {
   }
   if (!kid && !launch_begin(pk ? pk->meta : KUAW_META, ac, av, launch_front)) return 0;
   if (!kuaw_linux_open(title, w, h)) return 1;
+#ifdef KUAW_WITH_EXT
+  if (kid) kuaw_ext_init_all();
+#endif
   if (kid && !spawn_child_linux(kid)) return 1;
   if (!kid) {
 #ifdef KUAW_BUNDLE

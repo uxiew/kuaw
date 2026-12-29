@@ -3316,6 +3316,9 @@ int main() {
     free(u);
   }
   if (!open_window(title, w, h)) return 1;
+#ifdef KUAW_WITH_EXT
+  if (kid) kuaw_ext_init_all();
+#endif
   if (kid && !spawn_child(n - kid, a + kid)) return 1;
   if (!kid) {
 #ifdef KUAW_BUNDLE

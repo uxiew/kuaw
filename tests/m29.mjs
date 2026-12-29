@@ -467,6 +467,20 @@ check(
   { slimOut: rSlimBlock.out, macOut: rPackMac1.out, winOut: rPackWin.out, linOut: rPackLin.out, cs: `${csPackMac.stdout}${csPackMac.stderr}` },
 );
 
+// 4.1b 已内嵌 KUAWEXT1 动态插件的单文件幂等重封包验证（字节数零累积膨胀且重签合法）
+{
+  const outMacRepack = join(W, 'polyglot-macos-repack');
+  const outWinRepack = join(W, 'polyglot-windows-repack.exe');
+  const rrMac = runBarePack(['.', '--target', 'macos', '--arch', 'arm64', '--stub', outMac, '--out', outMacRepack]);
+  const rrWin = runBarePack(['.', '--target', 'windows', '--stub', outWin, '--out', outWinRepack]);
+  const csRepack = existsSync(outMacRepack) ? spawnSync('/usr/bin/codesign', ['-vvv', '--strict', outMacRepack], { encoding: 'utf8' }) : { status: 1 };
+  check(
+    '对已内嵌 KUAWEXT1 多语言插件的单文件再次执行 kuaw pack --stub 保持严格幂等（字节数零膨胀且 Apple codesign --strict 通过）',
+    rrMac.ok && rrWin.ok && csRepack.status === 0 && audit(outMacRepack).bytes === aPackMac.bytes && audit(outWinRepack).bytes === aPackWin.bytes,
+    { mac1: aPackMac?.bytes, mac2: existsSync(outMacRepack) && audit(outMacRepack).bytes, win1: aPackWin?.bytes, win2: existsSync(outWinRepack) && audit(outWinRepack).bytes },
+  );
+}
+
 // 4.2 错配架构插件包在 kuaw pack 期即被纯 JS 拦截
 {
   const brokenApp = join(W, 'broken-arch-app');

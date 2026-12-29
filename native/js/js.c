@@ -30,7 +30,28 @@ static void nap(uint64_t until) {
   SleepConditionVariableSRW(&cv, &mu, !until ? INFINITE : until <= t ? 0 : (DWORD)((until - t + 999999) / 1000000), 0);
 }
 static unsigned __stdcall thread(void *p);
+#ifdef KUAW_WITH_EXT
+static void wake_all(void) { WakeAllConditionVariable(&cv); }
+static HANDLE g_js_thr;
+static DWORD g_js_tid;
+static bool js_is_self_thread(void) { return g_js_tid && GetCurrentThreadId() == g_js_tid; }
+static void join_js_thread_os(void) {
+  if (g_js_thr) {
+    WaitForSingleObject(g_js_thr, INFINITE);
+    CloseHandle(g_js_thr);
+    g_js_thr = NULL;
+    g_js_tid = 0;
+  }
+}
+static void on_qjs_quiesce(void);
+static void on_qjs_dispose(void);
+static void spawn_thread(void *p) {
+  kuaw_ext_set_js_lifecycle(on_qjs_quiesce, on_qjs_dispose);
+  g_js_thr = (HANDLE)_beginthreadex(NULL, 8 << 20, thread, p, STACK_SIZE_PARAM_IS_A_RESERVATION, (unsigned *)&g_js_tid);
+}
+#else
 static void spawn_thread(void *p) { _beginthreadex(NULL, 8 << 20, thread, p, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL); }
+#endif
 static FILE *open_utf8(const char *p, const char *mode) {
   wchar_t w[1024], m[16];
   return MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1024) && MultiByteToWideChar(CP_UTF8, 0, mode, -1, m, 16) ? _wfopen(w, m) : NULL;
@@ -218,6 +239,28 @@ static void nap(uint64_t until) {
 #endif
 }
 static void *thread(void *p);
+#ifdef KUAW_WITH_EXT
+static void wake_all(void) { pthread_once(&cv_once, init_cv); pthread_cond_broadcast(&cv); }
+static pthread_t g_js_thr;
+static bool g_js_thr_started;
+static bool js_is_self_thread(void) { return g_js_thr_started && pthread_equal(pthread_self(), g_js_thr) != 0; }
+static void join_js_thread_os(void) {
+  if (g_js_thr_started) {
+    pthread_join(g_js_thr, NULL);
+    g_js_thr_started = false;
+  }
+}
+static void on_qjs_quiesce(void);
+static void on_qjs_dispose(void);
+static void spawn_thread(void *p) {
+  pthread_attr_t a;
+  pthread_attr_init(&a);
+  pthread_attr_setstacksize(&a, 8 << 20);
+  kuaw_ext_set_js_lifecycle(on_qjs_quiesce, on_qjs_dispose);
+  if (pthread_create(&g_js_thr, &a, thread, p) == 0) g_js_thr_started = true;
+  pthread_attr_destroy(&a);
+}
+#else
 static void spawn_thread(void *p) {
   pthread_t t;
   pthread_attr_t a;
@@ -227,6 +270,7 @@ static void spawn_thread(void *p) {
   pthread_create(&t, &a, thread, p);
   pthread_attr_destroy(&a);
 }
+#endif
 static FILE *open_utf8(const char *p, const char *mode) { return fopen(p, mode); }
 static bool exists_utf8(const char *p) {
   struct stat st;
@@ -399,6 +443,13 @@ typedef struct Ev {
 static Ev *head, **tail = &head;
 #ifdef KUAW_WITH_EXT
 static uint64_t g_qseq;
+static volatile int g_js_stop_req;
+static bool g_js_quiesced;
+static int qjs_interrupt_cb(JSContext *c, void *opaque) {
+  (void)c;
+  (void)opaque;
+  return g_js_stop_req ? 1 : 0;
+}
 #endif
 static JSContext *ctx;
 static JSRuntime *rt;
@@ -902,6 +953,9 @@ FN(f_relaunch) {
 }
 
 static void report(const char *what, JSValueConst x) {
+#ifdef KUAW_WITH_EXT
+  if (g_js_stop_req) return;
+#endif
   const char *s = JS_ToCString(ctx, x);
   JSValue k = JS_GetPropertyStr(ctx, x, "stack");
   const char *st = JS_IsUndefined(k) ? NULL : JS_ToCString(ctx, k);
@@ -1162,6 +1216,33 @@ static void release_ext_pin(uint32_t req_id) {
     pp = &(*pp)->next;
   }
 }
+
+static void on_qjs_quiesce(void) {
+  if (js_is_self_thread()) return;
+  lock();
+#ifdef _WIN32
+  bool running = g_js_thr != NULL;
+#else
+  bool running = g_js_thr_started;
+#endif
+  if (running) {
+    g_js_stop_req = 1;
+    wake_all();
+    while (!g_js_quiesced) nap(0);
+  }
+  unlock();
+}
+
+static void on_qjs_dispose(void) {
+  if (js_is_self_thread()) return;
+  kuaw_ext_set_event_sink(NULL);
+  kuaw_ext_set_js_lifecycle(NULL, NULL);
+  lock();
+  g_js_stop_req = 2;
+  wake_all();
+  unlock();
+  join_js_thread_os();
+}
 #endif
 
 static bool boot(const char *path) {
@@ -1189,6 +1270,9 @@ static bool boot(const char *path) {
   rt = JS_NewRuntime();
   JS_SetMaxStackSize(rt, 4 << 20);
   JS_SetHostPromiseRejectionTracker(rt, rejected, NULL);
+#ifdef KUAW_WITH_EXT
+  JS_SetInterruptHandler(rt, qjs_interrupt_cb, NULL);
+#endif
   ctx = JS_NewContext(rt);
   JSValue g = JS_GetGlobalObject(ctx), k = JS_NewObject(ctx);
   for (size_t i = 0; i < sizeof fs / sizeof *fs; i++) JS_SetPropertyStr(ctx, k, fs[i].n, JS_NewCFunction(ctx, fs[i].f, fs[i].n, fs[i].c));
@@ -1245,11 +1329,15 @@ static void *thread(void *p) {
 #endif
   if (!boot(p)) _exit(3);
   for (;;) {
+#ifdef KUAW_WITH_EXT
+    if (g_js_stop_req) break;
+#endif
     double wait = call("ontimer", 0, NULL); // 执行到期的 setTimeout，返回离下一个还有几毫秒；没有就是 -1
     uint64_t until = wait < 0 ? 0 : kuaw_now() + (uint64_t)(wait * 1e6) + 1;
     lock();
 #ifdef KUAW_WITH_EXT
-    while (!head && !ext_head && (!until || kuaw_now() < until)) nap(until);
+    while (!g_js_stop_req && !head && !ext_head && (!until || kuaw_now() < until)) nap(until);
+    if (g_js_stop_req) { unlock(); break; }
     bool take_ext = ext_head && (!head || ext_head->qseq < head->qseq);
     ExtDone *ed = take_ext ? ext_head : NULL;
     if (ed && !(ext_head = ed->next)) ext_tail = &ext_head;
@@ -1288,10 +1376,45 @@ static void *thread(void *p) {
     JS_FreeValue(ctx, a[3]);
     free(e);
   }
+#ifdef KUAW_WITH_EXT
+  lock();
+  g_js_quiesced = true;
+  wake_all();
+  while (g_js_stop_req < 2) nap(0);
+  unlock();
+
+  while (g_ext_pins) {
+    ExtPin *rm = g_ext_pins;
+    g_ext_pins = rm->next;
+    if (rm->transfer) JS_SetImmutableArrayBuffer(rm->ab, false);
+    JS_FreeValue(ctx, rm->ab);
+    free(rm);
+  }
+  lock();
+  while (ext_head) {
+    ExtDone *ed = ext_head;
+    ext_head = ed->next;
+    kuaw_ext_result_dispose(&ed->res);
+    free(ed);
+  }
+  ext_tail = &ext_head;
+  while (head) {
+    Ev *ev = head;
+    head = ev->next;
+    free(ev);
+  }
+  tail = &head;
+  unlock();
+  if (ctx) { JS_FreeContext(ctx); ctx = NULL; }
+  if (rt) { JS_FreeRuntime(rt); rt = NULL; }
+#endif
   return 0;
 }
 void js_start(const char *path) { spawn_thread((void *)path); }
 void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
+#ifdef KUAW_WITH_EXT
+  if (g_js_stop_req >= 2) return;
+#endif
   Ev *e = malloc(sizeof *e + n);
   e->next = NULL;
   e->kind = kind; e->node = node; e->seq = seq; e->n = n;

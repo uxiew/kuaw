@@ -18,7 +18,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#include <process.h>
 static FILE *open_self(uint64_t *file_size) {
   wchar_t w[2048];
   DWORD n = GetModuleFileNameW(NULL, w, 2048);
@@ -36,10 +35,7 @@ static FILE *open_self(uint64_t *file_size) {
 }
 static bool seek_at(FILE *f, uint64_t off) { return _fseeki64(f, (int64_t)off, SEEK_SET) == 0; }
 #elif defined(__APPLE__)
-#include <errno.h>
 #include <mach-o/dyld.h>
-#include <sys/stat.h>
-#include <unistd.h>
 static FILE *open_self(uint64_t *file_size) {
   char p[4096];
   uint32_t sz = sizeof p;
@@ -57,8 +53,6 @@ static FILE *open_self(uint64_t *file_size) {
 }
 static bool seek_at(FILE *f, uint64_t off) { return fseeko(f, (off_t)off, SEEK_SET) == 0; }
 #else
-#include <errno.h>
-#include <sys/stat.h>
 #include <unistd.h>
 static FILE *open_self(uint64_t *file_size) {
   FILE *f = fopen("/proc/self/exe", "rb");
@@ -149,35 +143,27 @@ static uint64_t macho_sig_offset(FILE *f, uint64_t base, uint64_t file_size) {
   return 0;
 }
 
-static bool locate_footer(FILE *f, uint64_t file_size, uint64_t *out_base, uint64_t *out_footer_off, KuawPackFooter *out_ft) {
-#ifdef _WIN32
-  uint8_t head[4096];
-  file_size = pack_pe_end(head, seek_at(f, 0) ? fread(head, 1, sizeof head, f) : 0, file_size);
-#endif
-  uint64_t base = macho_slice(f, &file_size), sig_off = macho_sig_offset(f, base, file_size);
-  if (sig_off >= 128 && seek_at(f, base + sig_off - 128) && fread(out_ft, 1, 128, f) == 128 && valid_footer(out_ft, sig_off)) {
-    *out_base = base;
-    *out_footer_off = sig_off - 128;
-    return true;
-  }
-  if (file_size >= 128 && seek_at(f, base + file_size - 128) && fread(out_ft, 1, 128, f) == 128 && valid_footer(out_ft, file_size)) {
-    *out_base = base;
-    *out_footer_off = file_size - 128;
-    return true;
-  }
-  return false;
-}
-
 const PackInfo *pack_load(void) {
   static int state;
   static PackInfo info;
   if (state) return state > 0 ? &info : NULL;
   state = -1;
-  uint64_t file_size = 0, base = 0, footer_off = 0;
+  uint64_t file_size = 0;
   FILE *f = open_self(&file_size);
   if (!f) return NULL;
   KuawPackFooter ft;
-  if (!locate_footer(f, file_size, &base, &footer_off, &ft)) {
+  bool found = false;
+#ifdef _WIN32
+  uint8_t head[4096];
+  file_size = pack_pe_end(head, seek_at(f, 0) ? fread(head, 1, sizeof head, f) : 0, file_size);
+#endif
+  uint64_t base = macho_slice(f, &file_size), sig_off = macho_sig_offset(f, base, file_size);
+  if (sig_off >= 128 && seek_at(f, base + sig_off - 128) && fread(&ft, 1, 128, f) == 128 && valid_footer(&ft, sig_off)) {
+    found = true;
+  } else if (file_size >= 128 && seek_at(f, base + file_size - 128) && fread(&ft, 1, 128, f) == 128 && valid_footer(&ft, file_size)) {
+    found = true;
+  }
+  if (!found) {
     fclose(f);
     return NULL;
   }
@@ -202,6 +188,33 @@ const PackInfo *pack_load(void) {
 }
 
 #ifdef KUAW_WITH_EXT
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+static bool locate_footer(FILE *f, uint64_t file_size, uint64_t *out_base, uint64_t *out_footer_off, KuawPackFooter *out_ft) {
+#ifdef _WIN32
+  uint8_t head[4096];
+  file_size = pack_pe_end(head, seek_at(f, 0) ? fread(head, 1, sizeof head, f) : 0, file_size);
+#endif
+  uint64_t base = macho_slice(f, &file_size), sig_off = macho_sig_offset(f, base, file_size);
+  if (sig_off >= 128 && seek_at(f, base + sig_off - 128) && fread(out_ft, 1, 128, f) == 128 && valid_footer(out_ft, sig_off)) {
+    *out_base = base;
+    *out_footer_off = sig_off - 128;
+    return true;
+  }
+  if (file_size >= 128 && seek_at(f, base + file_size - 128) && fread(out_ft, 1, 128, f) == 128 && valid_footer(out_ft, file_size)) {
+    *out_base = base;
+    *out_footer_off = file_size - 128;
+    return true;
+  }
+  return false;
+}
+
 static bool safe_leaf_name(const char *s, size_t n) {
   if (!s || !n || n > 120 || s[0] == '.') return false;
   for (size_t i = 0; i < n; i++) {

@@ -21,6 +21,9 @@
 #include <windows.h>
 #include <process.h>
 typedef HMODULE ExtLibHandle;
+typedef DWORD ExtTid;
+static ExtTid ext_self_tid(void) { return GetCurrentThreadId(); }
+static bool ext_tid_eq(ExtTid a, ExtTid b) { return a == b; }
 static SRWLOCK g_ext_mu = SRWLOCK_INIT;
 static CONDITION_VARIABLE g_ext_cv = CONDITION_VARIABLE_INIT;
 static HANDLE g_workers[KUAW_EXT_WORKERS];
@@ -66,6 +69,9 @@ static size_t host_datadir(const char *app, char *out, size_t cap) {
 #endif
 #endif
 typedef void *ExtLibHandle;
+typedef pthread_t ExtTid;
+static ExtTid ext_self_tid(void) { return pthread_self(); }
+static bool ext_tid_eq(ExtTid a, ExtTid b) { return pthread_equal(a, b) != 0; }
 static pthread_mutex_t g_ext_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_ext_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t g_workers[KUAW_EXT_WORKERS];
@@ -136,11 +142,14 @@ static ExtSlot g_exts[KUAW_MAX_EXTS];
 static uint32_t g_ext_count;
 static ExtDylibSlot g_dylibs[KUAW_MAX_EXTS];
 static uint32_t g_dylib_count;
-static bool g_inited;
+static int g_init_state; // 0: 未初始化, 1: 正在初始化, 2: 已完成初始化
+static ExtTid g_init_tid;
 static bool g_workers_started;
 static bool g_stopping;
 static ExtTask *g_q_head;
 static KuawExtEventSinkFn g_event_sink;
+static void (*g_js_quiesce)(void);
+static void (*g_js_dispose)(void);
 static KuawExtUiBridge g_ui_bridge;
 static KuawExtUiSyncFn g_ui_syncs[KUAW_MAX_EXTS];
 static KuawExtNodeDropFn g_ui_drops[KUAW_MAX_EXTS];
@@ -216,6 +225,11 @@ static const KuawExtHostApi g_host_api = {
 
 void kuaw_ext_set_event_sink(KuawExtEventSinkFn sink) { g_event_sink = sink; }
 
+void kuaw_ext_set_js_lifecycle(void (*quiesce_fn)(void), void (*dispose_fn)(void)) {
+  g_js_quiesce = quiesce_fn;
+  g_js_dispose = dispose_fn;
+}
+
 void kuaw_ext_set_ui_bridge(const KuawExtUiBridge *bridge) {
   if (bridge) g_ui_bridge = *bridge;
   else memset(&g_ui_bridge, 0, sizeof g_ui_bridge);
@@ -225,25 +239,31 @@ const KuawExtUiBridge *kuaw_ext_get_ui_bridge(void) { return &g_ui_bridge; }
 
 void kuaw_ext_add_ui_hooks(KuawExtUiSyncFn on_sync, KuawExtNodeDropFn on_node_drop) {
   if (!on_sync && !on_node_drop) return;
-  for (uint32_t i = 0; i < g_ui_hook_count; i++) {
-    if (g_ui_syncs[i] == on_sync && g_ui_drops[i] == on_node_drop) return;
+  ext_lock();
+  uint32_t cur = __atomic_load_n(&g_ui_hook_count, __ATOMIC_ACQUIRE);
+  for (uint32_t i = 0; i < cur; i++) {
+    if (g_ui_syncs[i] == on_sync && g_ui_drops[i] == on_node_drop) {
+      ext_unlock();
+      return;
+    }
   }
-  if (g_ui_hook_count < KUAW_MAX_EXTS) {
-    g_ui_syncs[g_ui_hook_count] = on_sync;
-    g_ui_drops[g_ui_hook_count] = on_node_drop;
-    g_ui_hook_count++;
+  if (cur < KUAW_MAX_EXTS) {
+    g_ui_syncs[cur] = on_sync;
+    g_ui_drops[cur] = on_node_drop;
+    __atomic_store_n(&g_ui_hook_count, cur + 1u, __ATOMIC_RELEASE);
   }
+  ext_unlock();
 }
 
 void kuaw_ext_ui_sync(void) {
-  uint32_t n = g_ui_hook_count;
+  uint32_t n = __atomic_load_n(&g_ui_hook_count, __ATOMIC_ACQUIRE);
   for (uint32_t i = 0; i < n; i++) {
     if (g_ui_syncs[i]) g_ui_syncs[i]();
   }
 }
 
 void kuaw_ext_ui_node_drop(uint32_t node_id) {
-  uint32_t n = g_ui_hook_count;
+  uint32_t n = __atomic_load_n(&g_ui_hook_count, __ATOMIC_ACQUIRE);
   for (uint32_t i = 0; i < n; i++) {
     if (g_ui_drops[i]) g_ui_drops[i](node_id);
   }
@@ -691,22 +711,43 @@ extern void kuaw_ext_register_compiled(void);
 #endif
 
 void kuaw_ext_init_all(void) {
+  ExtTid me = ext_self_tid();
   ext_lock();
-  if (g_inited) {
+  if (g_init_state == 2) {
     ext_unlock();
     return;
   }
-  g_inited = true;
+  if (g_init_state == 1) {
+    if (ext_tid_eq(me, g_init_tid)) {
+      ext_unlock();
+      return;
+    }
+    while (g_init_state == 1) ext_wait();
+    ext_unlock();
+    return;
+  }
+  g_init_state = 1;
+  g_init_tid = me;
   g_stopping = false;
   ext_unlock();
 #ifdef KUAW_HAS_COMPILED_EXTS
   kuaw_ext_register_compiled();
 #endif
   load_bundled_and_env_dylibs();
+  ext_lock();
+  if (g_init_state == 1) g_init_state = 2;
+  ext_wake_all();
+  ext_unlock();
 }
 
 void kuaw_ext_shutdown(void) {
+  void (*quiesce_fn)(void) = g_js_quiesce;
+  void (*dispose_fn)(void) = g_js_dispose;
+  if (quiesce_fn) quiesce_fn();
+
+  ExtTid me = ext_self_tid();
   ext_lock();
+  while (g_init_state == 1 && !ext_tid_eq(me, g_init_tid)) ext_wait();
   bool had_workers = g_workers_started;
   g_stopping = true;
   ext_wake_all();
@@ -754,15 +795,19 @@ void kuaw_ext_shutdown(void) {
 
   g_workers_started = false;
   g_stopping = false;
-  g_inited = false;
+  g_init_state = 0;
+  ext_wake_all();
   ext_unlock();
+
+  // 在执行 on_cleanup 与 dlclose 之前先释放嵌入式 QuickJS 运行时与零拷贝 ArrayBuffer，保证动态库内 free_fn 仍有效且不再触发后台定时器
+  if (dispose_fn) dispose_fn();
 
   // 必须先在所有动态库仍驻留内存时逆序完成 on_cleanup，再逆序卸载动态库句柄
   for (uint32_t i = cnt; i > 0; i--) {
     ExtSlot *s = &snap[i - 1];
     if (s->def && s->def->on_cleanup) s->def->on_cleanup(&g_host_api, s->state);
   }
-  g_ui_hook_count = 0;
+  __atomic_store_n(&g_ui_hook_count, 0u, __ATOMIC_RELEASE);
   for (uint32_t i = dcnt; i > 0; i--) {
     close_dylib_handle(dsnap[i - 1].handle);
   }
