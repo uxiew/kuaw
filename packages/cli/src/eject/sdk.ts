@@ -10,6 +10,7 @@ export interface EjectOptions {
   dir: string;
   target?: 'ios' | 'android' | 'all';
   out?: string;
+  js?: string;
   exts?: readonly string[];
   prebuiltIos?: string;
   prebuiltAndroid?: string;
@@ -150,8 +151,9 @@ export function guardOverwrite(dir: string, target: EjectTarget, force: boolean,
   rmSync(dir, { recursive: true, force: true });
 }
 
-export function generateSyncScript(target: EjectTarget, appRelFromShell: string, exts: readonly string[]): string {
+export function generateSyncScript(target: EjectTarget, appRelFromShell: string, exts: readonly string[], js?: string): string {
   const extArgs = exts.length > 0 ? `, '--ext', ${JSON.stringify(exts.join(','))}` : '';
+  const jsArgs = js && js !== 'qjs' ? `, '--js', ${JSON.stringify(js)}` : '';
   return `#!/usr/bin/env node
 // 仅重新打包业务 .vue/.tsx 并刷新原生微内核产物，不覆盖手改的签名、权限清单或宿主入口代码。
 import { spawnSync } from 'node:child_process';
@@ -161,7 +163,7 @@ import { fileURLToPath } from 'node:url';
 const shellDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = resolve(shellDir, ${JSON.stringify(appRelFromShell)});
 const outRoot = resolve(shellDir, '..');
-const r = spawnSync('npx', ['kuaw', 'eject', appDir, '--target', ${JSON.stringify(target)}, '--out', outRoot, '--sync'${extArgs}], {
+const r = spawnSync('npx', ['kuaw', 'eject', appDir, '--target', ${JSON.stringify(target)}, '--out', outRoot, '--sync'${jsArgs}${extArgs}], {
   cwd: appDir,
   stdio: 'inherit',
 });

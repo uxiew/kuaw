@@ -3871,6 +3871,168 @@ static void m29_dylib_ext(void) {
      rej_empty && rej_missing && rej_nosym && rej_abi && async_ok && !strcmp(clean_buf, "clean_b;clean_a;"));
 }
 
+static void m30_wasm_ext(void) {
+  kuaw_ext_shutdown();
+  g_ut_done_cnt = 0;
+  bool reg_ok = kuaw_ext_register(kuaw_ext_wasm());
+
+  KuawExtResult ir = {0};
+  bool info_ok = reg_ok && kuaw_ext_call_sync("wasm", "info", "", 0, NULL, 0, &ir) &&
+                 ir.text && strstr(ir.text, "\"engine\":\"wamr\"") != NULL &&
+                 strstr(ir.text, "\"version\":\"2.4.6\"") != NULL &&
+                 strstr(ir.text, "\"fastInterp\":true") != NULL;
+  kuaw_ext_result_dispose(&ir);
+
+  const uint8_t bad_wasm[12] = {0x00, 0x61, 0x73, 0x6d, 0x99, 0x99, 0x99, 0x99, 0, 0, 0, 0};
+  KuawExtResult bad_r = {0};
+  bool rej_bad = !kuaw_ext_call_sync("wasm", "load", "", 0, bad_wasm, sizeof bad_wasm, &bad_r);
+  kuaw_ext_result_dispose(&bad_r);
+  ok("M30 ext-wasm 注册、WAMR 2.4.6 元数据探测与损坏字节码拒收通过", info_ok && rej_bad);
+
+  char c_path[256], wasm_path[256], cmd[768];
+  int pid = (int)getpid();
+  mkdir("/tmp/kuaw-build", 0755);
+  mkdir("/tmp/kuaw-build/test", 0755);
+  snprintf(c_path, sizeof c_path, "/tmp/kuaw-build/test/ut_m30_%d.c", pid);
+  snprintf(wasm_path, sizeof wasm_path, "/tmp/kuaw-build/test/ut_m30_%d.wasm", pid);
+  FILE *cf = fopen(c_path, "wb");
+  if (cf) {
+    fputs(
+      "#include <stdint.h>\n"
+      "#define EXP(n) __attribute__((export_name(n)))\n"
+      "EXP(\"add_i32\") int32_t add_i32(int32_t a, int32_t b) { return a + b; }\n"
+      "EXP(\"mul_i64\") int64_t mul_i64(int64_t a, int64_t b) { return a * b; }\n"
+      "EXP(\"mix_f64\") double mix_f64(double a, double b) { return a * 2.5 + b; }\n"
+      "EXP(\"trap_div0\") int32_t trap_div0(int32_t a, int32_t b) { return a / b; }\n"
+      "EXP(\"xor_buf\") uint32_t xor_buf(uint32_t in_off, uint32_t in_len, uint32_t out_off, uint32_t out_cap, int32_t key) {\n"
+      "  if (in_len > out_cap) in_len = out_cap;\n"
+      "  const uint8_t *s = (const uint8_t *)(uintptr_t)in_off;\n"
+      "  uint8_t *d = (uint8_t *)(uintptr_t)out_off;\n"
+      "  uint8_t k = (uint8_t)(key & 0xff);\n"
+      "  for (uint32_t i = 0; i < in_len; i++) d[i] = s[i] ^ k;\n"
+      "  return in_len;\n"
+      "}\n",
+      cf);
+    fclose(cf);
+  }
+  snprintf(cmd, sizeof cmd,
+           "ZIG_GLOBAL_CACHE_DIR=/tmp/kuaw-build/zig-cache ZIG_LOCAL_CACHE_DIR=/tmp/kuaw-build/zig-cache "
+           "zig cc -target wasm32-freestanding -O2 -nostdlib -Wl,--no-entry -Wl,--export-dynamic -Wl,-z,stack-size=32768 -Wl,--initial-memory=131072 -Wl,--max-memory=268435456 "
+           "'%s' -o '%s'",
+           c_path, wasm_path);
+  bool compiled = system(cmd) == 0;
+  uint8_t *wbytes = NULL;
+  size_t wlen = 0;
+  if (compiled) {
+    FILE *wf = fopen(wasm_path, "rb");
+    if (wf) {
+      fseek(wf, 0, SEEK_END);
+      long sz = ftell(wf);
+      fseek(wf, 0, SEEK_SET);
+      if (sz > 0) {
+        wbytes = (uint8_t *)malloc((size_t)sz);
+        if (wbytes) wlen = fread(wbytes, 1, (size_t)sz, wf);
+      }
+      fclose(wf);
+    }
+  }
+  unlink(c_path);
+  unlink(wasm_path);
+
+  KuawExtResult lr = {0};
+  bool load_ok = wbytes && wlen > 8 && kuaw_ext_call_sync("wasm", "load", "131072\t0\t64", 11, wbytes, wlen, &lr) &&
+                 lr.text && strstr(lr.text, "\"id\":1") != NULL &&
+                 strstr(lr.text, "\"name\":\"xor_buf\"") != NULL;
+  free(wbytes);
+  kuaw_ext_result_dispose(&lr);
+
+  // 1. i32 / i64 / f64 二进制槽位同步与后台 Worker 异步调用 + Trap 隔离恢复
+  uint8_t args_i32[16] = {0};
+  int32_t a32 = 19, b32 = 23, got32 = 0;
+  memcpy(args_i32, &a32, 4);
+  memcpy(args_i32 + 8, &b32, 4);
+  KuawExtResult cr32 = {0};
+  bool c32_ok = load_ok && kuaw_ext_call_sync("wasm", "call", "1\tadd_i32", 9, args_i32, 16, &cr32) &&
+                cr32.output.present && cr32.output.len == 9;
+  if (c32_ok) memcpy(&got32, cr32.output.data + 1, 4);
+  kuaw_ext_result_dispose(&cr32);
+
+  uint8_t args_i64[16] = {0};
+  int64_t a64 = 1000000007LL, b64 = 9LL, got64 = 0;
+  memcpy(args_i64, &a64, 8);
+  memcpy(args_i64 + 8, &b64, 8);
+  KuawExtResult cr64 = {0};
+  bool c64_ok = load_ok && ut_call_async_once("wasm", "call", "1\tmul_i64", args_i64, 16, &cr64) &&
+                cr64.output.present && cr64.output.len == 9;
+  if (c64_ok) memcpy(&got64, cr64.output.data + 1, 8);
+  kuaw_ext_result_dispose(&cr64);
+
+  uint8_t args_f64[16] = {0};
+  double af = 3.0, bf = 0.75, gotf = 0.0;
+  memcpy(args_f64, &af, 8);
+  memcpy(args_f64 + 8, &bf, 8);
+  KuawExtResult crf = {0};
+  bool cf_ok = load_ok && kuaw_ext_call_sync("wasm", "call", "1\tmix_f64", 9, args_f64, 16, &crf) &&
+               crf.output.present && crf.output.len == 9;
+  if (cf_ok) memcpy(&gotf, crf.output.data + 1, 8);
+  kuaw_ext_result_dispose(&crf);
+
+  uint8_t args_trap[16] = {0};
+  int32_t t1 = 10, t0 = 0;
+  memcpy(args_trap, &t1, 4);
+  memcpy(args_trap + 8, &t0, 4);
+  KuawExtResult crt = {0};
+  bool trap_caught = load_ok && !kuaw_ext_call_sync("wasm", "call", "1\ttrap_div0", 11, args_trap, 16, &crt);
+  kuaw_ext_result_dispose(&crt);
+
+  // Trap 后同一实例仍可继续正常调用
+  KuawExtResult cr_after = {0};
+  int32_t after32 = 0;
+  bool recover_ok = trap_caught && kuaw_ext_call_sync("wasm", "call", "1\tadd_i32", 9, args_i32, 16, &cr_after) &&
+                    cr_after.output.present && cr_after.output.len == 9;
+  if (recover_ok) memcpy(&after32, cr_after.output.data + 1, 4);
+  kuaw_ext_result_dispose(&cr_after);
+  ok("M30 WAMR i32/i64/f64 二进制槽位同步与 Worker 异步直调、除零 Trap 捕获及实例无损恢复全准确",
+     got32 == 42 && got64 == 9000000063LL && gotf == 8.25 && after32 == 42);
+
+  // 2. call_buf 跨多页自动扩容（192 KB 输入 + 192 KB 输出 > 初始 128 KB 线性内存）与后台 Worker 零拷贝返回
+  const size_t big_n = 192 * 1024;
+  uint8_t *big_in = (uint8_t *)malloc(big_n);
+  for (size_t i = 0; i < big_n; i++) big_in[i] = (uint8_t)(i & 0xff);
+  char cb_arg[128];
+  snprintf(cb_arg, sizeof cb_arg, "1\txor_buf\t%zu\t65536\t1\t90", big_n);
+  KuawExtResult cbr = {0};
+  bool cb_ok = load_ok && ut_call_async_once("wasm", "call_buf", cb_arg, big_in, big_n, &cbr) &&
+               cbr.output.present && cbr.output.len == big_n &&
+               cbr.text && (size_t)strtoull(cbr.text, NULL, 10) == big_n;
+  if (cb_ok) {
+    for (size_t i = 0; i < big_n; i += 4093) {
+      if (cbr.output.data[i] != (uint8_t)((i & 0xff) ^ 90)) { cb_ok = false; break; }
+    }
+  }
+  free(big_in);
+  kuaw_ext_result_dispose(&cbr);
+
+  // 3. 线性内存读写、越界拦截与模块卸载
+  const uint8_t poke[4] = {0xde, 0xad, 0xbe, 0xef};
+  KuawExtResult mw = {0}, mr = {0}, moob = {0}, mul = {0}, mdead = {0};
+  bool mem_ok = cb_ok &&
+                kuaw_ext_call_sync("wasm", "mem_write", "1\t1024", 6, poke, 4, &mw) &&
+                kuaw_ext_call_sync("wasm", "mem_read", "1\t1024\t4", 8, NULL, 0, &mr) &&
+                mr.output.present && mr.output.len == 4 && !memcmp(mr.output.data, poke, 4) &&
+                !kuaw_ext_call_sync("wasm", "mem_read", "1\t99999999\t16", 13, NULL, 0, &moob) &&
+                kuaw_ext_call_sync("wasm", "unload", "1", 1, NULL, 0, &mul) &&
+                mul.text && !strcmp(mul.text, "1") &&
+                !kuaw_ext_call_sync("wasm", "call", "1\tadd_i32", 9, args_i32, 16, &mdead);
+  kuaw_ext_result_dispose(&mw);
+  kuaw_ext_result_dispose(&mr);
+  kuaw_ext_result_dispose(&moob);
+  kuaw_ext_result_dispose(&mul);
+  kuaw_ext_result_dispose(&mdead);
+  kuaw_ext_shutdown();
+  ok("M30 WAMR call_buf 跨页自动扩容零拷贝批处理、线性内存越界护栏、模块卸载与 ASan 零泄漏清理通过", mem_ok);
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   numbers();
@@ -3907,6 +4069,7 @@ int main(void) {
   pty_surface_unit();
   m24_native_app_and_motion_loops();
   m29_dylib_ext();
+  m30_wasm_ext();
   shims();
   free(ed_text);
   free(clip_text);

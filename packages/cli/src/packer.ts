@@ -1,8 +1,8 @@
 // 无 C 编译器环境的秒级单文件封包器（kuaw pack）：
 // 仅用 Node.js（esbuild + Buffer + node:crypto SHA-256），把编译好的 Vue/TSX JS 包、窗口元数据与可选 KUAWEXT1 原生动态插件表直接注入预编译基底：
 // - 双档预编译基底：
-//   1) 默认标准档（kuaw-stub-std-*，~2.0 MB，甜点上限 < 10.0 MB）：预编入 sqlite、keychain、webview、K_SURFACE 与动态插件加载器，
-//      前端开发者无需安装任何 C/Zig/Rust 编译器，即可秒级封包常见桌面应用及 npm 多语言动态插件（kuawPlugin）；
+//   1) 默认标准档（kuaw-stub-std-*，~2.2 MB，甜点上限 < 10.0 MB）：预编入 sqlite、keychain、webview、wasm（WAMR 2.4.6）、K_SURFACE 与动态插件加载器，
+//      前端开发者无需安装任何 C/Zig/Rust 编译器，即可秒级封包常见桌面应用、WebAssembly 原生算力模块及 npm 多语言动态插件（kuawPlugin）；
 //   2) 极简裸核档（--slim -> kuaw-stub-*，~1.1 MB，红线 < 1.2 MB / 1.5 MB）：零可选扩展，微内核零膨胀。
 // - Windows PE64 / Linux ELF64：写入文件末尾 16 字节对齐 Overlay；
 // - macOS Mach-O 64：注入 __LINKEDIT 段并由纯 JS 生成 Apple Silicon CS_SuperBlob + CS_CodeDirectory (SHA-256 4KB 页哈希) ad-hoc 签名。
@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { buildNative, resolveExtensions } from '../../../native/scripts/build-native.mjs';
 import { audit } from './binary-audit.ts';
 import { extBudgetMb } from './build.ts';
-import { bundleApp, loweredNote, readApp } from './compiler.ts';
+import { bundleApp, loweredNote, normalizeJsEngine, readApp } from './compiler.ts';
 import { packJs } from './payload.ts';
 import { discoverPlugins, encodePluginsOverlay } from './plugins.ts';
 import { BUILD_DIR, CLI_VERSION, DIST, IN_REPO, ROOT } from './workspace.ts';
@@ -23,7 +23,7 @@ const MAGIC0 = 0x5741554b; // 'KUAW'
 const MAGIC1 = 0x4b434150; // 'PACK'
 const LIMIT = { macos: 1.2, windows: 1.5, linux: 1.2 };
 export const STANDARD_LIMIT_MB = 10.0;
-export const STANDARD_STUB_EXT_LIST = ['sqlite', 'keychain', 'webview'] as const;
+export const STANDARD_STUB_EXT_LIST = ['sqlite', 'keychain', 'webview', 'wasm'] as const;
 export const STANDARD_STUB_EXTS = new Set<string>(STANDARD_STUB_EXT_LIST);
 
 // 无扩展裸空壳原生代码段基线（MB）：当用户显式通过 --stub 传入预编入 sqlite/webview 等扩展的定制基底时，
@@ -48,6 +48,7 @@ export function normalizeExtId(raw: string): string {
   return low === 'ext-sqlite' || low === 'sqlite' ? 'sqlite'
     : low === 'ext-keychain' || low === 'keychain' ? 'keychain'
     : low === 'ext-webview' || low === 'webview' ? 'webview'
+    : low === 'ext-wasm' || low === 'wasm' ? 'wasm'
     : low === 'ext-pty' || low === 'pty' ? 'pty'
     : raw.trim();
 }
@@ -384,6 +385,7 @@ export interface PackOptions {
   arch?: TargetArch;
   stub?: string;
   slim?: boolean;
+  js?: string;
   exts?: readonly string[];
   plugins?: readonly string[];
   /** 是否把发现的动态插件以 KUAWEXT1 格式内嵌进单文件（默认 true；macOS .app 发行包将其放入 Contents/PlugIns/ 时设为 false） */
@@ -400,6 +402,12 @@ export async function packApp(opts: PackOptions) {
   if (opts.slim && opts.stub) throw Error('--slim 与 --stub 不能同时使用');
 
   const app = readApp(dir);
+  const jsEngine = opts.js ? normalizeJsEngine(opts.js) : app.js;
+  if (jsEngine !== 'qjs' && !opts.stub) {
+    throw Error(
+      `预编译空壳基底默认搭载 QuickJS-NG（qjs），切换 --js ${jsEngine} 请使用 kuaw build ${dir} --target ${target} --js ${jsEngine}，或通过 --stub 传入已编译好 ${jsEngine} 驱动的定制基底`,
+    );
+  }
   const mergedExts = [...new Set(
     [...app.extensions, ...(opts.exts ?? [])]
       .flatMap(x => String(x ?? '').split(','))
@@ -424,7 +432,7 @@ export async function packApp(opts: PackOptions) {
     const unsupported = mergedExts.filter(e => !STANDARD_STUB_EXTS.has(e));
     if (unsupported.length) {
       throw Error(
-        `默认标准预编译基底已内置 sqlite, keychain, webview 与动态插件加载器，但不包含静态 C 扩展（${unsupported.join(', ')}）。请改用 kuaw build ${dir} --target ${target} --ext ${mergedExts.join(',')}，将其封装为 kuawPlugin 动态包，或通过 --stub 指定定制基底`,
+        `默认标准预编译基底已内置 sqlite, keychain, webview, wasm 与动态插件加载器，但不包含静态 C 扩展（${unsupported.join(', ')}）。请改用 kuaw build ${dir} --target ${target} --ext ${mergedExts.join(',')}，将其封装为 kuawPlugin 动态包，或通过 --stub 指定定制基底`,
       );
     }
   }
@@ -475,7 +483,7 @@ export async function packApp(opts: PackOptions) {
       const nativeMb = nativeLen / (1024 * 1024);
       const bareBaseMb = target === 'windows' ? 1.15 : arch === 'arm64' ? 0.88 : 0.98;
       const stubDeltaMb = nativeMb > BARE_NATIVE_CEIL[target]
-        ? Math.max(0, Math.min(extBudgetMb(['sqlite', 'keychain', 'webview', 'pty'].map(id => ({ id })), target), nativeMb - bareBaseMb))
+        ? Math.max(0, Math.min(extBudgetMb(['sqlite', 'keychain', 'webview', 'wasm', 'pty'].map(id => ({ id })), target), nativeMb - bareBaseMb))
         : 0;
       const pluginMb = (pluginsOverlay?.length ?? 0) / (1024 * 1024);
       const extraMb = Math.max(declaredMb, hasEmbeddedSqlite ? 0.95 : 0, stubDeltaMb) + (pluginMb > 0 ? pluginMb + 0.15 : 0);

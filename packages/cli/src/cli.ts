@@ -12,16 +12,16 @@ const hostTarget = (): PackTarget => (process.platform === 'win32' ? 'windows' :
 
 const HELP = `用法：
   kuaw init <应用目录> [--title 标题] [--standalone]                                   一键生成纯 ESM + Vue 3 + .tsx 跨端起始项目（--standalone：脱离本仓库，用 npm 装依赖）
-  kuaw plugin-init <插件目录> [--lang rust|go|cpp|zig|c] [--name 插件名]                生成基于 kuaw_ext_v1 纯 C ABI 的多语言原生动态插件 npm 包脚手架
-  kuaw dev <应用目录> [--port 9229] [--ext sqlite,keychain,webview] [--plugin …]        开窗口、热更新、可断点（自动发现 node_modules 中的 kuawPlugin 动态插件）
+  kuaw plugin-init <插件目录> [--lang rust|go|cpp|zig|c|wasm] [--name 插件名]           生成基于 kuaw_ext_v1 多语言原生动态插件或跨五端 Wasm 算力包脚手架
+  kuaw dev <应用目录> [--port 9229] [--ext sqlite,keychain,webview,wasm] [--plugin …]   开窗口、热更新、可断点（自动发现 node_modules 中的 kuawPlugin 动态插件）
   kuaw pack <应用目录> [--target macos|windows|linux] [--arch x64|arm64] [--slim] [--plugin …] [--stub 基底] [--out 文件]
                                                                                       零 C 编译器秒级单文件封包（默认标准基底 < 10 MB 内置常用扩展与动态插件；--slim 切回 < 1.2 MB 极简裸核）
-  kuaw build <应用目录> [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain,webview|./plugin.c]
-                                                                                      从 C 源码全量编译单文件或原生库（支持按需静态编入 C 扩展）
-  kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--slim] [--ext …] [--plugin …] [--out <目录>]
+  kuaw build <应用目录> [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--js qjs|jsc|node] [--ext sqlite,keychain,webview,wasm|./plugin.c]
+                                                                                      从 C 源码全量编译单文件或原生库（支持切换 JS 引擎与静态编入 C 扩展）
+  kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--slim] [--js …] [--ext …] [--plugin …] [--out <目录>]
                                                                                       出正式安装包：.app/.dmg（动态插件入 Contents/PlugIns/ 并签名）、.exe/.zip、.deb/.tar.gz、.xcframework、.aar
                                                                                       （iOS / Android 没有工具链时用 --prebuilt-ios、--prebuilt-android 给现成的库）
-  kuaw eject [ios|android|all] <应用目录> [--target ios|android|all] [--ext …] [--out <目录>] [--force] [--sync]
+  kuaw eject [ios|android|all] <应用目录> [--target ios|android|all] [--js qjs|jsc] [--ext …] [--out <目录>] [--force] [--sync]
                                                                                       导出可独立上架的 Xcode（ios/）与 Android Studio/Gradle（android/）原生宿主壳工程
   kuaw update-keygen [--out <目录>]                                                    生成 @kuaw/updater 用的 Ed25519 私钥种子与客户端公钥
   kuaw update-sign --update-version <x.y.z> [--key <私钥>] [--base-url <URL>] [--app-id <id>] [--notes <说明>] [--out latest.json] <平台=文件|目录…>
@@ -89,6 +89,7 @@ export async function main(argv: string[]) {
       out: { type: 'string' },
       stub: { type: 'string' },
       slim: { type: 'boolean' },
+      js: { type: 'string' },
       host: { type: 'string' },
       title: { type: 'string' },
       name: { type: 'string' },
@@ -165,8 +166,9 @@ export async function main(argv: string[]) {
       version: standalone ? CLI_VERSION : undefined,
     });
     console.log(
-      `已初始化 kuaw 原生动态插件（${res.lang} -> kuaw_ext_v1）：${res.dir}（插件名 "${res.pluginId}"，${res.files.length} 个文件）\n` +
-      `  编译本机动态库：cd ${targetDir} && node scripts/build.mjs`,
+      res.lang === 'wasm'
+        ? `已初始化 kuaw 跨五端 WebAssembly 原生算力包（wasm -> WAMR 2.4.6）：${res.dir}（模块名 "${res.pluginId}"，${res.files.length} 个文件）\n  编译 .wasm 模块：cd ${targetDir} && node scripts/build.mjs`
+        : `已初始化 kuaw 原生动态插件（${res.lang} -> kuaw_ext_v1）：${res.dir}（插件名 "${res.pluginId}"，${res.files.length} 个文件）\n  编译本机动态库：cd ${targetDir} && node scripts/build.mjs`,
     );
     return;
   }
@@ -181,6 +183,7 @@ export async function main(argv: string[]) {
         dir: ejDir,
         target: ejTarget,
         out: v.out,
+        js: v.js,
         exts: v.ext,
         prebuiltIos: v['prebuilt-ios'],
         prebuiltAndroid: v['prebuilt-android'],
@@ -204,6 +207,7 @@ export async function main(argv: string[]) {
         arch: v.arch,
         out: v.out,
         slim: Boolean(v.slim),
+        js: v.js,
         exts: v.ext,
         plugins: v.plugin,
         prebuiltIos: v['prebuilt-ios'],
@@ -223,6 +227,7 @@ export async function main(argv: string[]) {
         arch: v.arch,
         stub: v.stub,
         slim: Boolean(v.slim),
+        js: v.js,
         exts: v.ext,
         plugins: v.plugin,
         out: v.out,
@@ -231,7 +236,7 @@ export async function main(argv: string[]) {
       if (target !== 'macos' && target !== 'windows' && target !== 'linux' && target !== 'ios' && target !== 'android') {
         throw Error('kuaw build 的 --target 要写 macos、windows、linux、ios 或 android');
       }
-      await build(dir, target, v.arch, v.out, v.ext);
+      await build(dir, target, v.arch, v.out, v.ext, v.js);
     }
   } catch (e) { throw Error(explain(e)); }
 }

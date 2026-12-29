@@ -37,7 +37,8 @@ add_library(kuaw SHARED
   "${KUAW_NATIVE_ROOT}/core/ws.c"
   "${KUAW_NATIVE_ROOT}/core/launch.c"
   "${KUAW_NATIVE_ROOT}/core/num.c"
-  "${KUAW_NATIVE_ROOT}/js/js.c"
+  "${KUAW_NATIVE_ROOT}/js/js_host.c"
+  "${KUAW_NATIVE_ROOT}/js/js_qjs.c"
   "${CMAKE_CURRENT_LIST_DIR}/android_jni.c"
   ${YOGA_SRCS}
   ${QJS_SRCS}
@@ -45,6 +46,7 @@ add_library(kuaw SHARED
 
 target_include_directories(kuaw PRIVATE
   "${KUAW_NATIVE_ROOT}/include"
+  "${KUAW_NATIVE_ROOT}/js"
   "${CMAKE_CURRENT_LIST_DIR}"
   "${YOGA_ROOT}"
   "${QJS_ROOT}"

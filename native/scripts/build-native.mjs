@@ -34,6 +34,11 @@ export const SQLITE_LOCK = {
   year: '2026',
   sha256: 'c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782',
 };
+export const WAMR_LOCK = {
+  repo: 'bytecodealliance/wasm-micro-runtime',
+  version: '2.4.6',
+  commit: '0fa421193212b3fb45c7f59ec53662cc2851fcc7', // WAMR-2.4.6 (Apache-2.0 WITH LLVM-exception)
+};
 // zig 默认把缓存写进家目录，一次几百 MB。这里是唯一启动 zig 的地方，全都强制指到 BUILD_DIR
 const ENV = { ...process.env, ZIG_GLOBAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache'), ZIG_LOCAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache') };
 const sha = s => createHash('sha256').update(s).digest('hex').slice(0, 16);
@@ -157,6 +162,13 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
       }
       continue;
     }
+    if (low === 'wasm' || low === 'ext-wasm') {
+      if (!seen.has('wasm')) {
+        seen.add('wasm');
+        out.push({ id: 'wasm', builtin: true, entrySym: 'kuaw_ext_wasm', file: join(NATIVE, 'ext/wasm/ext_wasm.c'), own: 1 });
+      }
+      continue;
+    }
     if (low === 'pty' || low === 'ext-pty') {
       if (!seen.has('pty')) {
         seen.add('pty');
@@ -178,9 +190,40 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
       }
       continue;
     }
-    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain、webview、pty，或传入自定义 .c/.cpp 插件源文件路径）`);
+    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain、webview、wasm、pty，或传入自定义 .c/.cpp 插件源文件路径）`);
   }
   return out;
+}
+
+export const fetchWamrSource = log => shared('wamr', () => fetchWamr(log));
+async function fetchWamr(log = () => {}) {
+  const { repo, commit } = WAMR_LOCK;
+  const dir = join(SRC, 'wamr'), stamp = join(dir, '.commit');
+  if (existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === commit && existsSync(join(dir, 'core/iwasm/include/wasm_export.h'))) return;
+  const mirror = process.env.KUAW_WAMR_TGZ?.trim();
+  const remote = `${['ht', 'tps:', '//'].join('')}codeload.github.com/${repo}/tar.gz/${commit}`;
+  const part = join(SRC, `wamr-${process.pid}`), tgz = `${part}.tar.gz`;
+  mkdirSync(part, { recursive: true });
+  if (mirror && existsSync(mirror)) {
+    writeFileSync(tgz, readFileSync(mirror));
+  } else {
+    log(`下载 ${repo}@${commit.slice(0, 7)}`);
+    for (let i = 1; ; i++) {
+      try {
+        const r = await fetch(mirror || remote);
+        if (!r.ok) throw Error(`HTTP ${r.status}`);
+        writeFileSync(tgz, Buffer.from(await r.arrayBuffer()));
+        break;
+      } catch (e) {
+        if (i === 3) throw Error(`下载 ${repo} 失败：${e.message}`);
+      }
+    }
+  }
+  await exec('tar', ['xzf', basename(tgz), '-C', basename(part), '--strip-components', '1'], {}, SRC);
+  writeFileSync(join(part, '.commit'), commit);
+  rmSync(tgz);
+  rmSync(dir, { recursive: true, force: true });
+  renameSync(part, dir);
 }
 
 export const fetchSqliteSource = log => shared('sqlite', () => fetchSqlite(log));
@@ -273,7 +316,7 @@ export function pruneBuildCache(maxAgeMs = 10 * 60_000, includeZigCache = false)
       }
     }
     const objRoot = join(BUILD_DIR, 'obj');
-    const hostObjRe = /^(js|headless|win|linux|ios|android_jni|mac|app)\.[0-9a-f]+\.o$/;
+    const hostObjRe = /^(js|js_host|js_qjs|js_jsc|js_node|ext_init|headless|win|linux|ios|android_jni|mac|app)\.[0-9a-f]+\.o$/;
     if (existsSync(objRoot)) {
       for (const sub of readdirSync(objRoot)) {
         const d = join(objRoot, sub);
@@ -305,7 +348,7 @@ export function pruneBuildCache(maxAgeMs = 10 * 60_000, includeZigCache = false)
 
 /**
  * @param {{ target?: 'macos'|'windows'|'linux'|'ios'|'android', arch?: 'x64'|'arm64', kind: 'host'|'app'|'stub'|'headless'|'unit'|'fuzz',
- *           bundle?: string, exts?: string | readonly string[], dynamicExt?: boolean, extBaseDir?: string, out: string, test?: boolean, sanitize?: boolean, simulator?: boolean,
+ *           bundle?: string, js?: 'qjs'|'jsc'|'node'|string, exts?: string | readonly string[], dynamicExt?: boolean, extBaseDir?: string, out: string, test?: boolean, sanitize?: boolean, simulator?: boolean,
  *           window?: { title: string, width: number, height: number }, opt?: string, log?: (s: string) => void }} o
  */
 export async function buildNative(o) {
@@ -318,16 +361,51 @@ export async function buildNative(o) {
   const arch = o.arch ?? (win ? 'x64' : (ios || android) ? 'arm64' : process.arch === 'arm64' ? 'arm64' : 'x64');
   const lib = kind === 'unit' || kind === 'fuzz', headless = kind === 'headless';
   const withJs = kind === 'app' || kind === 'stub' || headless || ios || android;
+  const jsEngine = String(o.js ?? 'qjs').trim().toLowerCase() || 'qjs';
+  if (jsEngine !== 'qjs' && jsEngine !== 'jsc' && jsEngine !== 'node') {
+    throw Error(`未知的 JS 引擎 "${o.js}"（仅支持 qjs、jsc 或 node）`);
+  }
+  if (withJs && jsEngine === 'jsc' && !mac && !ios) {
+    throw Error('--js jsc 仅支持 macOS 与 iOS 目标（复用系统 JavaScriptCore.framework）');
+  }
+  if (withJs && jsEngine === 'node' && (ios || android)) {
+    throw Error('--js node 仅支持桌面端（macos / windows / linux）外部 libnode Sidecar 加载');
+  }
   const resolvedExts = resolveExtensions(o.exts, o.extBaseDir);
   const withExt = lib || Boolean(o.dynamicExt) || resolvedExts.length > 0;
   const needSqlite = kind === 'unit' || resolvedExts.some(e => e.id === 'sqlite');
+  const needWamr = kind === 'unit' || resolvedExts.some(e => e.id === 'wasm');
   if (mac && process.platform !== 'darwin') throw Error('macOS 版只能在 macOS 上编');
   if (!mac && sanitize) throw Error('--sanitize 只支持 macOS 宿主目标');
   const needVt = (mac || win || linux) && (kind === 'unit' || resolvedExts.some(e => e.id === 'pty')); // 手机上起不了子进程，终端扩展只剩空壳，不链引擎
-  const [vt] = await Promise.all([needVt ? ensureGhosttyVt({ target, arch, root: SRC, exec, log }) : null, fetchSources(log), ...(needSqlite ? [fetchSqliteSource(log)] : [])]);
+  const [vt] = await Promise.all([
+    needVt ? ensureGhosttyVt({ target, arch, root: SRC, exec, log }) : null,
+    fetchSources(log),
+    ...(needSqlite ? [fetchSqliteSource(log)] : []),
+    ...(needWamr ? [fetchWamrSource(log)] : []),
+  ]);
   const vtFlags = vt ? ['-DGHOSTTY_STATIC', `-I${vt.include}`] : [];
 
   const S = n => join(SRC, n), t0 = performance.now();
+  const W = p => join(S('wamr'), 'core', p);
+  const wamrPlatDir = (mac || ios) ? 'darwin' : win ? 'windows' : android ? 'android' : 'linux';
+  const wamrInc = needWamr ? [
+    `-I${W('.')}`,
+    `-I${W('iwasm/include')}`,
+    `-I${W('iwasm/common')}`,
+    `-I${W('iwasm/interpreter')}`,
+    ...(!ios ? [`-I${W('iwasm/aot')}`] : []),
+    `-I${W('iwasm/libraries/libc-builtin')}`,
+    `-I${W('shared/include')}`,
+    `-I${W('shared/platform/include')}`,
+    `-I${W('shared/mem-alloc')}`,
+    `-I${W('shared/utils')}`,
+    `-I${W(`shared/platform/${wamrPlatDir}`)}`,
+  ] : [];
+  const wamrAotDefs = ios
+    ? ['-DWASM_ENABLE_AOT=0', '-DWASM_ENABLE_QUICK_AOT_ENTRY=0', '-DWASM_ENABLE_AOT_INTRINSICS=0']
+    : ['-DWASM_ENABLE_AOT=1', '-DWASM_ENABLE_QUICK_AOT_ENTRY=1', '-DWASM_ENABLE_AOT_INTRINSICS=1'];
+  const wamrExtFlags = needWamr ? [`-I${W('iwasm/include')}`, ...wamrAotDefs] : [];
   const zigTriple = win ? 'x86_64-windows-gnu' : `${arch === 'arm64' ? 'aarch64' : 'x86_64'}-linux-gnu.2.28`;
   const ndk = android ? findAndroidClang(arch) : null;
   const iosSdk = ios ? findIosSdk(!!o.simulator) : '';
@@ -406,11 +484,110 @@ export async function buildNative(o) {
     ];
     jobs.push(['q_sqlite3', join(S('sqlite'), 'sqlite3.c'), sqliteFlags, 0]);
   }
+  if (needWamr) {
+    const wamrArchDefs = arch === 'arm64'
+      ? ['-DBUILD_TARGET_AARCH64', '-DBUILD_TARGET="AARCH64"']
+      : ['-DBUILD_TARGET_X86_64', '-DBUILD_TARGET="X86_64"', ...((linux || android) ? ['-DWASM_DISABLE_WRITE_GS_BASE=1'] : [])];
+    const wamrPlatDefs = (mac || ios)
+      ? ['-DBH_PLATFORM_DARWIN', '-DWASM_HAVE_MREMAP=0']
+      : win
+        ? ['-DBH_PLATFORM_WINDOWS', '-DHAVE_STRUCT_TIMESPEC', '-D_WINSOCK_DEPRECATED_NO_WARNINGS', '-DWASM_HAVE_MREMAP=0']
+        : android
+          ? ['-DBH_PLATFORM_ANDROID', '-D_GNU_SOURCE', '-DWASM_HAVE_MREMAP=1']
+          : ['-DBH_PLATFORM_LINUX', '-D_GNU_SOURCE', '-DWASM_HAVE_MREMAP=1'];
+    const wamrCommonDefs = [
+      '-DBH_MALLOC=wasm_runtime_malloc',
+      '-DBH_FREE=wasm_runtime_free',
+      '-DWASM_ENABLE_INTERP=1',
+      '-DWASM_ENABLE_FAST_INTERP=1',
+      '-DWASM_ENABLE_BULK_MEMORY=1',
+      '-DWASM_ENABLE_REF_TYPES=1',
+      '-DWASM_ENABLE_LIBC_BUILTIN=1',
+      '-DWASM_DISABLE_HW_BOUND_CHECK=1',
+      '-DWASM_DISABLE_STACK_HW_BOUND_CHECK=1',
+      '-DWASM_ENABLE_MULTI_MODULE=1',
+      '-DWASM_ENABLE_SHARED_MEMORY=0',
+      '-DWASM_ENABLE_SHRUNK_MEMORY=0',
+      ...wamrArchDefs,
+      ...wamrAotDefs,
+      ...wamrPlatDefs,
+    ];
+    const wamrCFlags = ['-std=gnu99', '-w', ...wamrInc, ...wamrCommonDefs, ...((sanitize || win || linux) ? ['-fno-sanitize=undefined'] : [])];
+    const wamrAsmFlags = ['-w', ...wamrCommonDefs, ...((linux || android) ? ['-Wa,--noexecstack'] : [])];
+    const listC = sub => readdirSync(W(sub), { withFileTypes: true })
+      .filter(e => e.isFile() && e.name.endsWith('.c'))
+      .map(e => `${sub}/${e.name}`)
+      .sort();
+    const wamrCFiles = [
+      'shared/mem-alloc/mem_alloc.c',
+      ...listC('shared/mem-alloc/ems'),
+      ...listC('shared/utils'),
+      'iwasm/libraries/libc-builtin/libc_builtin_wrapper.c',
+      'iwasm/common/wasm_blocking_op.c',
+      'iwasm/common/wasm_c_api.c',
+      'iwasm/common/wasm_exec_env.c',
+      'iwasm/common/wasm_loader_common.c',
+      'iwasm/common/wasm_memory.c',
+      'iwasm/common/wasm_native.c',
+      'iwasm/common/wasm_runtime_common.c',
+      'iwasm/common/wasm_shared_memory.c',
+      'iwasm/interpreter/wasm_loader.c',
+      'iwasm/interpreter/wasm_runtime.c',
+      'iwasm/interpreter/wasm_interp_fast.c',
+      ...(!ios ? [
+        'iwasm/aot/aot_intrinsic.c',
+        'iwasm/aot/aot_loader.c',
+        'iwasm/aot/aot_runtime.c',
+        arch === 'arm64' ? 'iwasm/aot/arch/aot_reloc_aarch64.c' : 'iwasm/aot/arch/aot_reloc_x86_64.c',
+      ] : []),
+      ...((mac || ios) ? [
+        'shared/platform/darwin/platform_init.c',
+        'shared/platform/common/memory/mremap.c',
+        'shared/platform/common/posix/posix_blocking_op.c',
+        'shared/platform/common/posix/posix_malloc.c',
+        'shared/platform/common/posix/posix_sleep.c',
+        'shared/platform/common/posix/posix_thread.c',
+        'shared/platform/common/posix/posix_time.c',
+      ] : win ? [
+        'shared/platform/windows/platform_init.c',
+        'shared/platform/windows/win_clock.c',
+        'shared/platform/windows/win_malloc.c',
+        'shared/platform/windows/win_thread.c',
+        'shared/platform/windows/win_time.c',
+        'shared/platform/windows/win_util.c',
+        'shared/platform/common/memory/mremap.c',
+      ] : [
+        `shared/platform/${android ? 'android' : 'linux'}/platform_init.c`,
+        'shared/platform/common/posix/posix_blocking_op.c',
+        'shared/platform/common/posix/posix_malloc.c',
+        'shared/platform/common/posix/posix_memmap.c',
+        'shared/platform/common/posix/posix_sleep.c',
+        'shared/platform/common/posix/posix_thread.c',
+        'shared/platform/common/posix/posix_time.c',
+      ]),
+    ];
+    for (const rel of wamrCFiles) {
+      const hot = !sanitize && (rel.endsWith('wasm_interp_fast.c') || rel.endsWith('wasm_runtime.c'));
+      jobs.push([`w_${rel.replace(/\.c$/, '').replaceAll('/', '_')}`, W(rel), hot ? [...wamrCFlags, '-O3'] : wamrCFlags, 0]);
+    }
+    const invokeAsm = arch === 'arm64'
+      ? 'iwasm/common/arch/invokeNative_aarch64.s'
+      : win
+        ? 'iwasm/common/arch/invokeNative_mingw_x64.s'
+        : 'iwasm/common/arch/invokeNative_em64.s';
+    jobs.push([`w_${basename(invokeAsm, '.s')}`, W(invokeAsm), wamrAsmFlags, 0]);
+    if (mac || ios) {
+      jobs.push(['ext_wamr_apple_mm', 'ext/wasm/wamr_apple_memmap.c', ['-std=gnu11', ...warn, ...wamrInc, ...wamrCommonDefs], 1]);
+    } else if (win) {
+      jobs.push(['ext_wamr_win_mm', 'ext/wasm/wamr_win_memmap.c', ['-std=gnu11', ...warn, ...wamrInc, ...wamrCommonDefs], 1]);
+    }
+  }
   if (kind === 'unit') {
     jobs.push(
       ['ext_sqlite', 'ext/sqlite/ext_sqlite.c', ['-std=gnu11', ...warn, ...mobDefs, ...extDefs], 1],
       ['ext_keychain', 'ext/keychain/ext_keychain.c', ['-std=gnu11', ...warn, ...mobDefs, ...extDefs], 1],
       ['ext_webview', 'ext/webview/ext_webview.c', ['-std=gnu11', ...warn, ...mobDefs, ...extDefs], 1],
+      ['ext_wasm', 'ext/wasm/ext_wasm.c', ['-std=gnu11', ...warn, ...mobDefs, ...extDefs, ...wamrExtFlags], 1],
       ['ext_pty', 'ext/pty/ext_pty.c', ['-std=gnu11', ...warn, ...mobDefs, ...extDefs, ...vtFlags], 1],
     );
   }
@@ -424,17 +601,22 @@ export async function buildNative(o) {
     jobs.push(['ext_init', initFile, ['-std=gnu11', ...warn], 2]);
     for (const e of resolvedExts) {
       const isCxx = /\.(cc|cpp)$/i.test(e.file);
-      const eFlags = [...(isCxx ? CXX : ['-std=gnu11']), ...warn, ...mobDefs, ...extDefs, ...(e.id === 'pty' ? vtFlags : [])];
+      const eFlags = [...(isCxx ? CXX : ['-std=gnu11']), ...warn, ...mobDefs, ...extDefs, ...(e.id === 'pty' ? vtFlags : []), ...(e.id === 'wasm' ? wamrExtFlags : [])];
       jobs.push([`ext_${e.id}`, e.own === 1 ? relative(NATIVE, e.file) : e.file, eFlags, e.own]);
     }
   }
   for (const f of walk(join(S('yoga'), 'yoga')).filter(f => f.endsWith('.cpp'))) jobs.push([`y_${basename(f, '.cpp')}`, f, [...CXX, '-w']]);
   if (withJs) {
-    // quickjs.c 的 JSON.parse 用 strtod 读小数，系统区域是德语时 1.5 会读成 1，换成不受影响的那个。mingw 的头文件把 strtod 包了一层，要换里面那个
-    for (const f of ['quickjs', 'libregexp', 'libunicode', 'dtoa']) {
-      jobs.push([`q_${f}`, join(S('quickjs'), `${f}.c`), ['-std=c11', '-D_GNU_SOURCE', '-w', ...(f === 'quickjs' ? [win ? '-D__mingw_strtod=kuaw_strtod' : '-Dstrtod=kuaw_strtod'] : []), ...((sanitize || win || linux) ? ['-fno-sanitize=undefined'] : [])]]);
+    if (jsEngine === 'qjs') {
+      // quickjs.c 的 JSON.parse 用 strtod 读小数，系统区域是德语时 1.5 会读成 1，换成不受影响的那个。mingw 的头文件把 strtod 包了一层，要换里面那个
+      for (const f of ['quickjs', 'libregexp', 'libunicode', 'dtoa']) {
+        jobs.push([`q_${f}`, join(S('quickjs'), `${f}.c`), ['-std=c11', '-D_GNU_SOURCE', '-w', ...(f === 'quickjs' ? [win ? '-D__mingw_strtod=kuaw_strtod' : '-Dstrtod=kuaw_strtod'] : []), ...((sanitize || win || linux) ? ['-fno-sanitize=undefined'] : [])]]);
+      }
     }
-    jobs.push(['js', 'js/js.c', ['-std=gnu11', ...warn, ...defs], 1]);
+    jobs.push(
+      ['js_host', 'js/js_host.c', ['-std=gnu11', ...warn, ...defs], 1],
+      [`js_${jsEngine}`, `js/js_${jsEngine}.c`, ['-std=gnu11', ...warn, ...defs], 1],
+    );
   }
   if (lib) jobs.push([kind, `tests/${kind}.c`, ['-std=gnu11', ...warn, '-Wno-unused-value', '-Wno-comma', ...mobDefs, ...extDefs, ...vtFlags], 1]);
   else if (headless) jobs.push(['headless', 'headless/headless.c', ['-std=gnu11', ...warn, ...defs], 1]);
@@ -455,7 +637,7 @@ export async function buildNative(o) {
   const objs = jobs.map(([n, f, flags, own]) => {
     const src = own === 1 ? join(NATIVE, f) : f, args = [...base, ...inc, ...flags];
     const compiler = (android && src.endsWith('.cpp')) ? ndk.cxx : cc;
-    const lockStamp = LOCK.yoga.commit + LOCK.quickjs.commit + SQLITE_LOCK.sha256;
+    const lockStamp = n.startsWith('w_') ? WAMR_LOCK.commit : LOCK.yoga.commit + LOCK.quickjs.commit + SQLITE_LOCK.sha256;
     return { n, src, args, compiler, obj: join(dir, `${n}.${sha([compiler, ...args, own ? readFileSync(src, 'utf8') + H : lockStamp].join('\0'))}.o`) };
   });
   const todo = objs.filter(j => !existsSync(j.obj));
@@ -484,10 +666,21 @@ export async function buildNative(o) {
     await exec('ar', ['rcs', out, ...files]);
   } else {
     const guiFw = (lib || headless) ? [] : ['-framework', 'AppKit', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'QuartzCore', '-framework', 'IOSurface'];
-    await exec(cc, [...base.filter(a => a !== '-g'), ...guiFw, '-lc++', '-Wl,-dead_strip', ...files, '-o', out]);
+    const jscFw = (withJs && jsEngine === 'jsc') ? ['-framework', 'JavaScriptCore'] : [];
+    await exec(cc, [...base.filter(a => a !== '-g'), ...guiFw, ...jscFw, '-lc++', '-Wl,-dead_strip', ...files, '-o', out]);
     if (!sanitize && !lib) {
       await exec('strip', [out]);
-      await exec('codesign', ['-s', '-', '-f', out]);
+      if (withJs && jsEngine === 'jsc') {
+        mkdirSync(GEN, { recursive: true });
+        const ent = join(GEN, 'jsc-jit.entitlements');
+        writeFileSync(
+          ent,
+          '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>\n',
+        );
+        await exec('codesign', ['-s', '-', '-f', '--entitlements', ent, out]);
+      } else {
+        await exec('codesign', ['-s', '-', '-f', out]);
+      }
     }
   }
   return { out, bytes: statSync(out).size, compiled, reused: objs.length - compiled, objBytes: files.reduce((s, f) => s + statSync(f).size, 0), compileMs: Math.round(t1 - t0), linkMs: Math.round(performance.now() - t1) };
@@ -498,7 +691,10 @@ export async function buildNative(o) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2), has = f => rest.includes(f), val = f => (has(f) ? rest[rest.indexOf(f) + 1] : undefined);
   try {
-    if (cmd === 'src') await fetchSources(console.log);
+    if (cmd === 'src') {
+      await fetchSources(console.log);
+      if (has('--all')) await Promise.all([fetchSqliteSource(console.log), fetchWamrSource(console.log)]);
+    }
     else if (cmd === 'clean-cache') {
       pruneBuildCache(0, has('--all'));
       console.log(`已回收到期临时构建缓存（${BUILD_DIR}）`);
@@ -520,6 +716,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         arch,
         kind,
         bundle: val('--bundle'),
+        js: val('--js'),
         exts: extArgs,
         dynamicExt: has('--dynamic-ext'),
         test: has('--test'),

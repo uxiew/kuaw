@@ -1,8 +1,9 @@
 // iOS 原生宿主壳工程导出策略：生成确定性 Xcode 工程（.xcodeproj + xcscheme）、SceneDelegate、
 // App Store 隐私清单 PrivacyInfo.xcprivacy、无透明通道 1024×1024 图标及 KuawCore.xcframework。
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { basename, extname, join, relative } from 'node:path';
 import { opaquePng } from '../icon.ts';
 import { NoToolchain, writeIosXcframework, type ReleaseMeta } from '../release.ts';
 import { ROOT } from '../workspace.ts';
@@ -19,7 +20,14 @@ function pbxStr(s: string): string {
   return /^[A-Za-z0-9_./]+$/.test(s) ? s : `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-function generateIosPbxproj(projName: string, bundleId: string, marketingVersion: string, buildVersion: number, exts: readonly string[]): string {
+function generateIosPbxproj(
+  projName: string,
+  bundleId: string,
+  marketingVersion: string,
+  buildVersion: number,
+  exts: readonly string[],
+  jsEngine = 'qjs',
+): string {
   const sysFrameworks = [
     'UIKit',
     'Foundation',
@@ -29,6 +37,7 @@ function generateIosPbxproj(projName: string, bundleId: string, marketingVersion
     'ImageIO',
     'Security',
     ...(exts.includes('webview') ? ['WebKit'] : []),
+    ...(jsEngine === 'jsc' ? ['JavaScriptCore'] : []),
   ];
 
   const ID = {
@@ -413,7 +422,7 @@ export async function ejectIos(
   }
 
   if (!opts.syncOnly) {
-    putFile(iosDir, `${projName}.xcodeproj/project.pbxproj`, generateIosPbxproj(projName, m.appId, marketing, versionCode, m.exts));
+    putFile(iosDir, `${projName}.xcodeproj/project.pbxproj`, generateIosPbxproj(projName, m.appId, marketing, versionCode, m.exts, m.js));
     putFile(iosDir, `${projName}.xcodeproj/xcshareddata/xcschemes/${projName}.xcscheme`, generateIosScheme(projName));
 
     putFile(
@@ -614,7 +623,61 @@ int main(int argc, char *argv[]) {
 `,
     );
     const appRel = relative(iosDir, m.app.dir).replaceAll('\\', '/') || '..';
-    putFile(iosDir, 'scripts/sync-bundle.mjs', generateSyncScript('ios', appRel, m.exts), 0o755);
+    putFile(iosDir, 'scripts/sync-bundle.mjs', generateSyncScript('ios', appRel, m.exts, m.js), 0o755);
+    if (m.exts.includes('wasm')) {
+      putFile(
+        iosDir,
+        'scripts/compile-wasm-aot.mjs',
+        `#!/usr/bin/env node
+// iOS App Store 合规静态 AOT 编译辅助脚本（零 MAP_JIT / 零动态代码生成）：
+// 若本机安装了 Bytecode Alliance wamrc，可将 .wasm 预编译为 arm64 原生目标文件（.o），直接静态链入 Xcode App Target；
+// 未安装 wamrc 时，KuawCore.xcframework 内置的 WAMR 2.4.6 Fast Interpreter 亦可零 JIT 直接执行 .wasm 字节码。
+import { spawnSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { basename, dirname, extname, resolve } from 'node:path';
+
+const [input, output] = process.argv.slice(2);
+if (!input) {
+  console.error('用法: node scripts/compile-wasm-aot.mjs <module.wasm> [out.o]');
+  process.exit(1);
+}
+const src = resolve(input);
+const stem = basename(src, extname(src));
+const dst = resolve(output ?? \`WasmAot/\${stem}.o\`);
+mkdirSync(dirname(dst), { recursive: true });
+const wamrc = process.env.KUAW_WAMRC || 'wamrc';
+const r = spawnSync(wamrc, ['--target=aarch64', '--format=object', '-o', dst, src], { stdio: 'inherit' });
+if (r.error && r.error.code === 'ENOENT') {
+  console.error('未检测到 wamrc：iOS 端将自动回退至 KuawCore 内置零 JIT WAMR Fast Interpreter 执行 .wasm。');
+  process.exit(2);
+}
+process.exit(r.status ?? 1);
+`,
+        0o755,
+      );
+    }
+  }
+
+  if (m.exts.includes('wasm')) {
+    const wamrc = process.env.KUAW_WAMRC || 'wamrc';
+    const hasWamrc = spawnSync(wamrc, ['--version'], { encoding: 'utf8' }).status === 0;
+    const skipDirs = new Set(['node_modules', '.git', 'ios', 'android', 'dist']);
+    const findWasm = (d: string): string[] => {
+      if (!existsSync(d)) return [];
+      return readdirSync(d, { withFileTypes: true }).flatMap(e => {
+        if (e.isDirectory()) return skipDirs.has(e.name) ? [] : findWasm(join(d, e.name));
+        return e.isFile() && e.name.endsWith('.wasm') ? [join(d, e.name)] : [];
+      });
+    };
+    const wasmFiles = findWasm(m.app.dir);
+    if (hasWamrc && wasmFiles.length > 0) {
+      const aotDir = join(iosDir, 'WasmAot');
+      mkdirSync(aotDir, { recursive: true });
+      for (const wf of wasmFiles) {
+        const outObj = join(aotDir, `${basename(wf, extname(wf))}.o`);
+        spawnSync(wamrc, ['--target=aarch64', '--format=object', '-o', outObj, wf], { stdio: 'ignore' });
+      }
+    }
   }
 
   return {

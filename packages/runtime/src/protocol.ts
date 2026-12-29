@@ -62,6 +62,7 @@ export const ACK_FORCE = 0xffffffff, ROOT = 1;
 export interface KuawHost {
   now(): number;
   cpu(): number;
+  jsEngine?(): string;
   log(s: string): void;
   mem(): number;
   readFile(path: string): string | null;

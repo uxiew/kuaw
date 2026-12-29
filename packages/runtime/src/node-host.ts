@@ -21,6 +21,7 @@ if (NodeWebSocket) globalThis.WebSocket = class WebSocket extends NodeWebSocket 
 globalThis.kuaw = {
   now: () => Number(process.hrtime.bigint()),
   cpu: () => process.cpuUsage().user * 1e3,
+  jsEngine: () => 'node-dev',
   log: s => console.error(s),
   mem: () => process.memoryUsage().heapUsed,
   readFile(path) {

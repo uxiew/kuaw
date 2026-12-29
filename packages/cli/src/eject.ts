@@ -25,7 +25,7 @@ export async function eject(opts: EjectOptions): Promise<EjectResult> {
   if (target !== 'ios' && target !== 'android' && target !== 'all') {
     throw Error('kuaw eject 的 --target 只能是 ios、android 或 all');
   }
-  const m = readMeta({ dir: opts.dir, exts: opts.exts });
+  const m = readMeta({ dir: opts.dir, exts: opts.exts, js: opts.js });
   const outRoot = resolve(opts.out ?? m.app.dir);
   const log = opts.quiet ? () => {} : console.log;
 

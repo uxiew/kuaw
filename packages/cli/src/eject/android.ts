@@ -2,7 +2,7 @@
 // R8 混淆规则、自适应图标、dev.kuaw.KuawView 桥接视图及预编译 libkuaw.so / CMake 源码回退构建。
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
-import { CORE_SOURCES, LOCK, resolveExtensions, SQLITE_LOCK } from '../../../../native/scripts/build-native.mjs';
+import { CORE_SOURCES, LOCK, resolveExtensions, SQLITE_LOCK, WAMR_LOCK } from '../../../../native/scripts/build-native.mjs';
 import { bundleApp } from '../compiler.ts';
 import { packJs } from '../payload.ts';
 import { NoToolchain, resolveAndroidSo, type ReleaseMeta } from '../release.ts';
@@ -22,7 +22,9 @@ export function stageAndroidCppSources(m: ReleaseMeta, cppDir: string, jsBytes: 
     'core/internal.h',
     'core/net.h',
     ...CORE_SOURCES,
-    'js/js.c',
+    'js/js_host.h',
+    'js/js_host.c',
+    'js/js_qjs.c',
     'platform/android/android_jni.c',
     'platform/android/jni_abi.h',
   ]) {
@@ -66,6 +68,7 @@ export function stageAndroidCppSources(m: ReleaseMeta, cppDir: string, jsBytes: 
   );
 
   const needSqlite = resolvedExts.some(e => e.id === 'sqlite');
+  const needWamr = resolvedExts.some(e => e.id === 'wasm');
   const coreSrcLines = CORE_SOURCES.map(rel => `  "\${CMAKE_CURRENT_LIST_DIR}/${rel}"`).join('\n');
   const extSrcLines = resolvedExts.length > 0
     ? [
@@ -73,18 +76,20 @@ export function stageAndroidCppSources(m: ReleaseMeta, cppDir: string, jsBytes: 
         '  "${CMAKE_CURRENT_LIST_DIR}/kuaw_ext_init.c"',
         ...stagedExtSrcs.map(rel => `  "\${CMAKE_CURRENT_LIST_DIR}/${rel}"`),
         ...(needSqlite ? ['  "${SQLITE_ROOT}/sqlite3.c"'] : []),
+        ...(needWamr ? ['  ${WAMR_SRCS}'] : []),
       ].join('\n')
     : '';
 
   const yogaUrl = `${HS}codeload.github.com/${LOCK.yoga.repo}/tar.gz/${LOCK.yoga.commit}`;
   const qjsUrl = `${HS}codeload.github.com/${LOCK.quickjs.repo}/tar.gz/${LOCK.quickjs.commit}`;
   const sqliteUrl = `${HS}www.sqlite.org/${SQLITE_LOCK.year}/sqlite-amalgamation-${SQLITE_LOCK.version}.zip`;
+  const wamrUrl = `${HS}codeload.github.com/${WAMR_LOCK.repo}/tar.gz/${WAMR_LOCK.commit}`;
 
   putFile(
     cppDir,
     'CMakeLists.txt',
     `cmake_minimum_required(VERSION 3.22)
-project(kuaw_android LANGUAGES C CXX)
+project(kuaw_android LANGUAGES C CXX ASM)
 include(FetchContent)
 
 if(DEFINED ENV{KUAW_BUILD_DIR})
@@ -117,6 +122,80 @@ else()
   set(SQLITE_ROOT "\${kuaw_sqlite_SOURCE_DIR}")
 endif()
 ` : ''}
+${needWamr ? `
+if(EXISTS "\${KUAW_CACHE_SRC}/wamr/core/iwasm/include/wasm_export.h")
+  set(WAMR_ROOT "\${KUAW_CACHE_SRC}/wamr")
+else()
+  FetchContent_Declare(kuaw_wamr URL "${wamrUrl}")
+  FetchContent_MakeAvailable(kuaw_wamr)
+  set(WAMR_ROOT "\${kuaw_wamr_SOURCE_DIR}")
+endif()
+file(GLOB WAMR_EMS_SRCS "\${WAMR_ROOT}/core/shared/mem-alloc/ems/*.c")
+file(GLOB WAMR_UTIL_SRCS "\${WAMR_ROOT}/core/shared/utils/*.c")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+  set(WAMR_ARCH_SRCS
+    "\${WAMR_ROOT}/core/iwasm/aot/arch/aot_reloc_aarch64.c"
+    "\${WAMR_ROOT}/core/iwasm/common/arch/invokeNative_aarch64.s"
+  )
+  set(WAMR_ARCH_DEFS BUILD_TARGET_AARCH64=1 BUILD_TARGET="AARCH64")
+else()
+  set(WAMR_ARCH_SRCS
+    "\${WAMR_ROOT}/core/iwasm/aot/arch/aot_reloc_x86_64.c"
+    "\${WAMR_ROOT}/core/iwasm/common/arch/invokeNative_em64.s"
+  )
+  set(WAMR_ARCH_DEFS BUILD_TARGET_X86_64=1 BUILD_TARGET="X86_64" WASM_DISABLE_WRITE_GS_BASE=1)
+endif()
+if(APPLE)
+  set(WAMR_PLAT_DIR "darwin")
+  set(WAMR_PLAT_DEFS BH_PLATFORM_DARWIN=1 WASM_HAVE_MREMAP=0)
+  set(WAMR_PLAT_SRCS
+    "\${WAMR_ROOT}/core/shared/platform/darwin/platform_init.c"
+    "\${WAMR_ROOT}/core/shared/platform/common/memory/mremap.c"
+    "\${CMAKE_CURRENT_LIST_DIR}/ext/wasm/wamr_apple_memmap.c"
+  )
+elseif(ANDROID)
+  set(WAMR_PLAT_DIR "android")
+  set(WAMR_PLAT_DEFS BH_PLATFORM_ANDROID=1 WASM_HAVE_MREMAP=1)
+  set(WAMR_PLAT_SRCS
+    "\${WAMR_ROOT}/core/shared/platform/android/platform_init.c"
+    "\${WAMR_ROOT}/core/shared/platform/common/posix/posix_memmap.c"
+  )
+else()
+  set(WAMR_PLAT_DIR "linux")
+  set(WAMR_PLAT_DEFS BH_PLATFORM_LINUX=1 WASM_HAVE_MREMAP=1)
+  set(WAMR_PLAT_SRCS
+    "\${WAMR_ROOT}/core/shared/platform/linux/platform_init.c"
+    "\${WAMR_ROOT}/core/shared/platform/common/posix/posix_memmap.c"
+  )
+endif()
+set(WAMR_SRCS
+  "\${WAMR_ROOT}/core/shared/mem-alloc/mem_alloc.c"
+  \${WAMR_EMS_SRCS}
+  \${WAMR_UTIL_SRCS}
+  "\${WAMR_ROOT}/core/iwasm/libraries/libc-builtin/libc_builtin_wrapper.c"
+  "\${WAMR_ROOT}/core/iwasm/common/wasm_blocking_op.c"
+  "\${WAMR_ROOT}/core/iwasm/common/wasm_c_api.c"
+  "\${WAMR_ROOT}/core/iwasm/common/wasm_exec_env.c"
+  "\${WAMR_ROOT}/core/iwasm/common/wasm_loader_common.c"
+  "\${WAMR_ROOT}/core/iwasm/common/wasm_memory.c"
+  "\${WAMR_ROOT}/core/iwasm/common/wasm_native.c"
+  "\${WAMR_ROOT}/core/iwasm/common/wasm_runtime_common.c"
+  "\${WAMR_ROOT}/core/iwasm/common/wasm_shared_memory.c"
+  "\${WAMR_ROOT}/core/iwasm/interpreter/wasm_loader.c"
+  "\${WAMR_ROOT}/core/iwasm/interpreter/wasm_runtime.c"
+  "\${WAMR_ROOT}/core/iwasm/interpreter/wasm_interp_fast.c"
+  "\${WAMR_ROOT}/core/iwasm/aot/aot_intrinsic.c"
+  "\${WAMR_ROOT}/core/iwasm/aot/aot_loader.c"
+  "\${WAMR_ROOT}/core/iwasm/aot/aot_runtime.c"
+  "\${WAMR_ROOT}/core/shared/platform/common/posix/posix_blocking_op.c"
+  "\${WAMR_ROOT}/core/shared/platform/common/posix/posix_malloc.c"
+  "\${WAMR_ROOT}/core/shared/platform/common/posix/posix_sleep.c"
+  "\${WAMR_ROOT}/core/shared/platform/common/posix/posix_thread.c"
+  "\${WAMR_ROOT}/core/shared/platform/common/posix/posix_time.c"
+  \${WAMR_PLAT_SRCS}
+  \${WAMR_ARCH_SRCS}
+)
+` : ''}
 file(GLOB_RECURSE YOGA_SRCS "\${YOGA_ROOT}/yoga/*.cpp")
 set(QJS_SRCS
   "\${QJS_ROOT}/quickjs.c"
@@ -127,7 +206,8 @@ set(QJS_SRCS
 
 add_library(kuaw SHARED
 ${coreSrcLines}
-  "\${CMAKE_CURRENT_LIST_DIR}/js/js.c"
+  "\${CMAKE_CURRENT_LIST_DIR}/js/js_host.c"
+  "\${CMAKE_CURRENT_LIST_DIR}/js/js_qjs.c"
   "\${CMAKE_CURRENT_LIST_DIR}/platform/android/android_jni.c"
 ${extSrcLines ? `${extSrcLines}\n` : ''}  \${YOGA_SRCS}
   \${QJS_SRCS}
@@ -135,9 +215,10 @@ ${extSrcLines ? `${extSrcLines}\n` : ''}  \${YOGA_SRCS}
 
 target_include_directories(kuaw PRIVATE
   "\${CMAKE_CURRENT_LIST_DIR}/include"
+  "\${CMAKE_CURRENT_LIST_DIR}/js"
   "\${CMAKE_CURRENT_LIST_DIR}/platform/android"
   "\${YOGA_ROOT}"
-  "\${QJS_ROOT}"${needSqlite ? '\n  "${SQLITE_ROOT}"' : ''}
+  "\${QJS_ROOT}"${needSqlite ? '\n  "${SQLITE_ROOT}"' : ''}${needWamr ? '\n  "${WAMR_ROOT}/core"\n  "${WAMR_ROOT}/core/iwasm/include"\n  "${WAMR_ROOT}/core/iwasm/common"\n  "${WAMR_ROOT}/core/iwasm/interpreter"\n  "${WAMR_ROOT}/core/iwasm/aot"\n  "${WAMR_ROOT}/core/iwasm/libraries/libc-builtin"\n  "${WAMR_ROOT}/core/shared/include"\n  "${WAMR_ROOT}/core/shared/platform/include"\n  "${WAMR_ROOT}/core/shared/mem-alloc"\n  "${WAMR_ROOT}/core/shared/utils"\n  "${WAMR_ROOT}/core/shared/platform/${WAMR_PLAT_DIR}"' : ''}
 )
 
 target_compile_definitions(kuaw PRIVATE
@@ -145,7 +226,7 @@ target_compile_definitions(kuaw PRIVATE
   NDEBUG
   KUAW_MOBILE_HOST=1
   KUAW_BUNDLE="\${CMAKE_CURRENT_LIST_DIR}/kuaw_bundle.h"
-  KUAW_CONFIG="\${CMAKE_CURRENT_LIST_DIR}/kuaw_config.h"${resolvedExts.length > 0 ? '\n  KUAW_WITH_EXT=1\n  KUAW_HAS_COMPILED_EXTS=1' : ''}${needSqlite ? '\n  SQLITE_THREADSAFE=2\n  SQLITE_ENABLE_FTS5=1\n  SQLITE_ENABLE_JSON1=1' : ''}
+  KUAW_CONFIG="\${CMAKE_CURRENT_LIST_DIR}/kuaw_config.h"${resolvedExts.length > 0 ? '\n  KUAW_WITH_EXT=1\n  KUAW_HAS_COMPILED_EXTS=1' : ''}${needSqlite ? '\n  SQLITE_THREADSAFE=2\n  SQLITE_ENABLE_FTS5=1\n  SQLITE_ENABLE_JSON1=1' : ''}${needWamr ? '\n  BH_MALLOC=wasm_runtime_malloc\n  BH_FREE=wasm_runtime_free\n  WASM_ENABLE_INTERP=1\n  WASM_ENABLE_FAST_INTERP=1\n  WASM_ENABLE_AOT=1\n  WASM_ENABLE_QUICK_AOT_ENTRY=1\n  WASM_ENABLE_AOT_INTRINSICS=1\n  WASM_ENABLE_BULK_MEMORY=1\n  WASM_ENABLE_REF_TYPES=1\n  WASM_ENABLE_LIBC_BUILTIN=1\n  WASM_DISABLE_HW_BOUND_CHECK=1\n  WASM_DISABLE_STACK_HW_BOUND_CHECK=1\n  WASM_ENABLE_MULTI_MODULE=1\n  WASM_ENABLE_SHARED_MEMORY=0\n  WASM_ENABLE_SHRUNK_MEMORY=0\n  ${WAMR_PLAT_DEFS}\n  ${WAMR_ARCH_DEFS}' : ''}
 )
 
 set_target_properties(kuaw PROPERTIES C_STANDARD 11 C_EXTENSIONS ON CXX_STANDARD 20)

@@ -43,7 +43,7 @@ jobs:
           node tests/run.mjs \
             build-native build-macos build-windows build-linux \
             unit types fuzz-1 fuzz-2 \
-            headless asan-headless pack m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m21 m22 m24 m25 m26 m27 m28 m29 hygiene
+            headless asan-headless pack m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m21 m22 m24 m25 m26 m27 m28 m29 m30 hygiene
 
       - name: Build and audit prebuilt zero-compiler stubs (Slim + Standard across macOS / Windows / Linux)
         run: |
@@ -53,11 +53,11 @@ jobs:
           node native/scripts/build-native.mjs windows --arch x64 --stub --out /tmp/kuaw-stubs/kuaw-stub-windows-x64.exe
           node native/scripts/build-native.mjs linux --arch x64 --stub --out /tmp/kuaw-stubs/kuaw-stub-linux-x64
           node native/scripts/build-native.mjs linux --arch arm64 --stub --out /tmp/kuaw-stubs/kuaw-stub-linux-arm64
-          node native/scripts/build-native.mjs macos --arch arm64 --stub --ext sqlite,keychain,webview --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-macos-arm64
-          node native/scripts/build-native.mjs macos --arch x64 --stub --ext sqlite,keychain,webview --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-macos-x64
-          node native/scripts/build-native.mjs windows --arch x64 --stub --ext sqlite,keychain,webview --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-windows-x64.exe
-          node native/scripts/build-native.mjs linux --arch x64 --stub --ext sqlite,keychain,webview --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-linux-x64
-          node native/scripts/build-native.mjs linux --arch arm64 --stub --ext sqlite,keychain,webview --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-linux-arm64
+          node native/scripts/build-native.mjs macos --arch arm64 --stub --ext sqlite,keychain,webview,wasm --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-macos-arm64
+          node native/scripts/build-native.mjs macos --arch x64 --stub --ext sqlite,keychain,webview,wasm --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-macos-x64
+          node native/scripts/build-native.mjs windows --arch x64 --stub --ext sqlite,keychain,webview,wasm --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-windows-x64.exe
+          node native/scripts/build-native.mjs linux --arch x64 --stub --ext sqlite,keychain,webview,wasm --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-linux-x64
+          node native/scripts/build-native.mjs linux --arch arm64 --stub --ext sqlite,keychain,webview,wasm --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-linux-arm64
           for f in /tmp/kuaw-stubs/*; do
             node native/scripts/build-native.mjs audit "$f"
           done

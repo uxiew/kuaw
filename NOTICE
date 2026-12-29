@@ -16,6 +16,12 @@ Raven    https://github.com/oscar-soirey/Raven
         This product is licensed under the Apache License, Version 2.0 (see LICENSE).
         It includes third-party components under their own licenses; see THIRD_PARTY.md.
 
+wasm-micro-runtime (WAMR)    github.com/bytecodealliance/wasm-micro-runtime
+    用在哪：默认标准预编译基底与带 WebAssembly 原生算力层（--ext wasm）的应用。
+    许可证：Apache License 2.0 WITH LLVM-exception
+    Copyright (C) 2019 Intel Corporation. All rights reserved.
+    Copyright (C) Bytecode Alliance contributors.
+
 ----------------------------------------------------------------------
 MIT 许可证（条款在下面，几个组件共用）
 

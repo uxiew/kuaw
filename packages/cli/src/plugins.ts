@@ -9,7 +9,7 @@ import type { PackTarget, TargetArch } from './packer.ts';
 import { ROOT } from './workspace.ts';
 
 export type PluginPlatformKey = 'darwin-arm64' | 'darwin-x64' | 'win32-x64' | 'linux-x64' | 'linux-arm64';
-export type PluginLang = 'rust' | 'go' | 'cpp' | 'zig' | 'c';
+export type PluginLang = 'rust' | 'go' | 'cpp' | 'zig' | 'c' | 'wasm';
 
 export interface KuawPluginManifest {
   name?: string;
@@ -1172,6 +1172,171 @@ for (const t of targets) {
   };
 }
 
+function wasmTemplate(pluginId: string, pkgName: string, kuawPeerRange: string): Record<string, string> {
+  return {
+    'native/module.c': `// ${pluginId}：零平台矩阵耦合的纯 WebAssembly 原生算力模块（一次编译 .wasm，跨 macOS / Windows / Linux / iOS / Android 五端同跑）
+#include <stddef.h>
+#include <stdint.h>
+
+#define WASM_EXPORT(name) __attribute__((export_name(name)))
+
+WASM_EXPORT("add_i32")
+int32_t add_i32(int32_t a, int32_t b) {
+  return a + b;
+}
+
+// 适配 WasmModuleHandle.callBuffer(fn, input, { outCap: input.byteLength, returnLength: true, extraI32: [key] })
+WASM_EXPORT("xor_transform")
+uint32_t xor_transform(uint32_t in_off, uint32_t in_len, uint32_t out_off, uint32_t out_cap, int32_t key) {
+  if (in_len > out_cap) in_len = out_cap;
+  const uint8_t *src = (const uint8_t *)(uintptr_t)in_off;
+  uint8_t *dst = (uint8_t *)(uintptr_t)out_off;
+  uint8_t k = (uint8_t)(key & 0xff);
+  for (uint32_t i = 0; i < in_len; i++) {
+    dst[i] = src[i] ^ k;
+  }
+  return in_len;
+}
+
+// 50 MB+ 字节流零拷贝吞吐摘要示例（FNV-1a 32-bit 折叠签名）
+WASM_EXPORT("stream_digest32")
+uint32_t stream_digest32(uint32_t in_off, uint32_t in_len) {
+  const uint8_t *src = (const uint8_t *)(uintptr_t)in_off;
+  uint32_t h = 2166136261u;
+  for (uint32_t i = 0; i < in_len; i++) {
+    h ^= (uint32_t)src[i];
+    h *= 16777619u;
+  }
+  return h;
+}
+`,
+    'scripts/build.mjs': `import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const src = join(root, 'native', 'module.c');
+const distDir = join(root, 'dist');
+mkdirSync(distDir, { recursive: true });
+const wasmOut = join(distDir, '${pluginId}.wasm');
+
+const zig = spawnSync('zig', [
+  'cc', '-target', 'wasm32-freestanding', '-O3', '-nostdlib',
+  '-Wl,--no-entry', '-Wl,--export-dynamic', '-Wl,-z,stack-size=32768', '-Wl,--initial-memory=131072', '-Wl,--max-memory=268435456',
+  src, '-o', wasmOut,
+], { cwd: root, stdio: 'inherit' });
+
+if (zig.status !== 0) {
+  const clang = spawnSync('clang', [
+    '--target=wasm32', '-O3', '-nostdlib',
+    '-Wl,--no-entry', '-Wl,--export-all', '-Wl,-z,stack-size=32768', '-Wl,--initial-memory=131072', '-Wl,--max-memory=268435456',
+    src, '-o', wasmOut,
+  ], { cwd: root, stdio: 'inherit' });
+  if (clang.status !== 0) {
+    throw Error('编译 .wasm 失败：请安装 zig 0.17+ 或带 wasm32 目标的 clang/lld');
+  }
+}
+
+const bytes = readFileSync(wasmOut);
+const arrLiteral = [...bytes].join(',');
+writeFileSync(
+  join(root, 'src', 'wasm-binary.ts'),
+  \`// 由 scripts/build.mjs 自动生成（\${bytes.length} 字节），供 esbuild 单文件零路径依赖直嵌\\nexport const WASM_BYTES = new Uint8Array([\${arrLiteral}]);\\n\`,
+  'utf8',
+);
+console.log(\`Built \${wasmOut} (\${bytes.length} bytes) -> src/wasm-binary.ts\`);
+`,
+    'src/wasm-binary.ts': `// 初始最小合法空 Wasm 头占位；执行 node scripts/build.mjs 后自动替换为编译产物
+export const WASM_BYTES = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+`,
+    'src/index.ts': `// ${pkgName}：基于 kuaw 内置 WAMR 2.4.6 的跨五端纯 ESM WebAssembly 算力包
+import { openWasm, type WasmModule } from '@kuaw/vue';
+import { WASM_BYTES } from './wasm-binary.ts';
+
+export const MODULE_NAME = '${pluginId}';
+
+let modPromise: Promise<WasmModule> | null = null;
+
+export function getModule(): Promise<WasmModule> {
+  if (!modPromise) {
+    modPromise = openWasm(WASM_BYTES).catch(err => {
+      modPromise = null;
+      throw err;
+    });
+  }
+  return modPromise;
+}
+
+export async function addI32(a: number, b: number): Promise<number> {
+  const mod = await getModule();
+  return Number(await mod.call('add_i32', [a | 0, b | 0]));
+}
+
+export async function xorTransform(input: Uint8Array | ArrayBuffer, key = 0x5a): Promise<Uint8Array> {
+  const mod = await getModule();
+  const len = input instanceof ArrayBuffer ? input.byteLength : input.byteLength;
+  const r = await mod.callBuffer('xor_transform', input, {
+    outputBytes: len,
+    returnValueIsOutputLength: true,
+    extraArgs: [key & 0xff],
+  });
+  return r.output ?? new Uint8Array(0);
+}
+
+export async function streamDigest32(input: Uint8Array | ArrayBuffer): Promise<number> {
+  const mod = await getModule();
+  const r = await mod.callBuffer('stream_digest32', input);
+  return Number(BigInt.asUintN(32, BigInt(r.rawReturn)));
+}
+
+export async function dispose(): Promise<void> {
+  if (!modPromise) return;
+  const mod = await modPromise;
+  modPromise = null;
+  await mod.close();
+}
+`,
+    'package.json': `${JSON.stringify(
+      {
+        name: pkgName,
+        version: '0.1.0',
+        type: 'module',
+        exports: { '.': './src/index.ts' },
+        files: ['src', 'dist'],
+        scripts: {
+          'build:wasm': 'node scripts/build.mjs',
+        },
+        peerDependencies: {
+          '@kuaw/vue': kuawPeerRange,
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    'tsconfig.json': `${JSON.stringify(
+      {
+        compilerOptions: {
+          target: 'ES2023',
+          lib: ['ES2023', 'DOM'],
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+          strict: true,
+          noUncheckedIndexedAccess: true,
+          verbatimModuleSyntax: true,
+          allowImportingTsExtensions: true,
+          noEmit: true,
+          skipLibCheck: true,
+        },
+        include: ['src'],
+      },
+      null,
+      2,
+    )}\n`,
+    '.gitignore': `node_modules/\ndist/\n.DS_Store\n`,
+  };
+}
+
 export function initPluginProject(opts: PluginInitOptions): {
   dir: string;
   pluginId: string;
@@ -1186,7 +1351,8 @@ export function initPluginProject(opts: PluginInitOptions): {
     : langRaw === 'cpp' || langRaw === 'c++' || langRaw === 'cxx' ? 'cpp'
     : langRaw === 'zig' ? 'zig'
     : langRaw === 'c' ? 'c'
-    : (() => { throw Error(`--lang 只支持 rust、go、cpp、zig 或 c，当前为 "${opts.lang}"`); })();
+    : langRaw === 'wasm' || langRaw === 'webassembly' ? 'wasm'
+    : (() => { throw Error(`--lang 只支持 rust、go、cpp、zig、c 或 wasm，当前为 "${opts.lang}"`); })();
 
   const targetDir = resolve(opts.dir);
   if (existsSync(targetDir)) {
@@ -1202,6 +1368,20 @@ export function initPluginProject(opts: PluginInitOptions): {
   const folder = basename(targetDir);
   const pluginId = normalizePluginId(opts.name?.trim() || folder);
   const pkgName = normalizeNpmName(opts.name?.trim() || folder, pluginId);
+  const kuawPeerRange = opts.version ? `^${opts.version}` : '>=0.7.0';
+
+  if (normalizedLang === 'wasm') {
+    const wasmFiles = wasmTemplate(pluginId, pkgName, kuawPeerRange);
+    const writtenWasm: string[] = [];
+    for (const [relPath, content] of Object.entries(wasmFiles)) {
+      const abs = join(targetDir, relPath);
+      mkdirSync(dirname(abs), { recursive: true });
+      writeFileSync(abs, content, 'utf8');
+      writtenWasm.push(relPath);
+    }
+    return { dir: targetDir, pluginId, pkgName, lang: normalizedLang, files: writtenWasm };
+  }
+
   const headerText = readFileSync(join(ROOT, 'native/include/kuaw_ext.h'), 'utf8');
 
   const langFiles =

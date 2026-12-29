@@ -13,7 +13,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { buildNative } from '../../../native/scripts/build-native.mjs';
 import { ar, tgz, zip, type Entry } from './archive.ts';
 import { auditElf } from './binary-audit.ts';
-import { bundleApp, checkAppId, readApp, type AppConfig } from './compiler.ts';
+import { bundleApp, checkAppId, normalizeJsEngine, readApp, type AppConfig, type JsEngine } from './compiler.ts';
 import { icns, icoImages, loadIcon, type IconSet } from './icon.ts';
 import { ensureStub, packApp, resolveArch, STANDARD_STUB_EXTS, type TargetArch } from './packer.ts';
 import { injectPeResources } from './pe-resource.ts';
@@ -26,13 +26,14 @@ export interface ReleaseOptions {
   arch?: string;
   out?: string;
   slim?: boolean;
+  js?: string;
   exts?: readonly string[];
   plugins?: readonly string[];
   prebuiltIos?: string;
   prebuiltAndroid?: string;
 }
 export interface ReleaseMeta {
-  app: AppConfig; exts: string[]; plugins: string[]; slim: boolean;
+  app: AppConfig; exts: string[]; plugins: string[]; slim: boolean; js: JsEngine;
   /** 文件名、命令名、包名用的：只有小写字母、数字和 . - */
   bin: string;
   /** 给人看的名字，也是 .app 的名字 */
@@ -53,6 +54,7 @@ function normalizeExts(raw: readonly string[]): string[] {
       low === 'ext-sqlite' || low === 'sqlite' ? 'sqlite'
       : low === 'ext-keychain' || low === 'keychain' ? 'keychain'
       : low === 'ext-webview' || low === 'webview' ? 'webview'
+      : low === 'ext-wasm' || low === 'wasm' ? 'wasm'
       : item;
     if (!seen.has(norm)) {
       seen.add(norm);
@@ -62,8 +64,9 @@ function normalizeExts(raw: readonly string[]): string[] {
   return out;
 }
 
-export function readMeta(opts: Pick<ReleaseOptions, 'dir' | 'exts' | 'plugins' | 'slim'>): Meta {
+export function readMeta(opts: Pick<ReleaseOptions, 'dir' | 'exts' | 'plugins' | 'slim' | 'js'>): Meta {
   const app = readApp(opts.dir), p = JSON.parse(readFileSync(join(app.dir, 'package.json'), 'utf8')), k = p.kuaw ?? {};
+  const js = opts.js ? normalizeJsEngine(opts.js) : app.js;
   const bin = app.bin;
   const line = (s: unknown) => String(s).replace(/\s+/g, ' ').trim(); // 这些值要写进按行解析的文件，换行会变成新字段
   const title = line(app.title) || bin, version = String(k.version ?? p.version ?? '0.1.0'), appId = checkAppId(app.appId);
@@ -74,6 +77,7 @@ export function readMeta(opts: Pick<ReleaseOptions, 'dir' | 'exts' | 'plugins' |
     exts: normalizeExts([...app.extensions, ...(opts.exts ?? [])]),
     plugins: [...app.plugins, ...(opts.plugins ?? [])],
     slim: Boolean(opts.slim),
+    js,
     bin, title, appId, version,
     copyright: line(k.copyright ?? `Copyright (c) ${title}`), description: line(p.description ?? title),
     maintainer: /<.+@.+>$/.test(who) ? who : `${who || title} <noreply@example.invalid>`, // deb 规定必须有邮箱
@@ -112,10 +116,10 @@ async function program(m: Meta, target: 'macos' | 'windows' | 'linux', arch: Tar
 }
 /** 只有超出标准基底的自定义静态 C 扩展（如 pty 或本地 .c 文件）才需要临时编一个空壳；其余直接走预编译基底 */
 async function shellOf(m: Meta, target: 'macos' | 'windows' | 'linux', arch: TargetArch, tmp: string): Promise<string | undefined> {
-  if (m.slim) return undefined;
-  if (m.exts.every(e => STANDARD_STUB_EXTS.has(e))) return undefined;
+  if (m.js === 'qjs' && m.slim) return undefined;
+  if (m.js === 'qjs' && m.exts.every(e => STANDARD_STUB_EXTS.has(e))) return undefined;
   const out = join(tmp, `shell-${target}-${arch}${target === 'windows' ? '.exe' : ''}`);
-  await buildNative({ target, arch, kind: 'stub', exts: m.exts, dynamicExt: true, extBaseDir: m.app.dir, out });
+  await buildNative({ target, arch, kind: 'stub', js: m.js, exts: m.exts, dynamicExt: !m.slim, extBaseDir: m.app.dir, out });
   return out;
 }
 
@@ -196,7 +200,13 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
     for (const bp of bundlePlugins) {
       run('codesign', ['--force', '-s', id, ...(real ? ['--timestamp'] : []), join(app, 'Contents/PlugIns', bp.fileName)], `签名插件 ${bp.fileName} `);
     }
-    run('codesign', ['--force', '--deep', '-s', id, ...(real ? ['--options', 'runtime', '--timestamp'] : []), app], '签名 .app ');
+    const entArgs: string[] = [];
+    if (m.js === 'jsc') {
+      const ent = join(tmp, 'jsc-jit.entitlements');
+      writeFileSync(ent, plist('<dict>\n  <key>com.apple.security.cs.allow-jit</key><true/>\n</dict>'));
+      entArgs.push('--entitlements', ent);
+    }
+    run('codesign', ['--force', ...(bundlePlugins.length ? [] : ['--deep']), '-s', id, ...(real ? ['--options', 'runtime', '--timestamp'] : []), ...entArgs, app], '签名 .app ');
     run('codesign', ['--verify', '--deep', '--strict', app], '校验 .app 签名');
     if (!real) log('  .app 用的是临时签名：自己机器上能开，发给别人会被 Gatekeeper 拦下。正式发布要设置 KUAW_APPLE_SIGN_IDENTITY');
   }
@@ -282,7 +292,8 @@ Description: ${m.description}
 export class NoToolchain extends Error {}
 async function mobileLib(m: Meta, target: 'ios' | 'android', tmp: string, simulator = false): Promise<Buffer> {
   const js = await bundleApp(m.app, join(tmp, `${target}.mjs`)), out = join(tmp, `${target}${simulator ? '-sim' : ''}.lib`);
-  await buildNative({ target, arch: 'arm64', kind: 'app', bundle: js.outfile, exts: m.exts, extBaseDir: m.app.dir, simulator, out, window: m.app });
+  const drv = target === 'ios' && m.js === 'jsc' ? 'jsc' : 'qjs';
+  await buildNative({ target, arch: 'arm64', kind: 'app', bundle: js.outfile, js: drv, exts: m.exts, extBaseDir: m.app.dir, simulator, out, window: m.app });
   return readFileSync(out);
 }
 /** 某个平台的 SDK 在不在 */

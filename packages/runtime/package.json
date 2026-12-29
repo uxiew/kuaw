@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./wasm": "./src/wasm.ts",
     "./node-host": "./src/node-host.ts",
     "./qjs-prelude": "./src/qjs-prelude.ts"
   }
