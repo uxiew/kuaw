@@ -126,6 +126,7 @@ pnpm test
 
 - [开发者手册与全量 API 参考](./docs/guide.md)：CLI 命令、全部组件与样式类、多窗口、系统与网络接口、原生扩展、自更新与移动端导出。
 - [微内核架构与模块约定](./docs/architecture.md)：渲染线程分工、仓库目录结构，以及修改 C 内核与各平台宿主时不能破坏的约束。
-- [路线辨析与同类框架对比](./docs/roadmap.md)：Vue 接入路线实测数据、第三方库选型边界与演进记录。
+- [模块化扩展、多语言 npm 插件与重场景演进规划](./docs/modular-roadmap.md)：`10 MB` 甜点体积双档基底、Rust / Go / C++ / Wasm 的 `npm` 级插件机制与五阶段落地计划。
+- [路线辨析与同类框架对比](./docs/roadmap.md)：Vue 接入路线实测数据、第三方库选型边界与前期演进记录。
 
 许可证为 [MIT](./LICENSE)。编入单文件产物的第三方开源代码声明列在 [NOTICE](./NOTICE) 中：`kuaw release` 生成的发布包已自动附带该文件；若自行分发 `kuaw pack` / `kuaw build` 生成的单文件程序，请一并附上 `NOTICE`。

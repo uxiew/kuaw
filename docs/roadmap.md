@@ -1,7 +1,7 @@
 # `kuaw` Vue 接入路线辨析、社区轮子复用与全周期演进路线图（M0–M24 · 当前 `v0.7.0` Beta）
 
 核对日期：2026-12-29
-配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端工程化实测报告）
+配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`architecture.md`](./architecture.md)（微内核 v1 架构规范）、[`modular-roadmap.md`](./modular-roadmap.md)（`v0.8` → `v1.0+` 模块化扩展与多语言 npm 插件规划）、[`production-plan.md`](./production-plan.md)（前期走向主力生产规划）、[`m9-report.md`](./m9-report.md)（M9 验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端实测报告）
 
 ## 1. 核心路线辨析：`createRenderer`（V-A）与非 DOM `Vapor IR`（V-B）
 
