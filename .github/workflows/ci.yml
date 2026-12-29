@@ -17,7 +17,6 @@ env:
 jobs:
   macos:
     name: macOS：全量门禁与预编译空壳
-    if: false
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -68,10 +67,6 @@ jobs:
     name: Windows：本机编译，开真窗口自检
     runs-on: windows-2025
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [0, 1, 2]
     env:
       KUAW_BUILD_DIR: C:\kuaw-build
     defaults:
@@ -92,20 +87,17 @@ jobs:
 
       # 这台机器没有显卡，Direct2D 自己退回系统自带的软件渲染。真输入法、真显卡、高分屏还得在真机上看
       - name: Build the inspector example and run its self-test
-        run: |
-          if [ ${{ matrix.n }} = 2 ]; then netsh int ipv4 set dynamicport tcp start=10000 num=55000; fi
-          if [ ${{ matrix.n }} = 0 ]; then node tests/windows-desktop.mjs; else node tests/tmp-ws-race.mjs 18 ${{ matrix.n }}; fi
+        run: node tests/windows-desktop.mjs
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-selftest-${{ matrix.n }}
+          name: windows-selftest
           path: C:/kuaw-build/test/windows-selftest/selftest*
           if-no-files-found: warn
 
   linux:
     name: Linux：真 GTK4 桌面（X11 + Wayland）
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
