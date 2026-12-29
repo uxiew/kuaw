@@ -25,9 +25,9 @@ const once = (say: string) => (w: WebSocket, t: string) => { if (t === 'open') w
 const err = (fn: () => unknown) => { try { fn(); return '没报错'; } catch (e) { return (e as Error).name; } };
 const same = (a: any, b: any) => (typeof a === 'string' ? a === b : new Uint8Array(a).every((x, i) => x === new Uint8Array(b)[i]) && a.byteLength === b.byteLength);
 
-/** 正常的连接和请求旁边，混着一批连到一半就反悔的，来 5 轮：正常的一条都不能受牵连 */
+/** 正常的连接和请求旁边，混着一批连到一半就反悔的、被服务端拒绝的，来 5 轮：正常的一条都不能受牵连 */
 async function churn() {
-  let ok = 0, quit = 0;
+  let ok = 0, quit = 0, left = 0;
   const odd: Step[] = [], http = base.replace('ws', 'http');
   const get = async (n: string, cut: number) => { // cut：多少毫秒后取消，-1 = 不取消
     const c = new AbortController();
@@ -36,18 +36,22 @@ async function churn() {
   };
   for (let r = 0; r < 5; r++) await Promise.all(Array.from({ length: 40 }, async (_, i) => {
     await wait(i * 2);
-    const w = `w${r}-${i}`, q = `q${r}-${i}`, f = `f${r}-${i}`, cut = i * 7 % 60;
-    const [, , got, gave] = await Promise.all([
+    const w = `w${r}-${i}`, q = `q${r}-${i}`, f = `f${r}-${i}`, x = `x${r}-${i}`, cut = i * 7 % 60;
+    const [, , , bye, got, gave] = await Promise.all([
       talk(w, `${base}/many?${w}`, (s, t, d) => { if (t === 'open') s.send(w); if (t === 'msg' && d === w) s.close(1000); }),
       talk(q, `${base}/silent`, (s, t) => { if (t === 'new') setTimeout(() => s.close(), cut); }),
+      talk(x, `${base}/busy`),
+      (async () => { for (let k = 0; k < 4; k++) try { const t = await (await fetch(`${http}/bye?${x}`, k % 2 ? { method: 'POST', body: x } : {})).text(); if (t !== 'ok') return t; } catch (e) { return `第 ${k} 次：${(e as Error).message}`; } })(),
       i % 2 ? get(f, -1) : '全', i % 2 ? get(`c${r}-${i}`, cut) : '取消了',
     ]);
     const l = res[w]!, e = res[q]!.at(-1) as any[];
     if (l.length === 3 && (l[2] as any)[1] === 1000 && got === '全') ok++; else odd.push([w, l, got] as never);
     if (e[1] === 1006 && e[5] < 2000 && (gave === '取消了' || gave === '全')) quit++; else odd.push([q, res[q], gave] as never);
-    delete res[w]; delete res[q];
+    if (bye) odd.push([`fetch ${x}`, bye] as never); else left++;
+    if (!res[x]!.some(s => s[0] === 'error')) odd.push([x, res[x]] as never);
+    delete res[w]; delete res[q]; delete res[x];
   }));
-  res.churn = [['ok', ok, quit], ...odd];
+  res.churn = [['ok', ok, quit, left], ...odd];
 }
 
 const jobs: Record<string, () => Promise<unknown>> = {

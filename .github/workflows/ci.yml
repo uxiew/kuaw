@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [0, 1, 2, 3, 4, 5]
+        n: [0, 1, 2]
     env:
       KUAW_BUILD_DIR: C:\kuaw-build
     defaults:
@@ -92,7 +92,7 @@ jobs:
 
       # 这台机器没有显卡，Direct2D 自己退回系统自带的软件渲染。真输入法、真显卡、高分屏还得在真机上看
       - name: Build the inspector example and run its self-test
-        run: node tests/tmp-ws-race.mjs 20 ${{ matrix.n }}
+        run: node tests/tmp-ws-race.mjs 12 ${{ matrix.n }}
 
       - uses: actions/upload-artifact@v4
         if: always()

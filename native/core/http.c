@@ -642,7 +642,13 @@ static unsigned __stdcall http_worker_win(void *arg) {
     fail = why;
     goto out;
   }
-  if (net_win_wait(&w, H->SendRequest(req, NULL, 0, (LPVOID)body, (DWORD)body_len, (DWORD)body_len, (DWORD_PTR)&w)) || net_win_wait(&w, H->ReceiveResponse(req, NULL))) { fail = "HTTP 发送或握手失败"; goto out; }
+  DWORD e = net_win_wait(&w, H->SendRequest(req, NULL, 0, (LPVOID)body, (DWORD)body_len, (DWORD)body_len, (DWORD_PTR)&w));
+  if (!e) e = net_win_wait(&w, H->ReceiveResponse(req, NULL));
+  if (e) {
+    snprintf(why, sizeof why, "HTTP 发送或握手失败（WinHTTP 错误 %lu）", (unsigned long)e);
+    fail = why;
+    goto out;
+  }
 
   H->QueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &st_sz, NULL);
   win_headers(H, req, &env);

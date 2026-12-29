@@ -22,11 +22,12 @@ export const BAD = {
 };
 
 export async function serve(port = 0, tls, bind = '127.0.0.1') {
-  const log = { closes: {}, headers: {}, pongs: [], bytes: 0, trace: {} }; // closes：各路径收到的客户端关闭帧；trace：网址带 ?名字 的连接，服务端这边看到的经过
+  const log = { closes: {}, headers: {}, pongs: [], bytes: 0, trace: {}, stray: [] }; // closes：各路径收到的客户端关闭帧；trace：网址带 ?名字 的连接，服务端这边看到的经过
   const http = tls ? createSecure(tls) : createServer();
   http.on('request', (q, r) => {
     const u = new URL(q.url, 'http://x');
     if (u.pathname === '/slow') { let i = 0; r.write(`${u.search.slice(1)}\n`); const t = setInterval(() => { if (++i < 8) r.write(`${u.search.slice(1)}\n`); else { clearInterval(t); r.end(); } }, 4); r.on('close', () => clearInterval(t)); return; } // 分 8 次给，好在中途取消
+    if (u.pathname === '/bye') { r.writeHead(200, { 'Content-Length': 2 }); r.end('ok'); setTimeout(() => q.socket.end(), 5); return; } // 没说要关，却马上就关
     log.headers[u.pathname.slice(1)] = q.headers; r.statusCode = 403; r.end('这里不给连');
   });
   http.on('upgrade', (q, sock) => {
@@ -35,6 +36,7 @@ export async function serve(port = 0, tls, bind = '127.0.0.1') {
     sock.on('error', () => {});
     if (url.search) { const t = (log.trace[url.search.slice(1)] = [['请求到了', Date.now()]]), at = k => (...a) => t.push([k, Date.now(), ...a.map(String)]); sock.on('data', d => at('收到')(d.length)).on('end', at('客户端先关')).on('error', at('出错')).on('close', at('关了')); }
     if (path === 'refuse') return void sock.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+    if (path === 'busy') { sock.write('HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n'); sock.on('data', d => log.stray.push(d.toString().split('\r\n')[0])); setTimeout(() => sock.end(), 5); return; } // 拒绝之后晚一点才关：这中间又有请求走这条连接的话，记进 stray
     if (path === 'silent') return;
     if (path === 'garbage') return void sock.end('SSH-2.0-OpenSSH_9.9\r\n');
     const accept = createHash('sha1').update(q.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
