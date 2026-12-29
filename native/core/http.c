@@ -448,6 +448,19 @@ const WinHttp *net_winhttp(void) {
   return ok ? &api : NULL;
 }
 
+HINTERNET net_win_open(int ms) {
+  const WinHttp *H = net_winhttp();
+  HINTERNET s = H->Open(L"kuaw/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
+  if (!s) s = H->Open(L"kuaw/1.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
+  if (!s) return NULL;
+  H->SetTimeouts(s, ms, ms, ms, ms);
+  // 默认所有会话共用一池旧连接。对方回完话正要关、又没说要关的那条，会被分给下一个请求：对方根本没看到，我们收到 12152“看不懂的回复”。
+  // 老的 Windows 10 没有这个开关，改成给会话限个连接数，效果一样：限了数的会话只用自己的连接。
+  DWORD on = 1, few = 2;
+  if (!H->SetOption(s, WINHTTP_OPTION_DISABLE_GLOBAL_POOLING, &on, sizeof on)) H->SetOption(s, WINHTTP_OPTION_MAX_CONNS_PER_SERVER, &few, sizeof few);
+  return s;
+}
+
 static void CALLBACK on_winhttp(HINTERNET h, DWORD_PTR ctx, DWORD what, LPVOID p, DWORD n) { // 在系统的线程上：只记结果、响铃
   (void)h;
   NetWin *w = (NetWin *)ctx;
@@ -625,11 +638,8 @@ static unsigned __stdcall http_worker_win(void *arg) {
   if (!parse_job_envelope(j, method, sizeof method, &url, &hdrs, &body, &body_len) || !parse_url(url, &pu)) { fail = "HTTP 请求参数或 URL 格式非法"; goto out; }
   if (!H || !ready) { fail = "系统 WinHTTP 组件不可用"; goto out; }
 
-  int tms = j->timeout_ms > 0 ? (int)j->timeout_ms : 30000;
-  sess = H->Open(L"kuaw/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
-  if (!sess) sess = H->Open(L"kuaw/1.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
+  sess = net_win_open(j->timeout_ms > 0 ? (int)j->timeout_ms : 30000);
   if (!sess) { fail = "WinHttpOpen 失败"; goto out; }
-  H->SetTimeouts(sess, tms, tms, tms, tms);
   wchar_t *whost = net_wide(pu.host, -1), *wmeth = net_wide(method, -1), *wpath = net_wide(pu.path, -1);
   conn = H->Connect(sess, whost, (WORD)pu.port, 0);
   req = conn ? H->OpenRequest(conn, wmeth, wpath, NULL, NULL, NULL, pu.https ? WINHTTP_FLAG_SECURE : 0u) : NULL;

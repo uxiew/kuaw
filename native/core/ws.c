@@ -768,8 +768,7 @@ static const char *dial(WsConn *c, const WinHttp *H, HINTERNET *sess, HINTERNET 
     free(u.path);
     return "系统的 WinHTTP 不支持 WebSocket（要 Windows 8 以上）";
   }
-  *sess = H->Open(L"kuaw/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY /* 跟着系统代理走 */, NULL, NULL, WINHTTP_FLAG_ASYNC);
-  if (*sess) H->SetTimeouts(*sess, WS_CONNECT_MS, WS_CONNECT_MS, WS_CONNECT_MS, WS_CONNECT_MS);
+  *sess = net_win_open(WS_CONNECT_MS);
   wchar_t *host = net_wide(u.host, -1), *path = net_wide(u.path, -1);
   *conn = *sess ? H->Connect(*sess, host, (WORD)u.port, 0) : NULL;
   HINTERNET req = *conn ? H->OpenRequest(*conn, L"GET", path, NULL, NULL, NULL, u.https ? WINHTTP_FLAG_SECURE : 0u) : NULL;

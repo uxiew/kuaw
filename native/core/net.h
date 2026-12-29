@@ -52,6 +52,7 @@ typedef struct { // 和 http.c 里的名字表一一对应
   DWORD(WINAPI *CloseStatus)(HINTERNET, USHORT *, PVOID, DWORD, DWORD *);
 } WinHttp;
 const WinHttp *net_winhttp(void); // 系统的 winhttp.dll，第一次用到网络才加载；NULL = 用不了
+HINTERNET net_win_open(int timeout_ms); // 开一个会话：异步，跟着系统代理走，不和别的会话共用旧连接
 
 // WinHTTP 一律用异步方式。同步的句柄，别的线程还在用时不许关（微软的规定）：编号会马上转手给别的连接，
 // 一条连接反悔，旁边正常的那条跟着坏。所以谁打开的谁用、谁关；别的线程要取消，只能 SetEvent(stop)，不碰句柄。
