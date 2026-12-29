@@ -38,6 +38,7 @@ export function stageAndroidCppSources(m: ReleaseMeta, cppDir: string, jsBytes: 
   const stagedExtSrcs: string[] = [];
   if (resolvedExts.length > 0) {
     putFile(cppDir, 'core/ext.c', readFileSync(join(nativeRoot, 'core/ext.c')));
+    putFile(cppDir, 'ext/sha256.h', readFileSync(join(nativeRoot, 'ext/sha256.h')));
     for (const ext of resolvedExts) {
       if (ext.builtin) {
         const extDir = join(nativeRoot, 'ext', ext.id);

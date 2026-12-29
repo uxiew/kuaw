@@ -4,7 +4,9 @@
 // 不协商压缩扩展：服务端都支持不压缩，多带一套解压只会变大。
 #ifndef _WIN32
 #define _DARWIN_C_SOURCE
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #endif
 #include "net.h"
 #ifndef KUAW_WS_APPLE

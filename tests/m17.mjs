@@ -643,7 +643,20 @@ try {
       );
     }
 
-    const javacBin = ['/usr/bin/javac', 'javac'].find(p => spawnSync(p, ['-version'], { encoding: 'utf8' }).status === 0);
+    const javacCandidates = [
+      process.env.JAVA_HOME && join(process.env.JAVA_HOME, 'bin/javac'),
+      '/opt/homebrew/opt/openjdk@21/bin/javac',
+      '/opt/homebrew/opt/openjdk@17/bin/javac',
+      '/opt/homebrew/opt/openjdk/bin/javac',
+      'javac',
+      '/usr/bin/javac',
+    ].filter(Boolean);
+    const javacBin = javacCandidates.find(p => spawnSync(p, ['-version'], { encoding: 'utf8' }).status === 0);
+    const javacVerRaw = javacBin ? `${spawnSync(javacBin, ['-version'], { encoding: 'utf8' }).stdout}${spawnSync(javacBin, ['-version'], { encoding: 'utf8' }).stderr}` : '';
+    const javacVerMatch = /javac\s+(?:1\.)?(\d+)/.exec(javacVerRaw);
+    const jdkMajor = javacVerMatch ? Number(javacVerMatch[1]) : 17;
+    const javaHomeForTools = javacBin && javacBin.includes('/bin/javac') ? javacBin.slice(0, -'/bin/javac'.length) : process.env.JAVA_HOME;
+    const javaToolEnv = javaHomeForTools ? { ...process.env, JAVA_HOME: javaHomeForTools } : process.env;
     if (androidJar && javacBin) {
       const probeDir = join(W, 'android-sdk-probe');
       mkdirSync(probeDir, { recursive: true });
@@ -808,7 +821,11 @@ public final class KuawAndroidSdkProbe {
 
       // 真实 Android build-tools 端到端构建与 16KB 页对齐签名 APK 门禁（aapt2 -> javac -> d8 -> zipalign -P 16 -> apksigner）
       const btDir = findAndroidBuildToolsDir(detectedSdkDir);
-      const keytoolBin = ['/usr/bin/keytool', 'keytool'].find(p => spawnSync(p, ['-help'], { encoding: 'utf8' }).status === 0);
+      const keytoolBin = [
+        javaHomeForTools && join(javaHomeForTools, 'bin/keytool'),
+        'keytool',
+        '/usr/bin/keytool',
+      ].filter(Boolean).find(p => spawnSync(p, ['-help'], { env: javaToolEnv, encoding: 'utf8' }).status === 0);
       if (btDir && keytoolBin && builtArm64So) {
         const exe = process.platform === 'win32' ? '.exe' : '';
         const aapt2 = join(btDir, `aapt2${exe}`);
@@ -897,17 +914,18 @@ public final class MainActivity extends Activity {
 `,
           );
           const javaFiles = [...walkFiles(genJava), ...walkFiles(srcJava)].filter(f => f.endsWith('.java'));
+          const relFlags = jdkMajor >= 17 ? ['--release', '17'] : jdkMajor >= 9 ? ['--release', String(jdkMajor)] : ['-source', '8', '-target', '8'];
           const rJavacApk = rLink.status === 0
             ? spawnSync(
                 javacBin,
-                ['--release', '17', '-encoding', 'UTF-8', '-Werror', '-classpath', androidJar, '-d', clsDir, ...javaFiles], // 和导出的 Gradle 工程一致；不固定的话，新 JDK 编出的字节码 d8 不认识
-                { encoding: 'utf8' },
+                [...relFlags, '-encoding', 'UTF-8', '-Werror', '-classpath', androidJar, '-d', clsDir, ...javaFiles], // 上限卡在 17（和导出的 Gradle 工程一致，防止更新的 JDK 字节码超出 d8 识别范围）
+                { env: javaToolEnv, encoding: 'utf8' },
               )
             : { status: 1, stdout: '', stderr: 'aapt2 link failed' };
 
           const classFiles = rJavacApk.status === 0 ? walkFiles(clsDir).filter(f => f.endsWith('.class')) : [];
           const rD8 = classFiles.length > 0
-            ? spawnSync(d8, ['--min-api', '24', '--lib', androidJar, '--output', dexDir, ...classFiles], { encoding: 'utf8' })
+            ? spawnSync(d8, ['--min-api', '24', '--lib', androidJar, '--output', dexDir, ...classFiles], { env: javaToolEnv, encoding: 'utf8' })
             : { status: 1, stdout: '', stderr: 'javac failed' };
           const dexFile = join(dexDir, 'classes.dex');
           const dexOk = rD8.status === 0 && existsSync(dexFile) && readFileSync(dexFile).subarray(0, 4).toString('latin1') === 'dex\n';
