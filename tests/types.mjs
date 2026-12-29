@@ -16,7 +16,7 @@ function run(name, include, from = ROOT) {
 }
 // 文档里能直接抄走的完整示例，每次都真的检查一遍：写错一个组件名，读者抄过去就跑不起来
 const samples = join(TMP, `types-docs-${process.pid}`); mkdirSync(samples, { recursive: true });
-const blocks = [...readFileSync(join(ROOT, 'docs/guide.md'), 'utf8').matchAll(/^```vue\n([\s\S]*?)^```/gm)].map(m => m[1]).filter(b => b.includes('<script setup'));
+const blocks = ['README.md', 'docs/guide.md'].flatMap(f => [...readFileSync(join(ROOT, f), 'utf8').matchAll(/^```vue\n([\s\S]*?)^```/gm)].map(m => m[1])).filter(b => b.includes('<script setup'));
 blocks.forEach((b, i) => writeFileSync(join(samples, `Sample${i}.vue`), b));
 {
   const g = readFileSync(join(ROOT, 'docs/guide.md'), 'utf8'), sec = g.slice(g.indexOf('### 3.6 '), g.indexOf('\n## ', g.indexOf('### 3.6 '))), has = readFileSync(join(ROOT, 'packages/ui/src/index.ts'), 'utf8');
@@ -41,7 +41,7 @@ good.ok ||= good.errors.length > 0 && good.errors.every(l => l.includes('types-d
 const errsIn = tag => good.errors.filter(l => l.includes(tag));
 const docErrs = errsIn('types-docs-'), coreErrs = good.errors.filter(l => !l.includes('tests/fixtures/') && !l.includes('types-docs-'));
 rmSync(samples, { recursive: true, force: true });
-check(`docs/guide.md 里 ${blocks.length} 段完整的 .vue 示例：0 错误`, blocks.length >= 2 && docErrs.length === 0, docErrs.map(l => l.slice(l.indexOf('Sample'))));
+check(`README.md 与 docs/guide.md 里 ${blocks.length} 段完整的 .vue 示例：0 错误`, blocks.length >= 3 && docErrs.length === 0, docErrs.map(l => l.slice(l.indexOf('Sample'))));
 check('vue-tsc 严格检查 packages/* 和 examples/*：0 错误', good.ok && coreErrs.length === 0, `${coreErrs.length} 个错误\n${good.out.slice(0, 6000)}`);
 for (const [tag, title] of [
   ['fixtures/m10/', '<Transition> / <KuawTransition>、useAnimate、setWindowBackdrop 的正常写法：0 错误'],
