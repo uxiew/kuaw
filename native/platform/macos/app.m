@@ -60,6 +60,9 @@ static void drain(void *x) {
     if (child_gone) { // 业务进程没了，窗口留着也是死的
       int st = 0;
       waitpid(child, &st, 0);
+#ifdef KUAW_WITH_EXT
+      kuaw_ext_shutdown();
+#endif
       exit(WIFEXITED(st) ? WEXITSTATUS(st) : 1);
     }
   }

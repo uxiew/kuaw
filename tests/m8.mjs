@@ -701,13 +701,17 @@ createApp(App).mount();
 `,
   );
 
-  // 验证 kuaw pack 对声明了扩展的项目或传入 --ext 的命令立即给出清晰护栏报错
-  const packPkgGuard = spawnSync(process.execPath, [cli, 'pack', extAppDir, '--target', 'macos'], { cwd: ROOT, encoding: 'utf8' });
-  const packFlagGuard = spawnSync(process.execPath, [cli, 'pack', APP, '--target', 'macos', '--ext', 'sqlite'], { cwd: ROOT, encoding: 'utf8' });
-  check('kuaw pack 对启用原生 C 扩展的应用严密护栏拦截，引导使用 kuaw build --ext 编译',
-    packPkgGuard.status !== 0 && `${packPkgGuard.stdout}${packPkgGuard.stderr}`.includes('kuaw build') &&
-    packFlagGuard.status !== 0 && `${packFlagGuard.stdout}${packFlagGuard.stderr}`.includes('--ext sqlite'),
-    { pkgOut: `${packPkgGuard.stdout}${packPkgGuard.stderr}`.trim(), flagOut: `${packFlagGuard.stdout}${packFlagGuard.stderr}`.trim() });
+  // 验证 kuaw pack 默认标准档可直接封包 sqlite+keychain，而 --slim 裸核档与非标准静态 C 扩展（如 pty）均严密护栏拦截
+  const packStdOut = join(TMP, `m8-pack-std-${process.pid}`);
+  const packStdOk = spawnSync(process.execPath, [cli, 'pack', extAppDir, '--target', 'macos', '--out', packStdOut], { cwd: ROOT, encoding: 'utf8' });
+  const packSlimGuard = spawnSync(process.execPath, [cli, 'pack', extAppDir, '--target', 'macos', '--slim'], { cwd: ROOT, encoding: 'utf8' });
+  const packFlagGuard = spawnSync(process.execPath, [cli, 'pack', APP, '--target', 'macos', '--ext', 'pty'], { cwd: ROOT, encoding: 'utf8' });
+  check('kuaw pack 默认标准档直封 sqlite+keychain (< 3.5 MB)，--slim 与非标准静态 C 扩展严密护栏拦截',
+    packStdOk.status === 0 && existsSync(packStdOut) && audit(packStdOut).bytes < 3.5 * 1048576 &&
+    packSlimGuard.status !== 0 && `${packSlimGuard.stdout}${packSlimGuard.stderr}`.includes('--slim') &&
+    packFlagGuard.status !== 0 && `${packFlagGuard.stdout}${packFlagGuard.stderr}`.includes('--ext pty'),
+    { stdOut: `${packStdOk.stdout}${packStdOk.stderr}`.trim(), slimOut: `${packSlimGuard.stdout}${packSlimGuard.stderr}`.trim(), flagOut: `${packFlagGuard.stdout}${packFlagGuard.stderr}`.trim() });
+  rmSync(packStdOut, { force: true });
 
   const outMac = join(TMP, `m8-app-mac-${process.pid}`);
   const outWin = join(TMP, `m8-app-win-${process.pid}.exe`);

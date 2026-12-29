@@ -604,7 +604,12 @@ static void repl(void) {
     double e = CFAbsoluteTimeGetCurrent();
     while (!line()) CFRunLoopRunInMode(kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent() - e > .2 ? .01 : .0005, true);
     NSRange nl = [buf rangeOfData:lf options:0 range:NSMakeRange(0, buf.length)];
-    if (!nl.length) exit(0);
+    if (!nl.length) {
+#ifdef KUAW_WITH_EXT
+      kuaw_ext_shutdown();
+#endif
+      exit(0);
+    }
     @autoreleasepool {
       NSString *s = [[NSString alloc] initWithData:[buf subdataWithRange:NSMakeRange(0, nl.location)] encoding:NSUTF8StringEncoding];
       [buf replaceBytesInRange:NSMakeRange(0, nl.location + 1) withBytes:NULL length:0];

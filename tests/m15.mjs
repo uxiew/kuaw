@@ -684,7 +684,7 @@ if (process.platform === 'darwin') {
   const tc = await sh(process.execPath, [tsc, '-p', alone, '--noEmit', '--pretty', 'false']);
   const packedOut = join(W, 'alone-packed');
   const env = { HOME: process.env.HOME, PATH: bare, KUAW_BUILD_DIR: join(W, 'alone-build'), KUAW_STUB_URL: pathToFileURL(mirror).href };
-  const pk = await sh(join(bare, 'node'), [join(nm, '@kuaw/cli/bin/kuaw.mjs'), 'pack', '.', '--target', 'macos', '--out', packedOut], { cwd: alone, env });
+  const pk = await sh(join(bare, 'node'), [join(nm, '@kuaw/cli/bin/kuaw.mjs'), 'pack', '.', '--slim', '--target', 'macos', '--out', packedOut], { cwd: alone, env });
   const pa = existsSync(packedOut) ? audit(packedOut) : null;
   check(
     '仓外独立项目安装 @kuaw/updater npm 包：vue-tsc 严格检查 0 错误，无编译器封包 < 1.20 MB 且 0 外部依赖',

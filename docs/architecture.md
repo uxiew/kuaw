@@ -1,7 +1,7 @@
 # `kuaw` 微内核 v1 工程化与 Vue/TSX 开发体验架构规范
 
-核对日期：2026-12-28
-配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M16 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
+核对日期：2026-12-29
+配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`modular-roadmap.md`](./modular-roadmap.md)（10 MB 甜点双档基底与多语言 npm 动态插件演进路线）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M16 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
 
 ## 一帧画面是怎么来的
 
@@ -107,8 +107,9 @@ kuaw/
 ├── pnpm-workspace.yaml          # pnpm 工作区包声明
 ├── tsconfig.json                # Node 24+ 原生 TS 与 Vue + JSX ("jsxImportSource": "@kuaw/vue") 配置
 ├── docs/
-│   ├── guide.md                 # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport、fetch/系统服务、单文件自更新、无障碍与无头 REPL）
+│   ├── guide.md                 # 开发者手册与全量 API 参考（CLI、组件、原子类、主题、useViewport、fetch/系统服务、多语言动态插件、单文件自更新、无障碍与无头 REPL）
 │   ├── architecture.md          # 微内核 v1 架构契约、正交模块边界与 DX 设计规范（本文档）
+│   ├── modular-roadmap.md       # 10 MB 甜点双档预编译基底、多语言 npm 动态插件机制与五阶段演进路线
 │   ├── production-plan.md       # 走向主力生产的全链路状态盘点与按序实施规划（P0 → P6）
 │   ├── m9-report.md             # M9（v2.0）实施方案、五项避坑契约与全平台验收报告
 │   ├── m1-report.md             # macOS arm64 与 Windows 11 x64 双端实测报告
@@ -131,14 +132,14 @@ kuaw/
 │   │   ├── svg.c                # 零依赖 C11 W3C SVG Path / <svg> 三次贝塞尔编译器
 │   │   ├── image.c              # 零解码库膨胀的 PNG/JPEG/GIF/WebP/BMP/ICO 头部尺寸嗅探、RFC 4648 Base64/data:URI 解码与 object-fit 几何计算器
 │   │   ├── inflate.c            # 解压程序里那份 JS。打包时压过（packages/cli/src/payload.ts），每个应用省 110 KB 左右，启动多 2 毫秒
-│   │   ├── pack.c               # O(1) 跨平台单文件封包自解压加载器（Mach-O __LINKEDIT / PE / ELF64 Overlay）
+│   │   ├── pack.c               # O(1) 跨平台单文件封包自解压加载器（Mach-O __LINKEDIT / PE / ELF64 Overlay + KUAWEXT1 流式 SHA-256 动态插件校验解压）
 │   │   ├── http.c               # 零外部依赖整包与流式 HTTP/HTTPS 引擎（64 槽实时套接字中断、10 态逐字节 RFC 9112 chunked 解码、Base64 分帧）
 │   │   ├── ws.c                 # WebSocket（RFC 6455）：前半是不碰网络的拆帧，后半是 POSIX 和 WinHTTP 两套收发。苹果平台不编它，用 platform/apple_ws.h
 │   │   ├── launch.c             # 单实例、参数转交、Windows 登记自定义链接、Windows 和 Linux 的开机自启；macOS 的在 platform/macos/launch.h
 │   │   ├── net.h                # http.c 和 ws.c 共用的零件：缓冲、网址、响应头、libcurl 加载
 │   │   ├── num.c                # 不受系统区域影响的数字收发。德语系统的 printf 会把 1.5 写成 1,5，坐标和 JSON 都会乱
-│   │   └── ext.c                # 按需编译（#ifdef KUAW_WITH_EXT）的双线程 QoS 分级后台工作池、KUAW_EXT_SERIAL FIFO 调度器与 LIFO 清理引擎
-│   ├── ext/                     # 官方可选社区引擎桥接与逃生舱插件（默认不编入 kuaw-stub-*，0 字节默认膨胀）
+│   │   └── ext.c                # 按需编译（#ifdef KUAW_WITH_EXT）的双线程 QoS 分级后台工作池、dlopen/LoadLibraryExW 动态插件加载器、UI 表面桥与 LIFO 卸载引擎
+│   ├── ext/                     # 官方内置可选引擎（预编入标准档 kuaw-stub-std-*；极简裸核档 --slim kuaw-stub-* 保持 0 字节膨胀）
 │   │   ├── sqlite/ext_sqlite.c  # 官方 SQLite 3.55.0 Amalgamation 桥接（WAL、FTS5、JSON1、KSQLP 参数绑定与 KSQL 零拷贝结果帧）
 │   │   ├── keychain/ext_keychain.c # 系统级凭据存储（Security.framework / Win32 DPAPI / libsecret dlopen + KVLT v1 HMAC-SHA256 保险库）
 │   │   ├── webview/             # WvBackendOps 多后端系统原生 WebView 逃生舱（webview_{internal,apple,win32,linux,android,headless}.h + ext_webview.c）
@@ -183,7 +184,7 @@ kuaw/
 │   │   └── src/                 # index.ts, crypto.ts, semver.ts, updater.ts, vue.ts
 │   ├── cli/                     # @kuaw/cli：脚手架、开发服务、编译、封包、五端发布包、移动端策略导出器、自更新密钥/签名、npm 打包与纯 JS 二进制审计
 │   │   └── src/
-│   │       ├── cli.ts, init.ts, workspace.ts, compiler.ts, blueprint.ts(静态子树下沉), dev-server.ts, dev-client.ts, packer.ts, build.ts,
+│   │       ├── cli.ts, init.ts, plugins.ts(多语言 kuawPlugin 发现/架构校验/KUAWEXT1 编码/脚手架), workspace.ts, compiler.ts, blueprint.ts(静态子树下沉), dev-server.ts, dev-client.ts, packer.ts, build.ts,
 │   │       ├── release.ts, eject.ts, update-sign.ts(Ed25519 密钥与多端清单签名), pe-resource.ts, icon.ts, archive.ts, npm-pack.ts, binary-audit.ts
 │   │       └── eject/           # MobileEjectStrategy 策略模式解耦：sdk.ts(契约与 SDK/工具链探测)、ios.ts(Xcode/XCFramework 策略)、android.ts(Gradle/CMake/16KB 策略)
 │   └── create-kuaw/             # create-kuaw：npm create kuaw 用的零依赖脚手架，模板与 kuaw init 同一份

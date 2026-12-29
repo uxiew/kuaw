@@ -305,7 +305,7 @@ export function pruneBuildCache(maxAgeMs = 10 * 60_000, includeZigCache = false)
 
 /**
  * @param {{ target?: 'macos'|'windows'|'linux'|'ios'|'android', arch?: 'x64'|'arm64', kind: 'host'|'app'|'stub'|'headless'|'unit'|'fuzz',
- *           bundle?: string, exts?: string | readonly string[], extBaseDir?: string, out: string, test?: boolean, sanitize?: boolean, simulator?: boolean,
+ *           bundle?: string, exts?: string | readonly string[], dynamicExt?: boolean, extBaseDir?: string, out: string, test?: boolean, sanitize?: boolean, simulator?: boolean,
  *           window?: { title: string, width: number, height: number }, opt?: string, log?: (s: string) => void }} o
  */
 export async function buildNative(o) {
@@ -319,7 +319,7 @@ export async function buildNative(o) {
   const lib = kind === 'unit' || kind === 'fuzz', headless = kind === 'headless';
   const withJs = kind === 'app' || kind === 'stub' || headless || ios || android;
   const resolvedExts = resolveExtensions(o.exts, o.extBaseDir);
-  const withExt = lib || resolvedExts.length > 0;
+  const withExt = lib || Boolean(o.dynamicExt) || resolvedExts.length > 0;
   const needSqlite = kind === 'unit' || resolvedExts.some(e => e.id === 'sqlite');
   if (mac && process.platform !== 'darwin') throw Error('macOS 版只能在 macOS 上编');
   if (!mac && sanitize) throw Error('--sanitize 只支持 macOS 宿主目标');
@@ -378,7 +378,7 @@ export async function buildNative(o) {
     ['svg', 'core/svg.c', ['-std=c11', ...warn], 1],
     ['image', 'core/image.c', ['-std=c11', ...warn], 1],
     ['inflate', 'core/inflate.c', ['-std=c11', ...warn], 1],
-    ['pack', 'core/pack.c', ['-std=c11', ...warn], 1],
+    ['pack', 'core/pack.c', ['-std=c11', ...warn, ...extDefs], 1],
     ['http', 'core/http.c', ['-std=gnu11', ...warn], 1],
     ['launch', 'core/launch.c', ['-std=gnu11', ...warn], 1],
     ['ws', 'core/ws.c', ['-std=gnu11', ...warn, ...wsDefs], 1],
@@ -521,6 +521,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         kind,
         bundle: val('--bundle'),
         exts: extArgs,
+        dynamicExt: has('--dynamic-ext'),
         test: has('--test'),
         sanitize,
         simulator: has('--simulator'),

@@ -1,7 +1,7 @@
 # `kuaw` 开发者手册与全量 API 参考
 
-核对日期：2026-12-28
-配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M17 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
+核对日期：2026-12-29
+配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`modular-roadmap.md`](./modular-roadmap.md)（10 MB 甜点双档基底与多语言 npm 动态插件演进路线）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M17 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
 
@@ -15,33 +15,35 @@ npm run pack       # 打成一个单文件程序
 npm run release    # 出正式安装包
 ```
 
-第一次 `dev` / `pack` 会从 GitHub Release 下载一个约 1 MB 的预编译空壳，之后都用缓存。连不上 GitHub 时用 `KUAW_STUB_URL` 指到镜像或本地目录。
+第一次 `dev` / `pack` / `release` 会从 GitHub Release 下载约 2 MB 的默认标准档预编译空壳（`kuaw-stub-std-*`，内置 `sqlite`、`keychain`、`webview`、`K_SURFACE` 与多语言动态插件加载器，甜点体积上限 `< 10.0 MB`），之后都用缓存；追求极致单文件体积可加 `--slim` 切换极简裸核档（`kuaw-stub-*`，`< 1.2 MB` / `< 1.5 MB`）。连不上 GitHub 时用 `KUAW_STUB_URL` 指到镜像或本地目录。
 
 下面是仓库里的用法，命令和参数一样，只是把 `kuaw` 换成 `node packages/cli/bin/kuaw.mjs`。
 
-`kuaw` 要求 **Node.js `>= 24`**（直接原生执行 TypeScript，零 Babel 编译链）。使用 `kuaw pack` 零编译器秒级封包时，**无需安装任何 C/C++ 编译器或 Xcode**；仅在执行 `kuaw build` 从 C/C++ 源码全量编译时才需要 `clang`（macOS）或 `zig 0.17`（交叉编译 Windows / Linux `x64` & `arm64`）。
+`kuaw` 要求 **Node.js `>= 24`**（直接原生执行 TypeScript，零 Babel 编译链）。使用 `kuaw pack` 与 `kuaw release` 零编译器秒级封包时，**无需安装任何 C/C++/Rust/Zig 编译器或 Xcode**，即可直接打包带 `sqlite`、`keychain`、`<WebView>` 以及 `npm` 多语言动态插件（`kuawPlugin`）的应用；仅在执行 `kuaw build` 从 C/C++ 源码全量静态编译时才需要 `clang`（macOS）或 `zig 0.17`（交叉编译 Windows / Linux `x64` & `arm64`）。
 
 ```bash
 # 1. 环境自检
 node packages/cli/bin/kuaw.mjs doctor
 
-# 2. 一键初始化零样板纯 ESM 跨端项目（含 App.vue、.tsx 组件、useViewport 与 VS Code 9229 断点配置）
+# 2. 一键初始化零样板纯 ESM 跨端项目，或生成多语言（Rust/Go/C++/Zig/C）npm 动态插件脚手架
 node packages/cli/bin/kuaw.mjs init ./my-app --title "跨端工作台"
+node packages/cli/bin/kuaw.mjs plugin-init ./my-plugin --lang rust
 
-# 3. 开发态：拉起原生窗口 + 单模块 <60ms 状态保持 HMR + 暴露 127.0.0.1:9229 源码断点
-node packages/cli/bin/kuaw.mjs dev ./my-app --port 9229 [--ext sqlite,keychain,webview]
+# 3. 开发态：拉起原生窗口 + 单模块 <60ms 状态保持 HMR + 自动挂载 node_modules 中的 kuawPlugin 动态库
+node packages/cli/bin/kuaw.mjs dev ./my-app --port 9229 [--ext sqlite,keychain,webview] [--plugin <包或动态库>]
 
-# 4. 零 C 编译器秒级单文件封包（默认使用零扩展基底，< 0.45 秒产出单文件；亦可传 --stub 注入预编含 --ext 的定制基底并幂等重封包）
+# 4. 零 C 编译器秒级单文件封包（默认标准档 ~2.0 MB 封入 sqlite/keychain/webview 及 KUAWEXT1 动态插件，< 10.0 MB；传 --slim 切回 ~1.1 MB 极简裸核档）
 node packages/cli/bin/kuaw.mjs pack ./my-app
+node packages/cli/bin/kuaw.mjs pack ./my-app --slim
 node packages/cli/bin/kuaw.mjs pack ./my-app --target windows --out ./my-app.exe
 node packages/cli/bin/kuaw.mjs pack ./my-app --target linux --arch arm64
 node packages/cli/bin/kuaw.mjs pack ./my-app --stub ./custom-ext-stub
 
-# 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库（支持 --ext 按需静态编入官方或自定义 C/C++ 插件）
+# 5. 从 C/C++ 微内核源码全量编译单文件程序或移动端原生库（支持 --ext 按需静态编入 pty 或自定义 C/C++ 插件）
 node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain,webview,pty|./native/my_ext.c]
 
-# 6. 出正式安装包（见 1.2）
-node packages/cli/bin/kuaw.mjs release ./my-app --target macos --arch universal
+# 6. 出正式安装包（见 1.2，macOS 自动将动态插件签入 .app/Contents/PlugIns/）
+node packages/cli/bin/kuaw.mjs release ./my-app --target macos --arch universal [--slim]
 node packages/cli/bin/kuaw.mjs eject ./my-app --target all [--ext sqlite,webview] [--sync] [--force]
 
 # 7. 生成 Ed25519 自更新密钥对，并对多平台单文件产物签名生成 latest.json（见 6.5）
@@ -60,7 +62,7 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m1
 
 ### 1.1 应用配置（`package.json`）与环境变量
 
-应用目录下的 `package.json` 必须保持纯 ESM（`"type": "module"`），通过 `"kuaw"` 字段声明默认窗口标题、初始逻辑宽高（DIP）、可选入口与按需静态编入的原生 C 扩展列表 `extensions`（省略或为空时保持零膨胀微内核，可直接走零编译器 `kuaw pack`）：
+应用目录下的 `package.json` 必须保持纯 ESM（`"type": "module"`），通过 `"kuaw"` 字段声明默认窗口标题、初始逻辑宽高（DIP）、可选入口、内置扩展列表 `extensions` 以及额外动态插件列表 `plugins`（已安装在 `dependencies` / `optionalDependencies` 且声明了 `"kuawPlugin"` 的 npm 包会被自动发现，无需重复手写）：
 
 ```json
 {
@@ -787,9 +789,14 @@ const bounds = await windowControl.getBounds();
 if (bounds) await windowControl.setBounds({ width: Math.max(960, bounds.width), height: bounds.height });
 ```
 
-### 6.4 按需原生 C/C++ 扩展插件（`kuaw_ext.h`）与官方 `ext-sqlite` / `ext-keychain` 引擎
+### 6.4 多语言 `npm` 动态原生插件（Rust / Go / C++ / Zig / C）与内置 `sqlite` / `keychain` 引擎
 
-默认 `kuaw-stub-*` 不包含任何重型可选库（`0` 字节膨胀）。当应用需要百万行离线关系型存储、全文检索、系统级凭据加密或自定义高性能 C/C++ 算法时，可通过 `--ext sqlite,keychain,./native/my_plugin.c`（或在 `package.json` 的 `kuaw.extensions` 中声明）按需静态编入单文件，所有耗时任务自动在后台双线程 C Worker 池执行，UI 主线程 120Hz 滚动零阻塞：
+默认标准档基底 `kuaw-stub-std-*`（`~2.0 MB`）已预编入 `sqlite`、`keychain`、`webview`、`K_SURFACE` 与动态插件加载器；极简裸核档 `--slim`（`kuaw-stub-*`，`~1.1 MB`）保持零可选库膨胀。除了内置引擎，任何能导出纯 C ABI（`kuaw_ext.h`，`KUAW_EXT_ABI_V1 = 1`）的语言（Rust `cdylib`、Go `c-shared`、C++20、Zig、C11）都可以像前端 npm 包一样发布预编译动态库（`.dylib` / `.dll` / `.so`），由业务前端 `npm install` 后在零编译器环境直接 `kuaw dev`、`kuaw pack`（以 `KUAWEXT1` + SHA-256 校验段封入单文件）与 `kuaw release`（macOS 自动签入 `.app/Contents/PlugIns/`）。所有异步插件方法自动在后台双线程 C Worker 池执行，UI 主线程 120Hz 滚动零阻塞：
+
+```bash
+# 一键生成带强类型 TS 包装、五平台交叉构建脚本与 GitHub Actions 发布流水线的多语言插件项目
+kuaw plugin-init ./kuaw-plugin-cipher --lang rust   # 支持 --lang rust | go | cpp | zig | c
+```
 
 ```ts
 import {
@@ -797,7 +804,7 @@ import {
   onExtensionEvent, openDatabase, sqliteVersion,
 } from '@kuaw/vue';
 
-// 1. 官方可选 SQLite 3.55.0 引擎（WAL 文件持久化、FTS5、JSON1、BigInt 精度与 KSQL 零拷贝 Uint8Array BLOB 视图）
+// 1. 标准档内置 SQLite 3.55.0 引擎（WAL 文件持久化、FTS5、JSON1、BigInt 精度与 KSQL 零拷贝 Uint8Array BLOB 视图）
 if (hasExtension('sqlite')) {
   console.log('SQLite Engine:', sqliteVersion());
   const db = await openDatabase('./local-cache.db', { wal: true });
@@ -811,22 +818,22 @@ if (hasExtension('sqlite')) {
   void rows;
 }
 
-// 2. 官方可选系统级凭据加密存储（macOS Keychain / Win32 DPAPI / Linux libsecret / 256-bit HMAC-SHA256 保险库）
+// 2. 标准档内置系统级凭据加密存储（macOS Keychain / Win32 DPAPI / Linux libsecret / 256-bit HMAC-SHA256 保险库）
 await keychain.set('my-workbench', 'api-token', 'sk_live_secret');
 const token = await keychain.get('my-workbench', 'api-token');
 const rawSeed = await keychain.getBytes('my-workbench', 'binary-seed');
 void token; void rawSeed;
 
-// 3. 调用自定义 C11/C++20 插件（支持 ArrayBuffer 零拷贝直传、transfer:true 所有权移交与异步事件订阅）
-const exts = await listExtensionsAsync();
+// 3. 调用 npm 动态插件或静态 C11/C++20 插件（支持 ArrayBuffer 零拷贝直传、transfer:true 所有权移交与异步事件订阅）
+const exts = await listExtensionsAsync(); // 返回 [{ name, version, dynamic, methods }, ...]
 const off = onExtensionEvent('custom_cipher', (event, payload) => console.log(event, payload));
 const input = new Uint8Array(65536);
-const res = await callExtension('custom_cipher', 'transform', 'meta', { input, transfer: true });
+const res = await callExtension('custom_cipher', 'xorTransform', '0x5a', { input, transfer: true });
 off();
 void exts; void res.buffer;
 ```
 
-编写自定义 C 插件只需 `#include "kuaw_ext.h"`（不耦合 QuickJS 或任何 OS GUI 头文件）并导出 `const KuawExtensionV1 *kuaw_ext_<文件名>(void)`（亦可通过 `--ext ./my_ext.c:custom_entry_fn` 指定入口符号）。插件给 JS 返回小数时别直接用 `printf("%f")`：在 Linux 的德语、法语系统上 1.5 会写成 `1,5`，JS 那边解析不了；改用整数（比如毫秒）或二进制缓冲。
+编写动态插件只需导出 `KUAW_EXT_EXPORT const KuawExtensionV1 *kuaw_ext_entry(void)`，并在插件 `package.json` 声明 `"kuawPlugin"`（同时支持 `optionalDependencies` 平台子包与 `./prebuilds/<platform>/` 单包双模式）；若需把本地 `.c` / `.cpp` 源码直接静态编入单文件，仍可使用 `kuaw build --ext ./native/my_ext.c`。宿主退出时严格按注册逆序（LIFO）先执行完所有 `on_cleanup` 再卸载动态库句柄。插件给 JS 返回小数时别直接用 `printf("%f")`：在 Linux 的德语、法语系统上 1.5 会写成 `1,5`，JS 那边解析不了；改用整数（比如毫秒）或二进制缓冲。
 
 ### 6.5 单文件安全自更新（`@kuaw/updater` 与 `kuaw update-sign`）
 

@@ -14,7 +14,8 @@ import type * as Esbuild from 'esbuild';
 import { buildNative, resolveExtensions } from '../../../native/scripts/build-native.mjs';
 import { ALIAS, aliasPlugin, baseOptions, compileVue, esbuild, explain, readApp, withMap, type AppConfig, type Compiled, type VueScriptCache } from './compiler.ts';
 import type { ToChild, ToServer } from './dev-client.ts';
-import { ensureStub } from './packer.ts';
+import { ensureStub, normalizeExtId, resolveArch, STANDARD_STUB_EXTS } from './packer.ts';
+import { discoverPlugins, formatPluginEnvSpecs } from './plugins.ts';
 import { BUILD_DIR, IN_REPO, ROOT } from './workspace.ts';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 10);
@@ -255,19 +256,24 @@ class Graph {
 }
 
 const freePort = (port: number) => new Promise<boolean>(ok => { const s = createServer().once('error', () => ok(false)).listen(port, '127.0.0.1', () => s.close(() => ok(true))); });
-export async function dev(dir: string, { port = 9229, host: given, exts = [] }: { port?: number; host?: string; exts?: readonly string[] }) {
+export async function dev(dir: string, { port = 9229, host: given, exts = [], plugins = [] }: { port?: number; host?: string; exts?: readonly string[]; plugins?: readonly string[] }) {
   const app = readApp(dir), id = `${app.name}-${hash(app.dir)}-${process.pid}`, out = join(BUILD_DIR, 'dev', id), t0 = performance.now(), color = process.stderr.isTTY ? (n: number, s: string) => `\x1b[${n}m${s}\x1b[0m` : (_: number, s: string) => s;
   const log = (s: string) => console.error(`${color(36, '[kuaw]')} ${s}`), ms = (n: number) => `${n.toFixed(1)} ms`;
   mkdirSync(out, { recursive: true });
   const mergedExts = [...app.extensions, ...exts];
+  const normExts = [...new Set(mergedExts.flatMap(x => String(x).split(',')).map(normalizeExtId).filter(Boolean))];
   const resolvedExts = resolveExtensions(mergedExts, app.dir);
-  const extSuffix = resolvedExts.length ? `-ext-${hash(resolvedExts.map(e => e.file).join('|'))}` : '';
-  const es = await esbuild(), g = new Graph(es, app, out);
   const hostTarget = process.platform === 'win32' ? 'windows' : process.platform === 'linux' ? 'linux' : 'macos';
+  const resolvedPlugins = discoverPlugins(app.dir, hostTarget, resolveArch(hostTarget), [...app.plugins, ...plugins]);
+  if (resolvedPlugins.length) log(`动态挂载 ${resolvedPlugins.length} 个原生插件：${resolvedPlugins.map(p => p.id).join(', ')}`);
+  const needDynamicExt = resolvedPlugins.length > 0;
+  const extSuffix = resolvedExts.length ? `-ext-${hash(resolvedExts.map(e => e.file).join('|'))}` : needDynamicExt ? '-dyn' : '';
+  const canUsePrebuiltStd = !IN_REPO && normExts.every(e => STANDARD_STUB_EXTS.has(e));
+  const es = await esbuild(), g = new Graph(es, app, out);
   const hostBin = process.platform === 'win32' ? `kuaw-host${extSuffix}.exe` : `kuaw-host${extSuffix}`;
   const [host] = await Promise.all([
-    // 装成 npm 包时用发布版的空壳当宿主：它也认 --child，用户机器上不用装 C 编译器就能 kuaw dev
-    given ?? (!IN_REPO && !resolvedExts.length ? ensureStub(hostTarget, undefined, log) : undefined) ?? buildNative({ target: hostTarget, kind: 'host', exts: mergedExts, extBaseDir: app.dir, out: join(BUILD_DIR, 'bin', hostBin), log }).then(r => { if (r.compiled) log(`原生宿主编译了 ${r.compiled} 个文件，${ms(r.compileMs + r.linkMs)}`); return r.out; }),
+    // 装成 npm 包时优先复用发布版的预编译空壳当宿主（标准档已内置 sqlite/keychain/webview 与动态插件加载器），用户机器零 C 编译器也能 kuaw dev
+    given ?? (canUsePrebuiltStd ? ensureStub(hostTarget, undefined, log, undefined, (normExts.length || needDynamicExt) ? 'std' : 'slim') : undefined) ?? buildNative({ target: hostTarget, kind: 'host', exts: mergedExts, dynamicExt: needDynamicExt, extBaseDir: app.dir, out: join(BUILD_DIR, 'bin', hostBin), log }).then(r => { if (r.compiled) log(`原生宿主编译了 ${r.compiled} 个文件，${ms(r.compileMs + r.linkMs)}`); return r.out; }),
     g.vendor(),
   ]);
 
@@ -314,7 +320,9 @@ export async function dev(dir: string, { port = 9229, host: given, exts = [] }: 
   if (port && !(await freePort(port))) { log(`调试端口 ${port} 被占用，改用随机端口`); port = 0; }
   // process.execPath 就是正在跑这段代码的真 node，不会是 mise、nvm 的 .cmd 垫片
   const repl = !!process.env.KUAW_REPL;
-  const p = spawn(host, ['--title', app.title, '--size', `${app.width}x${app.height}`, '--child', process.execPath, '--enable-source-maps', `--inspect=127.0.0.1:${port}`, '--import', pathToFileURL(g.lib('node-host')).href, g.lib('client')], { stdio: [repl ? 'inherit' : 'ignore', 'inherit', 'pipe'], env: { ...process.env, KUAW_DEV_PIPE: pipe } });
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, KUAW_DEV_PIPE: pipe };
+  if (resolvedPlugins.length) childEnv.KUAW_EXT_LIBS = formatPluginEnvSpecs(resolvedPlugins, process.env.KUAW_EXT_LIBS);
+  const p = spawn(host, ['--title', app.title, '--size', `${app.width}x${app.height}`, '--child', process.execPath, '--enable-source-maps', `--inspect=127.0.0.1:${port}`, '--import', pathToFileURL(g.lib('node-host')).href, g.lib('client')], { stdio: [repl ? 'inherit' : 'ignore', 'inherit', 'pipe'], env: childEnv });
   createInterface({ input: p.stderr! }).on('line', l => {
     const ws = /Debugger listening on (ws:\S+)/.exec(l)?.[1];
     if (ws) { log(`调试地址 ${color(33, ws)}\n       VS Code：按 F5 选"附加到 kuaw"；Chrome：打开 chrome://inspect${process.stdin.isTTY ? '\n       快捷键：r 重新加载，q 退出' : ''}`); return; }

@@ -638,11 +638,14 @@ createApp(App).mount();
 `,
     );
 
-    const packGuard = spawnSync(process.execPath, [cli, 'pack', crossDir, '--target', 'macos'], { cwd: ROOT, encoding: 'utf8' });
+    const packStdOut = join(W, 'wv-pack-std-macos');
+    const packStd = spawnSync(process.execPath, [cli, 'pack', crossDir, '--target', 'macos', '--out', packStdOut], { cwd: ROOT, encoding: 'utf8' });
+    const packSlimGuard = spawnSync(process.execPath, [cli, 'pack', crossDir, '--target', 'macos', '--slim'], { cwd: ROOT, encoding: 'utf8' });
     check(
-      'kuaw pack 对启用 --ext webview 的项目严密护栏拦截，引导使用 kuaw build --ext webview',
-      packGuard.status !== 0 && `${packGuard.stdout}${packGuard.stderr}`.includes('kuaw build'),
-      `${packGuard.stdout}${packGuard.stderr}`,
+      'kuaw pack 默认标准档直接封包 webview 项目 (< 3.5 MB)，--slim 裸核档严密护栏拦截',
+      packStd.status === 0 && existsSync(packStdOut) && audit(packStdOut).bytes < 3.5 * 1048576 &&
+      packSlimGuard.status !== 0 && `${packSlimGuard.stdout}${packSlimGuard.stderr}`.includes('--slim'),
+      { std: `${packStd.stdout}${packStd.stderr}`, slim: `${packSlimGuard.stdout}${packSlimGuard.stderr}` },
     );
 
     const outMac = join(W, 'wv-macos-arm64');

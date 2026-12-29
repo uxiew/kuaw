@@ -8,6 +8,7 @@ import { CMD } from './protocol.ts';
 export interface ExtensionInfo {
   readonly name: string;
   readonly version: string;
+  readonly dynamic?: boolean;
   readonly methods: readonly string[];
 }
 

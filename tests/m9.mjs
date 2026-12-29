@@ -28,7 +28,13 @@ const kuaw = (args, opts) => sh(process.execPath, [cli, ...args], opts);
 const walk = d => readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)])).sort();
 const sha = b => createHash('sha256').update(b).digest('hex');
 const hlBin = join(BUILD_DIR, 'bin', `m9-hl-${process.pid}`), hlSan = join(BUILD_DIR, 'bin', `m9-hl-asan-${process.pid}`);
-const [macStub, winStub, linStub] = await Promise.all([ensureStub('macos', undefined, () => {}), ensureStub('windows', undefined, () => {}), ensureStub('linux', undefined, () => {}, 'arm64'), buildNative({ kind: 'headless', out: hlBin })]);
+const [macStub, stdMacStub, winStub, linStub] = await Promise.all([
+  ensureStub('macos', undefined, () => {}),
+  ensureStub('macos', undefined, () => {}, undefined, 'std'),
+  ensureStub('windows', undefined, () => {}),
+  ensureStub('linux', undefined, () => {}, 'arm64'),
+  buildNative({ kind: 'headless', out: hlBin }),
+]);
 await buildNative({ kind: 'headless', sanitize: true, out: hlSan });
 
 // ============================================================================
@@ -217,6 +223,7 @@ async function npmPart() {
   for (const d of [home, bare, mirror]) mkdirSync(d);
   symlinkSync(process.execPath, join(bare, 'node'));
   cpSync(macStub, join(mirror, `kuaw-stub-macos-${process.arch}`));
+  cpSync(stdMacStub, join(mirror, `kuaw-stub-std-macos-${process.arch}`));
   const env = { HOME: process.env.HOME, PATH: bare, KUAW_BUILD_DIR: join(W, 'alone-build'), KUAW_STUB_URL: pathToFileURL(mirror).href }, node = join(bare, 'node');
   const made = await sh(node, [join(x, 'create-kuaw/package/bin/create-kuaw.mjs'), 'my-app', '--title', '独立应用'], { cwd: home, env }), pj = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8'));
   check('create-kuaw 生成独立项目：依赖写正式版本号，带 dev / pack / build / release 脚本', made.code === 0 && pj.type === 'module' && pj.kuaw.title === '独立应用' && pj.dependencies['@kuaw/vue'] === `^${CLI_VERSION}` && pj.dependencies['@kuaw/cli'] === `^${CLI_VERSION}` && pj.dependencies.vue === '^3.5.48' && ['dev', 'pack', 'build', 'release'].every(k => pj.scripts[k] === `kuaw ${k} .`), [made.out, pj]);
@@ -224,10 +231,12 @@ async function npmPart() {
   const need = n => { if (seen.has(n) || n.startsWith('@kuaw/')) return; const src = join(from, n); if (!existsSync(src)) return; seen.add(n); cpSync(src, join(nm, n), { recursive: true, mode: 2 }); const p = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8')); for (const d of Object.keys({ ...p.dependencies, ...p.optionalDependencies })) need(d); };
   for (const n of NAMES.slice(0, 6)) { const src = join(x, n, 'package'), p = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8')); cpSync(src, join(nm, p.name), { recursive: true }); Object.keys(p.dependencies ?? {}).forEach(need); }
   need('vue');
-  const inst = join(nm, '@kuaw/cli/bin/kuaw.mjs'), out = join(W, 'alone-app');
-  const no = spawnSync('clang', ['--version'], { env }).error?.code, r = await sh(node, [inst, 'pack', '.', '--target', 'macos', '--out', out], { cwd: app, env }), a = existsSync(out) ? audit(out) : null;
-  note(`独立项目封包（没有编译器，空壳从镜像取）：${r.ms} ms，${a ? (a.bytes / 1048576).toFixed(2) : '?'} MB`);
-  check('装好的 @kuaw/cli 在没有 C 编译器的环境里 < 3 秒封包，体积、依赖、路径泄漏全部过关', no === 'ENOENT' && r.code === 0 && r.ms < 3000 && !/TYPE_STRIPPING/.test(r.out) && !!a && a.bytes < 1.2 * 1048576 && !a.bad.length && !a.leak, [no, r, a]);
+  const inst = join(nm, '@kuaw/cli/bin/kuaw.mjs'), out = join(W, 'alone-app'), stdOut = join(W, 'alone-std-app');
+  const no = spawnSync('clang', ['--version'], { env }).error?.code;
+  const r = await sh(node, [inst, 'pack', '.', '--slim', '--target', 'macos', '--out', out], { cwd: app, env }), a = existsSync(out) ? audit(out) : null;
+  const rStd = await sh(node, [inst, 'pack', '.', '--target', 'macos', '--out', stdOut], { cwd: app, env }), aStd = existsSync(stdOut) ? audit(stdOut) : null;
+  note(`独立项目封包（无编译器，镜像拉取）：--slim ${r.ms} ms ${(a ? a.bytes / 1048576 : 0).toFixed(2)} MB，默认标准档 ${rStd.ms} ms ${(aStd ? aStd.bytes / 1048576 : 0).toFixed(2)} MB`);
+  check('装好的 @kuaw/cli 在没有 C 编译器的环境里 < 3 秒封包（--slim < 1.2 MB、默认标准档 < 3.5 MB），依赖、路径泄漏全部过关', no === 'ENOENT' && r.code === 0 && r.ms < 3000 && !/TYPE_STRIPPING/.test(r.out) && !!a && a.bytes < 1.2 * 1048576 && !a.bad.length && !a.leak && rStd.code === 0 && !!aStd && aStd.bytes < 3.5 * 1048576 && !aStd.bad.length && !aStd.leak, [no, r, a, rStd, aStd]);
   { // 装成 npm 包时，样式规则读的是编译好的 .mjs，路径和仓库里不一样
     const f = join(app, 'src/App.vue'), was = readFileSync(f, 'utf8');
     writeFileSync(f, was.replace(/ class="/, ' class="colll '));
@@ -255,7 +264,7 @@ async function npmPart() {
     (async () => { // 不给镜像地址：默认去 GitHub Release 拿同版本的空壳。拦下请求，不真的联网
       const hook = join(W, 'hook.mjs'); writeFileSync(hook, "globalThis.fetch = async u => { console.error('请求 ' + u); return new Response(null, { status: 404 }); };");
       const { KUAW_STUB_URL: _, ...rest } = env, r = await sh(node, ['--import', pathToFileURL(hook).href, inst, 'pack', '.', '--target', 'linux', '--arch', 'x64'], { cwd: app, env: { ...rest, KUAW_BUILD_DIR: join(W, 'alone-empty') } });
-      check('没设 KUAW_STUB_URL、又没有编译器：默认取 GitHub Release 上同版本的空壳，拿不到时说清楚怎么办', r.code !== 0 && r.out.includes(`请求 https://github.com/uxiew/kuaw/releases/download/v${CLI_VERSION}/kuaw-stub-linux-x64`) && r.out.includes('KUAW_STUB_URL'), r.out);
+      check('没设 KUAW_STUB_URL、又没有编译器：默认取 GitHub Release 上同版本的标准档空壳，拿不到时说清楚怎么办', r.code !== 0 && r.out.includes(`请求 https://github.com/uxiew/kuaw/releases/download/v${CLI_VERSION}/kuaw-stub-std-linux-x64`) && r.out.includes('KUAW_STUB_URL'), r.out);
     })(),
     (async () => {
       const r = await sh(node, [inst, 'init', 'second'], { cwd: home, env }), a = JSON.parse(readFileSync(join(home, 'second/package.json'), 'utf8'));
@@ -284,7 +293,7 @@ const NOTICE = readFileSync(join(ROOT, 'NOTICE')), noticed = {};
 const sameNotice = f => existsSync(f) && readFileSync(f).equals(NOTICE);
 const inZip = f => spawnSync('unzip', ['-p', f, 'NOTICE.txt'], { maxBuffer: 1 << 24 }).stdout?.equals(NOTICE);
 async function macPart() {
-  const out = join(REL, 'mac'), r = await kuaw(['release', proof, '--target', 'macos', '--arch', 'universal', '--out', out]), app = join(out, '发布 & 自检.app');
+  const out = join(REL, 'mac'), r = await kuaw(['release', proof, '--slim', '--target', 'macos', '--arch', 'universal', '--out', out]), app = join(out, '发布 & 自检.app');
   const plist = existsSync(app) ? JSON.parse(spawnSync('plutil', ['-convert', 'json', '-o', '-', join(app, 'Contents/Info.plist')], { encoding: 'utf8' }).stdout) : {};
   const bin = join(app, 'Contents/MacOS/proof-app'), b = existsSync(bin) ? readFileSync(bin) : Buffer.alloc(8), slices = [];
   if (b.readUInt32BE(0) === 0xcafebabe) for (let i = 0; i < b.readUInt32BE(4); i++) { const e = 8 + i * 20, off = b.readUInt32BE(e + 8), len = b.readUInt32BE(e + 12); slices.push({ cpu: b.readUInt32BE(e), off, len, align: b.readUInt32BE(e + 16), thin: b.subarray(off, off + len) }); }
@@ -315,7 +324,7 @@ function peResources(b) {
 }
 async function winPart() {
   const out = join(REL, 'win'), exe = join(out, 'proof-app-1.2.3-windows-x64.exe'), z = exe.replace(/exe$/, 'zip');
-  const r = await kuaw(['release', proof, '--target', 'windows', '--out', out]), b = existsSync(exe) ? readFileSync(exe) : Buffer.alloc(256), a = r.code === 0 ? auditPe(exe) : {}, p = r.code === 0 ? peResources(b) : { res: {} }, f = footerAt(b, b.length - 128);
+  const r = await kuaw(['release', proof, '--slim', '--target', 'windows', '--out', out]), b = existsSync(exe) ? readFileSync(exe) : Buffer.alloc(256), a = r.code === 0 ? auditPe(exe) : {}, p = r.code === 0 ? peResources(b) : { res: {} }, f = footerAt(b, b.length - 128);
   if (r.code === 0) note(`Windows（${r.ms} ms）：.exe ${(b.length / 1048576).toFixed(2)} MB，.zip ${(statSync(z).size / 1048576).toFixed(2)} MB`);
   const u16 = s => Buffer.from(s, 'utf16le'), ver = p.res[16]?.[1] ?? Buffer.alloc(0), icons = Object.values(p.res[3] ?? {}), grp = p.res[14]?.[1];
   check('Windows .exe 通过 PE 审计：x64、GUI、只依赖系统 DLL、< 1.5 MB，段表和映像大小自洽', a.x64 && a.gui && !a.bad.length && b.length < 1.5 * 1048576 && p.imageOk, [r.out, a]);
@@ -342,19 +351,19 @@ async function winPart() {
   // 模拟 signtool：补齐到 8 字节、把证书追加到末尾、登记进数据目录第 4 项
   const signer = join(W, 'fake-sign.mjs'), out2 = join(REL, 'win-signed');
   writeFileSync(signer, "import { readFileSync, writeFileSync } from 'node:fs';\nconst f = process.argv.at(-1); let b = readFileSync(f);\nb = Buffer.concat([b, Buffer.alloc(-b.length & 7)]); const at = b.length, d = b.readUInt32LE(0x3c) + 24 + 112 + 32;\nb = Buffer.concat([b, Buffer.alloc(4096, 0xcd)]); b.writeUInt32LE(at, d); b.writeUInt32LE(4096, d + 4); writeFileSync(f, b);\n");
-  const rs = await kuaw(['release', proof, '--target', 'windows', '--out', out2], { env: { ...process.env, KUAW_WIN_SIGN_CMD: `"${process.execPath}" "${signer}" {file}` } }), sb = rs.code === 0 ? readFileSync(join(out2, 'proof-app-1.2.3-windows-x64.exe')) : b, cert = peResources(sb).cert;
+  const rs = await kuaw(['release', proof, '--slim', '--target', 'windows', '--out', out2], { env: { ...process.env, KUAW_WIN_SIGN_CMD: `"${process.execPath}" "${signer}" {file}` } }), sb = rs.code === 0 ? readFileSync(join(out2, 'proof-app-1.2.3-windows-x64.exe')) : b, cert = peResources(sb).cert;
   check('KUAW_WIN_SIGN_CMD 签名后证书在文件末尾，footer 紧挨在证书前面（pack.c 就是从那里找，单元测试已覆盖）', rs.code === 0 && cert === sb.length - 4096 && payloadOk(sb, footerAt(sb, cert - 128)), [rs.out, cert, sb.length]);
   const res = { icons: [{ size: 256, data: loadIcon().png(256) }], version: [9, 0, 0, 0], strings: { FileDescription: 'x', ProductName: 'x', FileVersion: '9', ProductVersion: '9', LegalCopyright: 'x', OriginalFilename: 'x.exe' } };
   const once = injectPeResources(sb, res), again = injectPeResources(once, res);
   check('对封过包、签过名的 .exe 再写资源：旧载荷和旧证书先切掉，重复写不会越写越大', once.equals(again) && !once.includes('KUAWPACK') && !peResources(once).cert && Object.keys(peResources(once).res[3]).length === 1, [once.length, again.length]);
   const s = checkSums(out); check('Windows SHA256SUMS.txt 摘要对得上', s.ok && s.names.length === 2, s.names);
 }
-async function extPart() { // --ext 先从源码编一个带扩展的空壳，之后和普通应用一样：写资源，再把 JS 封在末尾
+async function extPart() { // --ext keychain 由标准档预编译基底直接满足，无需源码重编译也能写资源并把 JS 封在末尾
   const out = join(REL, 'win-ext'), r = await kuaw(['release', proof, '--target', 'windows', '--ext', 'keychain', '--out', out]), f = join(out, 'proof-app-1.2.3-windows-x64.exe'), b = existsSync(f) ? readFileSync(f) : null, p = b && peResources(b);
-  check('带 C 扩展的 Windows 发布包：从源码编译的 .exe 也写入图标和版本信息，JS 完好地封在末尾', r.code === 0 && !!b && !auditPe(f).bad.length && payloadOk(b, footerAt(b, b.length - 128)) && p.imageOk && Object.keys(p.res[3]).length === 6, r.out.slice(-600));
+  check('带 C 扩展的 Windows 发布包：写入图标和版本信息，JS 完好地封在末尾', r.code === 0 && !!b && !auditPe(f).bad.length && payloadOk(b, footerAt(b, b.length - 128)) && p.imageOk && Object.keys(p.res[3]).length === 6, r.out.slice(-600));
 }
 async function linuxPart() {
-  const out = join(REL, 'linux'), r = [await kuaw(['release', proof, '--target', 'linux', '--arch', 'arm64', '--out', out]), await kuaw(['release', proof, '--target', 'linux', '--arch', 'x64', '--out', out])], ok = [];
+  const out = join(REL, 'linux'), r = [await kuaw(['release', proof, '--slim', '--target', 'linux', '--arch', 'arm64', '--out', out]), await kuaw(['release', proof, '--slim', '--target', 'linux', '--arch', 'x64', '--out', out])], ok = [];
   for (const [deb, arch] of [['arm64', 'arm64'], ['amd64', 'x64']]) {
     const file = join(out, `proof-app_1.2.3_${deb}.deb`), tar = join(out, `proof-app-1.2.3-linux-${arch}.tar.gz`); if (!existsSync(file) || !existsSync(tar)) { ok.push([deb, '没有产物', r.map(x => x.out)]); continue; }
     const b = readFileSync(file), mem = {}; let at = 8;

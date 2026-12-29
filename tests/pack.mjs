@@ -13,14 +13,18 @@ import { ensureStub } from '../packages/cli/src/packer.ts';
 import { APP, BUILD_DIR, check, finish, launch, note, ROOT, TMP } from './lib.mjs';
 
 // 先确保两端的预编译基底与无头基底已就绪（模拟用户下载官方发布的预编译 stub）
-const macStub = await ensureStub('macos', undefined, () => {});
-const winStub = await ensureStub('windows', undefined, () => {});
+const [macStub, winStub, stdMacStub] = await Promise.all([
+  ensureStub('macos', undefined, () => {}),
+  ensureStub('windows', undefined, () => {}),
+  ensureStub('macos', undefined, () => {}, undefined, 'std'),
+]);
 const hlStub = join(BUILD_DIR, 'bin', `pack-hl-stub-${process.pid}`);
 const hlExtStub = join(BUILD_DIR, 'bin', `pack-hl-ext-stub-${process.pid}`);
 await Promise.all([
   buildNative({ target: 'macos', kind: 'headless', out: hlStub }),
   buildNative({ target: 'macos', kind: 'headless', exts: ['sqlite', 'keychain', 'webview'], out: hlExtStub }),
 ]);
+void stdMacStub;
 
 // 构造零 C 编译器、零系统 codesign 的隔离 PATH：目录里只有 node 一个可执行文件
 const bareBin = join(TMP, `bare-path-${process.pid}`);
@@ -148,7 +152,7 @@ const mirrorPacked = join(TMP, `packed-from-mirror-${process.pid}`);
 mkdirSync(mirrorDir, { recursive: true });
 cpSync(macStub, join(mirrorDir, basename(macStub)));
 const macSha = createHash('sha256').update(readFileSync(macStub)).digest('hex');
-const rBadSha = spawnSync(join(bareBin, 'node'), [cli, 'pack', miniDir, '--target', 'macos', '--out', mirrorPacked], {
+const rBadSha = spawnSync(join(bareBin, 'node'), [cli, 'pack', miniDir, '--slim', '--target', 'macos', '--out', mirrorPacked], {
   env: { ...bareEnv, KUAW_STUB_DIR: freshStubDir, KUAW_STUB_URL: pathToFileURL(mirrorDir).href, KUAW_STUB_SHA256: '0'.repeat(64) },
   cwd: ROOT, encoding: 'utf8',
 });
@@ -156,7 +160,7 @@ check('KUAW_STUB_SHA256 摘要不匹配时严密拒收预编译基底且不落�
   rBadSha.status !== 0 && !existsSync(join(freshStubDir, basename(macStub))),
   `${rBadSha.stdout}${rBadSha.stderr}`.trim());
 
-const rGoodSha = spawnSync(join(bareBin, 'node'), [cli, 'pack', miniDir, '--target', 'macos', '--out', mirrorPacked], {
+const rGoodSha = spawnSync(join(bareBin, 'node'), [cli, 'pack', miniDir, '--slim', '--target', 'macos', '--out', mirrorPacked], {
   env: { ...bareEnv, KUAW_STUB_DIR: freshStubDir, KUAW_STUB_URL: pathToFileURL(mirrorDir).href, KUAW_STUB_SHA256: macSha },
   cwd: ROOT, encoding: 'utf8',
 });
@@ -164,7 +168,7 @@ check('无编译器沙箱在不传 --stub 时通过 KUAW_STUB_URL + SHA-256 自�
   rGoodSha.status === 0 && existsSync(join(freshStubDir, basename(macStub))) && existsSync(mirrorPacked),
   `${rGoodSha.stdout}${rGoodSha.stderr}`.trim());
 
-// 7. 自定义预编译扩展基底（--stub <sqlite+keychain+webview>）秒级封包回归门禁 + 默认裸基底 1.2 MB 硬红线防退化验证
+// 7. 双档预编译基底（默认标准档 vs --slim 裸核护栏）与自定义扩展基底（--stub <sqlite+keychain+webview>）秒级封包回归门禁
 const extAppDir = join(TMP, `pack-ext-app-${process.pid}`);
 mkdirSync(join(extAppDir, 'src'), { recursive: true });
 writeFileSync(join(extAppDir, 'package.json'), JSON.stringify({
@@ -199,7 +203,10 @@ writeFileSync(join(extAppDir, 'src/main.ts'), [
 ].join('\n'));
 const extPacked = join(TMP, `packed-hl-ext-${process.pid}`);
 const extRepacked = join(TMP, `repacked-hl-ext-${process.pid}`);
-const rExtNoStub = runPackCli([extAppDir, '--target', 'macos', '--out', extPacked]);
+const extStdPacked = join(TMP, `packed-std-ext-${process.pid}`);
+const rExtSlimGuard = runPackCli([extAppDir, '--target', 'macos', '--slim', '--out', extPacked]);
+const rExtStdPack = runPackCli([extAppDir, '--target', 'macos', '--out', extStdPacked]);
+const aExtStd = existsSync(extStdPacked) ? audit(extStdPacked) : null;
 const rExtPack = runPackCli([extAppDir, '--target', 'macos', '--stub', hlExtStub, '--out', extPacked]);
 const rExtRepack = runPackCli([extAppDir, '--target', 'macos', '--stub', extPacked, '--out', extRepacked]);
 const csExt = existsSync(extPacked) ? spawnSync('/usr/bin/codesign', ['-vvv', '--strict', extPacked], { encoding: 'utf8' }) : { status: 1 };
@@ -213,13 +220,14 @@ if (rExtPack.ok) {
   extRunTxt = await h.text();
   await h.quit();
 }
-check('kuaw pack 对带扩展项目未传 --stub 时严密阻断，传入预编译扩展 --stub 时秒级封包通过 codesign --strict、幂等零膨胀并正常驱动 SQLite FTS5 + WebView',
-  !rExtNoStub.ok &&
+check('kuaw pack 默认标准档零编译器直封 sqlite+keychain+webview (< 3.5 MB)，--slim 严密阻断可选扩展，传入定制 --stub 幂等零膨胀且驱动 SQLite FTS5 + WebView',
+  !rExtSlimGuard.ok &&
+  rExtStdPack.ok && !!aExtStd && aExtStd.bytes < 3.5 * 1024 * 1024 && aExtStd.bad.length === 0 &&
   rExtPack.ok && rExtPack.ms < 3000 &&
   rExtRepack.ok && audit(extRepacked).bytes === audit(extPacked).bytes &&
   csExt.status === 0 &&
   extRunTxt.some(t => /^EXT_PACK_OK:3\.\d+\.\d+:1:true:headless$/.test(t)),
-  { noStub: rExtNoStub.out, packOut: rExtPack.out, extRunTxt });
+  { slimGuard: rExtSlimGuard.out, stdPack: rExtStdPack.out, aExtStd, packOut: rExtPack.out, extRunTxt });
 
 const bloatDir = join(TMP, `pack-bloat-app-${process.pid}`);
 const bloatBin = join(TMP, `packed-bloat-${process.pid}`);
@@ -247,5 +255,5 @@ rmSync(mirrorPacked, { force: true });
 rmSync(bareBin, { recursive: true, force: true });
 rmSync(miniDir, { recursive: true, force: true });
 rmSync(proofFile, { force: true });
-for (const f of [macPacked, winPacked, macRepack, winRepack, hlPacked, guiProofBin, hlStub, hlExtStub, extPacked, extRepacked, bloatBin]) rmSync(f, { force: true });
+for (const f of [macPacked, winPacked, macRepack, winRepack, hlPacked, guiProofBin, hlStub, hlExtStub, extPacked, extRepacked, extStdPacked, bloatBin]) rmSync(f, { force: true });
 finish();

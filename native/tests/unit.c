@@ -3764,6 +3764,113 @@ static void inflate_js(void) {
   free(src), free(cmp), free(out);
 }
 
+static void m29_dylib_ext(void) {
+  kuaw_ext_shutdown();
+  g_ut_done_cnt = 0;
+
+  char err[256] = {0};
+  bool rej_empty = !kuaw_ext_load_dylib("", err, sizeof err) && err[0] != 0;
+  bool rej_missing = !kuaw_ext_load_dylib("/tmp/kuaw-ut-no-such-plugin-999999.dylib", err, sizeof err) && err[0] != 0;
+  bool rej_nosym = !kuaw_ext_load_dylib("/usr/lib/libz.dylib:kuaw_no_such_entry_sym", err, sizeof err) &&
+                   strstr(err, "kuaw_no_such_entry_sym") != NULL;
+
+  int pid = (int)getpid();
+  char c_path[256], so_path[256], log_path[256], cmd[1024];
+  snprintf(c_path, sizeof c_path, "/tmp/kuaw-ut-dyn-%d.c", pid);
+  snprintf(so_path, sizeof so_path, "/tmp/kuaw-ut-dyn-%d.dylib", pid);
+  snprintf(log_path, sizeof log_path, "/tmp/kuaw-ut-dyn-%d.log", pid);
+  unlink(log_path);
+
+  FILE *cf = fopen(c_path, "wb");
+  if (cf) {
+    fprintf(cf,
+      "#include <stdbool.h>\n"
+      "#include <stddef.h>\n"
+      "#include <stdint.h>\n"
+      "#include <stdio.h>\n"
+      "#include <string.h>\n"
+      "typedef void (*FreeFn)(void *, size_t, void *);\n"
+      "typedef struct { uint8_t *data; size_t len; FreeFn free_fn; void *opaque; bool present; } Buf;\n"
+      "typedef struct {\n"
+      "  uint32_t abi; void *(*alloc)(size_t); void (*free_mem)(void *); uint64_t (*now_ns)(void);\n"
+      "  size_t (*data_dir)(const char *, char *, size_t); void (*log)(const char *);\n"
+      "  void (*emit_event)(const char *, const char *, const char *, size_t);\n"
+      "  const void *(*get_ui_bridge)(void); void (*add_ui_hooks)(void (*)(void), void (*)(uint32_t));\n"
+      "  bool (*surface_bind)(uint32_t, const void *, void *); void (*surface_focus)(uint32_t); void (*surface_damage)(uint32_t, const float *);\n"
+      "} Host;\n"
+      "typedef struct { const Host *host; void *state; const char *text; size_t text_len; const uint8_t *in; size_t in_len; } Call;\n"
+      "typedef struct { bool ok; char *text; size_t text_len; FreeFn text_free; void *text_op; Buf out; } Res;\n"
+      "typedef struct { const char *name; void (*fn)(Call *, Res *); uint32_t flags; } Method;\n"
+      "typedef struct { uint32_t abi; const char *name; const char *ver; bool (*init)(const Host *, void **); void (*clean)(const Host *, void *); const Method *m; size_t mc; } Ext;\n"
+      "static void free_cb(void *p, size_t n, void *op) { (void)n; ((const Host *)op)->free_mem(p); }\n"
+      "static void append_tag(const char *p, const char *tag) { FILE *f = fopen(p, \"ab\"); if (f) { fputs(tag, f); fclose(f); } }\n"
+      "static bool dyn_init_a(const Host *h, void **st) { char *p = (char *)h->alloc(256); p[0] = 0; *st = p; return h->get_ui_bridge != NULL && h->surface_bind != NULL; }\n"
+      "static void dyn_clean_a(const Host *h, void *st) { char *p = (char *)st; if (p && p[0]) append_tag(p, \"clean_a;\"); if (p) h->free_mem(p); }\n"
+      "static bool dyn_init_b(const Host *h, void **st) { char *p = (char *)h->alloc(256); p[0] = 0; *st = p; return true; }\n"
+      "static void dyn_clean_b(const Host *h, void *st) { char *p = (char *)st; if (p && p[0]) append_tag(p, \"clean_b;\"); if (p) h->free_mem(p); }\n"
+      "static void m_bind(Call *c, Res *r) {\n"
+      "  char *p = (char *)c->state; snprintf(p, 256, \"%%s\", c->text);\n"
+      "  char *msg = (char *)c->host->alloc(3); memcpy(msg, \"ok\", 3);\n"
+      "  r->ok = true; r->text = msg; r->text_len = 2; r->text_free = free_cb; r->text_op = (void *)c->host;\n"
+      "}\n"
+      "static void m_inv(Call *c, Res *r) {\n"
+      "  uint8_t *b = (uint8_t *)c->host->alloc(c->in_len ? c->in_len : 1);\n"
+      "  for (size_t i = 0; i < c->in_len; i++) b[i] = (uint8_t)(~c->in[i]);\n"
+      "  r->ok = true; r->out = (Buf){b, c->in_len, free_cb, (void *)c->host, true};\n"
+      "}\n"
+      "static const Method MA[] = {{\"bindLog\", m_bind, 1u}, {\"invert\", m_inv, 0u}};\n"
+      "static const Method MB[] = {{\"bindLog\", m_bind, 1u}};\n"
+      "static const Ext EX_BAD = {99u, \"dyn_bad\", \"1.0.0\", NULL, NULL, NULL, 0};\n"
+      "static const Ext EX_A = {1u, \"dyn_a\", \"1.2.0\", dyn_init_a, dyn_clean_a, MA, 2};\n"
+      "static const Ext EX_B = {1u, \"dyn_b\", \"1.0.0\", dyn_init_b, dyn_clean_b, MB, 1};\n"
+      "__attribute__((visibility(\"default\"))) const Ext *ut_bad_abi_entry(void) { return &EX_BAD; }\n"
+      "__attribute__((visibility(\"default\"))) const Ext *kuaw_ext_entry(void) { return &EX_A; }\n"
+      "__attribute__((visibility(\"default\"))) const Ext *ut_second_entry(void) { return &EX_B; }\n");
+    fclose(cf);
+  }
+  snprintf(cmd, sizeof cmd, "cc -shared -fPIC -O2 '%s' -o '%s'", c_path, so_path);
+  bool built = system(cmd) == 0;
+
+  char spec_bad[320], spec_b[320];
+  snprintf(spec_bad, sizeof spec_bad, "%s:ut_bad_abi_entry", so_path);
+  snprintf(spec_b, sizeof spec_b, "%s:ut_second_entry", so_path);
+
+  bool rej_abi = built && !kuaw_ext_load_dylib(spec_bad, err, sizeof err) && strstr(err, "ABI") != NULL;
+  bool load_a = built && kuaw_ext_load_dylib(so_path, err, sizeof err) &&
+                kuaw_ext_load_dylib(so_path, err, sizeof err); // 同一 spec 幂等去重
+  bool load_b = built && kuaw_ext_load_dylib(spec_b, err, sizeof err);
+
+  KuawExtResult r1 = {0}, r2 = {0}, r3 = {0};
+  bool sync_ok = load_a && load_b &&
+                 kuaw_ext_call_sync("dyn_a", "bindLog", log_path, strlen(log_path), NULL, 0, &r1) &&
+                 kuaw_ext_call_sync("dyn_b", "bindLog", log_path, strlen(log_path), NULL, 0, &r2);
+  kuaw_ext_result_dispose(&r1);
+  kuaw_ext_result_dispose(&r2);
+
+  const uint8_t raw3[3] = {0x00, 0x55, 0xff};
+  bool async_ok = sync_ok && ut_call_async_once("dyn_a", "invert", "", raw3, 3, &r3) &&
+                  r3.output.present && r3.output.len == 3 &&
+                  r3.output.data[0] == 0xff && r3.output.data[1] == 0xaa && r3.output.data[2] == 0x00;
+  kuaw_ext_result_dispose(&r3);
+
+  // 关闭时必须先按 LIFO 执行 dyn_b -> dyn_a 的 on_cleanup，再 dlclose 动态库句柄（ASan 零 UAF）
+  kuaw_ext_shutdown();
+
+  char clean_buf[64] = {0};
+  FILE *lf = fopen(log_path, "rb");
+  if (lf) {
+    size_t n = fread(clean_buf, 1, sizeof clean_buf - 1, lf);
+    clean_buf[n] = 0;
+    fclose(lf);
+  }
+  unlink(c_path);
+  unlink(so_path);
+  unlink(log_path);
+
+  ok("M29 kuaw_ext_load_dylib：缺文件/缺符号/错 ABI 严密拒收，dlopen 幂等挂载、零拷贝异步调用与 dlclose 前 LIFO 清理全准确",
+     rej_empty && rej_missing && rej_nosym && rej_abi && async_ok && !strcmp(clean_buf, "clean_b;clean_a;"));
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   numbers();
@@ -3799,6 +3906,7 @@ int main(void) {
   vt_engine_unit();
   pty_surface_unit();
   m24_native_app_and_motion_loops();
+  m29_dylib_ext();
   shims();
   free(ed_text);
   free(clip_text);

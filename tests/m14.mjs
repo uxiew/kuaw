@@ -278,7 +278,7 @@ async function standaloneDogfoodSuite() {
   };
   const instCli = join(nm, '@kuaw/cli/bin/kuaw.mjs');
   const packedBin = join(W, 'proxydesk-macos');
-  const pr = await sh(join(bare, 'node'), [instCli, 'pack', '.', '--target', 'macos', '--out', packedBin], { cwd: appDir, env });
+  const pr = await sh(join(bare, 'node'), [instCli, 'pack', '.', '--slim', '--target', 'macos', '--out', packedBin], { cwd: appDir, env });
   const au = existsSync(packedBin) ? audit(packedBin) : null;
 
   check('仓外独立 ProxyDesk 工作台项目（仅依赖发布的 @kuaw/* .tgz）：vue-tsc 严格检查 0 错误，无编译器环境秒级封包 < 1.2 MB 且 0 外部依赖',

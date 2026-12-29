@@ -16,6 +16,19 @@ extern "C" {
 
 #define KUAW_EXT_ABI_V1 1u
 
+#ifndef KUAW_EXT_EXPORT
+#ifdef _WIN32
+#define KUAW_EXT_EXPORT __declspec(dllexport)
+#else
+#define KUAW_EXT_EXPORT __attribute__((visibility("default")))
+#endif
+#endif
+
+struct KuawExtUiBridge;
+struct KSurfaceOps;
+typedef void (*KuawExtUiSyncFn)(void);
+typedef void (*KuawExtNodeDropFn)(uint32_t node_id);
+
 /** 零拷贝缓冲区自定义释放函数（当 JS ArrayBuffer 被 GC 回收或宿主销毁结果时回调） */
 typedef void (*KuawExtFreeFn)(void *data, size_t len, void *opaque);
 
@@ -44,6 +57,12 @@ typedef struct KuawExtHostApi {
   size_t (*data_dir)(const char *app_name, char *out_utf8, size_t cap);
   void (*log)(const char *msg_utf8);
   void (*emit_event)(const char *ext_name, const char *event_name, const char *json_utf8, size_t json_len);
+  // 动态库插件零反向符号依赖的宿主 UI 与 K_SURFACE 桥接入口（仅视图/画布型扩展按需使用）
+  const struct KuawExtUiBridge *(*get_ui_bridge)(void);
+  void (*add_ui_hooks)(KuawExtUiSyncFn on_sync, KuawExtNodeDropFn on_node_drop);
+  bool (*surface_bind)(uint32_t id, const struct KSurfaceOps *ops, void *ud);
+  void (*surface_focus)(uint32_t id);
+  void (*surface_damage)(uint32_t id, const float *rect);
 } KuawExtHostApi;
 
 /** 单次方法调用入参上下文 */
@@ -172,6 +191,7 @@ typedef void (*KuawExtAsyncCb)(uint32_t req_id, KuawExtResult *res, void *cb_ud)
 typedef void (*KuawExtEventSinkFn)(const char *ext_name, const char *event_name, const char *json_utf8, size_t json_len);
 
 bool kuaw_ext_register(const KuawExtensionV1 *ext);
+bool kuaw_ext_load_dylib(const char *spec_utf8, char *err, size_t err_cap);
 void kuaw_ext_init_all(void);
 void kuaw_ext_shutdown(void);
 uint32_t kuaw_ext_count(void);
@@ -203,9 +223,6 @@ typedef struct KuawExtUiBridge {
   void (*run_on_main)(void (*fn)(void *ud), void *ud); // 投递回调至原生 UI 主线程执行
   void *(*get_aux_api)(void);                        // 平台辅助函数表（如 Linux Gtk4Api*）
 } KuawExtUiBridge;
-
-typedef void (*KuawExtUiSyncFn)(void);
-typedef void (*KuawExtNodeDropFn)(uint32_t node_id);
 
 void kuaw_ext_set_ui_bridge(const KuawExtUiBridge *bridge);
 const KuawExtUiBridge *kuaw_ext_get_ui_bridge(void);

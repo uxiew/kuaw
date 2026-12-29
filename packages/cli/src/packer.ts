@@ -1,9 +1,11 @@
 // 无 C 编译器环境的秒级单文件封包器（kuaw pack）：
-// 仅用 Node.js（esbuild + Buffer + node:crypto SHA-256），把编译好的 Vue/TSX JS 包与窗口元数据直接注入预编译好的原生空壳基底：
-// - Windows PE64：写入文件末尾 PE Overlay（[stub][pad][js][0][KuawPackFooter(128B)]），不破坏 PE 节表与导入表；
-// - Linux ELF64（x64 / arm64）：写入文件末尾 16 字节对齐的 ELF Overlay（[stub][pad][js][0][KuawPackFooter(128B)]），由 /proc/self/exe O(1) 加载；
-// - macOS Mach-O 64：注入 __LINKEDIT 段并由纯 JS 生成 Apple Silicon 兼容的 CS_SuperBlob + CS_CodeDirectory (SHA-256 4KB 页哈希) ad-hoc 签名，
-//   全程零 clang、零 zig、零 ld、零 /usr/bin/codesign 依赖，耗时 < 0.3 秒。
+// 仅用 Node.js（esbuild + Buffer + node:crypto SHA-256），把编译好的 Vue/TSX JS 包、窗口元数据与可选 KUAWEXT1 原生动态插件表直接注入预编译基底：
+// - 双档预编译基底：
+//   1) 默认标准档（kuaw-stub-std-*，~2.0 MB，甜点上限 < 10.0 MB）：预编入 sqlite、keychain、webview、K_SURFACE 与动态插件加载器，
+//      前端开发者无需安装任何 C/Zig/Rust 编译器，即可秒级封包常见桌面应用及 npm 多语言动态插件（kuawPlugin）；
+//   2) 极简裸核档（--slim -> kuaw-stub-*，~1.1 MB，红线 < 1.2 MB / 1.5 MB）：零可选扩展，微内核零膨胀。
+// - Windows PE64 / Linux ELF64：写入文件末尾 16 字节对齐 Overlay；
+// - macOS Mach-O 64：注入 __LINKEDIT 段并由纯 JS 生成 Apple Silicon CS_SuperBlob + CS_CodeDirectory (SHA-256 4KB 页哈希) ad-hoc 签名。
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,18 +16,24 @@ import { audit } from './binary-audit.ts';
 import { extBudgetMb } from './build.ts';
 import { bundleApp, loweredNote, readApp } from './compiler.ts';
 import { packJs } from './payload.ts';
+import { discoverPlugins, encodePluginsOverlay } from './plugins.ts';
 import { BUILD_DIR, CLI_VERSION, DIST, IN_REPO, ROOT } from './workspace.ts';
 
 const MAGIC0 = 0x5741554b; // 'KUAW'
 const MAGIC1 = 0x4b434150; // 'PACK'
 const LIMIT = { macos: 1.2, windows: 1.5, linux: 1.2 };
+export const STANDARD_LIMIT_MB = 10.0;
+export const STANDARD_STUB_EXT_LIST = ['sqlite', 'keychain', 'webview'] as const;
+export const STANDARD_STUB_EXTS = new Set<string>(STANDARD_STUB_EXT_LIST);
+
 // 无扩展裸空壳原生代码段基线（MB）：当用户显式通过 --stub 传入预编入 sqlite/webview 等扩展的定制基底时，
-// 仅对超出裸基底的原生 C 扩展增量放行预算（上限 1.5 MB），默认裸基底仍严格锁死 1.2 MB / 1.5 MB 红线。
+// 仅对超出裸基底的原生 C 扩展增量放行预算，--slim 极简裸核档仍严格锁死 1.2 MB / 1.5 MB 红线。
 const BARE_NATIVE_CEIL: Record<PackTarget, number> = { macos: 1.05, windows: 1.22, linux: 1.05 };
 const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'latin1');
 
 export type PackTarget = 'macos' | 'windows' | 'linux';
 export type TargetArch = 'x64' | 'arm64';
+export type StubTier = 'slim' | 'std';
 
 export interface PackWindow {
   title: string;
@@ -33,6 +41,15 @@ export interface PackWindow {
   height: number;
   /** 见 AppConfig.meta */
   meta?: string;
+}
+
+export function normalizeExtId(raw: string): string {
+  const low = raw.trim().toLowerCase();
+  return low === 'ext-sqlite' || low === 'sqlite' ? 'sqlite'
+    : low === 'ext-keychain' || low === 'keychain' ? 'keychain'
+    : low === 'ext-webview' || low === 'webview' ? 'webview'
+    : low === 'ext-pty' || low === 'pty' ? 'pty'
+    : raw.trim();
 }
 
 /** JS、结尾的 0、再跟着 meta。QuickJS 要求源码以 0 结尾 */
@@ -59,25 +76,42 @@ export function overlayStart(exe: Buffer): number {
   }
   return exe.length;
 }
-function packOverlayBuffer(stub: Buffer, source: Buffer, win: PackWindow): Buffer {
+
+function packOverlayBuffer(stub: Buffer, source: Buffer, win: PackWindow, pluginsOverlay?: Buffer): Buffer {
   const js = packJs(source), body = withMeta(js, win);
   const baseEnd = overlayStart(stub), jsOff = (baseEnd + 15) & ~15;
-  // 后面补 0，补到 footer 落在 16 的倍数上。
-  // signtool 追加证书前会把文件补齐到 8 字节，长度不齐的话 footer 和证书之间就多出几个字节，签名后找不到载荷
-  const tail = Buffer.alloc(-body.length & 15);
-  return Buffer.concat([stub.subarray(0, baseEnd), Buffer.alloc(jsOff - baseEnd), body, tail, makeFooter(jsOff, js.length, win)]);
+  const hasPlugins = Boolean(pluginsOverlay && pluginsOverlay.length > 0);
+  if (!hasPlugins) {
+    // 后面补 0，补到 footer 落在 16 的倍数上。
+    // signtool 追加证书前会把文件补齐到 8 字节，长度不齐的话 footer 和证书之间就多出几个字节，签名后找不到载荷
+    const tail = Buffer.alloc(-body.length & 15);
+    return Buffer.concat([stub.subarray(0, baseEnd), Buffer.alloc(jsOff - baseEnd), body, tail, makeFooter(jsOff, js.length, win)]);
+  }
+  const afterMeta = jsOff + body.length;
+  const extPos = (afterMeta + 7) & ~7;
+  const afterExt = extPos + pluginsOverlay!.length;
+  const footerOff = (afterExt + 15) & ~15;
+  return Buffer.concat([
+    stub.subarray(0, baseEnd),
+    Buffer.alloc(jsOff - baseEnd),
+    body,
+    Buffer.alloc(extPos - afterMeta),
+    pluginsOverlay!,
+    Buffer.alloc(footerOff - afterExt),
+    makeFooter(jsOff, js.length, win),
+  ]);
 }
 
-export function packPeBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
+export function packPeBuffer(stub: Buffer, js: Buffer, win: PackWindow, pluginsOverlay?: Buffer): Buffer {
   if (stub.length < 64 || stub.toString('latin1', 0, 2) !== 'MZ') throw Error('基底文件不是合法的 Windows PE 可执行文件');
-  return packOverlayBuffer(stub, js, win);
+  return packOverlayBuffer(stub, js, win, pluginsOverlay);
 }
 
-export function packElfBuffer(stub: Buffer, js: Buffer, win: PackWindow): Buffer {
+export function packElfBuffer(stub: Buffer, js: Buffer, win: PackWindow, pluginsOverlay?: Buffer): Buffer {
   if (stub.length < 64 || stub.readUInt32BE(0) !== 0x7f454c46 || stub[4] !== 2) {
     throw Error('基底文件不是合法的 64 位 Linux ELF 可执行文件');
   }
-  return packOverlayBuffer(stub, js, win);
+  return packOverlayBuffer(stub, js, win, pluginsOverlay);
 }
 
 export function machoBaseEnd(stub: Buffer): number {
@@ -128,7 +162,13 @@ export function nativeSpan(b: Buffer): [from: number, to: number] | null {
   return [b.readUInt32LE(opt + 60), b.toString('latin1', last, last + 6) === '.rsrc\0' ? b.readUInt32LE(last + 20) : end];
 }
 
-export function packMachoBuffer(stub: Buffer, source: Buffer, win: PackWindow, ident = 'kuaw-app'): Buffer {
+export function packMachoBuffer(
+  stub: Buffer,
+  source: Buffer,
+  win: PackWindow,
+  ident = 'kuaw-app',
+  pluginsOverlay?: Buffer,
+): Buffer {
   const js = packJs(source), body = withMeta(js, win);
   if (stub.length < 32 || stub.readUInt32LE(0) !== 0xfeedfacf) throw Error('基底文件不是 64 位 Mach-O 可执行文件');
   const ncmds = stub.readUInt32LE(16), sizeofcmds = stub.readUInt32LE(20);
@@ -155,10 +195,12 @@ export function packMachoBuffer(stub: Buffer, source: Buffer, win: PackWindow, i
   }
 
   const baseEnd = machoBaseEnd(stub);
-
   const jsOff = (baseEnd + 15) & ~15;
-  const afterJs = jsOff + body.length;
-  const footerOff = (afterJs + 15) & ~15;
+  const afterMeta = jsOff + body.length;
+  const hasPlugins = Boolean(pluginsOverlay && pluginsOverlay.length > 0);
+  const extPos = hasPlugins ? ((afterMeta + 7) & ~7) : afterMeta;
+  const afterExt = hasPlugins ? extPos + pluginsOverlay!.length : afterMeta;
+  const footerOff = (afterExt + 15) & ~15;
   const newSigOff = footerOff + 128;
 
   // 计算 Apple CS_SuperBlob + CS_CodeDirectory v0x20400（SHA-256 4KB 页哈希）精确尺寸
@@ -173,6 +215,7 @@ export function packMachoBuffer(stub: Buffer, source: Buffer, win: PackWindow, i
   const out = Buffer.alloc(totalLen, 0);
   stub.copy(out, 0, 0, baseEnd);
   body.copy(out, jsOff);
+  if (hasPlugins) pluginsOverlay!.copy(out, extPos);
   makeFooter(jsOff, js.length, win).copy(out, footerOff);
 
   // 先更新第 0 页里的 __LINKEDIT 大小与 LC_CODE_SIGNATURE 偏移，再算全部 4KB 页的 SHA-256
@@ -228,6 +271,11 @@ export function resolveArch(target: PackTarget, arch?: TargetArch): TargetArch {
   return process.arch === 'arm64' ? 'arm64' : 'x64';
 }
 
+export function stubFileName(target: PackTarget, arch: TargetArch, tier: StubTier = 'slim'): string {
+  const prefix = tier === 'std' ? 'kuaw-stub-std' : 'kuaw-stub';
+  return target === 'windows' ? `${prefix}-windows-x64.exe` : `${prefix}-${target}-${arch}`;
+}
+
 function verifyStubBytes(target: PackTarget, buf: Buffer, expectedSha256?: string) {
   if (expectedSha256) {
     const got = createHash('sha256').update(buf).digest('hex').toLowerCase();
@@ -249,7 +297,7 @@ export function stubDir(): string {
   if (process.env.KUAW_STUB_DIR) return resolve(process.env.KUAW_STUB_DIR);
   if (!IN_REPO) return join(BUILD_DIR, 'stub', `v${CLI_VERSION}`);
   const h = createHash('sha256');
-  for (const d of ['core', 'include', 'js', 'platform', 'scripts'])
+  for (const d of ['core', 'ext', 'include', 'js', 'platform', 'scripts'])
     for (const f of (readdirSync(join(ROOT, 'native', d), { recursive: true, withFileTypes: true })).filter(e => e.isFile()).map(e => join(e.parentPath, e.name)).sort()) h.update(readFileSync(f));
   return join(BUILD_DIR, 'stub', `src-${h.digest('hex').slice(0, 10)}`);
 }
@@ -259,7 +307,14 @@ export function hasCompiler(target: PackTarget): boolean {
   return target === 'macos' ? process.platform === 'darwin' && !!run('xcode-select', ['-p']) && !!run('clang', ['--version']) : run('zig', ['version']).startsWith('0.17');
 }
 
-async function fetchPrebuiltStub(mirror: string, name: string, target: PackTarget, dest: string, log: (s: string) => void): Promise<string> {
+async function fetchPrebuiltStub(
+  mirror: string,
+  name: string,
+  target: PackTarget,
+  dest: string,
+  tier: StubTier,
+  log: (s: string) => void,
+): Promise<string> {
   const cleanBase = mirror.replace(/\/+$/, '');
   const full = `${cleanBase}/${name}`;
   log(`从镜像获取预编译空壳基底 ${full} …`);
@@ -277,7 +332,10 @@ async function fetchPrebuiltStub(mirror: string, name: string, target: PackTarge
     if (!existsSync(localPath)) throw Error(`镜像目录不存在基底文件：${localPath}`);
     bytes = readFileSync(localPath);
   }
-  verifyStubBytes(target, bytes, process.env.KUAW_STUB_SHA256);
+  const wantSha = tier === 'std'
+    ? (process.env.KUAW_STUB_STD_SHA256 ?? process.env.KUAW_STUB_SHA256)
+    : process.env.KUAW_STUB_SHA256;
+  verifyStubBytes(target, bytes, wantSha);
   mkdirSync(dirname(dest), { recursive: true });
   const tmp = `${dest}.tmp-${process.pid}`;
   writeFileSync(tmp, bytes);
@@ -286,22 +344,35 @@ async function fetchPrebuiltStub(mirror: string, name: string, target: PackTarge
   return dest;
 }
 
-export async function ensureStub(target: PackTarget, explicitStub?: string, log: (s: string) => void = console.log, arch?: TargetArch): Promise<string> {
+export async function ensureStub(
+  target: PackTarget,
+  explicitStub?: string,
+  log: (s: string) => void = console.log,
+  arch?: TargetArch,
+  tier: StubTier = 'slim',
+): Promise<string> {
   if (explicitStub) {
     const p = resolve(explicitStub);
     if (!existsSync(p)) throw Error(`找不到指定的基底可执行文件：${p}`);
     return p;
   }
   const a = resolveArch(target, arch);
-  const name = target === 'windows' ? 'kuaw-stub-windows-x64.exe' : `kuaw-stub-${target}-${a}`;
+  const name = stubFileName(target, a, tier);
   const p = join(stubDir(), name);
   if (existsSync(p)) return p;
   const mirror = process.env.KUAW_STUB_URL?.trim() || (!IN_REPO && !hasCompiler(target) ? `https://github.com/uxiew/kuaw/releases/download/v${CLI_VERSION}` : '');
-  if (mirror) return fetchPrebuiltStub(mirror, name, target, p, log);
-  log(`首次初始化 ${target}-${a} 预编译空壳基底 ${p}（后续 kuaw pack 无需 C 编译器）…`);
+  if (mirror) return fetchPrebuiltStub(mirror, name, target, p, tier, log);
+  log(`首次初始化 ${target}-${a} ${tier === 'std' ? '标准' : '极简'}预编译基底 ${p}（后续 kuaw pack 无需 C 编译器）…`);
   mkdirSync(stubDir(), { recursive: true });
   const part = mkdtempSync(join(stubDir(), 'part-')); // 编完再挪过去：并行的另一次封包不会读到写了一半的文件。每次一个新目录，几个平台同时编时才不会互相删。文件名不变，因为 codesign 拿它当签名标识
-  await buildNative({ target, arch: a, kind: 'stub', out: join(part, name), log });
+  await buildNative({
+    target,
+    arch: a,
+    kind: 'stub',
+    ...(tier === 'std' ? { exts: [...STANDARD_STUB_EXT_LIST], dynamicExt: true } : {}),
+    out: join(part, name),
+    log,
+  });
   renameSync(join(part, name), p);
   rmSync(part, { recursive: true, force: true });
   return p;
@@ -312,7 +383,11 @@ export interface PackOptions {
   target: PackTarget;
   arch?: TargetArch;
   stub?: string;
+  slim?: boolean;
   exts?: readonly string[];
+  plugins?: readonly string[];
+  /** 是否把发现的动态插件以 KUAWEXT1 格式内嵌进单文件（默认 true；macOS .app 发行包将其放入 Contents/PlugIns/ 时设为 false） */
+  embedPlugins?: boolean;
   out?: string;
   skipAudit?: boolean;
   quiet?: boolean;
@@ -322,12 +397,39 @@ export async function packApp(opts: PackOptions) {
   const { dir, target, quiet = false } = opts;
   const arch = resolveArch(target, opts.arch);
   const log = quiet ? () => {} : console.log;
+  if (opts.slim && opts.stub) throw Error('--slim 与 --stub 不能同时使用');
+
   const app = readApp(dir);
-  const mergedExts = [...app.extensions, ...(opts.exts ?? [])];
-  if (mergedExts.length && !opts.stub) {
-    throw Error(`应用声明了原生 C 扩展（${mergedExts.join(', ')}），默认预编译空壳基底不包含可选扩展以保持 < 1.2 MB 零膨胀。请使用 kuaw build ${dir} --target ${target} 编译，或通过 --stub 指定带扩展的预编译基底`);
+  const mergedExts = [...new Set(
+    [...app.extensions, ...(opts.exts ?? [])]
+      .flatMap(x => String(x ?? '').split(','))
+      .map(s => normalizeExtId(s))
+      .filter(Boolean),
+  )];
+  const resolvedPlugins = discoverPlugins(app.dir, target, arch, [...app.plugins, ...(opts.plugins ?? [])]);
+  const tier: StubTier = opts.slim ? 'slim' : 'std';
+
+  if (opts.slim) {
+    if (mergedExts.length) {
+      throw Error(
+        `应用声明了原生 C 扩展（${mergedExts.join(', ')}），--slim 极简裸核基底不包含任何可选扩展以锁死 < ${LIMIT[target]} MB 红线。请去掉 --slim 改用默认标准基底（< ${STANDARD_LIMIT_MB} MB），或使用 kuaw build ${dir} --target ${target} 编译`,
+      );
+    }
+    if (resolvedPlugins.length) {
+      throw Error(
+        `应用挂载了原生动态插件（${resolvedPlugins.map(p => p.id).join(', ')}），--slim 极简裸核基底不包含动态加载器。请去掉 --slim 使用默认标准基底`,
+      );
+    }
+  } else if (!opts.stub) {
+    const unsupported = mergedExts.filter(e => !STANDARD_STUB_EXTS.has(e));
+    if (unsupported.length) {
+      throw Error(
+        `默认标准预编译基底已内置 sqlite, keychain, webview 与动态插件加载器，但不包含静态 C 扩展（${unsupported.join(', ')}）。请改用 kuaw build ${dir} --target ${target} --ext ${mergedExts.join(',')}，将其封装为 kuawPlugin 动态包，或通过 --stub 指定定制基底`,
+      );
+    }
   }
-  const stubPath = await ensureStub(target, opts.stub, log, arch);
+
+  const stubPath = await ensureStub(target, opts.stub, log, arch, tier);
 
   // 从已就绪的基底起算纯封包耗时（esbuild 打包 + 二进制注入 + 纯 JS 签名）
   const t0 = performance.now();
@@ -342,22 +444,29 @@ export async function packApp(opts: PackOptions) {
   const stubBytes = readFileSync(stubPath);
   const tBundle = performance.now();
 
+  const shouldEmbedPlugins = (opts.embedPlugins ?? true) && resolvedPlugins.length > 0;
+  const pluginsOverlay = shouldEmbedPlugins ? encodePluginsOverlay(resolvedPlugins) : undefined;
+
   const packed = target === 'windows'
-    ? packPeBuffer(stubBytes, jsBytes, app)
+    ? packPeBuffer(stubBytes, jsBytes, app, pluginsOverlay)
     : target === 'linux'
-      ? packElfBuffer(stubBytes, jsBytes, app)
-      : packMachoBuffer(stubBytes, jsBytes, app, `kuaw.${app.name}`);
+      ? packElfBuffer(stubBytes, jsBytes, app, pluginsOverlay)
+      : packMachoBuffer(stubBytes, jsBytes, app, `kuaw.${app.name}`, pluginsOverlay);
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, packed);
   if (target === 'macos' || target === 'linux') chmodSync(out, 0o755);
   const packMs = Math.round(performance.now() - t0);
   const injectMs = Math.round(performance.now() - tBundle);
 
-  log(`JS 包 ${jsRes.bytes} 字节（${Math.round(tBundle - t0)} ms）${loweredNote(jsRes.lowered)}，纯 JS 注入${target === 'macos' ? '与重签' : ''} ${injectMs} ms，总计 ${packMs} ms`);
+  const pluginNote = shouldEmbedPlugins
+    ? `，内嵌 ${resolvedPlugins.length} 个原生动态插件（${resolvedPlugins.map(p => p.fileName).join(', ')}，共 ${pluginsOverlay!.length} 字节）`
+    : '';
+  log(`JS 包 ${jsRes.bytes} 字节（${Math.round(tBundle - t0)} ms）${loweredNote(jsRes.lowered)}${pluginNote}，纯 JS 注入${target === 'macos' ? '与重签' : ''} ${injectMs} ms，总计 ${packMs} ms`);
+
   let auditRes: ReturnType<typeof audit> | undefined;
   if (!opts.skipAudit) {
     auditRes = audit(out, jsBytes);
-    let extraMb = 0;
+    let limitMb: number;
     if (opts.stub) {
       const declaredMb = mergedExts.length ? extBudgetMb(resolveExtensions(mergedExts, app.dir), target) : 0;
       const nativeLen = stubNativeBytes(target, stubBytes);
@@ -366,11 +475,16 @@ export async function packApp(opts: PackOptions) {
       const nativeMb = nativeLen / (1024 * 1024);
       const bareBaseMb = target === 'windows' ? 1.15 : arch === 'arm64' ? 0.88 : 0.98;
       const stubDeltaMb = nativeMb > BARE_NATIVE_CEIL[target]
-        ? Math.max(0, Math.min(extBudgetMb(['sqlite', 'keychain', 'webview', 'pty'].map(id => ({ id })), target), nativeMb - bareBaseMb)) // 应用没声明、底座却带着扩展：最多放宽到官方扩展全带上
+        ? Math.max(0, Math.min(extBudgetMb(['sqlite', 'keychain', 'webview', 'pty'].map(id => ({ id })), target), nativeMb - bareBaseMb))
         : 0;
-      extraMb = Math.max(declaredMb, hasEmbeddedSqlite ? 0.95 : 0, stubDeltaMb);
+      const pluginMb = (pluginsOverlay?.length ?? 0) / (1024 * 1024);
+      const extraMb = Math.max(declaredMb, hasEmbeddedSqlite ? 0.95 : 0, stubDeltaMb) + (pluginMb > 0 ? pluginMb + 0.15 : 0);
+      limitMb = +(resolvedPlugins.length ? Math.max(STANDARD_LIMIT_MB, LIMIT[target] + extraMb) : LIMIT[target] + extraMb).toFixed(2);
+    } else if (opts.slim) {
+      limitMb = LIMIT[target];
+    } else {
+      limitMb = STANDARD_LIMIT_MB;
     }
-    const limitMb = +(LIMIT[target] + extraMb).toFixed(2);
     const max = limitMb * 1024 * 1024;
     const bad = [
       auditRes.bad.length && `依赖了非系统库 ${auditRes.bad.join('、')}`,
@@ -380,5 +494,16 @@ export async function packApp(opts: PackOptions) {
     log(`${out}\n${auditRes.bytes} 字节（${(auditRes.bytes / 1024 / 1024).toFixed(2)} MB，上限 ${limitMb} MB），封包耗时 ${(packMs / 1000).toFixed(2)} 秒`);
     if (bad.length) throw Error(bad.join('；'));
   }
-  return { out, bytes: packed.length, jsBytes: jsBytes.length, packMs, injectMs, stubPath, audit: auditRes };
+  return {
+    out,
+    bytes: packed.length,
+    jsBytes: jsBytes.length,
+    pluginCount: resolvedPlugins.length,
+    pluginBytes: pluginsOverlay?.length ?? 0,
+    tier: opts.stub ? ('custom' as const) : tier,
+    packMs,
+    injectMs,
+    stubPath,
+    audit: auditRes,
+  };
 }

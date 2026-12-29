@@ -1917,6 +1917,12 @@ void mac_open(const char *title, int w, int h, bool visible) {
   [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
     core_set_reduce_motion(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
   }];
+#ifdef KUAW_WITH_EXT
+  [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *x) {
+    (void)x;
+    kuaw_ext_shutdown();
+  }];
+#endif
   win_front(visible);
   if (visible) [NSApp activateIgnoringOtherApps:YES];
 }

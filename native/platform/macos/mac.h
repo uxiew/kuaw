@@ -1,5 +1,8 @@
 #import <AppKit/AppKit.h>
 #include "kuaw.h"
+#ifdef KUAW_WITH_EXT
+#include "kuaw_ext.h"
+#endif
 #import <IOSurface/IOSurfaceObjC.h>
 // 每个窗口一份：系统窗口、画布、输入框控件，挂在 KWin.plat 上。下面的 g_win、g_doc 这些名字说的都是当前窗口（g_kw）的
 #define CANVAS_MAX 3 // 屏幕上一张、正在画一张；系统还没放手上一张时才会用到第三张

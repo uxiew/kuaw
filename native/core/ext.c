@@ -1,5 +1,5 @@
-// 宿主无关原生 C/C++ 扩展插件运行时与异步后台 Worker 调度器（kuaw_ext_v1）：
-// - 管理插件注册、ABI 版本校验、on_init / on_cleanup 逆序确定性生命周期；
+// 宿主无关原生 C/C++ 与多语言（Rust / Go / C++ / Zig）动态扩展运行时与异步后台 Worker 调度器（kuaw_ext_v1）：
+// - 管理静态与动态插件（dlopen / LoadLibraryExW）注册、ABI v1 校验、on_init / on_cleanup 逆序确定性生命周期及 LIFO 卸载；
 // - 内置双线程跨平台后台 C 工作池（POSIX pthread / Win32 _beginthreadex），支持 KUAW_EXT_SERIAL 插件级 FIFO 串行调度与无锁主线程隔离；
 // - 同时对接嵌入式 QuickJS 零拷贝 ArrayBuffer 直通桥与 kuaw dev (--child node) 跨进程管道回退桥。
 #ifndef _WIN32
@@ -20,6 +20,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <process.h>
+typedef HMODULE ExtLibHandle;
 static SRWLOCK g_ext_mu = SRWLOCK_INIT;
 static CONDITION_VARIABLE g_ext_cv = CONDITION_VARIABLE_INIT;
 static HANDLE g_workers[KUAW_EXT_WORKERS];
@@ -52,10 +53,19 @@ static size_t host_datadir(const char *app, char *out, size_t cap) {
   return n > 0 ? (size_t)n : 0;
 }
 #else
+#include <dirent.h>
+#include <dlfcn.h>
 #include <pthread.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #ifdef __APPLE__
+#include <TargetConditionals.h>
 #include <pthread/qos.h>
+#if !TARGET_OS_IPHONE
+#include <mach-o/dyld.h>
 #endif
+#endif
+typedef void *ExtLibHandle;
 static pthread_mutex_t g_ext_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_ext_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t g_workers[KUAW_EXT_WORKERS];
@@ -100,7 +110,13 @@ typedef struct {
   const KuawExtensionV1 *def;
   void *state;
   bool serial_busy;
+  bool dynamic;
 } ExtSlot;
+
+typedef struct {
+  ExtLibHandle handle;
+  char key[1024];
+} ExtDylibSlot;
 
 typedef struct ExtTask {
   struct ExtTask *next;
@@ -118,6 +134,8 @@ typedef struct ExtTask {
 
 static ExtSlot g_exts[KUAW_MAX_EXTS];
 static uint32_t g_ext_count;
+static ExtDylibSlot g_dylibs[KUAW_MAX_EXTS];
+static uint32_t g_dylib_count;
 static bool g_inited;
 static bool g_workers_started;
 static bool g_stopping;
@@ -156,6 +174,31 @@ static void host_emit_ext_event(const char *ext_name, const char *event_name, co
   free(buf);
 }
 
+static bool host_surface_bind(uint32_t id, const struct KSurfaceOps *ops, void *ud) {
+#ifdef KUAW_WITH_EXT
+  return core_surface_bind(id, ops, ud);
+#else
+  (void)id; (void)ops; (void)ud;
+  return false;
+#endif
+}
+
+static void host_surface_focus(uint32_t id) {
+#ifdef KUAW_WITH_EXT
+  core_surface_focus(id);
+#else
+  (void)id;
+#endif
+}
+
+static void host_surface_damage(uint32_t id, const float *rect) {
+#ifdef KUAW_WITH_EXT
+  core_surface_damage(id, rect);
+#else
+  (void)id; (void)rect;
+#endif
+}
+
 static const KuawExtHostApi g_host_api = {
   KUAW_EXT_ABI_V1,
   host_alloc,
@@ -164,6 +207,11 @@ static const KuawExtHostApi g_host_api = {
   host_datadir,
   host_log,
   host_emit_ext_event,
+  kuaw_ext_get_ui_bridge,
+  kuaw_ext_add_ui_hooks,
+  host_surface_bind,
+  host_surface_focus,
+  host_surface_damage,
 };
 
 void kuaw_ext_set_event_sink(KuawExtEventSinkFn sink) { g_event_sink = sink; }
@@ -332,9 +380,310 @@ bool kuaw_ext_register(const KuawExtensionV1 *ext) {
     if (ext->on_cleanup) ext->on_cleanup(&g_host_api, st);
     return false;
   }
-  g_exts[g_ext_count++] = (ExtSlot){ext, st, false};
+  g_exts[g_ext_count++] = (ExtSlot){ext, st, false, false};
   ext_unlock();
   return true;
+}
+
+static bool is_valid_c_sym(const char *s) {
+  if (!s || !s[0]) return false;
+  for (size_t i = 0; s[i]; i++) {
+    char c = s[i];
+    bool a = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    bool d = c >= '0' && c <= '9';
+    if (i == 0 ? !a : !(a || d)) return false;
+  }
+  return true;
+}
+
+static void close_dylib_handle(ExtLibHandle h) {
+  if (!h) return;
+#ifdef _WIN32
+  FreeLibrary(h);
+#else
+  dlclose(h);
+#endif
+}
+
+bool kuaw_ext_load_dylib(const char *spec_utf8, char *err, size_t err_cap) {
+  if (err && err_cap) err[0] = 0;
+  if (!spec_utf8 || !spec_utf8[0]) {
+    if (err && err_cap) snprintf(err, err_cap, "动态插件路径为空");
+    return false;
+  }
+  char path[960], sym[128] = "kuaw_ext_entry";
+  const char *colon = strrchr(spec_utf8, ':');
+  // 跳过 Windows 盘符（如 C:\foo.dll）后的冒号，仅识别末尾形如 :symbol 的入口符号
+  if (colon && (size_t)(colon - spec_utf8) > 2u && is_valid_c_sym(colon + 1)) {
+    size_t pl = (size_t)(colon - spec_utf8);
+    if (pl >= sizeof path) pl = sizeof path - 1;
+    memcpy(path, spec_utf8, pl);
+    path[pl] = 0;
+    snprintf(sym, sizeof sym, "%s", colon + 1);
+  } else {
+    snprintf(path, sizeof path, "%s", spec_utf8);
+  }
+
+  char key[1024];
+  snprintf(key, sizeof key, "%s|%s", path, sym);
+  ext_lock();
+  for (uint32_t i = 0; i < g_dylib_count; i++) {
+    if (!strcmp(g_dylibs[i].key, key)) {
+      ext_unlock();
+      return true;
+    }
+  }
+  if (g_dylib_count >= KUAW_MAX_EXTS) {
+    ext_unlock();
+    if (err && err_cap) snprintf(err, err_cap, "加载的动态插件数量已达上限（%d）", KUAW_MAX_EXTS);
+    return false;
+  }
+  ext_unlock();
+
+  ExtLibHandle handle = NULL;
+  KuawExtEntryFn entry = NULL;
+#ifdef _WIN32
+  wchar_t wpath[1024];
+  if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024)) {
+    if (err && err_cap) snprintf(err, err_cap, "动态插件路径 UTF-8 解码失败：%s", path);
+    return false;
+  }
+  for (size_t i = 0; wpath[i]; i++) if (wpath[i] == L'/') wpath[i] = L'\\';
+  handle = LoadLibraryExW(wpath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+  if (!handle) handle = LoadLibraryW(wpath);
+  if (!handle) {
+    if (err && err_cap) snprintf(err, err_cap, "LoadLibraryExW 无法加载插件 %s（错误码 %lu）", path, (unsigned long)GetLastError());
+    return false;
+  }
+  FARPROC proc = GetProcAddress(handle, sym);
+  if (proc) memcpy(&entry, &proc, sizeof entry);
+#else
+  handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  if (!handle) {
+    const char *de = dlerror();
+    if (err && err_cap) snprintf(err, err_cap, "dlopen 无法加载插件 %s：%s", path, de ? de : "未知错误");
+    return false;
+  }
+  void *raw_sym = dlsym(handle, sym);
+  if (raw_sym) memcpy(&entry, &raw_sym, sizeof entry);
+#endif
+  if (!entry) {
+    if (err && err_cap) snprintf(err, err_cap, "动态插件 %s 未导出入口符号 %s", path, sym);
+    close_dylib_handle(handle);
+    return false;
+  }
+  const KuawExtensionV1 *def = entry();
+  if (!def || def->abi_version != KUAW_EXT_ABI_V1) {
+    if (err && err_cap) {
+      snprintf(err, err_cap, "动态插件 %s ABI 版本不匹配（期望 v%u，实际 v%u）",
+               path, KUAW_EXT_ABI_V1, def ? def->abi_version : 0u);
+    }
+    close_dylib_handle(handle);
+    return false;
+  }
+  if (!kuaw_ext_register(def)) {
+    if (err && err_cap) snprintf(err, err_cap, "动态插件 \"%s\" (%s) 初始化或同名注册失败", def->name ? def->name : "?", path);
+    close_dylib_handle(handle);
+    return false;
+  }
+  ext_lock();
+  int reg_idx = find_ext_locked(def->name);
+  if (reg_idx >= 0) g_exts[reg_idx].dynamic = true;
+  if (g_dylib_count < KUAW_MAX_EXTS) {
+    g_dylibs[g_dylib_count].handle = handle;
+    snprintf(g_dylibs[g_dylib_count].key, sizeof g_dylibs[g_dylib_count].key, "%s", key);
+    g_dylib_count++;
+  }
+  ext_unlock();
+  return true;
+}
+
+static bool has_plugin_suffix(const char *name) {
+  size_t n = name ? strlen(name) : 0;
+#ifdef _WIN32
+  return n > 4 && (
+    (name[n - 4] == '.') &&
+    (name[n - 3] == 'd' || name[n - 3] == 'D') &&
+    (name[n - 2] == 'l' || name[n - 2] == 'L') &&
+    (name[n - 1] == 'l' || name[n - 1] == 'L'));
+#elif defined(__APPLE__)
+  return n > 6 && !strcmp(name + n - 6, ".dylib");
+#else
+  return n > 3 && !strcmp(name + n - 3, ".so");
+#endif
+}
+
+static void load_plugins_from_dir(const char *dir_utf8) {
+  if (!dir_utf8 || !dir_utf8[0]) return;
+  char manifest_p[1024];
+#ifdef _WIN32
+  snprintf(manifest_p, sizeof manifest_p, "%s\\kuaw-plugins.manifest", dir_utf8);
+  wchar_t wm[1024];
+  FILE *mf = MultiByteToWideChar(CP_UTF8, 0, manifest_p, -1, wm, 1024) ? _wfopen(wm, L"rb") : NULL;
+#else
+  snprintf(manifest_p, sizeof manifest_p, "%s/kuaw-plugins.manifest", dir_utf8);
+  FILE *mf = fopen(manifest_p, "rb");
+#endif
+  if (mf) {
+    char line[512];
+    while (fgets(line, (int)sizeof line, mf)) {
+      size_t l = strlen(line);
+      while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = 0;
+      if (!l || line[0] == '#') continue;
+      char *tab = strchr(line, '\t');
+      const char *sym = "kuaw_ext_entry";
+      if (tab) {
+        *tab = 0;
+        if (tab[1]) sym = tab + 1;
+      }
+      char spec[1088], err[256];
+#ifdef _WIN32
+      snprintf(spec, sizeof spec, "%s\\%s:%s", dir_utf8, line, sym);
+#else
+      snprintf(spec, sizeof spec, "%s/%s:%s", dir_utf8, line, sym);
+#endif
+      if (!kuaw_ext_load_dylib(spec, err, sizeof err)) host_log(err);
+    }
+    fclose(mf);
+    return;
+  }
+
+  char names[KUAW_MAX_EXTS][256];
+  uint32_t cnt = 0;
+#ifdef _WIN32
+  wchar_t wpat[1024];
+  if (!MultiByteToWideChar(CP_UTF8, 0, dir_utf8, -1, wpat, 1000)) return;
+  wcscat(wpat, L"\\*");
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW(wpat, &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    char nm[256];
+    if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nm, (int)sizeof nm, NULL, NULL)) continue;
+    if (has_plugin_suffix(nm) && cnt < KUAW_MAX_EXTS) snprintf(names[cnt++], 256, "%s", nm);
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+#else
+  DIR *d = opendir(dir_utf8);
+  if (!d) return;
+  struct dirent *de;
+  while ((de = readdir(d)) != NULL) {
+    if (de->d_name[0] == '.') continue;
+    if (has_plugin_suffix(de->d_name) && cnt < KUAW_MAX_EXTS) snprintf(names[cnt++], 256, "%s", de->d_name);
+  }
+  closedir(d);
+#endif
+  for (uint32_t i = 0; i < cnt; i++) {
+    for (uint32_t j = i + 1; j < cnt; j++) {
+      if (strcmp(names[j], names[i]) < 0) {
+        char tmp[256];
+        memcpy(tmp, names[i], 256);
+        memcpy(names[i], names[j], 256);
+        memcpy(names[j], tmp, 256);
+      }
+    }
+  }
+  for (uint32_t i = 0; i < cnt; i++) {
+    char spec[1088], err[256];
+#ifdef _WIN32
+    snprintf(spec, sizeof spec, "%s\\%s", dir_utf8, names[i]);
+#else
+    snprintf(spec, sizeof spec, "%s/%s", dir_utf8, names[i]);
+#endif
+    if (!kuaw_ext_load_dylib(spec, err, sizeof err)) host_log(err);
+  }
+}
+
+static void load_bundled_and_env_dylibs(void) {
+#ifdef KUAW_WITH_EXT
+  char packed_specs[KUAW_MAX_EXTS][1024];
+  uint32_t n_packed = pack_extract_plugins(packed_specs, KUAW_MAX_EXTS);
+  for (uint32_t i = 0; i < n_packed; i++) {
+    char err[256];
+    if (!kuaw_ext_load_dylib(packed_specs[i], err, sizeof err)) host_log(err);
+  }
+#endif
+
+  // 自动扫描可执行程序同级的 PlugIns / plugins 目录（如 macOS .app/Contents/PlugIns/）
+#ifdef _WIN32
+  wchar_t wexe[1024];
+  DWORD en = GetModuleFileNameW(NULL, wexe, 1024);
+  if (en > 0 && en < 1024) {
+    char exe[1024];
+    if (WideCharToMultiByte(CP_UTF8, 0, wexe, -1, exe, (int)sizeof exe, NULL, NULL) > 1) {
+      char *sl = strrchr(exe, '\\');
+      if (!sl) sl = strrchr(exe, '/');
+      if (sl) {
+        *sl = 0;
+        char pdir[1060];
+        snprintf(pdir, sizeof pdir, "%s\\plugins", exe);
+        load_plugins_from_dir(pdir);
+      }
+    }
+  }
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
+  char raw_exe[2048], real_exe[2048];
+  uint32_t esz = sizeof raw_exe;
+  if (_NSGetExecutablePath(raw_exe, &esz) == 0) {
+    const char *use = realpath(raw_exe, real_exe) ? real_exe : raw_exe;
+    char dir_buf[2048];
+    snprintf(dir_buf, sizeof dir_buf, "%s", use);
+    char *sl = strrchr(dir_buf, '/');
+    if (sl) {
+      *sl = 0;
+      size_t dl = strlen(dir_buf);
+      if (dl > 15 && !strcmp(dir_buf + dl - 15, "/Contents/MacOS")) {
+        char bundle_plugins[2080];
+        snprintf(bundle_plugins, sizeof bundle_plugins, "%.*s/PlugIns", (int)(dl - 6), dir_buf);
+        load_plugins_from_dir(bundle_plugins);
+      }
+      char sib_plugins[2080];
+      snprintf(sib_plugins, sizeof sib_plugins, "%s/plugins", dir_buf);
+      load_plugins_from_dir(sib_plugins);
+    }
+  }
+#elif !defined(__APPLE__) && !defined(__ANDROID__)
+  char exe[1024];
+  ssize_t rl = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (rl > 0) {
+    exe[rl] = 0;
+    char *sl = strrchr(exe, '/');
+    if (sl) {
+      *sl = 0;
+      char sib_plugins[1060];
+      snprintf(sib_plugins, sizeof sib_plugins, "%s/plugins", exe);
+      load_plugins_from_dir(sib_plugins);
+    }
+  }
+#endif
+
+  // KUAW_EXT_LIBS：按换行分隔的 "路径" 或 "路径:入口符号" 列表（供 kuaw dev 零重编动态挂载 node_modules 原生插件）
+  char env_buf[8192] = {0};
+#ifdef _WIN32
+  wchar_t wenv[8192];
+  DWORD evn = GetEnvironmentVariableW(L"KUAW_EXT_LIBS", wenv, 8192);
+  if (evn > 0 && evn < 8192) WideCharToMultiByte(CP_UTF8, 0, wenv, -1, env_buf, (int)sizeof env_buf, NULL, NULL);
+#else
+  const char *ev = getenv("KUAW_EXT_LIBS");
+  if (ev && ev[0]) snprintf(env_buf, sizeof env_buf, "%s", ev);
+#endif
+  if (env_buf[0]) {
+    char *cur = env_buf;
+    while (*cur) {
+      char *nl = strchr(cur, '\n');
+      if (nl) *nl = 0;
+      size_t l = strlen(cur);
+      while (l > 0 && (cur[l - 1] == '\r' || cur[l - 1] == ' ' || cur[l - 1] == '\t')) cur[--l] = 0;
+      while (*cur == ' ' || *cur == '\t') cur++;
+      if (*cur) {
+        char err[256];
+        if (!kuaw_ext_load_dylib(cur, err, sizeof err)) host_log(err);
+      }
+      if (!nl) break;
+      cur = nl + 1;
+    }
+  }
 }
 
 #ifdef KUAW_HAS_COMPILED_EXTS
@@ -353,6 +702,7 @@ void kuaw_ext_init_all(void) {
 #ifdef KUAW_HAS_COMPILED_EXTS
   kuaw_ext_register_compiled();
 #endif
+  load_bundled_and_env_dylibs();
 }
 
 void kuaw_ext_shutdown(void) {
@@ -395,16 +745,27 @@ void kuaw_ext_shutdown(void) {
   if (cnt) memcpy(snap, g_exts, cnt * sizeof(ExtSlot));
   memset(g_exts, 0, sizeof g_exts);
   g_ext_count = 0;
+
+  uint32_t dcnt = g_dylib_count;
+  ExtDylibSlot dsnap[KUAW_MAX_EXTS];
+  if (dcnt) memcpy(dsnap, g_dylibs, dcnt * sizeof(ExtDylibSlot));
+  memset(g_dylibs, 0, sizeof g_dylibs);
+  g_dylib_count = 0;
+
   g_workers_started = false;
   g_stopping = false;
   g_inited = false;
   ext_unlock();
 
+  // 必须先在所有动态库仍驻留内存时逆序完成 on_cleanup，再逆序卸载动态库句柄
   for (uint32_t i = cnt; i > 0; i--) {
     ExtSlot *s = &snap[i - 1];
     if (s->def && s->def->on_cleanup) s->def->on_cleanup(&g_host_api, s->state);
   }
   g_ui_hook_count = 0;
+  for (uint32_t i = dcnt; i > 0; i--) {
+    close_dylib_handle(dsnap[i - 1].handle);
+  }
 }
 
 uint32_t kuaw_ext_count(void) {
@@ -462,7 +823,7 @@ size_t kuaw_ext_list_json(char *out, size_t cap) {
     pos = append_json_escaped(out, cap, pos, d->name);
     pos = append_raw(out, cap, pos, ",\"version\":");
     pos = append_json_escaped(out, cap, pos, d->version ? d->version : "1.0.0");
-    pos = append_raw(out, cap, pos, ",\"methods\":[");
+    pos = append_raw(out, cap, pos, g_exts[i].dynamic ? ",\"dynamic\":true,\"methods\":[" : ",\"dynamic\":false,\"methods\":[");
     for (size_t m = 0; m < d->method_count; m++) {
       if (m) pos = append_raw(out, cap, pos, ",");
       pos = append_json_escaped(out, cap, pos, d->methods[m].name ? d->methods[m].name : "");
@@ -485,8 +846,8 @@ bool kuaw_ext_call_sync(const char *ext_name, const char *method_name, const cha
   int idx = find_ext_locked(ext_name);
   if (idx < 0) {
     ext_unlock();
-    char msg[160];
-    snprintf(msg, sizeof msg, "原生扩展 \"%s\" 未编入当前宿主（请使用 kuaw build --ext %s 编译）",
+    char msg[200];
+    snprintf(msg, sizeof msg, "原生扩展 \"%s\" 未加载（请安装对应 kuawPlugin 动态包，或使用 kuaw build --ext %s 编译）",
              ext_name ? ext_name : "", ext_name ? ext_name : "");
     kuaw_ext_err(out_res, &g_host_api, msg);
     return false;
@@ -541,8 +902,8 @@ static bool enqueue_async_task(uint32_t req_id, const char *ext_name, const char
     if (cb) {
       KuawExtResult r;
       memset(&r, 0, sizeof r);
-      char msg[160];
-      snprintf(msg, sizeof msg, "原生扩展 \"%s\" 未编入当前宿主（请使用 kuaw build --ext %s 编译）",
+      char msg[200];
+      snprintf(msg, sizeof msg, "原生扩展 \"%s\" 未加载（请安装对应 kuawPlugin 动态包，或使用 kuaw build --ext %s 编译）",
                ext_name ? ext_name : "", ext_name ? ext_name : "");
       kuaw_ext_err(&r, &g_host_api, msg);
       cb(req_id, &r, cb_ud);

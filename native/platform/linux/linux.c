@@ -1909,6 +1909,9 @@ int main(int ac, char **av) {
     int st = 0;
     waitpid(g_child_pid, &st, WNOHANG);
   }
+#ifdef KUAW_WITH_EXT
+  kuaw_ext_shutdown();
+#endif
   return 0;
 }
 #endif

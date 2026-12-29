@@ -15,13 +15,24 @@ import { ar, tgz, zip, type Entry } from './archive.ts';
 import { auditElf } from './binary-audit.ts';
 import { bundleApp, checkAppId, readApp, type AppConfig } from './compiler.ts';
 import { icns, icoImages, loadIcon, type IconSet } from './icon.ts';
-import { ensureStub, packApp, resolveArch, type TargetArch } from './packer.ts';
+import { ensureStub, packApp, resolveArch, STANDARD_STUB_EXTS, type TargetArch } from './packer.ts';
 import { injectPeResources } from './pe-resource.ts';
+import { discoverPlugins } from './plugins.ts';
 import { BUILD_DIR, DIST, ROOT } from './workspace.ts';
 
-export interface ReleaseOptions { dir: string; target: string; arch?: string; out?: string; exts?: readonly string[]; prebuiltIos?: string; prebuiltAndroid?: string }
+export interface ReleaseOptions {
+  dir: string;
+  target: string;
+  arch?: string;
+  out?: string;
+  slim?: boolean;
+  exts?: readonly string[];
+  plugins?: readonly string[];
+  prebuiltIos?: string;
+  prebuiltAndroid?: string;
+}
 export interface ReleaseMeta {
-  app: AppConfig; exts: string[];
+  app: AppConfig; exts: string[]; plugins: string[]; slim: boolean;
   /** 文件名、命令名、包名用的：只有小写字母、数字和 . - */
   bin: string;
   /** 给人看的名字，也是 .app 的名字 */
@@ -51,7 +62,7 @@ function normalizeExts(raw: readonly string[]): string[] {
   return out;
 }
 
-export function readMeta(opts: Pick<ReleaseOptions, 'dir' | 'exts'>): Meta {
+export function readMeta(opts: Pick<ReleaseOptions, 'dir' | 'exts' | 'plugins' | 'slim'>): Meta {
   const app = readApp(opts.dir), p = JSON.parse(readFileSync(join(app.dir, 'package.json'), 'utf8')), k = p.kuaw ?? {};
   const bin = app.bin;
   const line = (s: unknown) => String(s).replace(/\s+/g, ' ').trim(); // 这些值要写进按行解析的文件，换行会变成新字段
@@ -59,7 +70,11 @@ export function readMeta(opts: Pick<ReleaseOptions, 'dir' | 'exts'>): Meta {
   if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) throw Error(`版本号要写成 1.2.3 或 1.2.3-beta.1，现在是 "${version}"`);
   const who = typeof p.author === 'string' ? line(p.author) : p.author?.name ? `${line(p.author.name)} <${line(p.author.email ?? 'noreply@example.invalid')}>` : '';
   return {
-    app, exts: normalizeExts([...app.extensions, ...(opts.exts ?? [])]), bin, title, appId, version,
+    app,
+    exts: normalizeExts([...app.extensions, ...(opts.exts ?? [])]),
+    plugins: [...app.plugins, ...(opts.plugins ?? [])],
+    slim: Boolean(opts.slim),
+    bin, title, appId, version,
     copyright: line(k.copyright ?? `Copyright (c) ${title}`), description: line(p.description ?? title),
     maintainer: /<.+@.+>$/.test(who) ? who : `${who || title} <noreply@example.invalid>`, // deb 规定必须有邮箱
     icon: loadIcon(k.icon ? resolve(app.dir, k.icon) : undefined),
@@ -78,18 +93,29 @@ function run(cmd: string, args: string[], why: string): string {
 const filesIn = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? filesIn(join(d, e.name)) : [join(d, e.name)])).sort();
 const entriesOf = (d: string): Entry[] => filesIn(d).map(f => ({ name: relative(dirname(d), f).replaceAll('\\', '/'), data: readFileSync(f), mode: statSync(f).mode & 0o111 ? 0o755 : 0o644 }));
 
-/** 出一个单文件程序。没有 C 扩展时不需要编译器。stub 给定制过的空壳（Windows 先写好资源的那个） */
-async function program(m: Meta, target: 'macos' | 'windows' | 'linux', arch: TargetArch, tmp: string, stub?: string): Promise<Buffer> {
-  const out = join(tmp, `${m.bin}-${target}-${arch}${target === 'windows' ? '.exe' : ''}`); // zig 见到没有后缀的 Windows 产物会自己加 .exe
-  await packApp({ dir: m.app.dir, target, arch, out, stub: stub ?? await shellOf(m, target, arch, tmp), exts: m.exts, quiet: true });
+/** 出一个单文件程序。标准扩展（sqlite/keychain/webview）与动态插件直接复用预编译标准空壳，零 C 编译器也能打包 */
+async function program(m: Meta, target: 'macos' | 'windows' | 'linux', arch: TargetArch, tmp: string, stub?: string, embedPlugins = true): Promise<Buffer> {
+  const out = join(tmp, `${m.bin}-${target}-${arch}${target === 'windows' ? '.exe' : ''}`);
+  const resolvedStub = stub ?? await shellOf(m, target, arch, tmp);
+  await packApp({
+    dir: m.app.dir,
+    target,
+    arch,
+    out,
+    ...(resolvedStub ? { stub: resolvedStub } : { slim: m.slim }),
+    exts: m.exts,
+    plugins: m.plugins,
+    embedPlugins,
+    quiet: true,
+  });
   return readFileSync(out);
 }
-/** 带扩展的应用先编一个带扩展的空壳，再和普通应用一样把 JS 封在末尾。不把 JS 编进代码里：
- *  那样只改一行业务代码，整个程序的字节就全变了，自更新没法只下变了的部分 */
+/** 只有超出标准基底的自定义静态 C 扩展（如 pty 或本地 .c 文件）才需要临时编一个空壳；其余直接走预编译基底 */
 async function shellOf(m: Meta, target: 'macos' | 'windows' | 'linux', arch: TargetArch, tmp: string): Promise<string | undefined> {
-  if (!m.exts.length) return undefined;
+  if (m.slim) return undefined;
+  if (m.exts.every(e => STANDARD_STUB_EXTS.has(e))) return undefined;
   const out = join(tmp, `shell-${target}-${arch}${target === 'windows' ? '.exe' : ''}`);
-  await buildNative({ target, arch, kind: 'stub', exts: m.exts, extBaseDir: m.app.dir, out });
+  await buildNative({ target, arch, kind: 'stub', exts: m.exts, dynamicExt: true, extBaseDir: m.app.dir, out });
   return out;
 }
 
@@ -119,7 +145,26 @@ export function fatMacho(slices: Buffer[]): Buffer {
   return Buffer.concat(parts);
 }
 async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: string, log: Log): Promise<string[]> {
-  const exe = arch === 'universal' ? fatMacho([await program(m, 'macos', 'x64', tmp), await program(m, 'macos', 'arm64', tmp)]) : await program(m, 'macos', arch, tmp);
+  const bundlePlugins: { fileName: string; entrySymbol: string; bytes: Buffer }[] = [];
+  if (arch === 'universal') {
+    const x64List = discoverPlugins(m.app.dir, 'macos', 'x64', m.plugins);
+    const armList = discoverPlugins(m.app.dir, 'macos', 'arm64', m.plugins);
+    if (x64List.length !== armList.length) {
+      throw Error('universal 通用包要求每个动态插件同时具备 darwin-x64 与 darwin-arm64 二进制');
+    }
+    for (let i = 0; i < armList.length; i++) {
+      const px = x64List[i]!, pa = armList[i]!;
+      bundlePlugins.push({ fileName: pa.fileName, entrySymbol: pa.entrySymbol, bytes: fatMacho([px.bytes, pa.bytes]) });
+    }
+  } else {
+    for (const p of discoverPlugins(m.app.dir, 'macos', arch, m.plugins)) {
+      bundlePlugins.push({ fileName: p.fileName, entrySymbol: p.entrySymbol, bytes: p.bytes });
+    }
+  }
+  const embedInExe = bundlePlugins.length === 0;
+  const exe = arch === 'universal'
+    ? fatMacho([await program(m, 'macos', 'x64', tmp, undefined, embedInExe), await program(m, 'macos', 'arm64', tmp, undefined, embedInExe)])
+    : await program(m, 'macos', arch, tmp, undefined, embedInExe);
   const app = join(out, `${fileName(m.title)}.app`), put = (p: string, data: Buffer | string) => { mkdirSync(dirname(join(app, p)), { recursive: true }); writeFileSync(join(app, p), data); };
   rmSync(app, { recursive: true, force: true });
   const text = { CFBundleIdentifier: m.appId, CFBundleName: m.title, CFBundleDisplayName: m.title, CFBundleExecutable: m.bin, CFBundleIconFile: 'AppIcon', CFBundlePackageType: 'APPL', CFBundleInfoDictionaryVersion: '6.0', CFBundleShortVersionString: core(m.version), CFBundleVersion: core(m.version), LSMinimumSystemVersion: '13.0', NSHumanReadableCopyright: m.copyright, NSPrincipalClass: 'NSApplication' };
@@ -133,6 +178,14 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
   put('Contents/PkgInfo', 'APPL????');
   put(`Contents/MacOS/${m.bin}`, exe);
   chmodSync(join(app, 'Contents/MacOS', m.bin), 0o755);
+  if (bundlePlugins.length) {
+    for (const bp of bundlePlugins) {
+      const rel = `Contents/PlugIns/${bp.fileName}`;
+      put(rel, bp.bytes);
+      chmodSync(join(app, rel), 0o755);
+    }
+    put('Contents/PlugIns/kuaw-plugins.manifest', bundlePlugins.map(bp => `${bp.fileName}\t${bp.entrySymbol}\n`).join(''));
+  }
   put('Contents/Resources/AppIcon.icns', icns(m.icon));
   put('Contents/Resources/NOTICE.txt', notice());
 
@@ -140,6 +193,9 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
   if (!mac && (real || notary)) throw Error('Developer ID 签名和公证只能在 macOS 上做');
   if (notary && !real) throw Error('公证要求先用 Developer ID 签名：设置 KUAW_APPLE_SIGN_IDENTITY');
   if (mac) {
+    for (const bp of bundlePlugins) {
+      run('codesign', ['--force', '-s', id, ...(real ? ['--timestamp'] : []), join(app, 'Contents/PlugIns', bp.fileName)], `签名插件 ${bp.fileName} `);
+    }
     run('codesign', ['--force', '--deep', '-s', id, ...(real ? ['--options', 'runtime', '--timestamp'] : []), app], '签名 .app ');
     run('codesign', ['--verify', '--deep', '--strict', app], '校验 .app 签名');
     if (!real) log('  .app 用的是临时签名：自己机器上能开，发给别人会被 Gatekeeper 拦下。正式发布要设置 KUAW_APPLE_SIGN_IDENTITY');
@@ -159,8 +215,9 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
       }
       return [app, dmg];
     }
-    if (notary) throw Error(`做不出 .dmg，没法公证：\n${r.stderr}`);
-    log(`  hdiutil 用不了，改出 .app.tar.gz：${r.stderr.trim().split('\n').at(-1)}`);
+    const why = (r.stderr ?? r.error?.message ?? '').trim();
+    if (notary) throw Error(`做不出 .dmg，没法公证：\n${why}`);
+    log(`  hdiutil 用不了，改出 .app.tar.gz：${why.split('\n').at(-1)}`);
   }
   const tar = join(out, `${stem}.app.tar.gz`);
   writeFileSync(tar, tgz(entriesOf(app)));
@@ -172,7 +229,8 @@ async function windows(m: Meta, out: string, tmp: string): Promise<string[]> {
   const [a = 0, b = 0, c = 0] = core(m.version).split('.').map(Number), stem = `${m.bin}-${m.version}-windows-x64`, exe = join(out, `${stem}.exe`);
   const res = { icons: icoImages(m.icon), version: [a, b, c, 0] as [number, number, number, number], strings: { FileDescription: m.title, ProductName: m.title, FileVersion: m.version, ProductVersion: m.version, LegalCopyright: m.copyright, OriginalFilename: `${m.bin}.exe` } };
   const shell = join(tmp, 'shell.exe'); // 先给空壳写资源，再封 JS，顺序不能反（见 pe-resource.ts）
-  writeFileSync(shell, injectPeResources(readFileSync(await shellOf(m, 'windows', 'x64', tmp) ?? await ensureStub('windows')), res));
+  const baseStub = await shellOf(m, 'windows', 'x64', tmp) ?? await ensureStub('windows', undefined, () => {}, 'x64', m.slim ? 'slim' : 'std');
+  writeFileSync(shell, injectPeResources(readFileSync(baseStub), res));
   writeFileSync(exe, await program(m, 'windows', 'x64', tmp, shell));
   const sign = process.env.KUAW_WIN_SIGN_CMD?.trim();
   if (sign) {

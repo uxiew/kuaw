@@ -12,13 +12,14 @@ const hostTarget = (): PackTarget => (process.platform === 'win32' ? 'windows' :
 
 const HELP = `用法：
   kuaw init <应用目录> [--title 标题] [--standalone]                                   一键生成纯 ESM + Vue 3 + .tsx 跨端起始项目（--standalone：脱离本仓库，用 npm 装依赖）
-  kuaw dev <应用目录> [--port 9229] [--ext sqlite,keychain,webview]                    开窗口、热更新、可断点（支持按需挂载原生 C 扩展）
-  kuaw pack <应用目录> [--target macos|windows|linux] [--arch x64|arm64] [--stub 基底] [--out 文件]
-                                                                                      零 C 编译器秒级单文件封包（默认零膨胀基底；带 C 扩展项目可传定制 --stub）
+  kuaw plugin-init <插件目录> [--lang rust|go|cpp|zig|c] [--name 插件名]                生成基于 kuaw_ext_v1 纯 C ABI 的多语言原生动态插件 npm 包脚手架
+  kuaw dev <应用目录> [--port 9229] [--ext sqlite,keychain,webview] [--plugin …]        开窗口、热更新、可断点（自动发现 node_modules 中的 kuawPlugin 动态插件）
+  kuaw pack <应用目录> [--target macos|windows|linux] [--arch x64|arm64] [--slim] [--plugin …] [--stub 基底] [--out 文件]
+                                                                                      零 C 编译器秒级单文件封包（默认标准基底 < 10 MB 内置常用扩展与动态插件；--slim 切回 < 1.2 MB 极简裸核）
   kuaw build <应用目录> [--target macos|windows|linux|ios|android] [--arch x64|arm64] [--ext sqlite,keychain,webview|./plugin.c]
                                                                                       从 C 源码全量编译单文件或原生库（支持按需静态编入 C 扩展）
-  kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--ext …] [--out <目录>]
-                                                                                      出正式安装包：.app/.dmg、带图标和版本信息的 .exe/.zip、.deb/.tar.gz、.xcframework、.aar
+  kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--arch x64|arm64|universal] [--slim] [--ext …] [--plugin …] [--out <目录>]
+                                                                                      出正式安装包：.app/.dmg（动态插件入 Contents/PlugIns/ 并签名）、.exe/.zip、.deb/.tar.gz、.xcframework、.aar
                                                                                       （iOS / Android 没有工具链时用 --prebuilt-ios、--prebuilt-android 给现成的库）
   kuaw eject [ios|android|all] <应用目录> [--target ios|android|all] [--ext …] [--out <目录>] [--force] [--sync]
                                                                                       导出可独立上架的 Xcode（ios/）与 Android Studio/Gradle（android/）原生宿主壳工程
@@ -29,6 +30,7 @@ const HELP = `用法：
   kuaw test [名字…]                                                                    跑全部门禁，或只跑几项（只在仓库里用）
   kuaw doctor                                                                          检查本机编译器、跨编译链与预编译基底缓存
 产物和缓存都在 ${BUILD_DIR}（用 KUAW_BUILD_DIR 改）`;
+
 function doctor() {
   const run = (c: string, a: string[]) => { const r = spawnSync(c, a, { encoding: 'utf8' }); return r.status === 0 ? (r.stdout || r.stderr).trim().split('\n')[0]! : null; };
   const rows: [string, boolean, string][] = [['Node ≥ 24', +process.versions.node.split('.')[0]! >= 24, process.version]];
@@ -64,7 +66,7 @@ function doctor() {
   const cachedStubs = existsSync(stubDir) ? readdirSync(stubDir).filter(f => f.startsWith('kuaw-stub-')).sort() : [];
   const mirror = process.env.KUAW_STUB_URL?.trim();
   rows.push([
-    '预编译封包基底（kuaw pack 零编译器）',
+    '预编译封包基底（标准档 kuaw-stub-std-* + 极简档 kuaw-stub-*）',
     cachedStubs.length > 0 || Boolean(mirror),
     cachedStubs.length > 0
       ? `${stubDir}（已就绪：${cachedStubs.join(', ')}）`
@@ -86,8 +88,11 @@ export async function main(argv: string[]) {
       arch: { type: 'string' },
       out: { type: 'string' },
       stub: { type: 'string' },
+      slim: { type: 'boolean' },
       host: { type: 'string' },
       title: { type: 'string' },
+      name: { type: 'string' },
+      lang: { type: 'string' },
       standalone: { type: 'boolean' },
       force: { type: 'boolean' },
       sync: { type: 'boolean' },
@@ -100,6 +105,7 @@ export async function main(argv: string[]) {
       date: { type: 'string' },
       key: { type: 'string' },
       ext: { type: 'string', multiple: true },
+      plugin: { type: 'string', multiple: true },
       version: { type: 'boolean', short: 'v' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -148,6 +154,22 @@ export async function main(argv: string[]) {
     console.log(`已初始化 kuaw 项目：${res.dir}（${res.files.length} 个文件）\n${standalone ? `  cd ${targetDir} && npm install\n  开发调试：npm run dev\n  秒级封包：npm run pack` : `  开发调试：kuaw dev ${targetDir}\n  秒级封包：kuaw pack ${targetDir}`}`);
     return;
   }
+  if (cmd === 'plugin-init') {
+    const targetDir = rest[0];
+    if (!targetDir) throw Error(`kuaw plugin-init 需要指定要创建的插件目录。\n${HELP}`);
+    const standalone = v.standalone || !IN_REPO;
+    const res = (await import('./plugins.ts')).initPluginProject({
+      dir: targetDir,
+      name: v.name,
+      lang: v.lang,
+      version: standalone ? CLI_VERSION : undefined,
+    });
+    console.log(
+      `已初始化 kuaw 原生动态插件（${res.lang} -> kuaw_ext_v1）：${res.dir}（插件名 "${res.pluginId}"，${res.files.length} 个文件）\n` +
+      `  编译本机动态库：cd ${targetDir} && node scripts/build.mjs`,
+    );
+    return;
+  }
   if (cmd === 'eject') {
     const firstIsTarget = (rest[0] === 'ios' || rest[0] === 'android' || rest[0] === 'all') && !existsSync(rest[0]);
     const ejTarget = (v.target ?? (firstIsTarget ? rest[0] : 'all')) as 'ios' | 'android' | 'all';
@@ -173,21 +195,38 @@ export async function main(argv: string[]) {
   const dir = rest[0];
   if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) throw Error(`要给一个应用目录。\n${HELP}`);
   ensureDeps();
-  if (cmd === 'dev') return (await import('./dev-server.ts')).dev(dir, { port: v.port === undefined ? undefined : +v.port, host: v.host, exts: v.ext });
+  if (cmd === 'dev') return (await import('./dev-server.ts')).dev(dir, { port: v.port === undefined ? undefined : +v.port, host: v.host, exts: v.ext, plugins: v.plugin });
   if (cmd === 'release') {
-    try { return void await (await import('./release.ts')).release({ dir, target: v.target ?? hostTarget(), arch: v.arch, out: v.out, exts: v.ext, prebuiltIos: v['prebuilt-ios'], prebuiltAndroid: v['prebuilt-android'] }); }
-    catch (e) { throw Error(explain(e)); }
+    try {
+      return void await (await import('./release.ts')).release({
+        dir,
+        target: v.target ?? hostTarget(),
+        arch: v.arch,
+        out: v.out,
+        slim: Boolean(v.slim),
+        exts: v.ext,
+        plugins: v.plugin,
+        prebuiltIos: v['prebuilt-ios'],
+        prebuiltAndroid: v['prebuilt-android'],
+      });
+    } catch (e) { throw Error(explain(e)); }
   }
   if (cmd !== 'build' && cmd !== 'pack') throw Error(HELP);
   if (v.arch !== undefined && v.arch !== 'x64' && v.arch !== 'arm64') throw Error('--arch 只能是 x64 或 arm64');
   const target = v.target ?? hostTarget();
   try {
     if (cmd === 'pack') {
-      if (v.ext?.length && !v.stub) {
-        throw Error(`kuaw pack 默认预编译空壳基底不包含可选原生 C 扩展（${v.ext.join(', ')}）。请改用：kuaw build ${dir} --target ${target} --ext ${v.ext.join(',')}，或通过 --stub 指定带扩展的预编译基底`);
-      }
       if (target !== 'macos' && target !== 'windows' && target !== 'linux') throw Error('kuaw pack 的 --target 要写 macos、windows 或 linux');
-      await (await import('./packer.ts')).packApp({ dir, target, arch: v.arch, stub: v.stub, exts: v.ext, out: v.out });
+      await (await import('./packer.ts')).packApp({
+        dir,
+        target,
+        arch: v.arch,
+        stub: v.stub,
+        slim: Boolean(v.slim),
+        exts: v.ext,
+        plugins: v.plugin,
+        out: v.out,
+      });
     } else {
       if (target !== 'macos' && target !== 'windows' && target !== 'linux' && target !== 'ios' && target !== 'android') {
         throw Error('kuaw build 的 --target 要写 macos、windows、linux、ios 或 android');

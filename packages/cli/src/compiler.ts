@@ -149,6 +149,8 @@ export const aliasPlugin = (): Esbuild.Plugin => ({ name: 'alias', setup(b) {
 
 export interface AppConfig {
   dir: string; name: string; entry: string; title: string; width: number; height: number; extensions: string[];
+  /** 显式声明的动态原生插件包名或本地动态库路径（未声明时也会自动发现 node_modules 中的 kuawPlugin 依赖） */
+  plugins: string[];
   /** 命令名，也是 Debian 包名 */
   bin: string;
   appId: string; protocols: string[];
@@ -166,6 +168,7 @@ export function readApp(dir: string): AppConfig {
   const entry = [k.entry, 'src/main.ts', 'src/main.tsx'].filter(Boolean).map((f: string) => join(dir, f)).find(existsSync);
   if (!entry) throw Error(`${dir} 里没有 src/main.ts`);
   const extensions = Array.isArray(k.extensions) ? k.extensions.map((x: unknown) => String(x).trim()).filter(Boolean) : [];
+  const plugins = Array.isArray(k.plugins) ? k.plugins.map((x: unknown) => String(x).trim()).filter(Boolean) : [];
   const slug = (s: unknown) => String(s ?? '').replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
   const bin = [slug(basename(dir)), slug(p.name)].find(s => s.length > 1) ?? 'kuaw-app'; // Debian 包名至少两个字符
   const protocols = (Array.isArray(k.protocols) ? k.protocols : []).map((s: unknown) => String(s).toLowerCase());
@@ -173,7 +176,7 @@ export function readApp(dir: string): AppConfig {
   if (protocols.join().length > 250) throw Error('kuaw.protocols 太多了，加起来不能超过 250 个字符');
   const appId = String(k.appId ?? `dev.kuaw.${bin}`), single = k.singleInstance ?? protocols.length > 0; // 有自定义链接就默认单实例：不然点一次链接多开一个
   const meta = single || protocols.length || k.appId ? `${checkAppId(appId)}\n${single ? 1 : 0}\n${protocols.join()}` : '';
-  return { dir, name: basename(dir), entry, title: k.title ?? basename(dir), width: k.width ?? 960, height: k.height ?? 640, extensions, bin, appId, protocols, meta };
+  return { dir, name: basename(dir), entry, title: k.title ?? basename(dir), width: k.width ?? 960, height: k.height ?? 640, extensions, plugins, bin, appId, protocols, meta };
 }
 export const loweredNote = (l: LowerStats) => (l.blueprints ? `，${l.nodes} 个静态节点收成 ${l.blueprints} 份蓝图` : '');
 /** 生产态打包。返回 JS 文件路径、体积构成和静态蓝图下沉的统计。KUAW_NO_BP=1 关掉下沉，用来对照 */

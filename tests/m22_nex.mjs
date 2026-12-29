@@ -375,7 +375,7 @@ createApp(defineComponent({ setup() {
     cwd: ROOT,
     encoding: 'utf8',
   });
-  const bHello = spawnSync(process.execPath, [cli, 'pack', 'examples/hello', '--target', 'macos', '--out', outHello], {
+  const bHello = spawnSync(process.execPath, [cli, 'pack', 'examples/hello', '--slim', '--target', 'macos', '--out', outHello], {
     cwd: ROOT,
     encoding: 'utf8',
   });
