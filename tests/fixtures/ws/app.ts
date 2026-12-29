@@ -90,7 +90,7 @@ const jobs: Record<string, () => Promise<unknown>> = {
     const odd: Step[] = [];
     for (let round = 0; round < 5; round++) {
       const names = Array.from({ length: 40 }, (_, i) => `many${round}-${i}`);
-      await Promise.all(names.map(n => talk(n, `${base}/many`, (w, t, d) => { if (t === 'open') w.send(n); if (t === 'msg' && d === n) w.close(1000); })));
+      await Promise.all(names.map(n => talk(n, `${base}/many?${n}`, (w, t, d) => { if (t === 'open') w.send(n); if (t === 'msg' && d === n) w.close(1000); })));
       for (const n of names) {
         const l = res[n]!;
         if (l.length === 3 && (l[2] as any)[1] === 1000) ok++; else odd.push([n, l] as never);
