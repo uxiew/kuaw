@@ -654,224 +654,175 @@ void kuaw_ws_cmd(uint32_t id, uint32_t arg, const char *s, uint32_t len) {
 }
 
 #else // ---------- Windows：连帧都交给系统的 WinHTTP ----------
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
 #include <process.h>
-typedef LPVOID HNET;
-static struct {
-  HNET(WINAPI *Open)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD);
-  BOOL(WINAPI *SetTimeouts)(HNET, int, int, int, int);
-  HNET(WINAPI *Connect)(HNET, LPCWSTR, WORD, DWORD);
-  HNET(WINAPI *OpenRequest)(HNET, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR *, DWORD);
-  BOOL(WINAPI *AddRequestHeaders)(HNET, LPCWSTR, DWORD, DWORD);
-  BOOL(WINAPI *SetOption)(HNET, DWORD, LPVOID, DWORD);
-  BOOL(WINAPI *SendRequest)(HNET, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR);
-  BOOL(WINAPI *ReceiveResponse)(HNET, LPVOID);
-  BOOL(WINAPI *QueryHeaders)(HNET, DWORD, LPCWSTR, LPVOID, LPDWORD, LPDWORD);
-  BOOL(WINAPI *CloseHandle)(HNET);
-  HNET(WINAPI *Upgrade)(HNET, DWORD_PTR);
-  DWORD(WINAPI *Send)(HNET, DWORD, PVOID, DWORD);
-  DWORD(WINAPI *Receive)(HNET, PVOID, DWORD, DWORD *, DWORD *);
-  DWORD(WINAPI *Shutdown)(HNET, USHORT, PVOID, DWORD);
-  DWORD(WINAPI *CloseStatus)(HNET, USHORT *, PVOID, DWORD, DWORD *);
-} H;
-static bool load_winhttp(void) {
-  static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
-  static bool ok;
-  BOOL first = FALSE;
-  InitOnceBeginInitialize(&once, 0, &first, NULL);
-  if (first) {
-    HMODULE m = LoadLibraryExW(L"winhttp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    static const char *const names[] = {"WinHttpOpen", "WinHttpSetTimeouts", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpAddRequestHeaders", "WinHttpSetOption", "WinHttpSendRequest", "WinHttpReceiveResponse",
-                                        "WinHttpQueryHeaders", "WinHttpCloseHandle", "WinHttpWebSocketCompleteUpgrade", "WinHttpWebSocketSend", "WinHttpWebSocketReceive", "WinHttpWebSocketShutdown", "WinHttpWebSocketQueryCloseStatus"};
-    _Static_assert(sizeof H == sizeof names, "两张表要一一对应");
-    FARPROC *f = (FARPROC *)(void *)&H;
-    ok = m != NULL;
-    for (size_t i = 0; ok && i < sizeof names / sizeof names[0]; i++) ok = (f[i] = GetProcAddress(m, names[i])) != NULL;
-    InitOnceComplete(&once, 0, NULL);
-  }
-  return ok;
-}
 typedef struct WsConn {
   struct WsConn *next;
   uint32_t id, open_n;
-  HNET req, ws;      // 还没连上是 req，连上之后是 ws
-  HANDLE wake, done; // wake：队列里有东西了；done：收的线程收完了
+  NetWin w;
+  HANDLE wake; // 队列里有东西了
   WsItem *head, **tail;
-  bool abort;
+  bool opened, abort;
   char err[256], open[];
 } WsConn;
 static SRWLOCK ws_mu = SRWLOCK_INIT;
 static WsConn *ws_all;
 
-static HNET take(HNET *h) { // 句柄只能关一次：谁先拿到谁关
+static WsItem *ws_pop(WsConn *c) {
   AcquireSRWLockExclusive(&ws_mu);
-  HNET r = *h;
-  *h = NULL;
+  WsItem *it = c->head;
+  if (it && !(c->head = it->next)) c->tail = &c->head;
   ReleaseSRWLockExclusive(&ws_mu);
-  return r;
+  return it;
 }
-static unsigned __stdcall ws_writer(void *arg) { // 发送单独一个线程：系统允许一收一发同时进行，但各自都会等
-  WsConn *c = arg;
-  HANDLE any[2] = {c->done, c->wake};
-  for (bool open = true; open && WaitForMultipleObjects(2, any, FALSE, INFINITE) == WAIT_OBJECT_0 + 1;) {
-    AcquireSRWLockExclusive(&ws_mu);
-    WsItem *it = c->head;
-    c->head = NULL;
-    c->tail = &c->head;
-    ReleaseSRWLockExclusive(&ws_mu);
-    for (WsItem *nx; it; it = nx) {
-      nx = it->next;
-      uint8_t *raw = NULL;
-      uint32_t op = it->op & 255u;
-      if (open && op == WS_CLOSE) {
-        open = false;
-        DWORD n = it->n > 123 ? 123 : (DWORD)it->n;
-        H.Shutdown(c->ws, (USHORT)(it->op >> 16 ? it->op >> 16 : 1005), n ? it->b : NULL, n); // 1005：不带关闭码
-      } else if (open && ws_unpack(it, &raw)) {
-        if (H.Send(c->ws, op == WS_TEXT ? 2 : 0, it->n ? raw ? (void *)raw : it->b : NULL, (DWORD)it->n)) open = false; // 空消息的指针也得是空的，不然它报参数错误
-        else ws_emit_sent(c->id, it->n);
-        free(raw);
-      }
-      free(it);
-    }
-  }
-  if (WaitForSingleObject(c->done, WS_CLOSE_WAIT_MS) == WAIT_TIMEOUT) { // 对方一直不应：掐断，收的那边会立刻返回
-    HNET h = take(&c->ws);
-    if (h) H.CloseHandle(h);
-  }
-  return 0;
-}
-static bool receive(WsConn *c, uint32_t *code, char *reason, size_t cap, const char **why) { // 一直收到断开。true = 正常道别
+static bool converse(WsConn *c, const WinHttp *H, HINTERNET ws, uint32_t *code, char *reason, size_t cap, const char **why) { // 收发都在这里，一直到断开，最后把 ws 关掉。true = 正常道别
+  NetWin *w = &c->w;
+  HANDLE any[3] = {w->in.ev, w->out.ev, c->wake};
   HBuf msg = {0};
   char *buf = malloc(65536);
-  bool bye = false;
-  for (;;) {
-    DWORD got = 0, type = 0;
-    if (H.Receive(c->ws, buf, 65536, &got, &type)) break;
-    if (type == 4) { // 对方要关
-      USHORT st = 1005;
-      DWORD n = 0;
-      H.CloseStatus(c->ws, &st, reason, (DWORD)cap - 1, &n);
-      reason[n < cap ? n : cap - 1] = 0;
-      *code = st;
-      bye = true;
-      break;
+  WsItem *now = NULL; // 正在发的这条。发完之前内容不能动
+  uint8_t *raw = NULL;
+  bool bye = false, said = false; // said：说过再见了，或者发不出去了。之后排队的都不发
+  uint64_t end = 0;               // 说过再见之后，最多等到这时候
+  USHORT answer = 0;
+  DWORD unused[2];                // 异步时结果走回调，这两个参数只是必须给
+  w->ws = true;
+  bool live = !H->Receive(ws, buf, 65536, &unused[0], &unused[1]);
+  for (bool rx = false, tx = false; live;) {
+    if (rx) {
+      if (w->in.err) break;
+      if (w->in.type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) {
+        USHORT st = 1005; // 1005：对方没带关闭码
+        DWORD n = 0;
+        H->CloseStatus(ws, &st, reason, (DWORD)cap - 1, &n);
+        reason[n < cap ? n : cap - 1] = 0;
+        *code = answer = st;
+        bye = true;
+        break;
+      }
+      if (!hbuf_add_cap(&msg, buf, w->in.n, KUAW_NET_MAX_BODY + 1u)) {
+        *why = "消息超过 32 MB";
+        answer = 1009;
+        break;
+      }
+      bool text = w->in.type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE;
+      if (text || w->in.type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE) { // 另外两种是还没完
+        ws_emit_msg(c->id, text, msg.b ? msg.b : "", msg.len);
+        msg.len = 0;
+        if (msg.cap > (1u << 20)) free(msg.b), msg = (HBuf){0};
+      }
+      if (H->Receive(ws, buf, 65536, &unused[0], &unused[1])) break;
     }
-    if (!hbuf_add_cap(&msg, buf, got, KUAW_NET_MAX_BODY + 1u)) {
-      *why = "消息超过 32 MB";
-      H.Shutdown(c->ws, 1009, NULL, 0);
-      break;
+    if (tx && now) {
+      if (w->out.err) said = true;
+      else if ((now->op & 255u) != WS_CLOSE) ws_emit_sent(c->id, now->n);
+      free(raw), free(now);
+      raw = NULL, now = NULL;
     }
-    if (type == 0 || type == 2) { // 1 和 3 是还没完
-      ws_emit_msg(c->id, type == 2, msg.b ? msg.b : "", msg.len);
-      msg.len = 0;
-      if (msg.cap > (1u << 20)) free(msg.b), msg = (HBuf){0};
+    while (!now && !said && (now = ws_pop(c))) {
+      uint32_t op = now->op & 255u;
+      if (op == WS_CLOSE) {
+        DWORD n = now->n > 123 ? 123 : (DWORD)now->n;
+        said = true;
+        H->Shutdown(ws, (USHORT)(now->op >> 16 ? now->op >> 16 : 1005), n ? now->b : NULL, n); // 1005：不带关闭码
+      } else if (!ws_unpack(now, &raw)) {
+        free(now);
+        now = NULL;
+      } else if (H->Send(ws, op == WS_TEXT ? WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE : WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE, now->n ? raw ? (void *)raw : now->b : NULL, (DWORD)now->n)) said = true; // 空消息的指针也得是空的，不然它报参数错误
     }
+    if (said && !end) end = kuaw_now() + WS_CLOSE_WAIT_MS * 1000000ull;
+    uint64_t t = end ? kuaw_now() : 0;
+    if (end && t >= end) break; // 对方一直不应
+    DWORD r = WaitForMultipleObjects(3, any, FALSE, end ? (DWORD)((end - t) / 1000000u) + 1 : INFINITE);
+    rx = r == WAIT_OBJECT_0;
+    tx = r == WAIT_OBJECT_0 + 1 || WaitForSingleObject(any[1], 0) == WAIT_OBJECT_0; // 对方一直在发的时候总是先轮到收，发完了没有要另看一眼
   }
-  free(msg.b);
-  free(buf);
+  if (answer && !now && !said && !H->Shutdown(ws, answer, NULL, 0)) WaitForSingleObject(any[1], WS_CLOSE_WAIT_MS); // 回应对方的道别。我们先说过的就不用再说
+  net_win_close(w, ws); // 之后系统才不再碰下面这些内存
+  free(msg.b), free(buf), free(raw), free(now);
   return bye;
 }
-static const char *upgrade(WsConn *c, const WsOpen *o, HNET req, char *proto, size_t cap, HNET *ws) { // 服务端回话了：核对，再换成 WebSocket 句柄。返回出错说明
+static const char *upgrade(WsConn *c, const WinHttp *H, const WsOpen *o, HINTERNET req, char *proto, size_t cap, HINTERNET *ws) { // 服务端回话了：核对，再换成 WebSocket 句柄。返回出错说明
   DWORD st = 0, n = sizeof st;
-  H.QueryHeaders(req, 19u | 0x20000000u, NULL, &st, &n, NULL);
+  H->QueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &st, &n, NULL);
   if (st != 101) {
     snprintf(c->err, sizeof c->err, "服务端没有升级成 WebSocket，回的是 HTTP %lu", (unsigned long)st);
     return c->err;
   }
   wchar_t wp[128] = {0};
   n = sizeof wp - sizeof wp[0];
-  if (H.QueryHeaders(req, 65535 /* 按名字查 */, L"Sec-WebSocket-Protocol", wp, &n, NULL)) WideCharToMultiByte(CP_UTF8, 0, wp, -1, proto, (int)cap - 1, NULL, NULL);
+  if (H->QueryHeaders(req, WINHTTP_QUERY_CUSTOM, L"Sec-WebSocket-Protocol", wp, &n, NULL)) WideCharToMultiByte(CP_UTF8, 0, wp, -1, proto, (int)cap - 1, NULL, NULL);
   if (proto[0] && !in_list(o->protos, o->protos_n, proto, strlen(proto))) return "服务端选了我们没提过的子协议"; // 系统不查这个
   if (o->protos_n && !proto[0]) return "服务端没有选我们要的子协议";
   DWORD forever = 0xffffffffu; // 默认 30 秒没消息就当超时断开，长连接不能这样
-  H.SetOption(req, 6 /* RECEIVE_TIMEOUT */, &forever, sizeof forever);
-  *ws = H.Upgrade(req, 0);
+  H->SetOption(req, WINHTTP_OPTION_RECEIVE_TIMEOUT, &forever, sizeof forever);
+  *ws = H->Upgrade(req, (DWORD_PTR)&c->w);
   if (!*ws) return "升级成 WebSocket 时出错";
-  H.SetOption(*ws, 6, &forever, sizeof forever);
+  H->SetOption(*ws, WINHTTP_OPTION_RECEIVE_TIMEOUT, &forever, sizeof forever);
   return NULL;
 }
-static const char *dial(WsConn *c, HNET *sess, HNET *conn) { // 返回出错说明，NULL = 连上了
+static const char *dial(WsConn *c, const WinHttp *H, HINTERNET *sess, HINTERNET *conn, HINTERNET *ws) { // 返回出错说明，NULL = 连上了
   WsOpen o = ws_open_parts(c->open, c->open_n);
   ParsedUrl u = {0};
   if (!ws_url(o.url, o.url_n, &u)) return "网址不对，要以 ws:// 或 wss:// 开头";
-  if (!load_winhttp()) {
+  if (!H) {
     free(u.path);
     return "系统的 WinHTTP 不支持 WebSocket（要 Windows 8 以上）";
   }
-  *sess = H.Open(L"kuaw/1.1", 4 /* 跟着系统代理走 */, NULL, NULL, 0);
-  if (*sess) H.SetTimeouts(*sess, WS_CONNECT_MS, WS_CONNECT_MS, WS_CONNECT_MS, WS_CONNECT_MS);
+  *sess = H->Open(L"kuaw/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY /* 跟着系统代理走 */, NULL, NULL, WINHTTP_FLAG_ASYNC);
+  if (*sess) H->SetTimeouts(*sess, WS_CONNECT_MS, WS_CONNECT_MS, WS_CONNECT_MS, WS_CONNECT_MS);
   wchar_t *host = net_wide(u.host, -1), *path = net_wide(u.path, -1);
-  *conn = *sess ? H.Connect(*sess, host, (WORD)u.port, 0) : NULL;
-  HNET req = *conn ? H.OpenRequest(*conn, L"GET", path, NULL, NULL, NULL, u.https ? 0x00800000u : 0u) : NULL;
+  *conn = *sess ? H->Connect(*sess, host, (WORD)u.port, 0) : NULL;
+  HINTERNET req = *conn ? H->OpenRequest(*conn, L"GET", path, NULL, NULL, NULL, u.https ? WINHTTP_FLAG_SECURE : 0u) : NULL;
   free(host), free(path), free(u.path);
   if (!req) return "连不上服务端";
-  H.SetOption(req, 114 /* UPGRADE_TO_WEB_SOCKET */, NULL, 0);
-  bool took = true;
-  if (o.protos_n) {
+  const char *why = net_win_hook(&c->w, req) ? NULL : "连不上服务端";
+  H->SetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0);
+  if (!why && o.protos_n) {
     HBuf l = {0};
     hbuf_add(&l, "Sec-WebSocket-Protocol: ", 24), hbuf_add(&l, o.protos, o.protos_n);
-    took = net_win_header((NetAddHeaders)(void *)H.AddRequestHeaders, req, l.b, l.len);
-    if (!took) snprintf(c->err, sizeof c->err, "系统不接受这组子协议");
+    if (!net_win_header(req, l.b, l.len)) why = "系统不接受这组子协议";
     free(l.b);
   }
-  for (const char *p = o.hdrs, *nl; took && p < o.end; p = nl + 1) {
+  for (const char *p = o.hdrs, *nl; !why && p < o.end; p = nl + 1) {
     nl = memchr(p, '\n', (size_t)(o.end - p));
     if (!nl) nl = o.end;
-    if (nl == p || ws_own_header(p, (size_t)(nl - p))) continue;
-    took = net_win_header((NetAddHeaders)(void *)H.AddRequestHeaders, req, p, (size_t)(nl - p));
-    if (!took) snprintf(c->err, sizeof c->err, "系统不接受这个请求头：%.*s", (int)strcspn(p, ":\n"), p);
+    if (nl == p || ws_own_header(p, (size_t)(nl - p)) || net_win_header(req, p, (size_t)(nl - p))) continue;
+    snprintf(c->err, sizeof c->err, "系统不接受这个请求头：%.*s", (int)strcspn(p, ":\n"), p);
+    why = c->err;
   }
-  if (!took) {
-    H.CloseHandle(req);
-    return c->err;
+  char proto[384] = {0};
+  if (!why) {
+    DWORD e = net_win_wait(&c->w, H->SendRequest(req, NULL, 0, NULL, 0, 0, (DWORD_PTR)&c->w));
+    if (!e) e = net_win_wait(&c->w, H->ReceiveResponse(req, NULL));
+    if (!e) why = upgrade(c, H, &o, req, proto, sizeof proto, ws);
+    else snprintf(c->err, sizeof c->err, e == ERROR_WINHTTP_SECURE_FAILURE ? "加密连接没建成：证书不对（%lu）" : e == ERROR_WINHTTP_TIMEOUT ? "连接超时（%lu）" : "连不上服务端（WinHTTP 错误 %lu）", (unsigned long)e), why = c->err;
   }
+  net_win_close(&c->w, req);
   AcquireSRWLockExclusive(&ws_mu);
   bool quit = c->abort;
-  if (!quit) c->req = req;
+  if (!why && !quit) c->opened = true;
   ReleaseSRWLockExclusive(&ws_mu);
   if (quit) {
-    H.CloseHandle(req);
+    net_win_close(&c->w, *ws);
     return "还没连上就关了";
   }
-  bool ok = H.SendRequest(req, NULL, 0, NULL, 0, 0, 0) && H.ReceiveResponse(req, NULL);
-  DWORD e = ok ? 0 : GetLastError();
-  if (!take(&c->req)) return "还没连上就关了"; // 主线程已经把它关了。关掉的编号可能马上被别的连接用上，再碰就碰到别人的
-  HNET ws = NULL;
-  char proto[384] = {0};
-  const char *why = c->err;
-  if (ok) why = upgrade(c, &o, req, proto, sizeof proto, &ws);
-  else snprintf(c->err, sizeof c->err, e == 12175 ? "加密连接没建成：证书不对（%lu）" : e == 12002 ? "连接超时（%lu）" : "连不上服务端（WinHTTP 错误 %lu）", (unsigned long)e);
-  H.CloseHandle(req);
-  if (why) return why;
-  AcquireSRWLockExclusive(&ws_mu);
-  quit = c->abort;
-  if (!quit) c->ws = ws;
-  ReleaseSRWLockExclusive(&ws_mu);
-  if (quit) {
-    H.CloseHandle(ws);
-    return "还没连上就关了";
-  }
-  ws_emit(c->id, WSEV_OPEN, proto, strlen(proto));
-  return NULL;
+  if (!why) ws_emit(c->id, WSEV_OPEN, proto, strlen(proto));
+  return why;
+}
+static void ws_free(WsConn *c) {
+  for (WsItem *it = c->head, *nx; it; it = nx) nx = it->next, free(it);
+  net_win_free(&c->w);
+  if (c->wake) CloseHandle(c->wake);
+  free(c);
 }
 static unsigned __stdcall ws_main(void *arg) {
   WsConn *c = arg;
-  HNET sess = NULL, conn = NULL, h;
-  const char *why = dial(c, &sess, &conn);
+  const WinHttp *H = net_winhttp();
+  HINTERNET sess = NULL, conn = NULL, ws = NULL;
+  const char *why = dial(c, H, &sess, &conn, &ws);
   uint32_t code = 1006;
   char reason[128] = {0};
-  bool bye = false;
-  if (!why) {
-    HANDLE t = (HANDLE)_beginthreadex(NULL, 0, ws_writer, c, 0, NULL);
-    bye = t && receive(c, &code, reason, sizeof reason, &why);
-    if (bye) H.Shutdown(c->ws, (USHORT)code, NULL, 0); // 回应对方的道别。我们先说的话系统会忽略这一次
-    SetEvent(c->done);
-    if (t) WaitForSingleObject(t, INFINITE), CloseHandle(t); // 发的线程退出之后才能关句柄
-  }
-  if (bye) ws_emit_close(c->id, code, true, reason, strlen(reason));
+  if (!why && converse(c, H, ws, &code, reason, sizeof reason, &why)) ws_emit_close(c->id, code, true, reason, strlen(reason));
   else {
     if (!why) why = "连接断开了";
     ws_emit_close(c->id, 1006, false, why, strlen(why));
@@ -883,12 +834,9 @@ static unsigned __stdcall ws_main(void *arg) {
       break;
     }
   ReleaseSRWLockExclusive(&ws_mu);
-  if ((h = take(&c->ws))) H.CloseHandle(h);
-  if (conn) H.CloseHandle(conn);
-  if (sess) H.CloseHandle(sess);
-  for (WsItem *it = c->head, *nx; it; it = nx) nx = it->next, free(it);
-  CloseHandle(c->wake), CloseHandle(c->done);
-  free(c);
+  if (conn) H->CloseHandle(conn);
+  if (sess) H->CloseHandle(sess);
+  ws_free(c);
   return 0;
 }
 void kuaw_ws_cmd(uint32_t id, uint32_t arg, const char *s, uint32_t len) {
@@ -899,40 +847,38 @@ void kuaw_ws_cmd(uint32_t id, uint32_t arg, const char *s, uint32_t len) {
     if (len) memcpy(c->open, s, len);
     c->tail = &c->head;
     c->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-    c->done = CreateEventW(NULL, TRUE, FALSE, NULL);
-    AcquireSRWLockExclusive(&ws_mu);
-    c->next = ws_all;
-    ws_all = c;
-    HANDLE t = (HANDLE)_beginthreadex(NULL, 0, ws_main, c, 0, NULL);
-    if (!t) ws_all = c->next;
-    ReleaseSRWLockExclusive(&ws_mu);
+    HANDLE t = NULL;
+    if (net_win_init(&c->w) && c->wake) {
+      AcquireSRWLockExclusive(&ws_mu);
+      c->next = ws_all;
+      ws_all = c;
+      t = (HANDLE)_beginthreadex(NULL, 0, ws_main, c, 0, NULL);
+      if (!t) ws_all = c->next;
+      ReleaseSRWLockExclusive(&ws_mu);
+    }
     if (t) {
       CloseHandle(t);
       return;
     }
-    CloseHandle(c->wake), CloseHandle(c->done);
-    free(c);
+    ws_free(c);
     const char *m = "开不了网络线程";
     ws_emit_close(id, 1006, false, m, strlen(m));
     return;
   }
   WsItem *it = ws_item(arg, s, len);
-  HNET cut = NULL;
   AcquireSRWLockExclusive(&ws_mu);
   WsConn *c = ws_all;
   while (c && c->id != id) c = c->next;
   if (c) {
     *c->tail = it;
     c->tail = &it->next;
-    if ((arg & 255u) == WS_CLOSE && !c->ws) { // 还在连：关掉请求句柄，等着的那一步会立刻返回
+    if ((arg & 255u) == WS_CLOSE && !c->opened) { // 还在连：叫停
       c->abort = true;
-      cut = c->req;
-      c->req = NULL;
+      SetEvent(c->w.stop);
     }
     SetEvent(c->wake);
   }
   ReleaseSRWLockExclusive(&ws_mu);
-  if (cut) H.CloseHandle(cut);
   if (!c) free(it);
 }
 #endif

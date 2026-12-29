@@ -1,7 +1,7 @@
 // 跨平台零外部依赖异步与流式 HTTP/HTTPS 传输层（native/core/http.c）：
 // - 同时提供整包缓冲（CMD_HTTP -> EV_REPLY）与实时分块流式传输（CMD_HTTP_STREAM -> EV_HTTP_STREAM，驱动 ReadableStream / SSE / NDJSON）；
 // - 流式响应体块经纯 7-bit ASCII Base64 封装推送，彻底杜绝跨 TCP 分片的半截多字节 UTF-8 被 JS 字符串桥损坏为 U+FFFD，并无损保真任意二进制字节流；
-// - 内置线程安全活跃连接注册表（kuaw_http_abort）：AbortController.abort() 触发 CMD_HTTP_ABORT 时立即 shutdown 套接字 / 关闭 WinHTTP 句柄 / 中止 libcurl；
+// - 内置线程安全活跃连接注册表（kuaw_http_abort）：AbortController.abort() 触发 CMD_HTTP_ABORT 时立即 shutdown 套接字 / 叫停 WinHTTP 那条线程 / 中止 libcurl；
 // - Windows 端按需加载系统 winhttp.dll（WinHttpQueryDataAvailable 零凑包延迟），macOS/Linux HTTPS 按需 dlopen 系统 libcurl，明文 HTTP 走纯 C11 POSIX 套接字 + RFC 9112 增量 chunked 状态机。
 #ifndef _WIN32
 #define _DARWIN_C_SOURCE
@@ -427,30 +427,90 @@ static bool parse_job_envelope(const HttpJob *j, char *method_out, size_t mcap, 
 }
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
 #include <process.h>
 
-typedef LPVOID HINTERNET_K;
-typedef HINTERNET_K(WINAPI *FnOpen)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD);
-typedef BOOL(WINAPI *FnTimeouts)(HINTERNET_K, int, int, int, int);
-typedef HINTERNET_K(WINAPI *FnConnect)(HINTERNET_K, LPCWSTR, WORD, DWORD);
-typedef HINTERNET_K(WINAPI *FnOpenReq)(HINTERNET_K, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR *, DWORD);
-typedef BOOL(WINAPI *FnAddHdr)(HINTERNET_K, LPCWSTR, DWORD, DWORD);
-typedef BOOL(WINAPI *FnSend)(HINTERNET_K, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR);
-typedef BOOL(WINAPI *FnRecv)(HINTERNET_K, LPVOID);
-typedef BOOL(WINAPI *FnQueryHdr)(HINTERNET_K, DWORD, LPCWSTR, LPVOID, LPDWORD, LPDWORD);
-typedef BOOL(WINAPI *FnQueryAvail)(HINTERNET_K, LPDWORD);
-typedef BOOL(WINAPI *FnRead)(HINTERNET_K, LPVOID, DWORD, LPDWORD);
-typedef BOOL(WINAPI *FnClose)(HINTERNET_K);
+const WinHttp *net_winhttp(void) {
+  static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+  static WinHttp api;
+  static bool ok;
+  BOOL first = FALSE;
+  InitOnceBeginInitialize(&once, 0, &first, NULL);
+  if (first) {
+    HMODULE m = LoadLibraryExW(L"winhttp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static const char *const names[] = {"WinHttpOpen", "WinHttpSetTimeouts", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpAddRequestHeaders", "WinHttpSetOption", "WinHttpSetStatusCallback", "WinHttpSendRequest", "WinHttpReceiveResponse",
+                                        "WinHttpQueryHeaders", "WinHttpQueryDataAvailable", "WinHttpReadData", "WinHttpCloseHandle", "WinHttpWebSocketCompleteUpgrade", "WinHttpWebSocketSend", "WinHttpWebSocketReceive", "WinHttpWebSocketShutdown", "WinHttpWebSocketQueryCloseStatus"};
+    _Static_assert(sizeof api == sizeof names, "两张表要一一对应");
+    FARPROC *f = (FARPROC *)(void *)&api;
+    ok = m != NULL;
+    for (size_t i = 0; ok && i < sizeof names / sizeof names[0]; i++) ok = (f[i] = GetProcAddress(m, names[i])) != NULL;
+    InitOnceComplete(&once, 0, NULL);
+  }
+  return ok ? &api : NULL;
+}
+
+static void CALLBACK on_winhttp(HINTERNET h, DWORD_PTR ctx, DWORD what, LPVOID p, DWORD n) { // 在系统的线程上：只记结果、响铃
+  (void)h;
+  NetWin *w = (NetWin *)ctx;
+  if (!w) return;
+  NetOp *o = &w->in;
+  DWORD err = 0, got = 0, type = 0;
+  switch (what) {
+  case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: SetEvent(w->gone); return;
+  case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+  case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE: break;
+  case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE: got = *(const DWORD *)p; break;
+  case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+    got = w->ws ? ((const WINHTTP_WEB_SOCKET_STATUS *)p)->dwBytesTransferred : n;
+    if (w->ws) type = (DWORD)((const WINHTTP_WEB_SOCKET_STATUS *)p)->eBufferType;
+    break;
+  case WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE:
+  case WINHTTP_CALLBACK_STATUS_SHUTDOWN_COMPLETE: o = &w->out; break;
+  case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR:
+    err = ((const WINHTTP_ASYNC_RESULT *)p)->dwError;
+    if (!err) err = ERROR_WINHTTP_INTERNAL_ERROR;
+    if (w->ws && ((const WINHTTP_WEB_SOCKET_ASYNC_RESULT *)p)->Operation != WINHTTP_WEB_SOCKET_RECEIVE_OPERATION) o = &w->out;
+    break;
+  default: return;
+  }
+  o->err = err, o->n = got, o->type = type;
+  SetEvent(o->ev);
+}
+bool net_win_init(NetWin *w) {
+  *w = (NetWin){0};
+  w->in.ev = CreateEventW(NULL, FALSE, FALSE, NULL), w->out.ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+  w->gone = CreateEventW(NULL, FALSE, FALSE, NULL), w->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+  return w->in.ev && w->out.ev && w->gone && w->stop;
+}
+void net_win_free(NetWin *w) {
+  HANDLE all[] = {w->in.ev, w->out.ev, w->gone, w->stop};
+  for (size_t i = 0; i < 4; i++)
+    if (all[i]) CloseHandle(all[i]);
+}
+bool net_win_hook(NetWin *w, HINTERNET req) {
+  const WinHttp *H = net_winhttp();
+  DWORD_PTR me = (DWORD_PTR)w; // 先把“是谁的”挂上：还没发出去就关的话，也要靠它收到最后那个通知
+  w->hooked = H->SetOption(req, WINHTTP_OPTION_CONTEXT_VALUE, &me, sizeof me) &&
+              H->SetStatusCallback(req, on_winhttp, WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES, 0) != WINHTTP_INVALID_STATUS_CALLBACK;
+  return w->hooked;
+}
+DWORD net_win_wait(NetWin *w, BOOL started) {
+  if (!started) {
+    DWORD e = GetLastError();
+    return e ? e : ERROR_WINHTTP_INTERNAL_ERROR;
+  }
+  HANDLE any[2] = {w->stop, w->in.ev}; // 叫停排在前面：数据一直来的时候也停得下来
+  return WaitForMultipleObjects(2, any, FALSE, INFINITE) == WAIT_OBJECT_0 + 1 ? w->in.err : ERROR_WINHTTP_OPERATION_CANCELLED;
+}
+void net_win_close(NetWin *w, HINTERNET h) {
+  if (!h) return;
+  if (net_winhttp()->CloseHandle(h) && w->hooked) WaitForSingleObject(w->gone, INFINITE);
+}
 
 typedef struct {
   uint32_t req_id;
   bool used;
   volatile bool aborted;
-  HINTERNET_K hReq;
-  FnClose pClose;
+  HANDLE stop;
 } ActiveSlot;
 
 static SRWLOCK g_http_mu = SRWLOCK_INIT;
@@ -458,7 +518,7 @@ static ActiveSlot g_slots[KUAW_HTTP_SLOTS];
 static uint32_t g_pre_aborted[KUAW_PREABORT_CAP];
 static uint32_t g_pre_pos;
 
-static ActiveSlot *slot_acquire(uint32_t req_id) {
+static ActiveSlot *slot_acquire(uint32_t req_id, HANDLE stop) {
   AcquireSRWLockExclusive(&g_http_mu);
   bool pre = false;
   for (size_t i = 0; i < KUAW_PREABORT_CAP; i++) {
@@ -470,34 +530,13 @@ static ActiveSlot *slot_acquire(uint32_t req_id) {
   ActiveSlot *res = NULL;
   for (size_t i = 0; i < KUAW_HTTP_SLOTS; i++) {
     if (!g_slots[i].used) {
-      g_slots[i] = (ActiveSlot){.req_id = req_id, .used = true, .aborted = pre, .hReq = NULL, .pClose = NULL};
+      g_slots[i] = (ActiveSlot){.req_id = req_id, .used = true, .aborted = pre, .stop = stop};
       res = &g_slots[i];
       break;
     }
   }
   ReleaseSRWLockExclusive(&g_http_mu);
   return res;
-}
-
-static bool slot_bind_win(ActiveSlot *sl, HINTERNET_K hReq, FnClose pClose) {
-  if (!sl) return true;
-  AcquireSRWLockExclusive(&g_http_mu);
-  bool ok = !sl->aborted;
-  if (ok) {
-    sl->hReq = hReq;
-    sl->pClose = pClose;
-  }
-  ReleaseSRWLockExclusive(&g_http_mu);
-  return ok;
-}
-
-static HINTERNET_K slot_take_win(ActiveSlot *sl) {
-  if (!sl) return NULL;
-  AcquireSRWLockExclusive(&g_http_mu);
-  HINTERNET_K h = sl->hReq;
-  sl->hReq = NULL;
-  ReleaseSRWLockExclusive(&g_http_mu);
-  return h;
 }
 
 static void slot_release(ActiveSlot *sl) {
@@ -509,16 +548,12 @@ static void slot_release(ActiveSlot *sl) {
 
 bool kuaw_http_abort(uint32_t target_req_id) {
   if (!target_req_id) return false;
-  HINTERNET_K to_close = NULL;
-  FnClose fn_close = NULL;
   AcquireSRWLockExclusive(&g_http_mu);
   bool found = false;
   for (size_t i = 0; i < KUAW_HTTP_SLOTS; i++) {
     if (g_slots[i].used && g_slots[i].req_id == target_req_id) {
       g_slots[i].aborted = true;
-      to_close = g_slots[i].hReq;
-      fn_close = g_slots[i].pClose;
-      g_slots[i].hReq = NULL;
+      SetEvent(g_slots[i].stop); // 在锁里响：出了锁，那边可能已经把它销毁了
       found = true;
       break;
     }
@@ -528,7 +563,6 @@ bool kuaw_http_abort(uint32_t target_req_id) {
     g_pre_pos++;
   }
   ReleaseSRWLockExclusive(&g_http_mu);
-  if (to_close && fn_close) fn_close(to_close);
   return true;
 }
 
@@ -540,182 +574,104 @@ wchar_t *net_wide(const char *u, int len) {
   return w;
 }
 
-bool net_win_header(NetAddHeaders add, void *req, const char *line, size_t n) {
+bool net_win_header(HINTERNET req, const char *line, size_t n) {
   while (n && (line[n - 1] == '\r' || line[n - 1] == '\n')) n--;
   if (!n) return true;
-  const unsigned long how = 0x20000000u | 0x80000000u; // 没有就加，有就换
   wchar_t *w = net_wide(line, (int)n);
-  bool ok = add(req, w, (unsigned long)-1, how);
+  bool ok = net_winhttp()->AddRequestHeaders(req, w, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE); // 没有就加，有就换
   free(w);
   return ok;
 }
+
+static void win_headers(const WinHttp *H, HINTERNET req, HBuf *env) { // 响应头整理成每行一个“名字: 值”，去掉状态行
+  DWORD raw_sz = 0;
+  H->QueryHeaders(req, WINHTTP_QUERY_RAW_HEADERS_CRLF, NULL, NULL, &raw_sz, NULL);
+  if (raw_sz > 2 && raw_sz < 262144) {
+    wchar_t *wraw = calloc(raw_sz / 2 + 2, sizeof(wchar_t));
+    if (H->QueryHeaders(req, WINHTTP_QUERY_RAW_HEADERS_CRLF, NULL, wraw, &raw_sz, NULL)) {
+      int ulen = WideCharToMultiByte(CP_UTF8, 0, wraw, -1, NULL, 0, NULL, NULL);
+      if (ulen > 1) {
+        char *uh = malloc((size_t)ulen);
+        WideCharToMultiByte(CP_UTF8, 0, wraw, -1, uh, ulen, NULL, NULL);
+        const char *first_nl = strchr(uh, '\n');
+        for (const char *hp = first_nl ? first_nl + 1 : uh; *hp; hp++) {
+          if (*hp == '\r') continue;
+          if (*hp == '\n' && (env->len == 0 || env->b[env->len - 1] == '\n')) continue;
+          hbuf_add(env, hp, 1);
+        }
+        free(uh);
+      }
+    }
+    free(wraw);
+  }
+  if (env->len && env->b[env->len - 1] != '\n') hbuf_add(env, "\n", 1);
+}
+
 static unsigned __stdcall http_worker_win(void *arg) {
   HttpJob *j = (HttpJob *)arg;
-  ActiveSlot *sl = slot_acquire(j->req_id);
-  if (sl && sl->aborted) {
-    emit_err_ex(j->req_id, j->stream, "ABORTED");
-    slot_release(sl);
-    free(j);
-    return 0;
-  }
-
-  char method[32] = {0}, *url = NULL, *hdrs = NULL;
-  const char *body = NULL;
+  const WinHttp *H = net_winhttp();
+  NetWin w;
+  bool ready = net_win_init(&w);
+  ActiveSlot *sl = slot_acquire(j->req_id, w.stop);
+  HINTERNET sess = NULL, conn = NULL, req = NULL;
+  char method[32] = {0}, *url = NULL, *hdrs = NULL, why[160];
+  const char *body = NULL, *fail = NULL; // fail：出错说明，NULL = 成了
   size_t body_len = 0;
   ParsedUrl pu = {0};
-  if (!parse_job_envelope(j, method, sizeof method, &url, &hdrs, &body, &body_len) || !parse_url(url, &pu)) {
-    uint32_t rid = j->req_id;
-    bool st = j->stream;
-    slot_release(sl);
-    free(url); free(hdrs); free(pu.path); free(j);
-    emit_err_ex(rid, st, "HTTP 请求参数或 URL 格式非法");
-    return 0;
+  HBuf env = {0};
+  DWORD status = 0, st_sz = sizeof status;
+
+  if (sl && sl->aborted) { fail = "ABORTED"; goto out; }
+  if (!parse_job_envelope(j, method, sizeof method, &url, &hdrs, &body, &body_len) || !parse_url(url, &pu)) { fail = "HTTP 请求参数或 URL 格式非法"; goto out; }
+  if (!H || !ready) { fail = "系统 WinHTTP 组件不可用"; goto out; }
+
+  int tms = j->timeout_ms > 0 ? (int)j->timeout_ms : 30000;
+  sess = H->Open(L"kuaw/1.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
+  if (!sess) sess = H->Open(L"kuaw/1.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
+  if (!sess) { fail = "WinHttpOpen 失败"; goto out; }
+  H->SetTimeouts(sess, tms, tms, tms, tms);
+  wchar_t *whost = net_wide(pu.host, -1), *wmeth = net_wide(method, -1), *wpath = net_wide(pu.path, -1);
+  conn = H->Connect(sess, whost, (WORD)pu.port, 0);
+  req = conn ? H->OpenRequest(conn, wmeth, wpath, NULL, NULL, NULL, pu.https ? WINHTTP_FLAG_SECURE : 0u) : NULL;
+  free(whost), free(wmeth), free(wpath);
+  if (!req || !net_win_hook(&w, req)) { fail = "连接目标主机失败"; goto out; }
+  for (const char *p = hdrs, *nl; p && *p; p = nl + (*nl != 0)) {
+    nl = p + strcspn(p, "\n");
+    if (net_win_header(req, p, (size_t)(nl - p))) continue;
+    snprintf(why, sizeof why, "系统不接受这个请求头：%.*s", (int)strcspn(p, ":\n"), p); // 少带一个头照样发出去的话，对方多半回 401，查半天也想不到是这里丢的
+    fail = why;
+    goto out;
+  }
+  if (net_win_wait(&w, H->SendRequest(req, NULL, 0, (LPVOID)body, (DWORD)body_len, (DWORD)body_len, (DWORD_PTR)&w)) || net_win_wait(&w, H->ReceiveResponse(req, NULL))) { fail = "HTTP 发送或握手失败"; goto out; }
+
+  H->QueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &st_sz, NULL);
+  win_headers(H, req, &env);
+  if (j->stream) emit_stream_headers(j->req_id, status ? (uint32_t)status : 200u, env.b ? env.b : "", env.len);
+  else hbuf_add(&env, "\n", 1);
+  char chunk[16384];
+  for (size_t total = 0;;) { // 先问有多少再读：直接读会等攒满一整块才返回，流式的就不实时了
+    if (net_win_wait(&w, H->QueryDataAvailable(req, NULL))) { fail = "读取 HTTP 响应超时或中断"; break; }
+    DWORD avail = w.in.n < sizeof chunk ? w.in.n : (DWORD)sizeof chunk;
+    if (!avail) break;
+    if (net_win_wait(&w, H->ReadData(req, chunk, avail, NULL))) { fail = "读取 HTTP 响应超时或中断"; break; }
+    DWORD got = w.in.n;
+    if (!got) break;
+    if (j->stream ? total + got > KUAW_HTTP_MAX_BODY : !hbuf_add(&env, chunk, got)) { fail = "HTTP 响应体积超过 32 MB 上限"; break; }
+    total += got;
+    if (j->stream) emit_stream_chunk(j->req_id, chunk, (size_t)got);
   }
 
-  static HMODULE hm;
-  static FnOpen pOpen; static FnTimeouts pTimeouts; static FnConnect pConnect; static FnOpenReq pOpenReq;
-  static FnAddHdr pAddHdr; static FnSend pSend; static FnRecv pRecv; static FnQueryHdr pQueryHdr;
-  static FnQueryAvail pQueryAvail; static FnRead pRead; static FnClose pClose;
-  if (!hm) {
-    hm = LoadLibraryExW(L"winhttp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (hm) {
-      pOpen = (FnOpen)(void *)GetProcAddress(hm, "WinHttpOpen");
-      pTimeouts = (FnTimeouts)(void *)GetProcAddress(hm, "WinHttpSetTimeouts");
-      pConnect = (FnConnect)(void *)GetProcAddress(hm, "WinHttpConnect");
-      pOpenReq = (FnOpenReq)(void *)GetProcAddress(hm, "WinHttpOpenRequest");
-      pAddHdr = (FnAddHdr)(void *)GetProcAddress(hm, "WinHttpAddRequestHeaders");
-      pSend = (FnSend)(void *)GetProcAddress(hm, "WinHttpSendRequest");
-      pRecv = (FnRecv)(void *)GetProcAddress(hm, "WinHttpReceiveResponse");
-      pQueryHdr = (FnQueryHdr)(void *)GetProcAddress(hm, "WinHttpQueryHeaders");
-      pQueryAvail = (FnQueryAvail)(void *)GetProcAddress(hm, "WinHttpQueryDataAvailable");
-      pRead = (FnRead)(void *)GetProcAddress(hm, "WinHttpReadData");
-      pClose = (FnClose)(void *)GetProcAddress(hm, "WinHttpCloseHandle");
-    }
-  }
-  if (!pOpen || !pConnect || !pOpenReq || !pSend || !pRecv || !pQueryHdr || !pRead || !pClose) {
-    emit_err_ex(j->req_id, j->stream, "系统 WinHTTP 组件不可用");
-    goto out_clean;
-  }
-
-  {
-    int tms = j->timeout_ms > 0 ? (int)j->timeout_ms : 30000;
-    HINTERNET_K hSess = pOpen(L"kuaw/1.1", 4 /* AUTOMATIC_PROXY */, NULL, NULL, 0);
-    if (!hSess) hSess = pOpen(L"kuaw/1.1", 0 /* DEFAULT_PROXY */, NULL, NULL, 0);
-    if (!hSess) { emit_err_ex(j->req_id, j->stream, "WinHttpOpen 失败"); goto out_clean; }
-    if (pTimeouts) pTimeouts(hSess, tms, tms, tms, tms);
-
-    wchar_t *whost = net_wide(pu.host, -1), *wmeth = net_wide(method, -1), *wpath = net_wide(pu.path, -1);
-    HINTERNET_K hConn = pConnect(hSess, whost, (WORD)pu.port, 0);
-    HINTERNET_K hReq = hConn ? pOpenReq(hConn, wmeth, wpath, NULL, NULL, NULL, pu.https ? 0x00800000u : 0u) : NULL;
-    free(whost); free(wmeth); free(wpath);
-    if (!hReq) {
-      if (hConn) pClose(hConn);
-      pClose(hSess);
-      emit_err_ex(j->req_id, j->stream, "连接目标主机失败");
-      goto out_clean;
-    }
-    if (!slot_bind_win(sl, hReq, pClose)) {
-      pClose(hReq); pClose(hConn); pClose(hSess);
-      emit_err_ex(j->req_id, j->stream, "ABORTED");
-      goto out_clean;
-    }
-    for (const char *p = hdrs, *nl; pAddHdr && p && *p; p = nl + (*nl != 0)) {
-      nl = p + strcspn(p, "\n");
-      if (net_win_header((NetAddHeaders)(void *)pAddHdr, hReq, p, (size_t)(nl - p))) continue;
-      char why[160]; // 少带一个头照样发出去的话，对方多半回 401，查半天也想不到是这里丢的
-      snprintf(why, sizeof why, "系统不接受这个请求头：%.*s", (int)strcspn(p, ":\n"), p);
-      HINTERNET_K hr = slot_take_win(sl);
-      if (hr) pClose(hr);
-      pClose(hConn); pClose(hSess);
-      emit_err_ex(j->req_id, j->stream, why);
-      goto out_clean;
-    }
-    BOOL ok = pSend(hReq, NULL, 0, (LPVOID)body, (DWORD)body_len, (DWORD)body_len, 0) && pRecv(hReq, NULL);
-    if (!ok || (sl && sl->aborted)) {
-      HINTERNET_K hr = slot_take_win(sl);
-      if (hr) pClose(hr);
-      pClose(hConn); pClose(hSess);
-      emit_err_ex(j->req_id, j->stream, (sl && sl->aborted) ? "ABORTED" : "HTTP 发送或握手失败");
-      goto out_clean;
-    }
-    DWORD status = 0, st_sz = sizeof status;
-    pQueryHdr(hReq, 19u | 0x20000000u, NULL, &status, &st_sz, NULL);
-
-    HBuf env = {0};
-    DWORD raw_sz = 0;
-    pQueryHdr(hReq, 22u /* RAW_HEADERS_CRLF */, NULL, NULL, &raw_sz, NULL);
-    if (raw_sz > 2 && raw_sz < 262144) {
-      wchar_t *wraw = calloc(raw_sz / 2 + 2, sizeof(wchar_t));
-      if (pQueryHdr(hReq, 22u, NULL, wraw, &raw_sz, NULL)) {
-        int ulen = WideCharToMultiByte(CP_UTF8, 0, wraw, -1, NULL, 0, NULL, NULL);
-        if (ulen > 1) {
-          char *uh = malloc((size_t)ulen);
-          WideCharToMultiByte(CP_UTF8, 0, wraw, -1, uh, ulen, NULL, NULL);
-          const char *first_nl = strchr(uh, '\n');
-          const char *hp = first_nl ? first_nl + 1 : uh;
-          for (; *hp; hp++) {
-            if (*hp == '\r') continue;
-            if (*hp == '\n' && (env.len == 0 || env.b[env.len - 1] == '\n')) continue;
-            hbuf_add(&env, hp, 1);
-          }
-          free(uh);
-        }
-      }
-      free(wraw);
-    }
-    if (env.len && env.b[env.len - 1] != '\n') hbuf_add(&env, "\n", 1);
-
-    if (j->stream) {
-      emit_stream_headers(j->req_id, status ? (uint32_t)status : 200u, env.b ? env.b : "", env.len);
-      free(env.b);
-      char chunk[16384];
-      size_t total = 0;
-      bool stream_err = false;
-      for (;;) {
-        if (sl && sl->aborted) { stream_err = true; break; }
-        DWORD avail = sizeof chunk;
-        if (pQueryAvail) {
-          avail = 0;
-          if (!pQueryAvail(hReq, &avail)) { stream_err = true; break; }
-          if (avail == 0) break;
-          if (avail > sizeof chunk) avail = sizeof chunk;
-        }
-        DWORD got = 0;
-        if (!pRead(hReq, chunk, avail, &got)) { stream_err = true; break; }
-        if (got == 0) break;
-        if (total + got > KUAW_HTTP_MAX_BODY) { stream_err = true; break; }
-        total += got;
-        emit_stream_chunk(j->req_id, chunk, (size_t)got);
-      }
-      HINTERNET_K hr = slot_take_win(sl);
-      if (hr) pClose(hr);
-      pClose(hConn); pClose(hSess);
-      if (stream_err || (sl && sl->aborted)) {
-        emit_err_ex(j->req_id, true, (sl && sl->aborted) ? "ABORTED" : "读取流式 HTTP 响应中断");
-      } else {
-        emit_stream_eof(j->req_id);
-      }
-    } else {
-      hbuf_add(&env, "\n", 1);
-      char chunk[16384];
-      DWORD got = 0;
-      while (!(sl && sl->aborted) && pRead(hReq, chunk, sizeof chunk, &got) && got > 0) {
-        if (!hbuf_add(&env, chunk, got)) break;
-        got = 0;
-      }
-      bool was_aborted = sl && sl->aborted;
-      HINTERNET_K hr = slot_take_win(sl);
-      if (hr) pClose(hr);
-      pClose(hConn); pClose(hSess);
-      if (was_aborted) emit_err_ex(j->req_id, false, "ABORTED");
-      else host_emit(EV_REPLY, j->req_id, status ? (uint32_t)status : 200u, env.b ? env.b : "\n", (uint32_t)env.len);
-      free(env.b);
-    }
-  }
-
-out_clean:
-  slot_release(sl);
-  free(url); free(hdrs); free(pu.path); free(j);
+out:
+  net_win_close(&w, req);
+  if (conn) H->CloseHandle(conn);
+  if (sess) H->CloseHandle(sess);
+  if (sl && sl->aborted) fail = "ABORTED";
+  slot_release(sl); // 要在 stop 销毁之前：之后再来取消，就找不到它了
+  net_win_free(&w);
+  if (fail) emit_err_ex(j->req_id, j->stream, fail);
+  else if (j->stream) emit_stream_eof(j->req_id);
+  else host_emit(EV_REPLY, j->req_id, status ? (uint32_t)status : 200u, env.b ? env.b : "\n", (uint32_t)env.len);
+  free(env.b), free(url), free(hdrs), free(pu.path), free(j);
   return 0;
 }
 

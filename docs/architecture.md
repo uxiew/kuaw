@@ -529,7 +529,7 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 
 ## 20. WebSocket（`CMD_WS = 22` / `EV_WS = 25`）
 
-发布后的 JS 引擎里没有 `WebSocket`，由 `packages/runtime/src/prelude/websocket.ts` 补一个标准的类；开发时直接用 Node 自带的。JS 只管状态和事件，连接都在 C 的后台线程里，每条连接一个线程（Windows 是一收一发两个）。
+发布后的 JS 引擎里没有 `WebSocket`，由 `packages/runtime/src/prelude/websocket.ts` 补一个标准的类；开发时直接用 Node 自带的。JS 只管状态和事件，连接都在 C 的后台线程里，每条连接一个线程。
 
 | 平台 | 谁来连 | 谁来拆帧 |
 | --- | --- | --- |
@@ -543,7 +543,8 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 - **别用 libcurl 自带的 `curl_ws_*`**。Ubuntu 22.04 没有，24.04 的 8.5 里还是实验功能，编译时没打开的话符号在、调用却报错。现在这条路所有版本都能用。
 - **libcurl 必须限定 HTTP/1.1**。不限的话加密握手时会和服务端谈成 HTTP/2，后面的升级请求对方看不懂。
 - **系统自带的实现有默认超时**（WinHTTP 收数据 30 秒，苹果的请求 60 秒），两边都要显式关掉，不然长时间没消息的连接可能被断开。
-- **Windows 关闭有顺序**：先 `WinHttpWebSocketShutdown`，等收的线程退出再关句柄。对方 5 秒不应才直接关句柄。
+- **Windows 上谁打开的句柄谁关，别的线程要取消只能响 `stop`**（`net.h` 的 `NetWin`，`fetch` 也用它）。微软规定句柄正被别的线程用着时不许关：编号会马上转手给别的连接，再拿旧编号去读，读到的就可能是别人的内容。所以 WinHTTP 一律用异步方式，关完还要等 `HANDLE_CLOSING` 才能释放内存。
+- **Windows 关闭有顺序**：先 `WinHttpWebSocketShutdown`，等对方回应再关句柄。对方 5 秒不应才直接关。
 - **macOS 发布包的 `Info.plist` 要放开 `NSAppTransportSecurity`**，否则打成 `.app` 后系统会拦下连域名的 `ws://`。开发时不拦，只有用户那边才坏。
 
 测试：`tests/m26.mjs`（无头、无头 ASan、macOS 系统实现），`tests/linux-desktop.mjs`（真 libcurl），`tests/windows-desktop.mjs`（WinHTTP，含空闲 65 秒）；`fuzz.c` 会把乱字节切碎了喂给拆帧的部分。
