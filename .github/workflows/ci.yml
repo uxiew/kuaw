@@ -92,7 +92,9 @@ jobs:
 
       # 这台机器没有显卡，Direct2D 自己退回系统自带的软件渲染。真输入法、真显卡、高分屏还得在真机上看
       - name: Build the inspector example and run its self-test
-        run: node tests/tmp-ws-race.mjs 12 ${{ matrix.n }}
+        run: |
+          if [ ${{ matrix.n }} = 2 ]; then netsh int ipv4 set dynamicport tcp start=10000 num=55000; fi
+          if [ ${{ matrix.n }} = 0 ]; then node tests/windows-desktop.mjs; else node tests/tmp-ws-race.mjs 18 ${{ matrix.n }}; fi
 
       - uses: actions/upload-artifact@v4
         if: always()

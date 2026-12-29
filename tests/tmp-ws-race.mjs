@@ -11,12 +11,12 @@ const edit = (f, a, b) => { const p = join(ROOT, f), s = readFileSync(p, 'utf8')
 const app = 'tests/fixtures/ws/app.ts';
 edit(app, "const state = ref('跑着');", "for (const k of Object.keys(jobs)) if (k !== 'many') delete jobs[k];\nconst state = ref('跑着');");
 const dir = join(TMP, 'race'), out = join(dir, 'ws.json'), p = await prepare('race', { out: out.replaceAll('\\', '/'), system: true });
-const pool = opt => { git('checkout', 'HEAD', '--', ...core); const set = v => `{ DWORD one = 1; H->SetOption(${v}, ${opt}, &one, sizeof one); }\n`; edit(core[0], '  if (*sess) H->SetTimeouts(', `  if (*sess) ${set('*sess')}  if (*sess) H->SetTimeouts(`); edit(core[1], '  H->SetTimeouts(sess,', `  ${set('sess')}  H->SetTimeouts(sess,`); };
 const kinds = [
-  ['现在的代码', () => git('checkout', 'HEAD', '--', ...core), []],
-  ['关掉共用池', () => pool('WINHTTP_OPTION_DISABLE_GLOBAL_POOLING'), []],
-  ['只限连接数', () => pool('WINHTTP_OPTION_MAX_CONNS_PER_SERVER'), []],
+  ['修好的', () => git('checkout', 'HEAD', '--', ...core), []],
+  ['老 Windows 10 的退路', () => { git('checkout', 'HEAD', '--', ...core); edit(core[1], 'if (!H->SetOption(s, WINHTTP_OPTION_DISABLE_GLOBAL_POOLING, &on, sizeof on)) ', '(void)on; '); }, []],
 ];
+const ports = () => Number(spawnSync('netstat', ['-an', '-p', 'tcp'], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout.split('\n').filter(l => l.includes('TIME_WAIT')).length);
+console.log('合计 端口范围：', spawnSync('netsh', ['int', 'ipv4', 'show', 'dynamicport', 'tcp'], { encoding: 'utf8' }).stdout?.replace(/\s+/g, ' '));
 for (const [i, k] of kinds.entries()) {
   const d = join(dir, String(i));
   rmSync(d, { recursive: true, force: true }); mkdirSync(join(d, 'src'), { recursive: true });
@@ -30,8 +30,8 @@ for (const [i, k] of kinds.entries()) {
   await build(d, 'windows', 'x64', k[3]);
 }
 for (const k of kinds) k.push([0, 0, 0, 0, 0]);
-for (let n = 0; n < N; n++) for (let v = 0; v < 3; v++) {
-  const k = kinds[(v + first + n) % 3];
+for (let n = 0; n < N; n++) for (let v = 0; v < 2; v++) {
+  const k = kinds[(v + first + n) % 2];
   rmSync(out, { force: true });
   p.log.trace = {}; p.log.stray = [];
   const t0 = Date.now(), kid = spawn(k[3], [], { cwd: dir });
@@ -40,7 +40,8 @@ for (let n = 0; n < N; n++) for (let v = 0; v < 3; v++) {
   kid.kill();
   k[4]++;
   [200 - c[1], 200 - c[2], 200 - c[3], p.log.stray.length, r?.churn ? 0 : 1].forEach((x, i) => { k[6][i] += x; });
-  if (n < 2) { console.log(`${k[0]}，第 ${n} 遍，${Date.now() - t0} ms：${JSON.stringify((r?.churn ?? []).slice(0, 5))}`); console.log('  串过来的请求：', JSON.stringify(p.log.stray.slice(0, 4)), '出错那几条服务端见过没有：', JSON.stringify((r?.churn ?? []).slice(1, 5).map(x => [x[0], !!p.log.trace[x[0]]]))); }
+  const why = {}; for (const m of JSON.stringify(r?.churn ?? '没跑完').matchAll(/WinHTTP 错误 \d+|没跑完|连接断开了|响应超时或中断/g)) why[m[0]] = (why[m[0]] ?? 0) + 1;
+  console.log(`合计 ${k[0]}，第 ${n} 遍，${Date.now() - t0} ms：${JSON.stringify(c)}，串 ${p.log.stray.length}，错误 ${JSON.stringify(why)}，占着没放的端口 ${ports()}`);
 }
 for (const k of kinds) console.log(`合计 ${k[0]}：${k[4]} 遍，每遍 200：正常连接坏 ${k[6][0]}，反悔的坏 ${k[6][1]}，fetch 坏 ${k[6][2]}，走到旧连接上的请求 ${k[6][3]}，没跑完 ${k[6][4]} 遍`);
 p.close();
