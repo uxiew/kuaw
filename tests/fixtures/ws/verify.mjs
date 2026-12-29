@@ -23,6 +23,7 @@ export function verify(tag, r, log, { strict = true, tls = false, idle = false }
   check(`${tag}：还没连上就 close()：马上结束，不等服务端`, broke('quit') && !has('quit', 'open') && end('quit')[5] < 2000, r.quit);
   check(`${tag}：我们说了要关、对方一直不应：等几秒就断`, end('deaf')[0] === 'close' && end('deaf')[5] < 15000, r.deaf);
   check(`${tag}：业务卡住 300 毫秒，5000 条消息一条不少、顺序不乱；40 条连接同时开、来 5 轮，互不串`, r.order?.[0]?.[1] === 5000 && r.order[0][2] === 0 && r.many?.[0]?.[1] === 200, [r.order, r.many]);
+  check(`${tag}：旁边 200 条连接和 100 个请求中途反悔，正常的 200 条连接和 100 个请求一个不受牵连`, r.churn?.[0]?.[1] === 200 && r.churn[0][2] === 200, [r.churn, ...(r.churn ?? []).slice(1).map(x => [x[0], log.trace[x[0]] ?? '服务端没见过这条'])]);
   check(`${tag}：bufferedAmount 发出去之前算得准，发完归零`, String(r.buffered?.at(-1)) === `seen,${6 + (8 << 20)},0,${'关了还发'.length * 3}`, r.buffered);
   if (idle) check(`${tag}：65 秒没有任何消息，连接还在`, msgs('idle')?.[0] === '还在' && clean('idle', 1000), r.idle);
   const fh = log.headers.fetch ?? {};
