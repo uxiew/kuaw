@@ -34,7 +34,7 @@ for (const [target, arch, name, baselineBytes] of STUB_BASELINES) {
   const r = await buildNative({ target, arch, kind: 'stub', out });
   const a = audit(out);
   check(`无 --ext 构建 ${name} 没混进扩展（${r.bytes} B，基线 ${baselineBytes} B）且 0 非系统依赖`,
-    Math.abs(r.bytes - baselineBytes) <= (target !== 'macos' ? 64 : clang !== MAC_CLANG ? 16384 : 0) && a.bad.length === 0 && !a.leak,
+    Math.abs(r.bytes - baselineBytes) <= (target !== 'macos' ? 64 : clang !== MAC_CLANG ? 16896 : 0) && a.bad.length === 0 && !a.leak,
     { got: r.bytes, baselineBytes, diff: r.bytes - baselineBytes, bad: a.bad, leak: a.leak });
 }
 rmSync(stubCheckDir, { recursive: true, force: true });

@@ -727,6 +727,55 @@ static void pen_unxform(void *d, float rot) {
   dl_u32(d, KDL_XFORM_POP);
 }
 
+void plat_frame(void) { schedule_main_wakeup(); }
+void plat_surface_cell(float size, float *w, float *h) {
+  *w = size * 0.6f;
+  *h = ceilf(size * 1.25f);
+}
+void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
+  if (!g || !(rgba & 255u) || w <= 0.f || h <= 0.f) return;
+  KBox b = {x, y, w, h, 0.f, 0.f, rgba, 0u};
+  pen_box(g, &b);
+}
+void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
+  if (!g || !s || !n || !(rgba & 255u)) return;
+  DlBuf *d = (DlBuf *)g;
+  uint32_t tf = ((flags & SURF_BOLD) ? 1u : 0u) | 2u | (cell_w > 0.f ? 64u : 0u);
+  dl_u32(d, KDL_TEXT);
+  dl_f32(d, x); dl_f32(d, y); dl_f32(d, 1e5f); dl_f32(d, size * 1.5f);
+  dl_f32(d, size);
+  dl_u32(d, rgba); dl_u32(d, tf);
+  dl_bytes(d, s, n);
+  dl_u32(d, 0u);
+}
+#ifdef KUAW_WITH_EXT
+void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
+  if (!g || !argb_premul || !px_w || !px_h || px_w > 8192u || px_h > 8192u || w <= 0.f || h <= 0.f || alpha <= 0.f) return;
+  DlBuf *d = (DlBuf *)g;
+  uint32_t row_px = stride_px >= px_w ? stride_px : px_w;
+  uint32_t total_bytes = px_w * px_h * 4u;
+  dl_u32(d, KDL_BLIT_ARGB);
+  dl_f32(d, x); dl_f32(d, y); dl_f32(d, w); dl_f32(d, h); dl_f32(d, alpha);
+  dl_u32(d, px_w); dl_u32(d, px_h);
+  dl_u32(d, total_bytes);
+  if (d->len + total_bytes > d->cap) { d->oom = true; return; }
+  uint8_t *dst = d->b + d->len;
+  // Android Skia Bitmap.Config.ARGB_8888 在 copyPixelsFromBuffer 时按预乘 RGBA_8888 字节序 [pr, pg, pb, a] 直填，避免 createBitmap(IntArray) 二次预乘变暗
+  for (uint32_t r = 0; r < px_h; r++) {
+    const uint32_t *src_row = argb_premul + (size_t)r * row_px;
+    uint8_t *dst_row = dst + (size_t)r * px_w * 4u;
+    for (uint32_t c = 0; c < px_w; c++) {
+      uint32_t pm = src_row[c];
+      dst_row[c * 4u + 0] = (uint8_t)((pm >> 16) & 255u);
+      dst_row[c * 4u + 1] = (uint8_t)((pm >> 8) & 255u);
+      dst_row[c * 4u + 2] = (uint8_t)(pm & 255u);
+      dst_row[c * 4u + 3] = (uint8_t)(pm >> 24);
+    }
+  }
+  d->len += total_bytes;
+}
+#endif
+
 size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap) {
   if (!buf || cap < 32 || !g_cap) return 0;
   DlBuf d = {.b = buf, .len = 0, .cap = cap, .oom = false, .sent_n = 0};
@@ -1162,6 +1211,7 @@ __attribute__((constructor)) static void android_ext_register_ui_bridge(void) {
     android_ext_is_main,
     android_ext_run_main,
     android_ext_aux_api,
+    NULL,
   };
   kuaw_ext_set_ui_bridge(&b);
 }

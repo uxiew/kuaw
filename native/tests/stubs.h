@@ -121,6 +121,11 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t len, f
   size_t n = strlen(surf_log);
   snprintf(surf_log + n, sizeof surf_log - n, "%.*s@%g,%g%s%s#%08x\n", (int)len, s, x, y, cell_w > 0 ? "" : "整", flags ? "样式" : "", rgba);
 }
+void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
+  (void)g; (void)argb_premul; (void)stride_px;
+  size_t n = strlen(surf_log);
+  snprintf(surf_log + n, sizeof surf_log - n, "图:%g,%g,%g,%g,%ux%u@%.2f\n", x, y, w, h, px_w, px_h, alpha);
+}
 void plat_damage(uint32_t id) {
   last_damaged = id;
   float b[4], c[4];

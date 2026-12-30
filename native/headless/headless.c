@@ -385,10 +385,120 @@ void plat_win_close(uint32_t win) {
   g_hw[win] = (HlWin){0};
 }
 void plat_damage(uint32_t id) { (void)id; }
-void plat_frame(void) {}
-void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) { (void)g, (void)x, (void)y, (void)w, (void)h, (void)rgba; }
-void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) { (void)g, (void)x, (void)y, (void)s, (void)n, (void)cell_w, (void)size, (void)flags, (void)rgba; }
+static uint32_t g_hl_surf_fills, g_hl_surf_texts, g_hl_surf_frames;
+#ifdef KUAW_WITH_EXT
+static uint32_t g_hl_surf_blits, g_hl_surf_blit_w, g_hl_surf_blit_h, g_hl_surf_nonzero_px, g_hl_surf_hash;
+#endif
+static char g_hl_surf_last_text[256];
+void plat_frame(void) { g_hl_surf_frames++; }
+void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
+  (void)g; (void)x; (void)y;
+  if (w > 0.f && h > 0.f && (rgba & 255u)) g_hl_surf_fills++;
+}
+void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
+  (void)g; (void)x; (void)y; (void)cell_w; (void)size; (void)flags;
+  if (s && n && (rgba & 255u)) {
+    g_hl_surf_texts++;
+    uint32_t cp = n < sizeof g_hl_surf_last_text - 1 ? n : (uint32_t)(sizeof g_hl_surf_last_text - 1);
+    memcpy(g_hl_surf_last_text, s, cp);
+    g_hl_surf_last_text[cp] = 0;
+  }
+}
 void plat_surface_cell(float size, float *w, float *h) { *w = size * .6f, *h = size * 1.2f; }
+#ifdef KUAW_WITH_EXT
+void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
+  (void)g; (void)x; (void)y;
+  if (!argb_premul || !px_w || !px_h || w <= 0.f || h <= 0.f || alpha <= 0.f) return;
+  g_hl_surf_blits++;
+  g_hl_surf_blit_w = px_w;
+  g_hl_surf_blit_h = px_h;
+  uint32_t row_px = stride_px >= px_w ? stride_px : px_w;
+  uint32_t nz = 0, h32 = 2166136261u;
+  for (uint32_t r = 0; r < px_h; r++) {
+    const uint32_t *row = argb_premul + (size_t)r * row_px;
+    for (uint32_t c = 0; c < px_w; c++) {
+      uint32_t v = row[c];
+      if (v) nz++;
+      h32 = (h32 ^ v) * 16777619u;
+    }
+  }
+  g_hl_surf_nonzero_px = nz;
+  g_hl_surf_hash = h32;
+}
+#endif
+
+#ifdef KUAW_WITH_EXT
+static bool hl_drain_frames(void);
+typedef struct HlMainTask {
+  struct HlMainTask *next;
+  void (*fn)(void *);
+  void *ud;
+} HlMainTask;
+static HlMainTask *g_hl_mhead, **g_hl_mtail = &g_hl_mhead;
+#ifdef _WIN32
+static DWORD g_hl_main_tid;
+static bool hl_ext_is_main(void) { return GetCurrentThreadId() == g_hl_main_tid; }
+#else
+static pthread_t g_hl_main_tid;
+static bool hl_ext_is_main(void) { return pthread_equal(pthread_self(), g_hl_main_tid) != 0; }
+#endif
+static void *hl_ext_root_view(void) { return NULL; }
+static float hl_ext_scale(void) { return g_scale > 0.f ? g_scale : 2.f; }
+static float hl_ext_page_scroll(void) { return 0.f; }
+static void hl_ext_run_main(void (*fn)(void *), void *ud) {
+  if (!fn) return;
+  if (hl_ext_is_main()) {
+    hl_drain_frames();
+    fn(ud);
+    return;
+  }
+  HlMainTask *t = (HlMainTask *)malloc(sizeof *t);
+  if (!t) return;
+  t->next = NULL;
+  t->fn = fn;
+  t->ud = ud;
+  hl_lock();
+  *g_hl_mtail = t;
+  g_hl_mtail = &t->next;
+  hl_wake();
+  hl_unlock();
+}
+static bool hl_drain_main_tasks(void) {
+  bool any = false;
+  for (;;) {
+    hl_lock();
+    HlMainTask *t = g_hl_mhead;
+    if (t && !(g_hl_mhead = t->next)) g_hl_mtail = &g_hl_mhead;
+    hl_unlock();
+    if (!t) break;
+    t->fn(t->ud);
+    free(t);
+    any = true;
+  }
+  return any;
+}
+static void hl_pen_box(void *g, const KBox *b) { (void)g; (void)b; }
+static void hl_pen_text(void *g, uint32_t id, const float in[4], const char *s, uint32_t n, uint32_t fg, int aln, float al) {
+  (void)g; (void)id; (void)in; (void)s; (void)n; (void)fg; (void)aln; (void)al;
+}
+static void hl_pen_svg(void *g, uint32_t id, float ox, float oy, float k, float lw, uint32_t rgba) {
+  (void)g; (void)id; (void)ox; (void)oy; (void)k; (void)lw; (void)rgba;
+}
+static void hl_pen_image(void *g, uint32_t id, const float in[4], float rad, float al) {
+  (void)g; (void)id; (void)in; (void)rad; (void)al;
+}
+static void hl_pen_path(void *g, const SvgCmd *c, uint32_t n, uint32_t rgba) {
+  (void)g; (void)c; (void)n; (void)rgba;
+}
+static void hl_pen_clip(void *g, const float r[4], float sc, bool scr) { (void)g; (void)r; (void)sc; (void)scr; }
+static void hl_pen_unclip(void *g) { (void)g; }
+static void hl_pen_xform(void *g, const float m[5], float rot) { (void)g; (void)m; (void)rot; }
+static void hl_pen_unxform(void *g, float rot) { (void)g; (void)rot; }
+static void hl_paint_window(void) {
+  static const KPaintOps ops = {hl_pen_box, hl_pen_text, hl_pen_svg, hl_pen_image, hl_pen_path, hl_pen_clip, hl_pen_unclip, hl_pen_xform, hl_pen_unxform, false};
+  core_paint(&ops, NULL, (const float[4]){0.f, 0.f, g_win_w, g_win_h}, g_field);
+}
+#endif
 
 // ---------- 桌面能力模拟与真实无头异步 HTTP（剪贴板 / 菜单 / 文件对话框完全隔离在进程内）----------
 static char *g_mock_menu, *g_mock_dialog, *g_mock_http, *g_mock_share, *g_mock_alert;
@@ -947,6 +1057,10 @@ static void hl_render(void) {
   EACH_WIN(i) {
     if (core_layout(g_win_w, g_win_h)) g_fi.laid = true;
     field_sync();
+#ifdef KUAW_WITH_EXT
+    core_surface_sync();
+    kuaw_ext_ui_sync();
+#endif
     hl_flush_damage();
   }
   g_fi.measured = g_measured;
@@ -972,7 +1086,7 @@ static void hl_advance(uint64_t to) {
   }
   g_vclock = to;
 }
-static bool hl_drain(void) {
+static bool hl_drain_frames(void) {
   bool any = false;
   for (;;) {
     hl_lock();
@@ -999,6 +1113,17 @@ static bool hl_drain(void) {
     hl_render();
     g_t_done = kuaw_now();
   }
+  return any;
+}
+static bool hl_drain(void) {
+  bool any = hl_drain_frames();
+#ifdef KUAW_WITH_EXT
+  if (hl_drain_main_tasks()) {
+    hl_render();
+    any = true;
+  }
+  if (qh && hl_drain_frames()) any = true;
+#endif
 #ifndef _WIN32
   if (g_child_gone && !qh) {
     int st = 0;
@@ -1017,7 +1142,11 @@ static void hl_pump(int ms) {
     int left = (int)((end - now + 999999ull) / 1000000ull);
     if (left > 10) left = 10;
     hl_lock();
+#ifdef KUAW_WITH_EXT
+    if (!qh && !g_hl_mhead) hl_wait_ms(left);
+#else
     if (!qh) hl_wait_ms(left);
+#endif
     hl_unlock();
     hl_drain();
     now = kuaw_now();
@@ -1467,6 +1596,47 @@ static void run_cmd(const char *line) {
     fputs("{\"ok\":true}\n", stdout);
     goto done;
   }
+#ifdef KUAW_WITH_EXT
+  if (!strcmp(cmd, "surface")) {
+    uint32_t sid = arg[0] ? (uint32_t)atoi(arg) : hl_kind(K_SURFACE);
+    g_hl_surf_fills = g_hl_surf_texts = g_hl_surf_blits = g_hl_surf_nonzero_px = g_hl_surf_hash = 0;
+    g_hl_surf_blit_w = g_hl_surf_blit_h = 0;
+    g_hl_surf_last_text[0] = 0;
+    hl_render();
+    hl_paint_window();
+    float b[4] = {0}, k[4] = {0}, cr[4] = {0};
+    bool vis = sid ? core_box(sid, b, k) : false;
+    bool has_caret = core_surface_caret(cr);
+    fprintf(stdout, "{\"ok\":%s,\"id\":%u,\"focused\":%u,\"visible\":%s,\"box\":[%.2f,%.2f,%.2f,%.2f],\"hasCaret\":%s,\"caret\":[%.2f,%.2f,%.2f,%.2f],\"fills\":%u,\"texts\":%u,\"blits\":%u,\"blitW\":%u,\"blitH\":%u,\"nonZeroPx\":%u,\"pixelHash\":%u,\"lastText\":",
+            sid ? "true" : "false", sid, g_surface, vis ? "true" : "false", b[0], b[1], b[2], b[3],
+            has_caret ? "true" : "false", cr[0], cr[1], cr[2], cr[3],
+            g_hl_surf_fills, g_hl_surf_texts, g_hl_surf_blits, g_hl_surf_blit_w, g_hl_surf_blit_h, g_hl_surf_nonzero_px, g_hl_surf_hash);
+    jstr(g_hl_surf_last_text);
+    fputs("}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "surffocus")) {
+    uint32_t sid = arg[0] ? (uint32_t)atoi(arg) : hl_kind(K_SURFACE);
+    core_surface_focus(sid);
+    hl_render();
+    fprintf(stdout, "{\"ok\":%s,\"focused\":%u}\n", sid ? "true" : "false", g_surface);
+    goto done;
+  }
+  if (!strcmp(cmd, "surftext")) {
+    core_surface_text(arg, (uint32_t)strlen(arg));
+    hl_drain_main_tasks();
+    hl_render();
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+  if (!strcmp(cmd, "surfpreedit")) {
+    core_surface_preedit(arg, (uint32_t)strlen(arg));
+    hl_drain_main_tasks();
+    hl_render();
+    fputs("{\"ok\":true}\n", stdout);
+    goto done;
+  }
+#endif
   if (!strcmp(cmd, "key")) {
     uint32_t mods = 0;
     const char *p = arg;
@@ -2260,6 +2430,22 @@ int main(int ac, char **av) {
   core_reset();
   core_scale(g_scale);
 #ifdef KUAW_WITH_EXT
+#ifdef _WIN32
+  g_hl_main_tid = GetCurrentThreadId();
+#else
+  g_hl_main_tid = pthread_self();
+#endif
+  static const KuawExtUiBridge hl_ui_bridge = {
+    KUAW_EXT_UI_HEADLESS,
+    hl_ext_root_view,
+    hl_ext_scale,
+    hl_ext_page_scroll,
+    hl_ext_is_main,
+    hl_ext_run_main,
+    NULL,
+    NULL,
+  };
+  kuaw_ext_set_ui_bridge(&hl_ui_bridge);
   if (kid) kuaw_ext_init_all();
 #endif
   if (kid) {

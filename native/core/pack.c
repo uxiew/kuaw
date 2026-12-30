@@ -377,31 +377,37 @@ uint32_t pack_extract_plugins(char specs[][1024], uint32_t max_specs) {
     return 0;
   }
   volatile uint32_t e0 = 0x57415500u, e1 = 0x31545800u; // 'KUAW' + 'EXT1'
-  uint32_t m0 = 0, m1 = 0, count = 0;
+  uint32_t m0 = 0, m1 = 0, count = 0, flags = 0;
   memcpy(&m0, hdr, 4);
   memcpy(&m1, hdr + 4, 4);
   memcpy(&count, hdr + 8, 4);
-  if (m0 != (e0 | 0x4Bu) || m1 != (e1 | 0x45u) || !count || count > 32u) {
+  memcpy(&flags, hdr + 12, 4);
+  if (m0 != (e0 | 0x4Bu) || m1 != (e1 | 0x45u) || !count || count > 32u || (flags & ~1u) != 0) {
     fclose(f);
     return 0;
   }
+  bool has_stored = (flags & 1u) != 0;
+  uint64_t eh_sz = has_stored ? 44ull : 40ull;
   char root[640];
   pack_cache_root(pk, root, sizeof root);
   uint64_t cur = ext_pos + 16ull;
   uint32_t out_n = 0;
   static const char HEX[] = "0123456789abcdef";
   for (uint32_t i = 0; i < count && out_n < max_specs; i++) {
-    if (cur + 40ull > footer_off) break;
-    uint8_t eh[40];
-    if (!seek_at(f, base + cur) || fread(eh, 1, 40, f) != 40) break;
+    if (cur + eh_sz > footer_off) break;
+    uint8_t eh[44];
+    if (!seek_at(f, base + cur) || fread(eh, 1, (size_t)eh_sz, f) != (size_t)eh_sz) break;
     uint16_t fn_len = 0, sym_len = 0;
-    uint32_t bin_len = 0;
+    uint32_t bin_len = 0, stored_len = 0;
     memcpy(&fn_len, eh, 2);
     memcpy(&sym_len, eh + 2, 2);
     memcpy(&bin_len, eh + 4, 4);
-    const uint8_t *want_sha = eh + 8;
-    uint64_t data_off = cur + 40ull + (uint64_t)fn_len + (uint64_t)sym_len;
-    if (!fn_len || fn_len > 120u || !sym_len || sym_len > 120u || bin_len < 64u || bin_len > (64u << 20) || data_off + (uint64_t)bin_len > footer_off) break;
+    if (has_stored) memcpy(&stored_len, eh + 8, 4);
+    else stored_len = bin_len;
+    const uint8_t *want_sha = eh + (has_stored ? 12 : 8);
+    uint64_t data_off = cur + eh_sz + (uint64_t)fn_len + (uint64_t)sym_len;
+    if (!fn_len || fn_len > 120u || !sym_len || sym_len > 120u || bin_len < 64u || bin_len > (64u << 20) ||
+        !stored_len || stored_len > bin_len || data_off + (uint64_t)stored_len > footer_off) break;
     char fname[128], sym[128];
     if (fread(fname, 1, fn_len, f) != fn_len || fread(sym, 1, sym_len, f) != sym_len) break;
     fname[fn_len] = 0;
@@ -437,17 +443,30 @@ uint32_t pack_extract_plugins(char specs[][1024], uint32_t max_specs) {
       if (!wf) break;
       ExtSha256 h;
       ext_sha256_init(&h);
-      uint8_t chunk[32768];
-      uint32_t rem = bin_len;
       bool write_ok = seek_at(f, base + data_off);
-      while (write_ok && rem > 0) {
-        size_t take = rem < sizeof chunk ? (size_t)rem : sizeof chunk;
-        if (fread(chunk, 1, take, f) != take || fwrite(chunk, 1, take, wf) != take) {
+      if (write_ok && stored_len < bin_len) {
+        uint8_t *comp = (uint8_t *)malloc(stored_len);
+        uint8_t *raw = (uint8_t *)malloc(bin_len);
+        if (comp && raw && fread(comp, 1, stored_len, f) == stored_len && kuaw_inflate(comp, stored_len, raw, bin_len)) {
+          ext_sha256_update(&h, raw, bin_len);
+          write_ok = fwrite(raw, 1, bin_len, wf) == bin_len;
+        } else {
           write_ok = false;
-          break;
         }
-        ext_sha256_update(&h, chunk, take);
-        rem -= (uint32_t)take;
+        free(comp);
+        free(raw);
+      } else {
+        uint8_t chunk[32768];
+        uint32_t rem = bin_len;
+        while (write_ok && rem > 0) {
+          size_t take = rem < sizeof chunk ? (size_t)rem : sizeof chunk;
+          if (fread(chunk, 1, take, f) != take || fwrite(chunk, 1, take, wf) != take) {
+            write_ok = false;
+            break;
+          }
+          ext_sha256_update(&h, chunk, take);
+          rem -= (uint32_t)take;
+        }
       }
       uint8_t got_sha[32];
       ext_sha256_final(&h, got_sha);
@@ -477,7 +496,7 @@ uint32_t pack_extract_plugins(char specs[][1024], uint32_t max_specs) {
     if (!ready) break;
     snprintf(specs[out_n], 1024, "%s:%s", target_p, sym);
     out_n++;
-    cur = (data_off + (uint64_t)bin_len + 7ull) & ~7ull;
+    cur = (data_off + (uint64_t)stored_len + 7ull) & ~7ull;
   }
   fclose(f);
   return out_n;

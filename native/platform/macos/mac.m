@@ -85,6 +85,11 @@ void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgb
   CGContextSetFillColorWithColor(g, color(rgba));
   CGContextFillRect(g, CGRectMake(x, y, w, h));
 }
+#ifdef KUAW_WITH_EXT
+void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
+  cg_surface_blit(g, x, y, w, h, argb_premul, px_w, px_h, stride_px, alpha);
+}
+#endif
 void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
   enum { BATCH = 256 };
   CGContextRef c = g;
@@ -2365,6 +2370,7 @@ __attribute__((constructor)) static void mac_ext_register_ui_bridge(void) {
     mac_ext_page_scroll,
     mac_ext_is_main,
     mac_ext_run_main,
+    NULL,
     NULL,
   };
   kuaw_ext_set_ui_bridge(&b);

@@ -188,7 +188,7 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
       put(rel, bp.bytes);
       chmodSync(join(app, rel), 0o755);
     }
-    put('Contents/PlugIns/kuaw-plugins.manifest', bundlePlugins.map(bp => `${bp.fileName}\t${bp.entrySymbol}\n`).join(''));
+    put('Contents/Resources/kuaw-plugins.manifest', bundlePlugins.map(bp => `${bp.fileName}\t${bp.entrySymbol}\n`).join(''));
   }
   put('Contents/Resources/AppIcon.icns', icns(m.icon));
   put('Contents/Resources/NOTICE.txt', notice());

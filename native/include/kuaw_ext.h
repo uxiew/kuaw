@@ -25,7 +25,53 @@ extern "C" {
 #endif
 
 struct KuawExtUiBridge;
-struct KSurfaceOps;
+#ifndef KUAW_KMOD_ABI_DEFINED
+#define KUAW_KMOD_ABI_DEFINED 1
+enum {
+  KMOD_CTRL = 1,
+  KMOD_META = 2,
+  KMOD_ALT = 4,
+  KMOD_SHIFT = 8,
+  KMOD_PRIMARY = 16
+};
+#endif
+
+#ifndef KUAW_SURFACE_ABI_DEFINED
+#define KUAW_SURFACE_ABI_DEFINED 1
+typedef struct KKey {
+  const char *name;
+  const char *text;
+  uint32_t mods;
+  bool repeat, up;
+} KKey;
+enum { SURF_DOWN = 0, SURF_DRAG = 1, SURF_UP = 2, SURF_HOVER = 3 };
+enum { SURF_KEY_APP = 0, SURF_KEY_EATEN = 1, SURF_KEY_TEXT = 2 };
+enum { SURF_BOLD = 1, SURF_ITALIC = 2, SURF_UNDERLINE = 4, SURF_STRIKE = 8 };
+typedef struct KSurfaceOps {
+  void (*paint)(void *ud, void *g, const float box[4], const float dirty[4], float alpha);
+  void (*resize)(void *ud, float w, float h, float scale);
+  int (*key)(void *ud, const KKey *k);
+  void (*text)(void *ud, const char *s, uint32_t n);
+  void (*preedit)(void *ud, const char *s, uint32_t n);
+  bool (*caret)(void *ud, float out[4]);
+  bool (*pointer)(void *ud, uint32_t phase, uint32_t button, float x, float y, uint32_t mods);
+  bool (*wheel)(void *ud, float x, float y, float dy, uint32_t mods);
+  void (*focus)(void *ud, bool on);
+  void (*drop)(void *ud);
+} KSurfaceOps;
+#endif
+
+/** 动态库与内置扩展共用的 K_SURFACE 零反向符号依赖绘制画笔虚表 */
+typedef struct KuawExtSurfacePen {
+  void (*fill)(void *g, float x, float y, float w, float h, uint32_t rgba);
+  void (*text)(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba);
+  void (*cell)(float size, float *w, float *h);
+  void (*measure)(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h);
+  /** 零拷贝贴图：argb_premul 为本机端序 uint32_t 0xAARRGGBB 预乘像素（与 ThorVG ARGB8888 / CoreGraphics / Direct2D / Cairo 内存布局完全一致） */
+  void (*blit_argb)(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha);
+  void (*request_frame)(void);
+} KuawExtSurfacePen;
+
 typedef void (*KuawExtUiSyncFn)(void);
 typedef void (*KuawExtNodeDropFn)(uint32_t node_id);
 
@@ -223,6 +269,7 @@ typedef struct KuawExtUiBridge {
   bool (*is_main_thread)(void);                      // 当前调用线程是否为原生 UI 主线程
   void (*run_on_main)(void (*fn)(void *ud), void *ud); // 投递回调至原生 UI 主线程执行
   void *(*get_aux_api)(void);                        // 平台辅助函数表（如 Linux Gtk4Api*）
+  const KuawExtSurfacePen *surface_pen;              // K_SURFACE 绘制画笔（宿主自动兜底注入）
 } KuawExtUiBridge;
 
 void kuaw_ext_set_ui_bridge(const KuawExtUiBridge *bridge);

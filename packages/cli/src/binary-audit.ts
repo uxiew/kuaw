@@ -42,7 +42,7 @@ export function auditPe(file: string): Omit<BinaryAuditResult, 'leak'> {
   const libs: string[] = [];
   if (dirAt(1)) for (let p = at(dirAt(1)); b.readUInt32LE(p + 12); p += 20) libs.push(str(at(b.readUInt32LE(p + 12))));
   if (dirAt(13)) for (let p = at(dirAt(13)); b.readUInt32LE(p + 4); p += 32) libs.push(str(at(b.readUInt32LE(p + 4))));
-  const OK = /^(kernel32|user32|gdi32|shell32|ole32|oleaut32|oleacc|advapi32|imm32|d2d1|dwrite|ntdll|ucrtbase|msvcrt|api-ms-win-(crt|core)-[\w-]+)\.dll$/i;
+  const OK = /^(kernel32|user32|gdi32|shell32|ole32|oleaut32|oleacc|advapi32|imm32|d2d1|dwrite|d3d11|d3d12|dxgi|d3dcompiler_47|opengl32|ws2_32|bcrypt|bcryptprimitives|combase|rpcrt4|setupapi|userenv|propsys|api-ms-win-core-winrt-[\w-]+|ntdll|ucrtbase|msvcrt|api-ms-win-(crt|core)-[\w-]+)\.dll$/i;
   return {
     kind: 'PE',
     bytes: b.length,

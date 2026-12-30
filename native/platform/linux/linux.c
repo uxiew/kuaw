@@ -249,6 +249,9 @@ static bool load_gtk4(void) {
   BIND(g_type_add_interface_static); BIND(gtk_drawing_area_get_type); BIND(gtk_accessible_get_type); BIND(gtk_accessible_set_accessible_parent);
   BIND(gtk_accessible_update_property); BIND(gtk_at_spi_socket_new); BIND(gtk_widget_translate_coordinates);
   BIND(cairo_image_surface_get_data); BIND(cairo_image_surface_get_stride); BIND(cairo_surface_flush);
+#ifdef KUAW_WITH_EXT
+  BIND(cairo_surface_mark_dirty);
+#endif
 #undef REQ
 #undef BIND
   g_gtk_loaded = true;
@@ -498,6 +501,32 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
   if (cell_w > 0) right = x + col * cell_w;
   if (flags & SURF_UNDERLINE) plat_surface_fill(g, x, y + size * 1.15f, right - x, 1, rgba);
   if (flags & SURF_STRIKE) plat_surface_fill(g, x, y + size * .75f, right - x, 1, rgba);
+}
+void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
+  if (!g || !argb_premul || !px_w || !px_h || px_w > 16384u || px_h > 16384u || stride_px > 65536u || w <= 0.f || h <= 0.f || alpha <= 0.f) return;
+  if (!G.cairo_image_surface_create || !G.cairo_image_surface_get_data || !G.cairo_image_surface_get_stride) return;
+  void *surf = G.cairo_image_surface_create(CAIRO_FORMAT_ARGB32_K, (int)px_w, (int)px_h);
+  if (!surf) return;
+  if (G.cairo_surface_flush) G.cairo_surface_flush(surf);
+  uint8_t *dst = G.cairo_image_surface_get_data(surf);
+  int dst_stride = G.cairo_image_surface_get_stride(surf);
+  uint32_t src_row_px = stride_px >= px_w ? stride_px : px_w;
+  if (dst && dst_stride >= (int)(px_w * 4u)) {
+    for (uint32_t row = 0; row < px_h; row++) {
+      memcpy(dst + (size_t)row * (size_t)dst_stride, argb_premul + (size_t)row * (size_t)src_row_px, (size_t)px_w * 4u);
+    }
+    if (G.cairo_surface_mark_dirty) G.cairo_surface_mark_dirty(surf);
+    G.cairo_save(g);
+    G.cairo_rectangle(g, x, y, w, h);
+    G.cairo_clip(g);
+    G.cairo_translate(g, x, y);
+    if (G.cairo_scale) G.cairo_scale(g, (double)w / (double)px_w, (double)h / (double)px_h);
+    G.cairo_set_source_surface(g, surf, 0.0, 0.0);
+    if (alpha < 1.f && G.cairo_paint_with_alpha) G.cairo_paint_with_alpha(g, alpha);
+    else G.cairo_paint(g);
+    G.cairo_restore(g);
+  }
+  G.cairo_surface_destroy(surf);
 }
 #endif
 
@@ -1963,6 +1992,7 @@ __attribute__((constructor)) static void lx_ext_register_ui_bridge(void) {
     lx_ext_is_main,
     lx_ext_run_main,
     lx_ext_aux_api,
+    NULL,
   };
   kuaw_ext_set_ui_bridge(&b);
 }

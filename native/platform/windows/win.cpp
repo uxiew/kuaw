@@ -903,6 +903,20 @@ void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgb
   Pen *p = (Pen *)g;
   if (rgba & 255) fill(p->rt, p->b, D2D1::RectF(x, y, x + w, y + h), 0, rgba, 0, 0);
 }
+#ifdef KUAW_WITH_EXT
+void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
+  if (!g || !argb_premul || !px_w || !px_h || px_w > 16384u || px_h > 16384u || stride_px > 65536u || w <= 0.f || h <= 0.f || alpha <= 0.f) return;
+  ID2D1RenderTarget *rt = ((Pen *)g)->rt;
+  uint32_t pitch = (stride_px >= px_w ? stride_px : px_w) * 4u;
+  D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+  ID2D1Bitmap *bmp = nullptr;
+  if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU(px_w, px_h), argb_premul, pitch, &props, &bmp)) && bmp) {
+    D2D1_RECT_F dr = D2D1::RectF(x, y, x + w, y + h);
+    rt->DrawBitmap(bmp, &dr, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+  }
+  drop(bmp);
+}
+#endif
 struct SurfFont { float size, adv, h, base; }; // 等宽字体自己的字宽、行高、基线
 static const SurfFont &surf_font(float size) {
   static SurfFont f; // 同一字号只量一次，否则每画一段字都要多建一个排版对象
@@ -3369,6 +3383,7 @@ struct WinExtBridgeInit {
       win_ext_page_scroll,
       win_ext_is_main,
       win_ext_run_main,
+      nullptr,
       nullptr,
     };
     kuaw_ext_set_ui_bridge(&b);

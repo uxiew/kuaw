@@ -647,8 +647,9 @@ if (extractedDylibs.length >= 1) {
 
   const appBundle = join(relDir, 'mac', 'Polyglot Workbench.app');
   const plugDir = join(appBundle, 'Contents/PlugIns');
-  const manifestPath = join(plugDir, 'kuaw-plugins.manifest');
+  const manifestPath = join(appBundle, 'Contents/Resources/kuaw-plugins.manifest');
   const manifestLines = existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8').trim().split('\n') : [];
+  const plugClean = !existsSync(join(plugDir, 'kuaw-plugins.manifest'));
   const bundleDylibs = existsSync(plugDir) ? readdirSync(plugDir).filter(f => f.endsWith('.dylib')) : [];
   const fatChecks = bundleDylibs.every(f => readFileSync(join(plugDir, f)).readUInt32BE(0) === 0xcafebabe);
   const csBundle = existsSync(appBundle)
@@ -683,6 +684,7 @@ if (extractedDylibs.length >= 1) {
     rRelLin.status === 0 &&
     bundleDylibs.length === 3 &&
     manifestLines.length === 3 &&
+    plugClean &&
     fatChecks &&
     csBundle.status === 0 &&
     !bundleExeHasExtOverlay &&

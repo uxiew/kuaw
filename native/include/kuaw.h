@@ -109,6 +109,8 @@ enum { WINEV_CLOSE = 1, WINEV_FOCUS = 2, WINEV_BLUR = 3 }; // CLOSE 是用户点
 enum { LAUNCH_FIRST = 1, LAUNCH_LOGIN = 2 }; // LOGIN：开机自启带起来的
 enum { WSEV_OPEN = 1, WSEV_TEXT = 2, WSEV_BIN = 3, WSEV_SENT = 4, WSEV_CLOSE = 5 };
 enum { LIFE_ACTIVE = 1, LIFE_INACTIVE = 2, LIFE_BACKGROUND = 3, LIFE_MEMORY_WARNING = 4 };
+#ifndef KUAW_KMOD_ABI_DEFINED
+#define KUAW_KMOD_ABI_DEFINED 1
 enum {
   KMOD_CTRL = 1,
   KMOD_META = 2,
@@ -116,6 +118,7 @@ enum {
   KMOD_SHIFT = 8,
   KMOD_PRIMARY = 16 // 跨平台主快捷键修饰符：macOS/iOS 为 Command(⌘)，Windows/Linux/Android 为 Ctrl
 };
+#endif
 enum { CUR_ARROW = 0, CUR_IBEAM = 1, CUR_COL_RESIZE = 2, CUR_ROW_RESIZE = 3 };
 enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3, DOWN_SELECT = 4, DOWN_SURFACE = 5 };
 enum { SVG_STROKE = 1, SVG_FILL = 2, SVG_EVENODD = 4 };
@@ -627,7 +630,9 @@ void field_changed(void);      // 控件内容变了
 void field_sync(void);         // 布局、滚动、缩放、换主题之后调：跟过去，或者收起来
 
 // ---------- 自绘表面 K_SURFACE（core/surface.c）----------
-typedef struct {
+#ifndef KUAW_SURFACE_ABI_DEFINED
+#define KUAW_SURFACE_ABI_DEFINED 1
+typedef struct KKey {
   const char *name; // 标准键名，同 EV_KEY
   const char *text; // 这一下会打出的字，没有就是 ""
   uint32_t mods;    // KMOD_*
@@ -636,6 +641,7 @@ typedef struct {
 enum { SURF_DOWN = 0, SURF_DRAG = 1, SURF_UP = 2, SURF_HOVER = 3 };
 // 表面对一次按键的答复：还给应用（发 EV_KEY）；吃掉；是普通打字，交给输入法，上屏的字再走 text
 enum { SURF_KEY_APP = 0, SURF_KEY_EATEN = 1, SURF_KEY_TEXT = 2 };
+enum { SURF_BOLD = 1, SURF_ITALIC = 2, SURF_UNDERLINE = 4, SURF_STRIKE = 8 };
 // 扩展实现的回调，都在界面主线程上调，不用的留 NULL。除 paint 外，坐标都以内容区左上角为原点
 typedef struct KSurfaceOps {
   void (*paint)(void *ud, void *g, const float box[4], const float dirty[4], float alpha); // g 交给 plat_surface_* 用；box、dirty 是画布坐标
@@ -649,6 +655,7 @@ typedef struct KSurfaceOps {
   void (*focus)(void *ud, bool on);
   void (*drop)(void *ud); // 节点没了，之后不会再调任何回调
 } KSurfaceOps;
+#endif
 #ifdef KUAW_WITH_EXT
 static inline bool is_surface(const Node *n) { return n->kind == K_SURFACE; }
 #define g_surface (g_kw->surface) // 当前窗口里拿着键盘焦点的表面，0 = 没有。和 g_field 不会同时有
@@ -677,10 +684,12 @@ static inline bool core_surface_caret(float out[4]) { (void)out; return false; }
 // ---------- 平台层要实现的 ----------
 // 表面的画笔，只在 paint 回调里能用。cell_w > 0：第 i 个码点固定画在 x + i × cell_w，字体自己的字宽不算数，每列才对得齐；
 // cell_w = 0：整段当一个字画在 x（中文、带肤色的 emoji 这种占两格或由几个码点拼成的）
-enum { SURF_BOLD = 1, SURF_ITALIC = 2, SURF_UNDERLINE = 4, SURF_STRIKE = 8 };
 void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba);
 void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba); // y 是格子上沿
 void plat_surface_cell(float size, float *w, float *h); // 等宽字体一格多大
+#ifdef KUAW_WITH_EXT
+void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha);
+#endif
 void plat_frame(void); // 扩展在主线程上改完东西后调：把攒着的重画区域立刻画出来。不调的话要等到下一次点击或按键才会刷新
 void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h); // maxw <= 0 不限宽
 void plat_measure_node(const Node *n, float maxw, float *w, float *h); // 算上等宽字体与内联分段的节点文字测量

@@ -22,6 +22,11 @@ wasm-micro-runtime (WAMR)    github.com/bytecodealliance/wasm-micro-runtime
     Copyright (C) 2019 Intel Corporation. All rights reserved.
     Copyright (C) Bytecode Alliance contributors.
 
+wgpu-native & Gumbo HTML5    github.com/gfx-rs/wgpu-native  github.com/google/gumbo-parser
+    用在哪：可选动态插件 @kuaw-ext/webgpu（wgpu-native，MIT OR Apache-2.0 双许可）及 @kuaw-ext/htmlview 内置 HTML5 词法解析器（Apache-2.0）。
+    Copyright (c) The gfx-rs / wgpu developers.
+    Copyright (c) Google Inc.
+
 ----------------------------------------------------------------------
 MIT 许可证（条款在下面，几个组件共用）
 
@@ -43,6 +48,21 @@ Vue    https://github.com/vuejs/core
 libghostty-vt    https://github.com/ghostty-org/ghostty
     用在哪：带终端（--ext pty）的应用。
     Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
+
+ThorVG    github.com/thorvg/thorvg
+    用在哪：可选动态插件 @kuaw-ext/canvas（2D 矢量画布、SVG 与 Lottie 动画）。
+    Copyright (c) 2020-2026 ThorVG Project
+
+MD4C    github.com/mity/md4c
+    用在哪：可选动态插件 @kuaw-ext/markdown（CommonMark / GFM / LaTeX 公式解析）。
+    Copyright (c) 2016-2024 Martin Mitáš
+
+Tree-sitter & tree-sitter-typescript    github.com/tree-sitter/tree-sitter
+    用在哪：可选动态插件 @kuaw-ext/editor 与 @kuaw-ext/lang-ts（增量语法树解析）。
+    Copyright (c) 2018-2026 Max Brunsfeld and Tree-sitter contributors
+
+litehtml (BSD-3-Clause) & sokol_gfx.h (Zlib)    github.com/litehtml/litehtml  github.com/floooh/sokol
+    用在哪：可选动态插件 @kuaw-ext/htmlview（静态 HTML/CSS 排版，Copyright (c) 2013-2026 Yuri Kobets, BSD-3-Clause）与 @kuaw-ext/gpu（原生硬件渲染抽象，Copyright (c) 2018 Andre Weissflog, Zlib License）。
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

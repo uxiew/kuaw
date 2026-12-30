@@ -44,6 +44,49 @@ static UIColor *ios_uicolor(uint32_t c) {
 #include "../cg_pen.h"
 #include "../apple_ws.h"
 
+#ifdef KUAW_WITH_EXT
+void plat_frame(void) {
+  if (g_ios_view != nil) [g_ios_view setNeedsDisplay];
+}
+void plat_surface_cell(float size, float *w, float *h) {
+  CTFontRef f = font(size, false, true);
+  UniChar m = 'M';
+  CGGlyph gl = 0;
+  CGSize adv = {0, 0};
+  CTFontGetGlyphsForCharacters(f, &m, &gl, 1);
+  CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, &gl, &adv, 1);
+  CGFloat k = UIScreen.mainScreen.scale > 0 ? UIScreen.mainScreen.scale : 3.0;
+  *w = (float)(round(adv.width * k) / k);
+  *h = (float)ceil(CTFontGetAscent(f) + CTFontGetDescent(f) + CTFontGetLeading(f));
+}
+void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
+  if (!g || !(rgba & 255)) return;
+  CGContextSetFillColorWithColor((CGContextRef)g, color(rgba));
+  CGContextFillRect((CGContextRef)g, CGRectMake(x, y, w, h));
+}
+void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
+  if (!g || !s || !n || !(rgba & 255)) return;
+  CGContextRef c = (CGContextRef)g;
+  CTFontRef f = font(size, (flags & SURF_BOLD) != 0, cell_w > 0.f);
+  CGFloat base = y + ceil(CTFontGetAscent(f));
+  CFAttributedStringRef a = attr(s, n, f, rgba, KTA_LEFT);
+  CTLineRef l = CTLineCreateWithAttributedString(a);
+  CGContextSaveGState(c);
+  CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
+  CGContextSetTextPosition(c, x, base);
+  CTLineDraw(l, c);
+  float right = x + (float)CTLineGetTypographicBounds(l, NULL, NULL, NULL);
+  CGContextRestoreGState(c);
+  CFRelease(l);
+  CFRelease(a);
+  if (flags & SURF_UNDERLINE) plat_surface_fill(g, x, (float)base + 2.f, right - x, 1.f, rgba);
+  if (flags & SURF_STRIKE) plat_surface_fill(g, x, (float)(base - CTFontGetXHeight(f) * 0.5), right - x, 1.f, rgba);
+}
+void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
+  cg_surface_blit(g, x, y, w, h, argb_premul, px_w, px_h, stride_px, alpha);
+}
+#endif
+
 // ---------- 三态原生输入与 UIAccessibility ----------
 @interface KIOSAxElement : UIAccessibilityElement
 @property uint32_t node;
@@ -1027,6 +1070,7 @@ __attribute__((constructor)) static void ios_ext_register_ui_bridge(void) {
     ios_ext_page_scroll,
     ios_ext_is_main,
     ios_ext_run_main,
+    NULL,
     NULL,
   };
   kuaw_ext_set_ui_bridge(&b);

@@ -150,7 +150,18 @@ static ExtTask *g_q_head;
 static KuawExtEventSinkFn g_event_sink;
 static void (*g_js_quiesce)(void);
 static void (*g_js_dispose)(void);
-static KuawExtUiBridge g_ui_bridge;
+static const KuawExtSurfacePen g_default_surface_pen = {
+  plat_surface_fill,
+  plat_surface_text,
+  plat_surface_cell,
+  plat_measure,
+  plat_surface_blit,
+  plat_frame,
+};
+static KuawExtUiBridge g_ui_bridge = {
+  .platform = KUAW_EXT_UI_HEADLESS,
+  .surface_pen = &g_default_surface_pen,
+};
 static KuawExtUiSyncFn g_ui_syncs[KUAW_MAX_EXTS];
 static KuawExtNodeDropFn g_ui_drops[KUAW_MAX_EXTS];
 static uint32_t g_ui_hook_count;
@@ -231,8 +242,13 @@ void kuaw_ext_set_js_lifecycle(void (*quiesce_fn)(void), void (*dispose_fn)(void
 }
 
 void kuaw_ext_set_ui_bridge(const KuawExtUiBridge *bridge) {
-  if (bridge) g_ui_bridge = *bridge;
-  else memset(&g_ui_bridge, 0, sizeof g_ui_bridge);
+  if (bridge) {
+    g_ui_bridge = *bridge;
+    if (!g_ui_bridge.surface_pen) g_ui_bridge.surface_pen = &g_default_surface_pen;
+  } else {
+    memset(&g_ui_bridge, 0, sizeof g_ui_bridge);
+    g_ui_bridge.surface_pen = &g_default_surface_pen;
+  }
 }
 
 const KuawExtUiBridge *kuaw_ext_get_ui_bridge(void) { return &g_ui_bridge; }
@@ -541,8 +557,13 @@ static void load_plugins_from_dir(const char *dir_utf8) {
   wchar_t wm[1024];
   FILE *mf = MultiByteToWideChar(CP_UTF8, 0, manifest_p, -1, wm, 1024) ? _wfopen(wm, L"rb") : NULL;
 #else
-  snprintf(manifest_p, sizeof manifest_p, "%s/kuaw-plugins.manifest", dir_utf8);
+  // macOS .app 规范要求 Contents/PlugIns/ 仅放纯 Mach-O 二进制，非代码清单放在 Contents/Resources/ 下供 CodeResources 哈希保护
+  snprintf(manifest_p, sizeof manifest_p, "%s/../Resources/kuaw-plugins.manifest", dir_utf8);
   FILE *mf = fopen(manifest_p, "rb");
+  if (!mf) {
+    snprintf(manifest_p, sizeof manifest_p, "%s/kuaw-plugins.manifest", dir_utf8);
+    mf = fopen(manifest_p, "rb");
+  }
 #endif
   if (mf) {
     char line[512];

@@ -1,0 +1,14 @@
+{
+  "name": "@kuaw-ext/lang-ts",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@kuaw/runtime": "workspace:*",
+    "@kuaw/vue": "workspace:*"
+  }
+}

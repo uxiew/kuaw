@@ -315,6 +315,7 @@ typedef struct Gtk4Api {
   unsigned char *(*cairo_image_surface_get_data)(void *surf);
   int (*cairo_image_surface_get_stride)(void *surf);
   void (*cairo_surface_flush)(void *surf);
+  void (*cairo_surface_mark_dirty)(void *surf);
 } Gtk4Api;
 
 #ifdef KUAW_TEST

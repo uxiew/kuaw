@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import type { PackTarget, TargetArch } from './packer.ts';
 import { ROOT } from './workspace.ts';
 
@@ -368,7 +369,7 @@ export function formatPluginEnvSpecs(plugins: readonly ResolvedPlugin[], inherit
   return lines.join('\n');
 }
 
-/** 编码为与 native/core/pack.c pack_extract_plugins 严格对齐的 KUAWEXT1 二进制表 */
+/** 编码为与 native/core/pack.c pack_extract_plugins 严格对齐的 KUAWEXT1 二进制表（flags=1 开启 Deflate 压缩，冷启动 SHA-256 校验落盘后热启动 0 ms 复用） */
 export function encodePluginsOverlay(plugins: readonly ResolvedPlugin[]): Buffer {
   if (!plugins.length) return Buffer.alloc(0);
   if (plugins.length > MAX_PLUGINS) throw Error(`KUAWEXT1 最多封装 ${MAX_PLUGINS} 个动态插件`);
@@ -377,7 +378,7 @@ export function encodePluginsOverlay(plugins: readonly ResolvedPlugin[]): Buffer
   hdr.writeUInt32LE(EXT_MAGIC0, 0);
   hdr.writeUInt32LE(EXT_MAGIC1, 4);
   hdr.writeUInt32LE(plugins.length >>> 0, 8);
-  hdr.writeUInt32LE(0, 12);
+  hdr.writeUInt32LE(1, 12); // bit0 = EXT_FLAG_DEFLATE（44 字节条目头，携带 raw_len + stored_len）
 
   const chunks: Buffer[] = [hdr];
   for (const p of plugins) {
@@ -388,14 +389,17 @@ export function encodePluginsOverlay(plugins: readonly ResolvedPlugin[]): Buffer
     if (p.bytes.length < 64 || p.bytes.length > (64 << 20)) {
       throw Error(`动态插件 ${p.fileName} 体积越界（${p.bytes.length} 字节，单插件上限 64 MB）`);
     }
-    const eh = Buffer.alloc(40, 0);
+    const deflated = deflateRawSync(p.bytes, { level: 6 });
+    const payload = deflated.length < p.bytes.length ? deflated : p.bytes;
+    const eh = Buffer.alloc(44, 0);
     eh.writeUInt16LE(fnBuf.length, 0);
     eh.writeUInt16LE(symBuf.length, 2);
     eh.writeUInt32LE(p.bytes.length >>> 0, 4);
-    p.sha256.copy(eh, 8, 0, 32);
-    const entryLen = 40 + fnBuf.length + symBuf.length + p.bytes.length;
+    eh.writeUInt32LE(payload.length >>> 0, 8);
+    p.sha256.copy(eh, 12, 0, 32);
+    const entryLen = 44 + fnBuf.length + symBuf.length + payload.length;
     const padLen = -entryLen & 7;
-    chunks.push(eh, fnBuf, symBuf, p.bytes);
+    chunks.push(eh, fnBuf, symBuf, payload);
     if (padLen) chunks.push(Buffer.alloc(padLen, 0));
   }
   return Buffer.concat(chunks);

@@ -21,6 +21,13 @@ const SOURCES: Record<string, string> = {
   '@kuaw/charts': 'charts/src/index.ts',
   '@kuaw/updater': 'updater/src/index.ts',
   '@kuaw/runtime': 'runtime/src/index.ts', '@kuaw/runtime/wasm': 'runtime/src/wasm.ts', '@kuaw/runtime/node-host': 'runtime/src/node-host.ts', '@kuaw/runtime/qjs-prelude': 'runtime/src/qjs-prelude.ts',
+  '@kuaw-ext/canvas': 'ext-canvas/src/index.ts',
+  '@kuaw-ext/markdown': 'ext-markdown/src/index.ts',
+  '@kuaw-ext/htmlview': 'ext-htmlview/src/index.ts',
+  '@kuaw-ext/editor': 'ext-editor/src/index.ts',
+  '@kuaw-ext/lang-ts': 'ext-lang-ts/src/index.ts',
+  '@kuaw-ext/gpu': 'ext-gpu/src/index.ts',
+  '@kuaw-ext/webgpu': 'ext-webgpu/src/index.ts',
 };
 let alias: Record<string, string> | undefined;
 /** 框架自己的包，以及全仓只能有一份的 Vue 核心 */
@@ -142,7 +149,7 @@ export function vuePlugin(split: boolean, stats?: LowerStats): Esbuild.Plugin {
 }
 export const aliasPlugin = (): Esbuild.Plugin => ({ name: 'alias', setup(b) {
   const A = ALIAS();
-  b.onResolve({ filter: /^(vue|@vue\/runtime-core|@kuaw\/.*)$/ }, a => (A[a.path] ? { path: A[a.path], sideEffects: a.path.includes('/node-host') || a.path.includes('/qjs-prelude') || undefined } : undefined));
+  b.onResolve({ filter: /^(vue|@vue\/runtime-core|@kuaw(?:-ext)?\/.*)$/ }, a => (A[a.path] ? { path: A[a.path], sideEffects: a.path.includes('/node-host') || a.path.includes('/qjs-prelude') || a.path === '@kuaw-ext/canvas' || undefined } : undefined));
   b.onResolve({ filter: /^@vue\/devtools-api$/ }, () => ({ path: 'devtools', namespace: 'stub' })); // 只在浏览器里有用
   b.onLoad({ filter: /./, namespace: 'stub' }, () => ({ contents: 'export const setupDevtoolsPlugin = () => {};' }));
 } });
@@ -194,15 +201,18 @@ export const loweredNote = (l: LowerStats) => (l.blueprints ? `，${l.nodes} 个
 /** 生产态打包。返回 JS 文件路径、体积构成和静态蓝图下沉的统计。KUAW_NO_BP=1 关掉下沉，用来对照 */
 export async function bundleApp(app: AppConfig, outfile: string, { dev = false, entry = app.entry } = {}) {
   const es = await esbuild(), lowered: LowerStats = { blueprints: 0, nodes: 0, slots: 0 };
+  const pkgPath = join(app.dir, 'package.json');
+  const usesCanvas = existsSync(pkgPath) && readFileSync(pkgPath, 'utf8').includes('"@kuaw-ext/canvas"');
+  const prelude = usesCanvas ? `import '@kuaw/runtime/qjs-prelude';\nimport '@kuaw-ext/canvas';\n` : `import '@kuaw/runtime/qjs-prelude';\n`;
   const r = await es.build({
     ...baseOptions(dev), platform: 'neutral', minify: !dev, sourcemap: 'external', outfile, absWorkingDir: ROOT,
-    stdin: { contents: `import '@kuaw/runtime/qjs-prelude';\nimport ${JSON.stringify(entry)};`, resolveDir: app.dir, sourcefile: 'entry.ts', loader: 'ts' },
+    stdin: { contents: `${prelude}import ${JSON.stringify(entry)};`, resolveDir: app.dir, sourcefile: 'entry.ts', loader: 'ts' },
     plugins: [aliasPlugin(), vuePlugin(false, process.env.KUAW_NO_BP === '1' ? undefined : lowered)],
   });
   const o = Object.entries(r.metafile!.outputs).find(([f]) => f.endsWith('.mjs'))![1], by: Record<string, number> = {};
   for (const [f, i] of Object.entries(o.inputs)) {
     const p = resolve(ROOT, f).replaceAll('\\', '/');
-    const k = /\/node_modules\/@kuaw\/(?:.*\/)?dist\//.test(p) || f.startsWith('packages/') ? 'kuaw 运行时' : !p.includes('/node_modules/') ? '业务' : /@vue|\/vue\//.test(p) ? 'Vue 核心' : '第三方库';
+    const k = /\/node_modules\/@kuaw(?:-ext)?\/(?:.*\/)?dist\//.test(p) || f.startsWith('packages/') ? 'kuaw 运行时' : !p.includes('/node_modules/') ? '业务' : /@vue|\/vue\//.test(p) ? 'Vue 核心' : '第三方库';
     by[k] = (by[k] ?? 0) + i.bytesInOutput;
   }
   return { outfile, bytes: o.bytes, by, lowered };

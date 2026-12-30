@@ -26,8 +26,16 @@
       "@kuaw/charts": ["./packages/charts/src/index.ts"],
       "@kuaw/updater": ["./packages/updater/src/index.ts"],
       "@kuaw/runtime": ["./packages/runtime/src/index.ts"],
+      "@kuaw/runtime/wasm": ["./packages/runtime/src/wasm.ts"],
       "@kuaw/runtime/node-host": ["./packages/runtime/src/node-host.ts"],
-      "@kuaw/runtime/qjs-prelude": ["./packages/runtime/src/qjs-prelude.ts"]
+      "@kuaw/runtime/qjs-prelude": ["./packages/runtime/src/qjs-prelude.ts"],
+      "@kuaw-ext/canvas": ["./packages/ext-canvas/src/index.ts"],
+      "@kuaw-ext/markdown": ["./packages/ext-markdown/src/index.ts"],
+      "@kuaw-ext/htmlview": ["./packages/ext-htmlview/src/index.ts"],
+      "@kuaw-ext/editor": ["./packages/ext-editor/src/index.ts"],
+      "@kuaw-ext/lang-ts": ["./packages/ext-lang-ts/src/index.ts"],
+      "@kuaw-ext/gpu": ["./packages/ext-gpu/src/index.ts"],
+      "@kuaw-ext/webgpu": ["./packages/ext-webgpu/src/index.ts"]
     }
   },
   "include": ["packages/*/src", "examples/*/src"],

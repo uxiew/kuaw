@@ -252,6 +252,36 @@ void plat_destroy(uint32_t id) {
 }
 void plat_damage(uint32_t id) { (void)id; }
 
+#ifdef KUAW_WITH_EXT
+static inline void cg_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
+  if (!g || !argb_premul || !px_w || !px_h || px_w > 16384u || px_h > 16384u || stride_px > 65536u || w <= 0.f || h <= 0.f || alpha <= 0.f) return;
+  uint32_t row_px = stride_px >= px_w ? stride_px : px_w;
+  size_t row_bytes = (size_t)row_px * 4u;
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGDataProviderRef dp = CGDataProviderCreateWithData(NULL, argb_premul, row_bytes * (size_t)px_h, NULL);
+  if (cs && dp) {
+    CGImageRef cg = CGImageCreate(
+      px_w, px_h, 8, 32, row_bytes, cs,
+      (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | (CGBitmapInfo)kCGBitmapByteOrder32Little,
+      dp, NULL, true, kCGRenderingIntentDefault
+    );
+    if (cg) {
+      CGContextRef c = (CGContextRef)g;
+      CGContextSaveGState(c);
+      CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+      if (alpha < 1.f) CGContextSetAlpha(c, alpha);
+      CGContextTranslateCTM(c, x, y + h);
+      CGContextScaleCTM(c, 1, -1);
+      CGContextDrawImage(c, CGRectMake(0, 0, w, h), cg);
+      CGContextRestoreGState(c);
+      CGImageRelease(cg);
+    }
+  }
+  if (dp) CGDataProviderRelease(dp);
+  if (cs) CGColorSpaceRelease(cs);
+}
+#endif
+
 static void pen_image(void *g, uint32_t id, const float in[4], float rad, float al) {
   CGContextRef c = g;
   Node *n = &g_nodes[id];

@@ -254,6 +254,7 @@ class KuawView(
     private const val KDL_XFORM_PUSH = 9
     private const val KDL_XFORM_POP = 10
     private const val KDL_ROTATE_PUSH = 11
+    private const val KDL_BLIT_ARGB = 12
     private const val KAX_MAGIC = 0x5841574B
     private const val KDS_BOLD = 1
     private const val KDS_MONO = 2
@@ -1006,6 +1007,31 @@ class KuawView(
             boxPaint.alpha = (alpha * 255f + 0.5f).toInt().coerceIn(0, 255)
             canvas.drawBitmap(bmp, null, tmpRect, boxPaint)
             canvas.restore()
+          }
+        }
+        KDL_BLIT_ARGB -> {
+          val dx = b.float; val dy = b.float; val dw = b.float; val dh = b.float; val alpha = b.float
+          val pw = b.int; val ph = b.int
+          val n = b.int
+          val pad = (4 - (n and 3)) and 3
+          if (pw in 1..8192 && ph in 1..8192 && n.toLong() == pw.toLong() * ph.toLong() * 4L && b.remaining() >= n + pad) {
+            val startPos = b.position()
+            if (dw > 0f && dh > 0f) {
+              val slice = b.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+              slice.limit(startPos + n)
+              val bmp = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
+              bmp.copyPixelsFromBuffer(slice)
+              tmpRect.set(dx, dy, dx + dw, dy + dh)
+              boxPaint.isFilterBitmap = true
+              boxPaint.alpha = (alpha * 255f + 0.5f).toInt().coerceIn(0, 255)
+              canvas.drawBitmap(bmp, null, tmpRect, boxPaint)
+              bmp.recycle()
+            }
+            b.position(startPos + n + pad)
+          } else if (n >= 0) {
+            b.position((b.position().toLong() + n.toLong() + pad.toLong()).coerceAtMost(b.limit().toLong()).toInt())
+          } else {
+            break@loop
           }
         }
         else -> break@loop
