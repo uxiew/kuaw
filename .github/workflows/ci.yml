@@ -31,7 +31,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-          use-cache: true
+          use-cache: false # 它把缓存解压到仓库里的 .zig-cache，上一轮漏进去的垃圾会一轮轮传下去。我们的编译用自己的缓存目录，用不上它
       - run: pnpm install --frozen-lockfile
 
       # GitHub 的镜像默认开着“减弱动态效果”，应用会照规矩跳过动画，量动画的 m10 就没东西可量
@@ -87,7 +87,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-          use-cache: true
+          use-cache: false
       - run: pnpm install --frozen-lockfile
 
       # 这台机器没有显卡，Direct2D 自己退回系统自带的软件渲染。真输入法、真显卡、高分屏还得在真机上看
@@ -117,7 +117,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-          use-cache: true
+          use-cache: false
       - run: pnpm install --frozen-lockfile
 
       # 桌面、输入法、虚拟显示器全在容器里，和本机跑的是同一份，不受 runner 上装了什么影响
@@ -147,7 +147,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
-          use-cache: true
+          use-cache: false
       - run: pnpm install --frozen-lockfile
 
       # 已发布的 @kuaw/cli 会按 v<包版本> 去 Release 下载空壳，标签和包版本不一致的话用户第一次封包就 404
