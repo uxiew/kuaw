@@ -142,7 +142,10 @@ kuaw/
 │   ├── ext/                     # 官方内置可选引擎（预编入标准档 kuaw-stub-std-*；极简裸核档 --slim kuaw-stub-* 保持 0 字节膨胀）
 │   │   ├── sqlite/ext_sqlite.c  # 官方 SQLite 3.55.0 Amalgamation 桥接（WAL、FTS5、JSON1、KSQLP 参数绑定与 KSQL 零拷贝结果帧）
 │   │   ├── keychain/ext_keychain.c # 系统级凭据存储（Security.framework / Win32 DPAPI / libsecret dlopen + KVLT v1 HMAC-SHA256 保险库）
-│   │   ├── webview/             # WvBackendOps 多后端系统原生 WebView 逃生舱（webview_{internal,apple,win32,linux,android,headless}.h + ext_webview.c）
+│   │   ├── webview/             # WvBackendOps 多后端系统原生 WebView 逃生舱（webview_{internal,apple,win32,linux,android,headless,sidecar}.h + ext_webview.c）
+│   │   ├── webview_cef/         # 动态插件 @kuaw-ext/webview-cef：运行时加载 libcef；cef_helper.c 是它的子进程程序
+│   │   ├── webview_servo/       # 动态插件 @kuaw-ext/webview-servo：运行时加载 libservo
+│   │   ├── webview_sidecar/     # 上面两个插件共用的：画面缓冲、定时线程
 │   │   └── pty/                 # 纯 C11 伪终端与多智能体控制引擎（{pty_internal,vt_utf8,vt_screen,vt_parser,pty_os,pty_ipc}.h + ext_pty.c）
 │   ├── headless/
 │   │   └── headless.c           # 纯 C11 跨平台无头测试宿主（零 AppKit/Win32 GUI 依赖，兼容嵌入式 JS、--ext 与 --child 管道）
@@ -473,6 +476,13 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
    - 四端编译 `--ext webview` 单文件均不得在链接期硬绑第三方或可选 WebView 动态库（macOS `otool -L`、Windows PE 导入表、Linux `DT_NEEDED` 审计均为 **0 非系统基础库**）。
    - C 与 JS 间传递 `evaluateJavaScript` 异常前缀必须使用纯 ASCII 定界串 `KUAW_WV_ERR_PREFIX`（`"__KUAW_WV_ERR__:"`），严禁在 C 字符串字面量中拼接 `\x01` + 十六进制字母（C11 贪婪十六进制转义会把 `\x01E` 解析为单字节 `0x1E`）；Chromium 系后端（Windows `WebView2` 与 Android `WebView.evaluateJavascript`）返回的外层 JSON 字符串必须经 `wv_unwrap_json_str` 解包并将 `\uD800..\uDBFF\uDC00..\uDFFF` 代理对合成为合法 4 字节 UTF-8；Android Release 混淆规则必须保留 `-keepattributes JavascriptInterface,*Annotation*` 与 `@android.webkit.JavascriptInterface <methods>;`，防止 R8 剥离消息桥。
    - `WKWebView.title` 在 `didFinishNavigation:` 与 SPA 无刷新改标题时均为异步更新，`webview_apple.h` 必须对 `@"title"` 注册 KVO 并在销毁或卸载槽位时成对 `removeObserver:forKeyPath:@"title"`，否则实例销毁时触发野指针崩溃。
+
+4. **外挂内核（Sidecar）**：CEF、Servo 都是动态插件，通过 `native/include/kuaw_webview_sidecar.h` 接进来，主仓不含它们的代码。改这块时守住四条，门禁是 `tests/m32.mjs`：
+   - **只在 `g_wv_mu` 锁外调插件**。插件会在回调里调回来（发事件、交结果），持锁调过去就死锁。
+   - **投到主线程的任务只带实例号，不带内核指针**。轮到它跑时插件可能已经卸载，带着指针就会跳进没了的代码。
+   - **iOS、Android 拒绝登记，也选不到**。App Store 审核条款 2.5.6 只许用系统 WebKit，这条写在单元测试里。
+   - **胶水代码 4 KB 封顶**，它编进每个标准基底。复杂的事放到插件里做，两个插件共用的部分在 `native/ext/webview_sidecar/`。
+5. **`postMessage`、`navigate` 这几个方法必须是 `KUAW_EXT_SERIAL`**：扩展有两个工作线程，标成 `ASYNC` 时连发的消息会乱序，连着跳两个网址可能停在前一个上。
 
 ## 17. M17 & M18（`v0.5.0` Beta）：移动端独立上架壳工程与软键盘避让 / 生命周期 / 系统分享契约
 

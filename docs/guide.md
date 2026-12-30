@@ -949,8 +949,21 @@ async function readHeading() {
 网页侧内置统一桥接对象 `window.kuaw`（在 `DocumentStart` 阶段早于页面脚本与 `initScript` 注入）：
 
 - **网页发往宿主**：调用 `window.kuaw.postMessage(payload)`（对象会自动序列化为字符串，触发 `<WebView @message="(data, ev) => ...">`）。
-- **宿主发往网页**：调用 `await wvRef.value.postMessage(data)`，网页可通过 `const off = window.kuaw.onMessage(raw => ...)` 或 `window.addEventListener('kuaw-message', e => console.log(e.detail))` 订阅。
+- **宿主发往网页**：调用 `await wvRef.value.postMessage(data)`，网页可通过 `const off = window.kuaw.onMessage(raw => ...)` 或 `window.addEventListener('kuaw-message', e => console.log(e.data))` 订阅。收到的都是字符串，发的是对象时要自己 `JSON.parse`。
 - **原生层叠与裁剪边界**：系统 WebView 是挂载在五端宿主上的真实 OS 子视图（macOS / iOS `WKWebView` + 裁剪容器 `NSView`/`UIView`、Windows `WebView2` 子 `HWND` + `SetWindowRgn`、Linux `WebKitGTK 6.0` + `GtkFixed`、Android `android.webkit.WebView` + `FrameLayout` `clipChildren` 容器；Apple 端设置 `KUAW_WEBVIEW_EPHEMERAL=1` 或处于只读受限容器时自动切换内存级 `nonPersistentDataStore`）。UI 主线程在每次布局、`<Split>` 拖拽、`<ScrollView>` 滚动与 `<Dialog>` 模态栈变化后自动同步裁剪框与显隐：当顶层 `<Dialog>` 打开遮挡背景时，背景 `<WebView>` 自动隐藏防触摸穿透，而放在 `<Dialog>` 内部的 `<WebView>` 正常放行显示。由于启用了原生 C 扩展，打包发布时需使用 `kuaw build --ext webview`（移动端使用 `kuaw eject --ext webview` 或 `kuaw release --ext webview`），`kuaw pack` 会主动拦截并给出明确提示。
+
+#### 换成 Chromium 或 Servo
+
+系统内核在各平台表现不一致时，可以装一个外挂内核，业务代码不用改：
+
+| `backend` | 用哪个内核 | 怎么装 |
+| --- | --- | --- |
+| 不写，或 `auto` | 装了 CEF 就用 CEF，否则用系统的 | |
+| `system` | 固定用系统的 | |
+| `cef` | Chromium，三端桌面表现一致，安装包约多 200～300 MB | [`@kuaw-ext/webview-cef`](../packages/ext-webview-cef/README.md) |
+| `servo` | Servo，实验性质 | [`@kuaw-ext/webview-servo`](../packages/ext-webview-servo/README.md) |
+
+点名要的内核用不了时，会触发 `@error` 并说明原因，不会悄悄换成别的。iOS 和 Android 上这个属性不起作用，永远用系统内核。
 
 ### 6.7 移动端独立上架壳工程（`kuaw eject`）与软键盘避让 / 生命周期 / 系统分享
 

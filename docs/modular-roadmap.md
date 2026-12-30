@@ -104,7 +104,7 @@
 
 1. **默认档（`+0 MB`，五端系统内置 WebView）**：继续使用已落地的 `WKWebView` / `WebView2` / `WebKitGTK 6.0` / `android.webkit.WebView`。**硬红线**：苹果 App Store 审核条款 **2.5.6** 在欧盟以外地区强制要求所有网页浏览必须使用系统 WebKit，因此 **iOS 端永远固定走系统 `WKWebView`**。
 2. **桌面 100% Electron 兼容档（`@kuaw-ext/webview-cef`，生产可用 Sidecar）**：
-   - 基于 Chromium Embedded Framework 成熟的纯 C 接口 **`cef_capi.h`** 实现 `webview_cef.h`，仅在用户显式 `pnpm add @kuaw-ext/webview-cef` 时拉取预编译 `libcef`（未压缩 `215～238 MB`，压缩包约 `120～200 MB`，仅支持 macOS / Windows / Linux 桌面三端）。
+   - 基于 Chromium Embedded Framework 成熟的纯 C 接口 **`cef_capi.h`** 实现 `webview_cef.h`，仅在用户显式 `pnpm add @kuaw-ext/webview-cef` 时拉取预编译 `libcef`（下载 `105～320 MB`；实测 macOS arm64 的 `.app` 共 `333 MB`，Linux arm64 的 `.deb` `180 MB`，仅支持 macOS / Windows / Linux 桌面三端）。
    - **合规与工程注意**：macOS 需由 `kuaw release` 自动组装签名多进程 Helper `.app` 子包；官方预编译 CEF 默认关闭 `proprietary_codecs`（不含专利受限的 H.264/AAC 解码器），开启需自行编译 Chromium 并履行 MPEG LA / Via LA 专利许可。
 3. **新一代中等体积独立内核储备档（`@kuaw-ext/webview-servo`，实验性 Sidecar）**：
    - 跟踪 Linux Foundation Europe 旗下的 [**`Servo` `0.9.0+`**](https://github.com/servo/servo)（`MPL-2.0` 文件级弱传染，兼容 `kuaw` 的 MIT 商业闭源分发；`2026-12` 发布的 `0.9.0` 已新增嵌入端帧绘制控制 C API，支持 macOS / Windows / Linux / Android）。由独立仓库预编译出 `libservo` 动态库供 `kuaw` 运行时 `dlopen` 合成纹理，**绝不把 Cargo、`./mach` 与 SpiderMonkey 编译链引入 `kuaw` 主仓**。
@@ -123,3 +123,26 @@
 | **阶段 3：JS 引擎解耦与 `WAMR` 原生算力层** | **`v0.9.0`** | 1. `native/js/js.c` 拆分为 `js_host.c` + `KuawJsDriver` 纯 C 接口；2. Standard 基底集成纯 C99 `WAMR`（桌面 JIT/AOT + `kuaw eject ios` 自动 `wamrc` AOT）；3. 落地 macOS `--js jsc`（`+0 KB` 系统 JIT）与可选桌面 `@kuaw-ext/js-node` | Standard 基底约 `+150 KB`；macOS `--js jsc` 反而缩减 `~500 KB` | 同一套重计算基准（如 50 MB 日志解析/加密）在 WAMR AOT/JIT 与 macOS JSC 下达到原生级耗时（较纯 QuickJS 提速 `20x+`），iOS 产物 0 动态代码生成符号 |
 | **阶段 4：官方画布、3D、编辑器与富文档包** | **`v0.9.x`** | 基于通道 B 依次发布 `@kuaw-ext/canvas`（`ThorVG` + Canvas2D 垫片）、`@kuaw-ext/markdown`（`md4c`）、`@kuaw-ext/htmlview`（`litehtml`）、`@kuaw-ext/editor`（`tree-sitter` + 按需语法包）与 `@kuaw-ext/webgpu`（`sokol_gfx` / `wgpu-native`） | 按需安装，全套叠加仍 `< 10 MB` | 无浏览器环境下实测跑通 Apache ECharts 交互图表、Three.js WebGPU 3D 场景与 50 MB 源码文件 120Hz 增量高亮编辑（含中文拼音行内预编辑 0 吞字） |
 | **阶段 5：独立浏览器内核 Sidecar 逃生舱** | **`v1.0+`** | 在独立插件仓库基于 `WvBackendOps` 发布桌面 `@kuaw-ext/webview-cef`（`cef_capi.h`），并跟踪孵化 `@kuaw-ext/webview-servo`（`Servo 0.9+` C API） | 主仓 `+0 B`（仅安装 Sidecar 的项目按需引入） | 同一份 `<WebView>` 业务代码在 macOS / Windows / Ubuntu 上切换 CEF 后端后 100% 跑通 Monaco Editor 与复杂现代 Web 应用，双向 `postMessage` 与模态裁剪一致 |
+
+### 4.1 阶段 5 完成情况（2026-12-30）
+
+用法见 [`@kuaw-ext/webview-cef`](../packages/ext-webview-cef/README.md) 和 [`@kuaw-ext/webview-servo`](../packages/ext-webview-servo/README.md)，改代码时的约定见 [`architecture.md` 第 16 节](./architecture.md)。
+
+| | CEF | Servo |
+| --- | --- | --- |
+| 代码、三端交叉编译、打包 | 完成 | 完成 |
+| 模拟内核门禁 `tests/m32.mjs`（34 项，含 ASan + UBSan） | 通过 | 通过 |
+| 真内核：macOS arm64 | 通过，11 项（`tests/verify-real-cef.mjs`） | **没验过** |
+| 真内核：Linux arm64 | 通过：装 `.deb` 后跑完整业务页面，沙盒开着 | **没验过** |
+| 真内核：Windows、macOS x64、Linux x64 | **没验过**，只验了能编译、包里文件齐全 | **没验过** |
+
+真 CEF 156 在 macOS（M1 Pro）上的实测：Monaco 打开 2 万行 TypeScript，从启动到能编辑 1.0～2.3 秒，滚动 57～60 帧/秒；来回各 3000 条消息 91～158 毫秒，不丢不乱。共 6 个进程，内存加起来约 1.2～1.3 GB（进程间共享的部分重复算了，实际要少）。
+
+体积：精简空壳三端 `+0 B`；标准空壳里的胶水代码 3541 字节（上限 4096）。
+
+还差的，按要紧程度排：
+
+1. **Windows 上没有网页沙盒**。CEF 要求主程序由它自带的 `bootstrap.exe` 启动才行，和现在的单文件主程序冲突。
+2. **Servo 要等上游**。0.9.0 的 C 接口没有执行 JS、键盘鼠标、标题这些，2026-12 才进主干；上游也不发布编好的 C 动态库，所以没有真内核可验。插件已经按主干的接口接好，缺哪些会如实报告。
+3. **官方 CEF 没法和 ASan 一起跑**。它自带内存分配器，一加载就断言退出。内存错误靠模拟内核来查。
+4. CEF 的原生子窗口模式（`KUAW_CEF_WINDOWED=1`）没有 Linux 版。
