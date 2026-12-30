@@ -18,7 +18,8 @@ mkdirSync(W, { recursive: true });
 process.on('exit', () => rmSync(W, { recursive: true, force: true }));
 const t0 = Date.now(), lap = s => note(`${((Date.now() - t0) / 1000).toFixed(1)} 秒：${s}`);
 const FW = 'Chromium Embedded Framework.framework', json = f => (existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null);
-const sh = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26 }); return { code: r.status, out: `${r.stdout}${r.stderr}` }; };
+const ENV = { ...process.env, ZIG_GLOBAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache'), ZIG_LOCAL_CACHE_DIR: join(BUILD_DIR, 'zig-cache') }; // 不写死的话，CI 上 zig 会把缓存建在源码树里
+const sh = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26, env: ENV }); return { code: r.status, out: `${r.stdout}${r.stderr}` }; };
 
 // ---------- 准备：全部并行 ----------
 const Q = join(BUILD_DIR, 'src/quickjs'), qjs = ['quickjs.c', 'libregexp.c', 'libunicode.c', 'dtoa.c'].map(f => join(Q, f)), lax = ['-w', '-Wno-error', `-I${Q}`];
