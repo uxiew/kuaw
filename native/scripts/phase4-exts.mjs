@@ -185,6 +185,19 @@ export async function fetchWgpuSdk(target = 'macos', arch = process.arch === 'ar
   });
 }
 
+/** 上游的预编译库里留着它自己构建机的目录（/Users/runner/.cargo/…），会原样进到我们的产物里，在 GitHub 的机器上还会和本机家目录撞名。等长替换掉，偏移都不变 */
+function scrubUpstreamPaths(lib) {
+  const out = lib.replace(/\.a$/, '.scrubbed.a');
+  if (existsSync(out)) return out;
+  const b = readFileSync(lib);
+  for (const [from, to] of [['/Users/runner/', '/build/runner/'], ['\\Users\\runneradmin\\', '\\build\\runneradmin\\']]) {
+    for (let i = b.indexOf(from, 0, 'latin1'); i >= 0; i = b.indexOf(from, i + from.length, 'latin1')) b.write(to, i, 'latin1');
+  }
+  writeFileSync(`${out}.${process.pid}`, b);
+  renameSync(`${out}.${process.pid}`, out);
+  return out;
+}
+
 function ensureThorvgConfig() {
   mkdirSync(join(GEN, 'thorvg'), { recursive: true });
   const cfg = join(GEN, 'thorvg/config.h');
@@ -404,7 +417,7 @@ export async function buildPhase4Plugin(o) {
     jobs.push(['ext_webgpu', join(NATIVE, 'ext/webgpu/ext_webgpu.c'), ['-std=gnu11', '-Wall', '-Wextra', '-Wno-unused-parameter', '-Werror', ...inc], true]);
     const staticA = join(wgpuDir, 'lib/libwgpu_native.a');
     if (!existsSync(staticA)) throw Error(`wgpu-native SDK 缺少静态库 ${staticA}`);
-    extraLinkFiles.push(staticA);
+    extraLinkFiles.push(scrubUpstreamPaths(staticA));
     if (mac) {
       extraLinkLibs.push('-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'CoreGraphics', '-lobjc');
     } else if (win) {

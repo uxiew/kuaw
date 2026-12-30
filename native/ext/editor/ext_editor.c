@@ -128,11 +128,13 @@ static const TSLanguage *ed_find_grammar_locked(const char *name) {
 }
 
 static const uint8_t *piece_data(const EditorDoc *d, const EdPiece *p) {
-  return (p->is_add ? d->add_buf : d->orig_buf) + p->off;
+  const uint8_t *b = p->is_add ? d->add_buf : d->orig_buf;
+  return b ? b + p->off : NULL; // 空文档还没有缓冲区，NULL + 0 也是未定义行为
 }
 
 static const size_t *piece_nls(const EditorDoc *d, const EdPiece *p) {
-  return (p->is_add ? d->add_nls : d->orig_nls) + p->nl_start;
+  const size_t *b = p->is_add ? d->add_nls : d->orig_nls;
+  return b ? b + p->nl_start : NULL;
 }
 
 /** 在有序换行绝对偏移数组 nls[0..cnt) 中二分查找第一个 >= target_off 的下标 */

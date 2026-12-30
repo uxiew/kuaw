@@ -361,6 +361,7 @@ async function dogfoodHeadlessSuite(tag, bin) {
   const tBeforeModal = await waitText(t => t.some(x => x.includes('BGKEY=1')));
   await c('click 新建规则');
   await waitText(t => t.includes('新建代理转发规则'));
+  await waitDump(d => d.field !== 0); // 弹窗会自动聚焦第一个输入框。慢机器上它比标题晚到，先 blur 就白做了，后面的按键全进了输入框
   await c('blur');
   // 此时 <Dialog> 处于打开态且无获焦 <Input>：发送背景层的 ArrowDown / Delete / Mod+K / "/"，绝不能穿透篡改底层列表
   await c('key ArrowDown');

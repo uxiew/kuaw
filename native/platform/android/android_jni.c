@@ -727,7 +727,11 @@ static void pen_unxform(void *d, float rot) {
   dl_u32(d, KDL_XFORM_POP);
 }
 
-void plat_frame(void) { schedule_main_wakeup(); }
+void plat_frame(void) {
+  pthread_mutex_lock(&q_mu); // request_frame 要在锁里调，见 host_submit
+  request_frame();
+  pthread_mutex_unlock(&q_mu);
+}
 void plat_surface_cell(float size, float *w, float *h) {
   *w = size * 0.6f;
   *h = ceilf(size * 1.25f);
