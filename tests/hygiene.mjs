@@ -15,6 +15,9 @@ const word = ['requi', 're\\('].join(''), cjs = code.filter(f => new RegExp(`(^|
 const junk = all.filter(f => /\.(o|obj|exe|dll|dylib|pdb|a|node|wasm)$/.test(f) || /(^|\/)\.DS_Store$/.test(rel(f)) || (statSync(f).size > 1 << 20 && !/\.(md|png|jpg|yaml)$/.test(f))); check('没有 .o、.exe、.DS_Store 或大体积二进制', !junk.length, junk.map(rel));
 const badTracked = tracked.filter(f => /(^|\/)(node_modules|target|poc)\//.test(f));
 check('没有 target、poc 或被 Git 追踪的 node_modules', !existsSync(join(ROOT, 'poc')) && !existsSync(join(ROOT, 'target')) && !badTracked.length && !all.some(f => /(^|\/)(target|poc)\//.test(rel(f))), badTracked);
+// CI 用 --frozen-lockfile 安装，新增的包没进锁文件的话三个平台全都装不上；本机平时不带这个参数，看不出来
+const lock = readFileSync(join(ROOT, 'pnpm-lock.yaml'), 'utf8'), unlocked = ['packages', 'examples'].flatMap(d => readdirSync(join(ROOT, d)).filter(n => existsSync(join(ROOT, d, n, 'package.json')) && !lock.includes(`\n  ${d}/${n}:`)).map(n => `${d}/${n}`));
+check('工作区的包全都在 pnpm-lock.yaml 里', !unlocked.length, unlocked);
 const nonAscii = all.map(rel).filter(p => /[^\x20-\x7e]/.test(p));
 check('全部受管文件路径均为跨平台安全 ASCII 命名（零八进制转义风险）', !nonAscii.length, nonAscii);
 const tz = docs.filter(f => /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|(UTC|GMT|JST|CST)[+-]?\d*|[+-]\d{2}:\d{2}/.test(readFileSync(f, 'utf8'))); check('全部 Markdown 文档日期不带时间和时区', !tz.length, tz.map(rel));

@@ -265,6 +265,84 @@ importers:
 
   packages/create-kuaw: {}
 
+  packages/ext-canvas:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../vue
+      '@vue/runtime-core':
+        specifier: 3.5.48
+        version: 3.5.48
+
+  packages/ext-editor:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../vue
+      '@vue/runtime-core':
+        specifier: 3.5.48
+        version: 3.5.48
+
+  packages/ext-gpu:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../vue
+      '@vue/runtime-core':
+        specifier: 3.5.48
+        version: 3.5.48
+
+  packages/ext-htmlview:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../vue
+      '@vue/runtime-core':
+        specifier: 3.5.48
+        version: 3.5.48
+
+  packages/ext-lang-ts:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../vue
+
+  packages/ext-markdown:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../vue
+
+  packages/ext-webgpu:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../vue
+      '@vue/runtime-core':
+        specifier: 3.5.48
+        version: 3.5.48
+
   packages/runtime: {}
 
   packages/ui:
