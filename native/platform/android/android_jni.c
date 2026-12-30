@@ -1159,7 +1159,7 @@ static bool android_ext_is_main(void) {
 static void android_ext_run_main(void (*fn)(void *), void *ud) {
   if (!fn) return;
   if (android_ext_is_main() && g_view_ref != NULL) {
-    if (drain_frames_android()) {
+    if (!core_applying() && drain_frames_android()) {
       g_measured = 0;
       g_fi.laid = core_layout(g_win_w, g_win_h);
       g_fi.measured = g_measured;

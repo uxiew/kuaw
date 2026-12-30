@@ -438,6 +438,11 @@ extern KStyleMore **g_mores; // 和 g_styles 同下标，绝大多数是 NULL
 extern uint32_t g_cap, g_live, g_measured, g_nstyle, g_nbp, g_hot_leaf, g_down_node; // g_nstyle、g_nbp：样式、蓝图的最大编号 + 1
 uint64_t kuaw_now(void), kuaw_cpu(void);
 const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi); // 返回 NULL 表示成功，否则是拒收原因
+#ifdef KUAW_WITH_EXT
+// 正在执行一帧。扩展在“节点没了”这类回调里会调 run_on_main，这时宿主不能顺手把后面排队的帧也执行掉：
+// 前端已经在那些帧里复用了刚回收的节点编号，而这一帧还没删完，编号会撞上，整帧被拒收
+bool core_applying(void);
+#endif
 bool core_layout(float w, float h);                                // 排当前窗口，返回是否真的重排过
 void core_reset(void);
 void core_scale(float s);                                                     // 1 个布局单位 = 几个物理像素

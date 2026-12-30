@@ -1970,7 +1970,7 @@ static bool lx_ext_is_main(void) { return pthread_equal(pthread_self(), g_lx_mai
 static void lx_ext_run_main(void (*fn)(void *), void *ud) {
   if (!fn) return;
   if (lx_ext_is_main() && g_main_lw.win) {
-    drain_idle(NULL);
+    if (!core_applying()) drain_idle(NULL);
     fn(ud);
     return;
   }

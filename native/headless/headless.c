@@ -448,7 +448,7 @@ static float hl_ext_page_scroll(void) { return 0.f; }
 static void hl_ext_run_main(void (*fn)(void *), void *ud) {
   if (!fn) return;
   if (hl_ext_is_main()) {
-    hl_drain_frames();
+    if (!core_applying()) hl_drain_frames();
     fn(ud);
     return;
   }

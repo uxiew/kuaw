@@ -1439,6 +1439,10 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
   }
   return NULL;
 }
+#ifdef KUAW_WITH_EXT
+static bool g_applying;
+bool core_applying(void) { return g_applying; }
+#endif
 const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi) {
   const uint32_t *h = (const uint32_t *)b;
   if (n < 16 || h[0] != KUAW_MAGIC) return "帧头不对";
@@ -1452,10 +1456,16 @@ const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi) {
   fi->ops = h[2];
   fi->bytes = (uint32_t)n;
   KWin *was = g_kw;
+#ifdef KUAW_WITH_EXT
+  g_applying = true;
+#endif
   const char *e = run_ops(h + 4, (const uint32_t *)(b + so), h[2], (const char *)b + so, (uint32_t)(n - so), fi);
   g_kw = was;
   flush_redo();
   wins_flush();
+#ifdef KUAW_WITH_EXT
+  g_applying = false;
+#endif
   return e;
 }
 

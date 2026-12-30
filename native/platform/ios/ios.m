@@ -1052,7 +1052,7 @@ static void ios_ext_invoke_main(void *ctx) {
 static void ios_ext_run_main(void (*fn)(void *), void *ud) {
   if (!fn) return;
   if (NSThread.isMainThread && g_ios_view != nil) {
-    ios_drain();
+    if (!core_applying()) ios_drain();
     fn(ud);
     return;
   }

@@ -3362,7 +3362,7 @@ static bool win_ext_is_main(void) { return g_win_main_tid && GetCurrentThreadId(
 static void win_ext_run_main(void (*fn)(void *), void *ud) {
   if (!fn) return;
   if (win_ext_is_main() && g_main_ws.win) {
-    drain();
+    if (!core_applying()) drain();
     fn(ud);
     return;
   }

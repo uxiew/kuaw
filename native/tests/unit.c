@@ -4033,6 +4033,25 @@ static void m30_wasm_ext(void) {
   ok("M30 WAMR call_buf 跨页自动扩容零拷贝批处理、线性内存越界护栏、模块卸载与 ASan 零泄漏清理通过", mem_ok);
 }
 
+static int g_ra_calls, g_ra_mid;
+static void ra_on_drop(uint32_t id) { (void)id; g_ra_calls++; g_ra_mid += core_applying(); }
+/** 扩展在“节点没了”的回调里调 run_on_main 时，宿主靠 core_applying 知道这一帧还没执行完，不能接着执行下一帧 */
+static void m32_no_reentrant_frames(void) {
+  core_reset();
+  kuaw_ext_add_ui_hooks(NULL, ra_on_drop);
+  Fb f = {0};
+  FB_OP(&f, OP_CREATE, 2, K_BOX, 0); FB_OP(&f, OP_INSERT, 1, 2, 0); FB_OP(&f, OP_CREATE, 3, K_SURFACE, 0); FB_OP(&f, OP_INSERT, 2, 3, 0);
+  bool good = !fb_apply(&f) && !core_applying();
+  g_ra_calls = g_ra_mid = 0;
+  f = (Fb){0};
+  FB_OP(&f, OP_REMOVE, 2);
+  good = good && !fb_apply(&f) && g_ra_calls == 2 && g_ra_mid == 2 && !core_applying();
+  f = (Fb){0};
+  FB_OP(&f, OP_REMOVE, 2); // 拒收的帧也要把标记放下，否则以后再也收不到帧
+  ok("删节点的回调里能看出“这一帧还没执行完”；执行完或被拒收之后标记都会放下", good && fb_apply(&f) != NULL && !core_applying());
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   numbers();
@@ -4070,6 +4089,7 @@ int main(void) {
   m24_native_app_and_motion_loops();
   m29_dylib_ext();
   m30_wasm_ext();
+  m32_no_reentrant_frames();
   shims();
   free(ed_text);
   free(clip_text);

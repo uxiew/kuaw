@@ -2352,7 +2352,7 @@ static bool mac_ext_is_main(void) { return NSThread.isMainThread; }
 static void mac_ext_run_main(void (*fn)(void *), void *ud) {
   if (!fn) return;
   if (NSThread.isMainThread && g_main_mw.doc) {
-    mac_drain_pending();
+    if (!core_applying()) mac_drain_pending();
     fn(ud);
     return;
   }
