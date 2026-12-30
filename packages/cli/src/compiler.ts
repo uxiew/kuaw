@@ -28,6 +28,8 @@ const SOURCES: Record<string, string> = {
   '@kuaw-ext/lang-ts': 'ext-lang-ts/src/index.ts',
   '@kuaw-ext/gpu': 'ext-gpu/src/index.ts',
   '@kuaw-ext/webgpu': 'ext-webgpu/src/index.ts',
+  '@kuaw-ext/webview-cef': 'ext-webview-cef/src/index.ts',
+  '@kuaw-ext/webview-servo': 'ext-webview-servo/src/index.ts',
 };
 let alias: Record<string, string> | undefined;
 /** 框架自己的包，以及全仓只能有一份的 Vue 核心 */

@@ -35,7 +35,9 @@
       "@kuaw-ext/editor": ["./packages/ext-editor/src/index.ts"],
       "@kuaw-ext/lang-ts": ["./packages/ext-lang-ts/src/index.ts"],
       "@kuaw-ext/gpu": ["./packages/ext-gpu/src/index.ts"],
-      "@kuaw-ext/webgpu": ["./packages/ext-webgpu/src/index.ts"]
+      "@kuaw-ext/webgpu": ["./packages/ext-webgpu/src/index.ts"],
+      "@kuaw-ext/webview-cef": ["./packages/ext-webview-cef/src/index.ts"],
+      "@kuaw-ext/webview-servo": ["./packages/ext-webview-servo/src/index.ts"]
     }
   },
   "include": ["packages/*/src", "examples/*/src"],

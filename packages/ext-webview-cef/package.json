@@ -1,0 +1,30 @@
+{
+  "name": "@kuaw-ext/webview-cef",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "fetch-cef": "node scripts/fetch-cef.mjs",
+    "postinstall": "node scripts/fetch-cef.mjs --postinstall"
+  },
+  "dependencies": {
+    "@kuaw/runtime": "workspace:*"
+  },
+  "kuawPlugin": {
+    "name": "webview_cef",
+    "abi": 1,
+    "entry": "kuaw_ext_entry",
+    "cefFramework": "./cef",
+    "platforms": {
+      "darwin-arm64": "@kuaw-ext/webview-cef-darwin-arm64",
+      "darwin-x64": "@kuaw-ext/webview-cef-darwin-x64",
+      "win32-x64": "@kuaw-ext/webview-cef-win32-x64",
+      "linux-x64": "@kuaw-ext/webview-cef-linux-x64",
+      "linux-arm64": "@kuaw-ext/webview-cef-linux-arm64"
+    }
+  }
+}

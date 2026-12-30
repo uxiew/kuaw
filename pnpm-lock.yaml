@@ -343,6 +343,18 @@ importers:
         specifier: 3.5.48
         version: 3.5.48
 
+  packages/ext-webview-cef:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
+  packages/ext-webview-servo:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
   packages/runtime: {}
 
   packages/ui:
