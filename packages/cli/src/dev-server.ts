@@ -15,6 +15,7 @@ import { buildNative, resolveExtensions } from '../../../native/scripts/build-na
 import { ALIAS, aliasPlugin, baseOptions, compileVue, esbuild, explain, readApp, withMap, type AppConfig, type Compiled, type VueScriptCache } from './compiler.ts';
 import type { ToChild, ToServer } from './dev-client.ts';
 import { ensureStub, normalizeExtId, resolveArch, STANDARD_STUB_EXTS } from './packer.ts';
+import { findCef } from './cef.ts';
 import { discoverPlugins, formatPluginEnvSpecs } from './plugins.ts';
 import { BUILD_DIR, IN_REPO, ROOT } from './workspace.ts';
 
@@ -322,6 +323,9 @@ export async function dev(dir: string, { port = 9229, host: given, exts = [], pl
   const repl = !!process.env.KUAW_REPL;
   const childEnv: NodeJS.ProcessEnv = { ...process.env, KUAW_DEV_PIPE: pipe };
   if (resolvedPlugins.length) childEnv.KUAW_EXT_LIBS = formatPluginEnvSpecs(resolvedPlugins, process.env.KUAW_EXT_LIBS);
+  const cef = findCef(resolvedPlugins, hostTarget, resolveArch(hostTarget));
+  if (cef?.dir) childEnv.KUAW_CEF_DIR = cef.dir; // pnpm 把主包和平台子包放在两处，插件自己找不到
+  else if (cef) log('装了 @kuaw-ext/webview-cef，但还没有 CEF 运行时，先用系统 WebView。要用 CEF 就运行它的 scripts/fetch-cef.mjs');
   const p = spawn(host, ['--title', app.title, '--size', `${app.width}x${app.height}`, '--child', process.execPath, '--enable-source-maps', `--inspect=127.0.0.1:${port}`, '--import', pathToFileURL(g.lib('node-host')).href, g.lib('client')], { stdio: [repl ? 'inherit' : 'ignore', 'inherit', 'pipe'], env: childEnv });
   createInterface({ input: p.stderr! }).on('line', l => {
     const ws = /Debugger listening on (ws:\S+)/.exec(l)?.[1];

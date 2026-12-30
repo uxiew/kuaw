@@ -8,7 +8,7 @@
 // - macOS Mach-O 64：注入 __LINKEDIT 段并由纯 JS 生成 Apple Silicon CS_SuperBlob + CS_CodeDirectory (SHA-256 4KB 页哈希) ad-hoc 签名。
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildNative, resolveExtensions } from '../../../native/scripts/build-native.mjs';
@@ -16,6 +16,7 @@ import { audit } from './binary-audit.ts';
 import { extBudgetMb } from './build.ts';
 import { bundleApp, loweredNote, normalizeJsEngine, readApp } from './compiler.ts';
 import { packJs } from './payload.ts';
+import { cefHelperName, findCef } from './cef.ts';
 import { discoverPlugins, encodePluginsOverlay } from './plugins.ts';
 import { BUILD_DIR, CLI_VERSION, DIST, IN_REPO, ROOT } from './workspace.ts';
 
@@ -463,6 +464,14 @@ export async function packApp(opts: PackOptions) {
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, packed);
   if (target === 'macos' || target === 'linux') chmodSync(out, 0o755);
+  const cef = quiet ? undefined : findCef(resolvedPlugins, target, arch); // 发布包由 release.ts 自己摆，它会传 quiet
+  if (cef) {
+    const beside = join(dirname(out), 'cef');
+    mkdirSync(beside, { recursive: true });
+    copyFileSync(cef.helper, join(beside, cefHelperName(target)));
+    chmodSync(join(beside, cefHelperName(target)), 0o755);
+    log(`CEF 有几百 MB，不进单文件。子进程程序已放到 ${beside}，还要把 CEF 运行时${cef.dir ? `（${cef.dir} 里的全部文件）` : '（先用 fetch-cef 取）'}也拷进这个目录，和程序一起发；缺了它会退回系统 WebView。kuaw release 会自动带上`);
+  }
   const packMs = Math.round(performance.now() - t0);
   const injectMs = Math.round(performance.now() - tBundle);
 

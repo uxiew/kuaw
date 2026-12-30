@@ -18,9 +18,13 @@ export interface KuawPluginManifest {
   entry?: string;
   main?: string;
   platforms?: Record<string, string>;
+  /** 插件要带 CEF 运行时：这个目录（相对包目录）下按 <平台>-<架构>/ 放着 libcef。发布时会一起打进安装包，见 cef.ts */
+  cefFramework?: string;
 }
 
 export interface ResolvedPlugin {
+  /** 声明了 cefFramework 的插件：那个目录的绝对路径（不一定存在） */
+  readonly cefRoot?: string;
   readonly id: string;
   readonly pkgName?: string;
   readonly filePath: string;
@@ -184,6 +188,17 @@ function resolveBinaryFromPackageDir(
   target: PackTarget,
   arch: TargetArch,
   overrideSym?: string,
+): { id: string; pkgName: string; filePath: string; entrySymbol: string; cefRoot?: string } {
+  const r = resolveBinary(pkgDir, appDir, target, arch, overrideSym);
+  const cef = (JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as { kuawPlugin?: KuawPluginManifest }).kuawPlugin?.cefFramework;
+  return cef ? { ...r, cefRoot: resolve(pkgDir, cef) } : r;
+}
+function resolveBinary(
+  pkgDir: string,
+  appDir: string,
+  target: PackTarget,
+  arch: TargetArch,
+  overrideSym?: string,
 ): { id: string; pkgName: string; filePath: string; entrySymbol: string } {
   const pkgFile = join(pkgDir, 'package.json');
   const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as {
@@ -282,7 +297,7 @@ export function discoverPlugins(
 ): ResolvedPlugin[] {
   const root = realpathSync(resolve(appDir));
   const pkgPath = join(root, 'package.json');
-  const rawCandidates: { id: string; pkgName?: string; filePath: string; entrySymbol: string }[] = [];
+  const rawCandidates: { id: string; pkgName?: string; filePath: string; entrySymbol: string; cefRoot?: string }[] = [];
 
   if (existsSync(pkgPath)) {
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
@@ -348,6 +363,7 @@ export function discoverPlugins(
     out.push({
       id: c.id,
       pkgName: c.pkgName,
+      ...(c.cefRoot ? { cefRoot: c.cefRoot } : {}),
       filePath: c.filePath,
       fileName,
       entrySymbol: c.entrySymbol,
@@ -488,6 +504,8 @@ pub struct KuawExtHostApi {
     pub surface_bind: Option<unsafe extern "C" fn(id: u32, ops: *const c_void, ud: *mut c_void) -> bool>,
     pub surface_focus: Option<unsafe extern "C" fn(id: u32)>,
     pub surface_damage: Option<unsafe extern "C" fn(id: u32, rect: *const f32)>,
+    pub query_service: Option<unsafe extern "C" fn(name: *const c_char, version: u32) -> *const c_void>,
+    pub surface_cursor: Option<unsafe extern "C" fn(id: u32, cursor: u32)>,
 }
 
 #[repr(C)]
@@ -1007,6 +1025,8 @@ pub const KuawExtHostApi = extern struct {
     surface_bind: ?*const fn (id: u32, ops: ?*const anyopaque, ud: ?*anyopaque) callconv(.c) bool,
     surface_focus: ?*const fn (id: u32) callconv(.c) void,
     surface_damage: ?*const fn (id: u32, rect: ?[*]const f32) callconv(.c) void,
+    query_service: ?*const fn (name: [*:0]const u8, version: u32) callconv(.c) ?*const anyopaque,
+    surface_cursor: ?*const fn (id: u32, cursor: u32) callconv(.c) void,
 };
 
 pub const KuawExtCall = extern struct {

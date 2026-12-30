@@ -17,6 +17,7 @@ import { bundleApp, checkAppId, normalizeJsEngine, readApp, type AppConfig, type
 import { icns, icoImages, loadIcon, type IconSet } from './icon.ts';
 import { ensureStub, packApp, resolveArch, STANDARD_STUB_EXTS, type TargetArch } from './packer.ts';
 import { injectPeResources } from './pe-resource.ts';
+import { assembleMacCef, CEF_ENTITLEMENTS, cefEntries, findCef, needCef, signMacCef, type CefRuntime } from './cef.ts';
 import { discoverPlugins } from './plugins.ts';
 import { BUILD_DIR, DIST, ROOT } from './workspace.ts';
 
@@ -125,6 +126,14 @@ async function shellOf(m: Meta, target: 'macos' | 'windows' | 'linux', arch: Tar
 
 /** 编进应用的第三方代码的许可证，每种包里都要带一份 */
 const notice = () => readFileSync(join(ROOT, 'NOTICE'));
+/** CEF 和 Chromium 的许可证要求随二进制一起发。Windows、Linux 的 cef/ 目录里本来就有，macOS 的框架里没有，单独放 */
+function putCefLicenses(c: CefRuntime, put: (name: string, data: Buffer) => void) {
+  for (const [from, to] of [['LICENSE.txt', 'CEF-LICENSE.txt'], ['CREDITS.html', 'CEF-CREDITS.html']] as const) {
+    const at = [join(c.dir, from), join(c.dir, '..', from)].find(f => existsSync(f));
+    if (!at) throw Error(`CEF 运行时目录里缺 ${from}：${c.dir}。CEF 的许可证要求随程序一起发，用 fetch-cef 重新取一份`);
+    put(to, readFileSync(at));
+  }
+}
 
 // ---------- macOS ----------
 /** 两种芯片的程序拼成一个通用二进制。每一片从 16 KB 边界开始：Apple 芯片的内存页是 16 KB，不对齐系统拒绝启动 */
@@ -149,7 +158,7 @@ export function fatMacho(slices: Buffer[]): Buffer {
   return Buffer.concat(parts);
 }
 async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: string, log: Log): Promise<string[]> {
-  const bundlePlugins: { fileName: string; entrySymbol: string; bytes: Buffer }[] = [];
+  const bundlePlugins: { fileName: string; entrySymbol: string; bytes: Buffer }[] = [], cef: CefRuntime[] = [];
   if (arch === 'universal') {
     const x64List = discoverPlugins(m.app.dir, 'macos', 'x64', m.plugins);
     const armList = discoverPlugins(m.app.dir, 'macos', 'arm64', m.plugins);
@@ -160,10 +169,12 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
       const px = x64List[i]!, pa = armList[i]!;
       bundlePlugins.push({ fileName: pa.fileName, entrySymbol: pa.entrySymbol, bytes: fatMacho([px.bytes, pa.bytes]) });
     }
+    const cx = findCef(x64List, 'macos', 'x64'), ca = findCef(armList, 'macos', 'arm64');
+    if (cx && ca) cef.push(needCef(cx, 'macos', 'x64'), needCef(ca, 'macos', 'arm64'));
   } else {
-    for (const p of discoverPlugins(m.app.dir, 'macos', arch, m.plugins)) {
-      bundlePlugins.push({ fileName: p.fileName, entrySymbol: p.entrySymbol, bytes: p.bytes });
-    }
+    const list = discoverPlugins(m.app.dir, 'macos', arch, m.plugins), c = findCef(list, 'macos', arch);
+    for (const p of list) bundlePlugins.push({ fileName: p.fileName, entrySymbol: p.entrySymbol, bytes: p.bytes });
+    if (c) cef.push(needCef(c, 'macos', arch));
   }
   const embedInExe = bundlePlugins.length === 0;
   const exe = arch === 'universal'
@@ -192,6 +203,10 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
   }
   put('Contents/Resources/AppIcon.icns', icns(m.icon));
   put('Contents/Resources/NOTICE.txt', notice());
+  if (cef.length) {
+    assembleMacCef({ app, name: fileName(m.title), appId: m.appId, version: core(m.version), slices: cef, fat: fatMacho, plist, xml });
+    putCefLicenses(cef[0]!, (name, data) => put(`Contents/Resources/${name}`, data));
+  }
 
   const stem = `${m.bin}-${m.version}-macos-${arch}`, mac = process.platform === 'darwin', id = process.env.KUAW_APPLE_SIGN_IDENTITY?.trim() || '-', real = id !== '-', notary = process.env.KUAW_APPLE_NOTARY_PROFILE?.trim();
   if (!mac && (real || notary)) throw Error('Developer ID 签名和公证只能在 macOS 上做');
@@ -199,6 +214,11 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
   if (mac) {
     for (const bp of bundlePlugins) {
       run('codesign', ['--force', '-s', id, ...(real ? ['--timestamp'] : []), join(app, 'Contents/PlugIns', bp.fileName)], `签名插件 ${bp.fileName} `);
+    }
+    if (cef.length) {
+      const ent = join(tmp, 'cef-helper.entitlements');
+      writeFileSync(ent, plist(`<dict>\n${CEF_ENTITLEMENTS.map(k => `  <key>${k}</key><true/>`).join('\n')}\n</dict>`));
+      signMacCef(app, ent, (path, extra, what) => run('codesign', ['--force', '-s', id, ...(real ? ['--options', 'runtime', '--timestamp'] : []), ...extra, path], what));
     }
     const entArgs: string[] = [];
     if (m.js === 'jsc') {
@@ -213,7 +233,7 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
   const dmg = join(out, `${stem}.dmg`), stage = join(tmp, 'dmg');
   if (mac) {
     mkdirSync(stage);
-    cpSync(app, join(stage, basename(app)), { recursive: true });
+    cpSync(app, join(stage, basename(app)), { recursive: true, verbatimSymlinks: true });
     symlinkSync('/Applications', join(stage, 'Applications')); // 打开 dmg 直接往旁边一拖就装好
     const r = spawnSync('hdiutil', ['create', '-volname', m.title, '-srcfolder', stage, '-ov', '-format', 'UDZO', dmg], { encoding: 'utf8' });
     if (r.status === 0) {
@@ -235,7 +255,7 @@ async function macos(m: Meta, arch: TargetArch | 'universal', out: string, tmp: 
 }
 
 // ---------- Windows ----------
-async function windows(m: Meta, out: string, tmp: string): Promise<string[]> {
+async function windows(m: Meta, out: string, tmp: string, log: Log): Promise<string[]> {
   const [a = 0, b = 0, c = 0] = core(m.version).split('.').map(Number), stem = `${m.bin}-${m.version}-windows-x64`, exe = join(out, `${stem}.exe`);
   const res = { icons: icoImages(m.icon), version: [a, b, c, 0] as [number, number, number, number], strings: { FileDescription: m.title, ProductName: m.title, FileVersion: m.version, ProductVersion: m.version, LegalCopyright: m.copyright, OriginalFilename: `${m.bin}.exe` } };
   const shell = join(tmp, 'shell.exe'); // 先给空壳写资源，再封 JS，顺序不能反（见 pe-resource.ts）
@@ -248,12 +268,16 @@ async function windows(m: Meta, out: string, tmp: string): Promise<string[]> {
     const r = spawnSync(cmd, { shell: true, encoding: 'utf8' });
     if (r.status !== 0) throw Error(`Windows 签名失败（KUAW_WIN_SIGN_CMD 退出码 ${r.status}）\n${r.stdout}${r.stderr}`);
   }
-  const z = join(out, `${stem}.zip`);
-  writeFileSync(z, zip([{ name: `${m.bin}.exe`, data: readFileSync(exe), mode: 0o755 }, { name: 'NOTICE.txt', data: notice() }]));
+  const z = join(out, `${stem}.zip`), cef = findCef(discoverPlugins(m.app.dir, 'windows', 'x64', m.plugins), 'windows', 'x64');
+  const beside = cef ? cefEntries(needCef(cef, 'windows', 'x64'), 'windows', 'cef/') : [];
+  if (cef) log('  用了 CEF：发给用户的是 .zip，里面程序和 cef/ 目录要放在一起。单独拿走 .exe 会退回系统 WebView');
+  writeFileSync(z, zip([{ name: `${m.bin}.exe`, data: readFileSync(exe), mode: 0o755 }, { name: 'NOTICE.txt', data: notice() }, ...beside]));
   return [exe, z];
 }
 
 // ---------- Linux ----------
+/** libcef.so 直接链接的系统库。带 t64 的是 Ubuntu 24.04、Debian 13 起改的名字 */
+const CEF_DEB_DEPENDS = 'libnss3, libnspr4, libdbus-1-3, libexpat1, libgbm1, libx11-6, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxkbcommon0, libxrandr2, libasound2t64 | libasound2, libatk1.0-0t64 | libatk1.0-0, libatk-bridge2.0-0t64 | libatk-bridge2.0-0, libatspi2.0-0t64 | libatspi2.0-0, libcups2t64 | libcups2';
 async function linux(m: Meta, arch: TargetArch, out: string, tmp: string): Promise<string[]> {
   const exe = await program(m, 'linux', arch, tmp), png = m.icon.png(256), deb = arch === 'x64' ? 'amd64' : 'arm64';
   // -- %u：点自定义链接时把链接传进来。-- 不能省，见 native/core/launch.c 的 launch_links
@@ -265,6 +289,9 @@ async function linux(m: Meta, arch: TargetArch, out: string, tmp: string): Promi
     { name: `usr/share/icons/hicolor/256x256/apps/${m.bin}.png`, data: png },
     { name: `usr/share/doc/${m.bin}/NOTICE.txt`, data: notice() },
   ];
+  const c = findCef(discoverPlugins(m.app.dir, 'linux', arch, m.plugins), 'linux', arch), cef = c ? cefEntries(needCef(c, 'linux', arch), 'linux', '') : [];
+  // chrome-sandbox 要归 root 且带 setuid，普通用户的网页进程才进得了沙盒。Chrome 自己的 .deb 也是这样
+  files.push(...cef.map(e => ({ ...e, name: `usr/lib/${m.bin}/cef/${e.name}`, ...(e.name === 'chrome-sandbox' ? { mode: 0o4755 } : {}) })));
   const dirs = [...new Set(files.flatMap(f => f.name.split('/').slice(0, -1).map((_, i, a) => `${a.slice(0, i + 1).join('/')}/`)))].sort(); // 目录要写全：dpkg 不会自己建，最小化安装的系统上没有 hicolor 目录
   const none = Buffer.alloc(0), control = `Package: ${m.bin}
 Version: ${m.version.replace('-', '~')}
@@ -272,7 +299,7 @@ Section: utils
 Priority: optional
 Architecture: ${deb}
 Installed-Size: ${Math.ceil(files.reduce((s, f) => s + f.data.length, 0) / 1024)}
-Depends: libc6 (>= 2.28), libgtk-4-1
+Depends: libc6 (>= 2.28), libgtk-4-1${c ? `, ${CEF_DEB_DEPENDS}` : ''}
 Recommends: libcurl4${m.app.protocols.length ? ', desktop-file-utils' : ''}
 Maintainer: ${m.maintainer}
 Description: ${m.description}
@@ -284,7 +311,7 @@ Description: ${m.description}
     { name: 'control.tar.gz', data: tgz([{ name: './', data: none }, { name: './control', data: Buffer.from(control) }, { name: './md5sums', data: Buffer.from(md5) }]) },
     { name: 'data.tar.gz', data: tgz([{ name: './', data: none }, ...dirs.map(name => ({ name: `./${name}`, data: none })), ...files.map(f => ({ ...f, name: `./${f.name}` }))]) },
   ]));
-  writeFileSync(tar, tgz([{ name: `${stem}/${m.bin}`, data: exe, mode: 0o755 }, { name: `${stem}/${m.appId}.desktop`, data: desktop }, { name: `${stem}/${m.bin}.png`, data: png }, { name: `${stem}/NOTICE.txt`, data: notice() }]));
+  writeFileSync(tar, tgz([{ name: `${stem}/${m.bin}`, data: exe, mode: 0o755 }, { name: `${stem}/${m.appId}.desktop`, data: desktop }, { name: `${stem}/${m.bin}.png`, data: png }, { name: `${stem}/NOTICE.txt`, data: notice() }, ...cef.map(e => ({ ...e, name: `${stem}/cef/${e.name}` }))]));
   return [debFile, tar];
 }
 
@@ -399,7 +426,7 @@ export async function release(opts: ReleaseOptions): Promise<{ out: string; file
   mkdirSync(join(BUILD_DIR, 'gen'), { recursive: true });
   const tmp = mkdtempSync(join(BUILD_DIR, 'gen/release-')), made: string[] = [], skipped: string[] = [];
   const jobs: Record<Target, (t: string) => Promise<string[]>> = {
-    macos: t => macos(m, arch === 'universal' ? arch : one('macos'), out, t, log), windows: t => windows(m, out, t), linux: t => linux(m, one('linux'), out, t),
+    macos: t => macos(m, arch === 'universal' ? arch : one('macos'), out, t, log), windows: t => windows(m, out, t, log), linux: t => linux(m, one('linux'), out, t),
     ios: t => ios(m, out, t, opts.prebuiltIos, log), android: t => android(m, out, t, opts.prebuiltAndroid, log),
   };
   try {
