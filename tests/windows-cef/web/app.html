@@ -1,0 +1,32 @@
+<!doctype html><html><head><meta charset="utf-8"><title>加载中</title><style>
+html,body{margin:0;height:100%;font:13px system-ui}
+#app{display:grid;grid-template-columns:180px 1fr 220px;grid-template-rows:32px 1fr;height:100%}
+#bar{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;background:#1f2937;color:#fff;padding:0 10px}
+#side{background:#f3f4f6;display:flex;flex-direction:column;gap:8px;padding:8px}#side input,#side select{width:100%;box-sizing:border-box;font-size:14px}
+#ed{min-width:0}#art{background:#111827}canvas{display:block}
+</style></head><body><div id="app"><div id="bar"><b>工作台</b><span id="st"></span></div>
+<div id="side"><input id="inp" placeholder="在这里打拼音"><select id="sel"><option>选项一</option><option>选项二</option><option>选项三</option></select><a href="/two">去第二页</a><i>右键试试这里</i></div>
+<div id="ed"></div><div id="art"><canvas id="c2" width="220" height="120"></canvas><canvas id="gl" width="220" height="160"></canvas></div></div>
+<script src="/monaco/vs/loader.js"></script><script>
+var R=window.R={},log=window.log=[];
+['keydown','beforeinput','input','compositionstart','compositionupdate','compositionend','contextmenu','change','mousedown'].forEach(function(t){document.addEventListener(t,function(e){log.push(t+':'+(e.key||e.data||(e.target&&(e.target.id||e.target.className))||''))},true)});
+var bx=function(e){var r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};
+window.layoutNow=function(){return {side:bx(side),ed:bx(ed),art:bx(art),bar:bx(bar),w:innerWidth,h:innerHeight,dpr:devicePixelRatio}};
+var show=function(){st.textContent=innerWidth+' x '+innerHeight+' @'+devicePixelRatio};show();addEventListener('resize',function(){log.push('resize:'+innerWidth+'x'+innerHeight+'@'+devicePixelRatio);show()});
+var g=c2.getContext('2d');g.fillStyle='#ff8800';g.fillRect(0,0,220,120);g.fillStyle='#fff';g.font='20px sans-serif';g.fillText('Canvas 中文',20,60);R.canvas2d=Array.from(g.getImageData(3,3,1,1).data);
+var gl=document.getElementById('gl').getContext('webgl2',{preserveDrawingBuffer:true});
+if(gl){var S=function(t,s){var x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);return x},p=gl.createProgram();
+gl.attachShader(p,S(gl.VERTEX_SHADER,'#version 300 es\nin vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'));gl.attachShader(p,S(gl.FRAGMENT_SHADER,'#version 300 es\nprecision mediump float;out vec4 o;void main(){o=vec4(0.,.6,1.,1.);}'));gl.linkProgram(p);gl.useProgram(p);
+gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,0,1]),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.drawArrays(gl.TRIANGLES,0,3);var px=new Uint8Array(4);gl.readPixels(110,60,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);R.webgl=Array.from(px);var di=gl.getExtension('WEBGL_debug_renderer_info');R.renderer=di?gl.getParameter(di.UNMASKED_RENDERER_WEBGL):''}
+R.ua=navigator.userAgent;R.layout=layoutNow();
+require.config({paths:{vs:'/monaco/vs'}});
+require(['vs/editor/editor.main'],function(){
+var lines=['// 真的 Monaco'];for(var i=0;i<20000;i++)lines.push('export const value'+i+': number = compute('+i+', "中文 '+i+'");');
+var t0=performance.now();window.ed1=monaco.editor.create(ed,{value:lines.join('\n'),language:'typescript',automaticLayout:true,theme:'vs-dark',minimap:{enabled:true}});R.createMs=Math.round(performance.now()-t0);R.lineCount=ed1.getModel().getLineCount();
+var n=0,iv=setInterval(function(){n++;var kinds=new Set();document.querySelectorAll('.view-line span[class^=mtk]').forEach(function(e){kinds.add(e.className)});
+if(kinds.size>2||n>300){clearInterval(iv);R.tokenKinds=kinds.size;R.viewLines=document.querySelectorAll('.view-line').length;document.title='Monaco 就绪';kuaw.postMessage('monaco-ready')}},20);
+});
+window.scrollTest=function(){var n=0,t=performance.now(),worst=0,last=t;(function f(now){if(now-last>worst)worst=now-last;last=now;ed1.setScrollTop(n*400);if(++n<60)requestAnimationFrame(f);else window.scrolled={fps:+(60000/(performance.now()-t)).toFixed(1),worst:+worst.toFixed(1),top:ed1.getVisibleRanges()[0].startLineNumber}})(t)};
+window.got=0;window.bad=0;kuaw.onMessage(function(s){if(s[0]!=='#')return;if(+s.slice(1)!==got)bad++;got++;kuaw.postMessage(s)});
+</script></body></html>
