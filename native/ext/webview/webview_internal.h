@@ -8,6 +8,7 @@
 #endif
 #include "kuaw.h"
 #include "kuaw_ext.h"
+#include "kuaw_webview_sidecar.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -37,7 +38,7 @@
 
 #define KUAW_WV_MAX 32
 #define KUAW_WV_HIST_MAX 32
-#define KUAW_WV_MSGQ_MAX 16
+#define KUAW_WV_MSGQ_MAX 4096 // 还没交给网页的消息最多积压这么多条，再多就让 postMessage 报错，不悄悄丢
 #define KUAW_WV_ERR_PREFIX "__KUAW_WV_ERR__:"
 #define KUAW_WV_ERR_PREFIX_LEN 16u
 
@@ -192,53 +193,17 @@ static bool wv_has_http_scheme(const char *u, bool *is_https_out) {
 
 // ---------- 注入到 WebView 文档起点的统一 window.kuaw 桥接脚本 ----------
 #if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
-static const char *KUAW_BRIDGE_JS_WEBKIT =
-  "(function(){"
-  "if(window.kuaw&&window.kuaw.__bridged)return;"
-  "var ls=[];"
-  "window.kuaw={"
-  "__bridged:true,"
-  "postMessage:function(m){"
-  "var s=typeof m==='string'?m:JSON.stringify(m===undefined?null:m);"
+static const char *KUAW_BRIDGE_JS_WEBKIT = KUAW_WV_BRIDGE_JS(
   "if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.kuaw){"
   "window.webkit.messageHandlers.kuaw.postMessage(s===undefined?'null':s);"
-  "}"
-  "},"
-  "onMessage:function(fn){"
-  "if(typeof fn==='function')ls.push(fn);"
-  "return function(){var i=ls.indexOf(fn);if(i>=0)ls.splice(i,1);};"
-  "},"
-  "_deliver:function(s){"
-  "for(var i=0;i<ls.length;i++){try{ls[i](s);}catch(_){}}"
-  "try{window.dispatchEvent(new MessageEvent('kuaw-message',{data:s}));}catch(_){}"
-  "}"
-  "};"
-  "})();";
+  "}");
 #endif
 
 #ifdef _WIN32
-static const char *KUAW_BRIDGE_JS_WV2 =
-  "(function(){"
-  "if(window.kuaw&&window.kuaw.__bridged)return;"
-  "var ls=[];"
-  "window.kuaw={"
-  "__bridged:true,"
-  "postMessage:function(m){"
-  "var s=typeof m==='string'?m:JSON.stringify(m===undefined?null:m);"
+static const char *KUAW_BRIDGE_JS_WV2 = KUAW_WV_BRIDGE_JS(
   "if(window.chrome&&window.chrome.webview){"
   "window.chrome.webview.postMessage(s===undefined?'null':s);"
-  "}"
-  "},"
-  "onMessage:function(fn){"
-  "if(typeof fn==='function')ls.push(fn);"
-  "return function(){var i=ls.indexOf(fn);if(i>=0)ls.splice(i,1);};"
-  "},"
-  "_deliver:function(s){"
-  "for(var i=0;i<ls.length;i++){try{ls[i](s);}catch(_){}}"
-  "try{window.dispatchEvent(new MessageEvent('kuaw-message',{data:s}));}catch(_){}"
-  "}"
-  "};"
-  "})();";
+  "}");
 #endif
 
 // 将任意用户 JS 代码包装为始终返回 JSON 字符串（或 KUAW_WV_ERR_PREFIX 纯 ASCII 前缀）的同步 IIFE
@@ -399,6 +364,9 @@ typedef struct WvSlot {
   bool used;
   uint32_t id;
   uint32_t node_id;
+  uint32_t surface_id;              // 外挂内核把画面贴到哪个 <surface>，见 attach
+  const struct WvBackendOps *ops;   // 创建它的那个后端。之后所有操作都找它，不再按平台重新选
+  const KuawWvSidecarBackendV1 *sc; // ops 是 WV_SIDECAR_OPS 时，具体是哪个外挂内核
   char *url;
   char *base_url;
   char *title;
@@ -418,8 +386,8 @@ typedef struct WvSlot {
   uint32_t load_count;
   float box[4];
   float clip[4];
-  char *msg_q[KUAW_WV_MSGQ_MAX];
-  uint32_t msg_q_count;
+  char **msg_q; // 按需增长
+  uint32_t msg_q_count, msg_q_cap;
   WvHistEntry hist[KUAW_WV_HIST_MAX];
   int hist_len;
   int hist_idx;
@@ -475,11 +443,37 @@ static void wv_clear_hist_locked(WvSlot *s) {
 }
 
 static void wv_clear_msgq_locked(WvSlot *s) {
-  for (uint32_t i = 0; i < s->msg_q_count; i++) {
-    free(s->msg_q[i]);
-    s->msg_q[i] = NULL;
+  for (uint32_t i = 0; i < s->msg_q_count; i++) free(s->msg_q[i]);
+  free(s->msg_q);
+  s->msg_q = NULL;
+  s->msg_q_count = s->msg_q_cap = 0;
+}
+
+static bool wv_push_msg_locked(WvSlot *s, char *msg) { // 成功后 msg 归队列
+  if (s->msg_q_count == s->msg_q_cap) {
+    uint32_t cap = s->msg_q_cap ? s->msg_q_cap * 2 : 16;
+    char **q = cap <= KUAW_WV_MSGQ_MAX ? (char **)realloc(s->msg_q, cap * sizeof *q) : NULL;
+    if (!q) return false;
+    s->msg_q = q;
+    s->msg_q_cap = cap;
   }
-  s->msg_q_count = 0;
+  s->msg_q[s->msg_q_count++] = msg;
+  return true;
+}
+/** 网页加载好了就把积压的消息整批取走，数组和每条消息都由调用方 free */
+static char **wv_take_msgs(uint32_t wv_id, uint32_t *n) {
+  char **q = NULL;
+  *n = 0;
+  wv_mu_lock(&g_wv_mu);
+  WvSlot *s = wv_find_locked(wv_id);
+  if (s && s->loaded) {
+    q = s->msg_q;
+    *n = s->msg_q_count;
+    s->msg_q = NULL;
+    s->msg_q_count = s->msg_q_cap = 0;
+  }
+  wv_mu_unlock(&g_wv_mu);
+  return q;
 }
 
 static void wv_free_fields_locked(WvSlot *s) {
@@ -496,65 +490,32 @@ static void wv_free_fields_locked(WvSlot *s) {
 }
 
 // ---------- 事件发射（调用时绝不持有 g_wv_mu） ----------
-static void wv_emit_message(uint32_t id, uint32_t node_id, const char *data) {
+// {"id":…,"nodeId":…,"<k1>":"<v1>","<k2>":"<v2>"}；nav 是 0 不带历史状态，否则 bit1 = 能后退、bit2 = 能前进
+static void wv_emit(uint32_t id, uint32_t node_id, const char *ev, const char *k1, const char *v1, const char *k2, const char *v2, int nav) {
   const KuawExtHostApi *h = g_wv_host;
   if (!h || !h->emit_event || g_wv_shutting_down) return;
   WvStr j = {0};
-  char hdr[80];
-  snprintf(hdr, sizeof hdr, "{\"id\":%u,\"nodeId\":%u,\"data\":", id, node_id);
-  wvs_add(&j, hdr);
-  wvs_add_json_str(&j, data ? data : "");
+  char b[96];
+  snprintf(b, sizeof b, "{\"id\":%u,\"nodeId\":%u,\"%s\":", id, node_id, k1);
+  wvs_add(&j, b);
+  wvs_add_json_str(&j, v1);
+  if (k2) {
+    snprintf(b, sizeof b, ",\"%s\":", k2);
+    wvs_add(&j, b);
+    wvs_add_json_str(&j, v2);
+  }
+  if (nav) {
+    snprintf(b, sizeof b, ",\"canGoBack\":%s,\"canGoForward\":%s", nav & 2 ? "true" : "false", nav & 4 ? "true" : "false");
+    wvs_add(&j, b);
+  }
   wvs_add_ch(&j, '}');
-  if (j.b) h->emit_event("webview", "message", j.b, j.len);
+  if (j.b) h->emit_event("webview", ev, j.b, j.len);
   wvs_free(&j);
 }
-
-static void wv_emit_load(uint32_t id, uint32_t node_id, const char *url, const char *title, bool back, bool fwd) {
-  const KuawExtHostApi *h = g_wv_host;
-  if (!h || !h->emit_event || g_wv_shutting_down) return;
-  WvStr j = {0};
-  char hdr[80];
-  snprintf(hdr, sizeof hdr, "{\"id\":%u,\"nodeId\":%u,\"url\":", id, node_id);
-  wvs_add(&j, hdr);
-  wvs_add_json_str(&j, url ? url : "");
-  wvs_add(&j, ",\"title\":");
-  wvs_add_json_str(&j, title ? title : "");
-  char tail[80];
-  snprintf(tail, sizeof tail, ",\"canGoBack\":%s,\"canGoForward\":%s}", back ? "true" : "false", fwd ? "true" : "false");
-  wvs_add(&j, tail);
-  if (j.b) h->emit_event("webview", "load", j.b, j.len);
-  wvs_free(&j);
-}
-
-static void wv_emit_title(uint32_t id, uint32_t node_id, const char *title, const char *url) {
-  const KuawExtHostApi *h = g_wv_host;
-  if (!h || !h->emit_event || g_wv_shutting_down) return;
-  WvStr j = {0};
-  char hdr[80];
-  snprintf(hdr, sizeof hdr, "{\"id\":%u,\"nodeId\":%u,\"title\":", id, node_id);
-  wvs_add(&j, hdr);
-  wvs_add_json_str(&j, title ? title : "");
-  wvs_add(&j, ",\"url\":");
-  wvs_add_json_str(&j, url ? url : "");
-  wvs_add_ch(&j, '}');
-  if (j.b) h->emit_event("webview", "title", j.b, j.len);
-  wvs_free(&j);
-}
-
-static void wv_emit_error(uint32_t id, uint32_t node_id, const char *url, const char *err_msg) {
-  const KuawExtHostApi *h = g_wv_host;
-  if (!h || !h->emit_event || g_wv_shutting_down) return;
-  WvStr j = {0};
-  char hdr[80];
-  snprintf(hdr, sizeof hdr, "{\"id\":%u,\"nodeId\":%u,\"url\":", id, node_id);
-  wvs_add(&j, hdr);
-  wvs_add_json_str(&j, url ? url : "");
-  wvs_add(&j, ",\"error\":");
-  wvs_add_json_str(&j, err_msg ? err_msg : "导航失败");
-  wvs_add_ch(&j, '}');
-  if (j.b) h->emit_event("webview", "error", j.b, j.len);
-  wvs_free(&j);
-}
+static void wv_emit_message(uint32_t id, uint32_t node_id, const char *data) { wv_emit(id, node_id, "message", "data", data, NULL, NULL, 0); }
+static void wv_emit_load(uint32_t id, uint32_t node_id, const char *url, const char *title, bool back, bool fwd) { wv_emit(id, node_id, "load", "url", url, "title", title, 1 | back << 1 | fwd << 2); }
+static void wv_emit_title(uint32_t id, uint32_t node_id, const char *title, const char *url) { wv_emit(id, node_id, "title", "title", title, "url", url, 0); }
+static void wv_emit_error(uint32_t id, uint32_t node_id, const char *url, const char *err_msg) { wv_emit(id, node_id, "error", "url", url, "error", err_msg ? err_msg : "导航失败", 0); }
 
 // ---------- 几何与模态遮挡计算（仅在主线程调用） ----------
 // 切到这个 WebView 所在的窗口再干活：父视图、缩放、整页滚动各个窗口都不同。返回原来的窗口，用完还原
@@ -565,14 +526,7 @@ static KWin *wv_goto(uint32_t wv_id) {
   wv_mu_unlock(&g_wv_mu);
   return core_goto(node);
 }
-typedef struct {
-  bool has_box;
-  bool occluded;
-  bool visible;
-  float box[4];
-  float clip[4];
-  float inter[4];
-} WvGeom;
+typedef KuawWvGeom WvGeom;
 
 static WvGeom wv_calc_geom_main(uint32_t node_id) {
   WvGeom g;

@@ -10,6 +10,7 @@ typedef struct {
   const KSurfaceOps *ops;
   void *ud;
   float w, h, scale; // 上次告诉扩展的尺寸
+  uint32_t cursor;
 } Bound;
 static Bound *bound;
 static uint32_t nbound, cap_bound;
@@ -56,13 +57,21 @@ bool core_surface_bind(uint32_t id, const KSurfaceOps *ops, void *ud) {
     }
     b = &bound[nbound++];
   }
-  *b = (Bound){.id = id, .ops = ops, .ud = ud};
+  *b = (Bound){.id = id, .ops = ops, .ud = ud, .cursor = CUR_IBEAM};
   sync_one(id);
   KWin *was = core_goto(id);
   if (id == g_surface && core_win_is_active() && ops->focus) ops->focus(ud, true); // 先拿到焦点、后绑上扩展：补一次
   g_kw = was;
   core_notify_damage(id);
   return true;
+}
+void core_surface_set_cursor(uint32_t id, uint32_t cursor) {
+  Bound *b = find(id);
+  if (b && cursor <= CUR_ROW_RESIZE) b->cursor = cursor;
+}
+int core_surface_cursor(uint32_t id) {
+  Bound *b = find(id);
+  return b ? (int)b->cursor : CUR_IBEAM;
 }
 void core_surface_drop(uint32_t id) { // 节点正在被删：先摘掉再通知，扩展在 drop 里调回来也查不到它了
   if (id == g_surface) g_surface = 0;

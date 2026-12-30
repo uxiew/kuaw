@@ -109,6 +109,10 @@ typedef struct KuawExtHostApi {
   bool (*surface_bind)(uint32_t id, const struct KSurfaceOps *ops, void *ud);
   void (*surface_focus)(uint32_t id);
   void (*surface_damage)(uint32_t id, const float *rect);
+  /** 按名字和版本取另一个扩展在进程内登记的 C 函数表（如外挂浏览器内核用的 "webview.sidecar"），没有就返回 NULL */
+  const void *(*query_service)(const char *name, uint32_t version);
+  /** 鼠标停在这块表面上时用什么光标：0 箭头、1 文字、2 左右拉伸、3 上下拉伸。不调的话一直是文字光标 */
+  void (*surface_cursor)(uint32_t id, uint32_t cursor);
 } KuawExtHostApi;
 
 /** 单次方法调用入参上下文 */
@@ -244,6 +248,8 @@ uint32_t kuaw_ext_count(void);
 bool kuaw_ext_has(const char *name);
 size_t kuaw_ext_list_json(char *out, size_t cap);
 void kuaw_ext_set_event_sink(KuawExtEventSinkFn sink);
+/** 给编进宿主的扩展用：登记一张进程内函数表，动态插件通过 host->query_service 取。table 要一直有效 */
+void kuaw_ext_provide_service(const char *name, uint32_t version, const void *table);
 void kuaw_ext_set_js_lifecycle(void (*quiesce_fn)(void), void (*dispose_fn)(void));
 bool kuaw_ext_call_sync(const char *ext_name, const char *method_name, const char *text, size_t text_len,
                         const uint8_t *input, size_t input_len, KuawExtResult *out_res);

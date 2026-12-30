@@ -666,6 +666,8 @@ static inline bool is_surface(const Node *n) { return n->kind == K_SURFACE; }
 #define g_surface (g_kw->surface) // 当前窗口里拿着键盘焦点的表面，0 = 没有。和 g_field 不会同时有
 bool core_surface_bind(uint32_t id, const KSurfaceOps *ops, void *ud); // ops 为 NULL 是解绑；false = 不是表面节点
 void core_surface_focus(uint32_t id);                                  // 0 = 收起焦点
+void core_surface_set_cursor(uint32_t id, uint32_t cursor);             // CUR_*
+int core_surface_cursor(uint32_t id);
 void core_surface_sync(void);                                          // 布局之后调：尺寸变了告诉扩展，藏起来了收焦点
 void core_surface_paint(uint32_t id, void *g, const float dirty[4], float alpha);
 void core_surface_damage(uint32_t id, const float *r); // 标记内容区里的一块要重画；r 为 NULL 是整块
@@ -678,6 +680,7 @@ bool core_surface_caret(float out[4]); // 窗口坐标
 #define g_surface 0u
 static inline bool is_surface(const Node *n) { (void)n; return false; }
 static inline void core_surface_focus(uint32_t id) { (void)id; }
+static inline int core_surface_cursor(uint32_t id) { (void)id; return CUR_IBEAM; }
 static inline void core_surface_sync(void) {}
 static inline void core_surface_paint(uint32_t id, void *g, const float dirty[4], float alpha) { (void)id; (void)g; (void)dirty; (void)alpha; }
 static inline int core_surface_key(const KKey *k) { (void)k; return SURF_KEY_APP; }

@@ -13,6 +13,11 @@
 #include "webview_android.h"
 #endif
 #include "webview_headless.h"
+#include "webview_sidecar.h"
+
+// 这个文件编进每个标准基底。头文件里的内联函数在三十来个地方各展开一份要多 1 KB 多，所以包成真函数
+__attribute__((noinline)) static void wv_ok(KuawExtCall *call, KuawExtResult *res, const char *s) { kuaw_ext_ok_cstr(res, call->host, s); }
+__attribute__((noinline)) static void wv_fail(KuawExtCall *call, KuawExtResult *res, const char *why) { kuaw_ext_err(res, call->host, why); }
 
 static const char *wv_platform_name(uint32_t p) {
   switch (p) {
@@ -40,61 +45,74 @@ static const WvBackendOps *wv_select_backend(uint32_t plat) {
   return NULL;
 }
 
-static const char *wv_backend_info(uint32_t p, bool *native_avail) {
-  const WvBackendOps *ops = wv_select_backend(p);
-  if (!ops) {
-    *native_avail = false;
-    return "unavailable";
+static bool wv_word(const char *w, size_t n, const char *lit) { return n == strlen(lit) && !memcmp(w, lit, n); }
+
+// 按 <WebView backend="…"> 选内核：auto 是“桌面上装了能用的外挂内核就用它，否则用系统的”，点名的必须能用，不能用就把原因写进 why 并返回 NULL。
+// iOS、Android 不看 want，永远用系统内核：App Store 审核条款 2.5.6 不许 iOS 应用自带浏览器内核
+static const WvBackendOps *wv_route(uint32_t plat, const char *want, size_t n, bool load, const KuawWvSidecarBackendV1 **sc, char *why, size_t cap) {
+  const WvBackendOps *sys = wv_select_backend(plat);
+  const KuawWvSidecarBackendV1 *all[WV_SC_MAX], *best = NULL;
+  bool any = !n || wv_word(want, n, "auto");
+  *sc = NULL;
+  why[0] = 0;
+  if (!sc_platform_ok(plat) || wv_word(want, n, "system") || (any && plat == KUAW_EXT_UI_HEADLESS)) return sys;
+  wv_mu_lock(&g_wv_mu);
+  memcpy(all, g_wv_sc, sizeof all);
+  wv_mu_unlock(&g_wv_mu);
+  for (int i = 0; i < WV_SC_MAX; i++) {
+    const KuawWvSidecarBackendV1 *b = all[i];
+    if (!b || (any ? b->auto_rank <= (best ? best->auto_rank : 0) : !wv_word(want, n, b->name))) continue;
+    if (b->probe(plat, load, why, cap)) best = b;
   }
-  *native_avail = ops->is_available ? ops->is_available(p) : false;
-  return ops->name;
+  *sc = best;
+  if (best) return &WV_SIDECAR_OPS;
+  if (any) return sys;
+  if (!why[0]) snprintf(why, cap, "没有安装 %.*s 内核：先 pnpm add @kuaw-ext/webview-%.*s", (int)(n < 16 ? n : 16), want, (int)(n < 16 ? n : 16), want);
+  return NULL;
+}
+
+static const WvBackendOps *wv_ops_of(uint32_t id) {
+  wv_mu_lock(&g_wv_mu);
+  WvSlot *s = wv_find_locked(id);
+  const WvBackendOps *ops = s ? s->ops : NULL;
+  wv_mu_unlock(&g_wv_mu);
+  return ops;
 }
 
 static void wv_destroy_slot_by_id(uint32_t wv_id) {
-  const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
-  uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
   void *n_clip = NULL, *n_wv = NULL, *n_aux = NULL;
-  bool found = false;
+  const WvBackendOps *ops = NULL;
 
   wv_mu_lock(&g_wv_mu);
   WvSlot *s = wv_find_locked(wv_id);
   if (s) {
-    found = true;
+    ops = s->ops;
     n_clip = s->native_clip;
     n_wv = s->native_wv;
     n_aux = s->native_aux;
     wv_free_fields_locked(s);
   }
   wv_mu_unlock(&g_wv_mu);
-  if (!found) return;
-
-  const WvBackendOps *ops = wv_select_backend(plat);
-  if (ops && ops->destroy_handles) {
-    ops->destroy_handles(ui, n_clip, n_wv, n_aux);
-  }
+  if (ops && ops->destroy_handles) ops->destroy_handles(kuaw_ext_get_ui_bridge(), n_clip, n_wv, n_aux);
 }
 
 static void wv_on_ui_sync(void) {
   if (!g_wv_lock_ready || g_wv_shutting_down) return;
-  const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
-  uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
-
   uint32_t ids[KUAW_WV_MAX];
   uint32_t nodes[KUAW_WV_MAX];
+  const WvBackendOps *ops[KUAW_WV_MAX];
   uint32_t cnt = 0;
   wv_mu_lock(&g_wv_mu);
   for (int i = 0; i < KUAW_WV_MAX; i++) {
     if (g_wvs[i].used) {
       ids[cnt] = g_wvs[i].id;
       nodes[cnt] = g_wvs[i].node_id;
-      cnt++;
+      ops[cnt++] = g_wvs[i].ops;
     }
   }
   wv_mu_unlock(&g_wv_mu);
-  if (!cnt) return;
-
-  const WvBackendOps *ops = wv_select_backend(plat);
-  if (ops && ops->sync_all) ops->sync_all(ui, ids, nodes, cnt);
+  for (uint32_t i = 0; i < cnt; i++)
+    if (ops[i] && ops[i]->sync_all) ops[i]->sync_all(kuaw_ext_get_ui_bridge(), &ids[i], &nodes[i], 1);
 }
 
 static void wv_on_node_drop(uint32_t node_id) {
@@ -117,7 +135,7 @@ static bool wv_parse_id_line(KuawExtCall *call, uint32_t *id_out, const char **r
   const char *nl = (const char *)memchr(t, '\n', tl);
   size_t l1 = nl ? (size_t)(nl - t) : tl;
   if (!l1 || l1 > 20) {
-    kuaw_ext_err(res, call->host, "缺少有效的 WebView 实例 ID");
+    wv_fail(call, res, "缺少有效的 WebView 实例 ID");
     return false;
   }
   char ib[24];
@@ -125,7 +143,7 @@ static bool wv_parse_id_line(KuawExtCall *call, uint32_t *id_out, const char **r
   ib[l1] = 0;
   uint32_t id = (uint32_t)strtoul(ib, NULL, 10);
   if (!id) {
-    kuaw_ext_err(res, call->host, "WebView 实例 ID 非法");
+    wv_fail(call, res, "WebView 实例 ID 非法");
     return false;
   }
   *id_out = id;
@@ -138,8 +156,11 @@ static void wv_method_info(KuawExtCall *call, KuawExtResult *res) {
   wv_ensure_lock();
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
   uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
-  bool nat = false;
-  const char *backend = wv_backend_info(plat, &nat);
+  char why[8];
+  const KuawWvSidecarBackendV1 *sc = NULL;
+  const WvBackendOps *ops = wv_route(plat, "", 0, false, &sc, why, sizeof why);
+  const char *backend = sc ? sc->name : ops ? ops->name : "unavailable";
+  bool nat = sc || (ops && ops->is_available && ops->is_available(plat));
   uint32_t active = 0;
   wv_mu_lock(&g_wv_mu);
   for (int i = 0; i < KUAW_WV_MAX; i++) if (g_wvs[i].used) active++;
@@ -147,7 +168,20 @@ static void wv_method_info(KuawExtCall *call, KuawExtResult *res) {
   char buf[256];
   snprintf(buf, sizeof buf, "{\"backend\":\"%s\",\"nativeAvailable\":%s,\"platform\":\"%s\",\"instances\":%u}",
            backend, nat ? "true" : "false", wv_platform_name(plat), active);
-  kuaw_ext_ok_cstr(res, call->host, buf);
+  wv_ok(call, res, buf);
+}
+
+static void wv_fence_on_main(void *ud) { wv_wait_complete((WvWaitTask *)ud, true, ""); }
+/** 等主线程把已经提交的帧执行完。节点编号会马上复用：新 WebView 用的可能就是上一个刚还回来的号，
+ *  不等的话主线程稍后才执行到“删旧节点”，按编号一找，删掉的是新的这个 */
+static void wv_fence(const KuawExtUiBridge *ui) {
+  WvWaitTask *t = ui && ui->run_on_main ? wv_wait_new(0, "") : NULL;
+  if (!t) return;
+  ui->run_on_main(wv_fence_on_main, t);
+  wv_mu_lock(&t->mu);
+  if (!t->done && !g_wv_shutting_down) (void)wv_cv_wait_ms(&t->cv, &t->mu, 2000u);
+  wv_mu_unlock(&t->mu);
+  wv_wait_release(t);
 }
 
 static void wv_method_create(KuawExtCall *call, KuawExtResult *res) {
@@ -159,7 +193,7 @@ static void wv_method_create(KuawExtCall *call, KuawExtResult *res) {
   const char *tab = (const char *)memchr(t, '\t', (size_t)(l1_end - t));
   size_t id_len = tab ? (size_t)(tab - t) : (size_t)(l1_end - t);
   if (!id_len || id_len > 20) {
-    kuaw_ext_err(res, call->host, "WebView create 缺少宿主节点 ID");
+    wv_fail(call, res, "WebView create 缺少宿主节点 ID");
     return;
   }
   char nb[24];
@@ -167,10 +201,13 @@ static void wv_method_create(KuawExtCall *call, KuawExtResult *res) {
   nb[id_len] = 0;
   uint32_t node_id = (uint32_t)strtoul(nb, NULL, 10);
   if (!node_id || node_id == 1u) {
-    kuaw_ext_err(res, call->host, "WebView 必须挂载在具体子容器节点上（nodeId > 1）");
+    wv_fail(call, res, "WebView 必须挂载在具体子容器节点上（nodeId > 1）");
     return;
   }
-  char *ua = tab ? wv_dup_n(tab + 1, (size_t)(l1_end - (tab + 1))) : wv_dup("");
+  const char *ua0 = tab ? tab + 1 : l1_end; // 第一行：节点号 \t UA \t 内核名
+  const char *tab2 = (const char *)memchr(ua0, '\t', (size_t)(l1_end - ua0));
+  char *ua = wv_dup_n(ua0, (size_t)((tab2 ? tab2 : l1_end) - ua0));
+  const char *want = tab2 ? tab2 + 1 : l1_end;
   const char *l2 = nl1 ? nl1 + 1 : end;
   const char *nl2 = (l2 < end) ? (const char *)memchr(l2, '\n', (size_t)(end - l2)) : NULL;
   const char *l2_end = nl2 ? nl2 : end;
@@ -188,13 +225,18 @@ static void wv_method_create(KuawExtCall *call, KuawExtResult *res) {
 
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
   uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
-  const WvBackendOps *ops = wv_select_backend(plat);
+  char why[400];
+  const KuawWvSidecarBackendV1 *sc = NULL;
+  const WvBackendOps *ops = wv_route(plat, want, (size_t)(l1_end - want), true, &sc, why, sizeof why);
   if (!ops || (ops->is_available && !ops->is_available(plat))) {
     free(ua); free(url); free(base_url); free(init_js); free(html);
-    kuaw_ext_err(res, call->host, "当前系统缺少原生 WebView 运行时组件");
+    wv_fail(call, res, why[0] ? why : "当前系统缺少原生 WebView 运行时组件");
     return;
   }
+  static bool told;
+  if (why[0] && !told) told = true, call->host->log(why); // auto 退回了系统内核，说一次为什么
 
+  wv_fence(ui);
   uint32_t stale_id = 0;
   wv_mu_lock(&g_wv_mu);
   for (int i = 0; i < KUAW_WV_MAX; i++) {
@@ -217,6 +259,9 @@ static void wv_method_create(KuawExtCall *call, KuawExtResult *res) {
       s->id = g_wv_next_id++;
       if (!s->id) s->id = g_wv_next_id++;
       s->node_id = node_id;
+      s->ops = ops;
+      s->sc = sc;
+      if (sc) s->native_aux = (void *)(uintptr_t)s->id;
       s->user_agent = ua;
       s->url = url;
       s->base_url = base_url;
@@ -234,7 +279,7 @@ static void wv_method_create(KuawExtCall *call, KuawExtResult *res) {
 
   if (!new_id) {
     free(ua); free(url); free(base_url); free(init_js); free(html);
-    kuaw_ext_err(res, call->host, "活跃 WebView 实例数已达上限 (32)");
+    wv_fail(call, res, "活跃 WebView 实例数已达上限 (32)");
     return;
   }
 
@@ -249,9 +294,10 @@ static void wv_method_create(KuawExtCall *call, KuawExtResult *res) {
     wv_mu_unlock(&g_wv_mu);
   }
 
-  char out[24];
-  snprintf(out, sizeof out, "%u", new_id);
-  kuaw_ext_ok_cstr(res, call->host, out);
+  char out[48]; // 外挂内核多回两项：名字、要不要 <surface>
+  if (sc) snprintf(out, sizeof out, "%u\t%s\t%d", new_id, sc->name, sc->needs_surface());
+  else snprintf(out, sizeof out, "%u", new_id);
+  wv_ok(call, res, out);
 }
 
 static void wv_method_destroy(KuawExtCall *call, KuawExtResult *res) {
@@ -262,7 +308,7 @@ static void wv_method_destroy(KuawExtCall *call, KuawExtResult *res) {
   had = wv_find_locked(id) != NULL;
   wv_mu_unlock(&g_wv_mu);
   if (had) wv_destroy_slot_by_id(id);
-  kuaw_ext_ok_cstr(res, call->host, had ? "1" : "0");
+  wv_ok(call, res, had ? "1" : "0");
 }
 
 static void wv_method_navigate(KuawExtCall *call, KuawExtResult *res) {
@@ -273,18 +319,18 @@ static void wv_method_navigate(KuawExtCall *call, KuawExtResult *res) {
   char *u = wv_dup_n(rest, rlen);
   if (!u || !u[0]) {
     free(u);
-    kuaw_ext_err(res, call->host, "navigate 需要非空 URL");
+    wv_fail(call, res, "navigate 需要非空 URL");
     return;
   }
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
-  uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
-  const WvBackendOps *ops = wv_select_backend(plat);
+  const WvBackendOps *ops = NULL;
 
   bool ok = false;
   wv_mu_lock(&g_wv_mu);
   WvSlot *s = wv_find_locked(id);
   if (s) {
     ok = true;
+    ops = s->ops;
     wv_replace_str(&s->url, u);
     s->pending_is_html = false;
     s->pending_nav = true;
@@ -293,7 +339,7 @@ static void wv_method_navigate(KuawExtCall *call, KuawExtResult *res) {
   wv_mu_unlock(&g_wv_mu);
   if (!ok) {
     free(u);
-    kuaw_ext_err(res, call->host, "WebView 实例不存在");
+    wv_fail(call, res, "WebView 实例不存在");
     return;
   }
 
@@ -301,7 +347,7 @@ static void wv_method_navigate(KuawExtCall *call, KuawExtResult *res) {
   else hl_load_content(id, false, u, NULL, NULL, true);
 
   free(u);
-  kuaw_ext_ok_cstr(res, call->host, "1");
+  wv_ok(call, res, "1");
 }
 
 static void wv_method_set_html(KuawExtCall *call, KuawExtResult *res) {
@@ -316,14 +362,14 @@ static void wv_method_set_html(KuawExtCall *call, KuawExtResult *res) {
     : (nl ? wv_dup_n(nl + 1, rlen - (size_t)(nl - rest) - 1u) : wv_dup(""));
 
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
-  uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
-  const WvBackendOps *ops = wv_select_backend(plat);
+  const WvBackendOps *ops = NULL;
 
   bool ok = false;
   wv_mu_lock(&g_wv_mu);
   WvSlot *s = wv_find_locked(id);
   if (s) {
     ok = true;
+    ops = s->ops;
     wv_replace_str(&s->html, html ? html : "");
     wv_replace_str(&s->base_url, base_url ? base_url : "");
     s->pending_is_html = true;
@@ -334,7 +380,7 @@ static void wv_method_set_html(KuawExtCall *call, KuawExtResult *res) {
   if (!ok) {
     free(base_url);
     free(html);
-    kuaw_ext_err(res, call->host, "WebView 实例不存在");
+    wv_fail(call, res, "WebView 实例不存在");
     return;
   }
 
@@ -343,7 +389,7 @@ static void wv_method_set_html(KuawExtCall *call, KuawExtResult *res) {
 
   free(base_url);
   free(html);
-  kuaw_ext_ok_cstr(res, call->host, "1");
+  wv_ok(call, res, "1");
 }
 
 static void wv_wait_and_respond(WvWaitTask *t, uint32_t timeout_ms, KuawExtCall *call, KuawExtResult *res) {
@@ -358,11 +404,11 @@ static void wv_wait_and_respond(WvWaitTask *t, uint32_t timeout_ms, KuawExtCall 
   wv_wait_release(t);
   if (!done) {
     free(out);
-    kuaw_ext_err(res, call->host, "WebView 主线程操作超时");
+    wv_fail(call, res, "WebView 主线程操作超时");
     return;
   }
-  if (!ok) kuaw_ext_err(res, call->host, (out && out[0]) ? out : "WebView 执行错误");
-  else kuaw_ext_ok_cstr(res, call->host, (out && out[0]) ? out : "null");
+  if (!ok) wv_fail(call, res, (out && out[0]) ? out : "WebView 执行错误");
+  else wv_ok(call, res, (out && out[0]) ? out : "null");
   free(out);
 }
 
@@ -373,9 +419,9 @@ static void wv_method_eval(KuawExtCall *call, KuawExtResult *res) {
   if (!wv_parse_id_line(call, &id, &rest, &rlen, res)) return;
   char *raw_code = wv_dup_n(rest, rlen);
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
-  uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
+  const WvBackendOps *ops = wv_ops_of(id);
 
-  if (plat == KUAW_EXT_UI_HEADLESS) {
+  if (!ops || ops == &WV_HEADLESS_OPS) { // 实例不存在也走这里，它会报出来
     hl_eval_expr(id, raw_code ? raw_code : "", call, res);
     free(raw_code);
     return;
@@ -383,14 +429,13 @@ static void wv_method_eval(KuawExtCall *call, KuawExtResult *res) {
 
   if (ui && ui->is_main_thread && ui->is_main_thread()) {
     free(raw_code);
-    kuaw_ext_err(res, call->host, "evaluateJavaScript 只能通过异步调用发起");
+    wv_fail(call, res, "evaluateJavaScript 只能通过异步调用发起");
     return;
   }
 
-  const WvBackendOps *ops = wv_select_backend(plat);
-  if (!ops || !ops->eval_on_main || !ui || !ui->run_on_main) {
+  if (!ops->eval_on_main || !ui || !ui->run_on_main) {
     free(raw_code);
-    kuaw_ext_err(res, call->host, "当前平台未接入原生 WebView JS 引擎");
+    wv_fail(call, res, "当前平台未接入原生 WebView JS 引擎");
     return;
   }
 
@@ -399,7 +444,7 @@ static void wv_method_eval(KuawExtCall *call, KuawExtResult *res) {
   WvWaitTask *t = wv_wait_new(id, wrapped ? wrapped : "null");
   free(wrapped);
   if (!t) {
-    kuaw_ext_err(res, call->host, "无法分配 WebView JS 执行任务");
+    wv_fail(call, res, "无法分配 WebView JS 执行任务");
     return;
   }
   ui->run_on_main(ops->eval_on_main, t);
@@ -413,45 +458,39 @@ static void wv_method_post_msg(KuawExtCall *call, KuawExtResult *res) {
   if (!wv_parse_id_line(call, &id, &rest, &rlen, res)) return;
   char *msg = wv_dup_n(rest, rlen);
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
-  uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
-  const WvBackendOps *ops = wv_select_backend(plat);
+  const WvBackendOps *ops = NULL;
 
-  bool ok = false, loaded = false;
+  bool ok = false, loaded = false, full = false;
   wv_mu_lock(&g_wv_mu);
   WvSlot *s = wv_find_locked(id);
   if (s) {
     ok = true;
+    ops = s->ops;
     loaded = s->loaded;
     wv_replace_str(&s->last_host_msg, msg ? msg : "");
-    if (plat != KUAW_EXT_UI_HEADLESS) {
-      if (s->msg_q_count < KUAW_WV_MSGQ_MAX) {
-        s->msg_q[s->msg_q_count++] = wv_dup(msg ? msg : "");
-      } else {
-        free(s->msg_q[0]);
-        memmove(&s->msg_q[0], &s->msg_q[1], (KUAW_WV_MSGQ_MAX - 1) * sizeof(char *));
-        s->msg_q[KUAW_WV_MSGQ_MAX - 1] = wv_dup(msg ? msg : "");
-      }
+    if (ops != &WV_HEADLESS_OPS) {
+      full = !wv_push_msg_locked(s, msg);
+      if (!full) msg = NULL;
     }
   }
   wv_mu_unlock(&g_wv_mu);
   free(msg);
-  if (!ok) {
-    kuaw_ext_err(res, call->host, "WebView 实例不存在");
+  if (!ok || full) {
+    wv_fail(call, res, ok ? "网页来不及收，积压的消息太多" : "WebView 实例不存在");
     return;
   }
 
   if (loaded && ops && ops->schedule_cmd) {
     ops->schedule_cmd(ui, id, WV_CMD_DELIVER_QUEUE);
   }
-  kuaw_ext_ok_cstr(res, call->host, "1");
+  wv_ok(call, res, "1");
 }
 
 static void wv_method_reload(KuawExtCall *call, KuawExtResult *res) {
   uint32_t id = 0;
   if (!wv_parse_id_line(call, &id, NULL, NULL, res)) return;
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
-  uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
-  const WvBackendOps *ops = wv_select_backend(plat);
+  const WvBackendOps *ops = NULL;
 
   bool ok = false, is_html = false;
   char *u = NULL, *h = NULL, *b = NULL;
@@ -459,6 +498,7 @@ static void wv_method_reload(KuawExtCall *call, KuawExtResult *res) {
   WvSlot *s = wv_find_locked(id);
   if (s) {
     ok = true;
+    ops = s->ops;
     if (s->hist_idx >= 0 && s->hist_idx < s->hist_len) {
       is_html = s->hist[s->hist_idx].is_html;
       u = wv_dup(s->hist[s->hist_idx].url);
@@ -473,23 +513,22 @@ static void wv_method_reload(KuawExtCall *call, KuawExtResult *res) {
   wv_mu_unlock(&g_wv_mu);
   if (!ok) {
     free(u); free(h); free(b);
-    kuaw_ext_err(res, call->host, "WebView 实例不存在");
+    wv_fail(call, res, "WebView 实例不存在");
     return;
   }
   if (ops && ops->schedule_cmd) ops->schedule_cmd(ui, id, WV_CMD_RELOAD);
   else hl_load_content(id, is_html, u, h, b, false);
   free(u); free(h); free(b);
-  kuaw_ext_ok_cstr(res, call->host, "1");
+  wv_ok(call, res, "1");
 }
 
 static void wv_method_hist_step(KuawExtCall *call, KuawExtResult *res, int delta) {
   uint32_t id = 0;
   if (!wv_parse_id_line(call, &id, NULL, NULL, res)) return;
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
-  uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
-  const WvBackendOps *ops = wv_select_backend(plat);
+  const WvBackendOps *ops = wv_ops_of(id);
 
-  if (plat != KUAW_EXT_UI_HEADLESS) {
+  if (ops != &WV_HEADLESS_OPS) {
     bool ok = false, can = false;
     wv_mu_lock(&g_wv_mu);
     WvSlot *s = wv_find_locked(id);
@@ -499,13 +538,13 @@ static void wv_method_hist_step(KuawExtCall *call, KuawExtResult *res, int delta
     }
     wv_mu_unlock(&g_wv_mu);
     if (!ok) {
-      kuaw_ext_err(res, call->host, "WebView 实例不存在");
+      wv_fail(call, res, "WebView 实例不存在");
       return;
     }
     if (can && ops && ops->schedule_cmd) {
       ops->schedule_cmd(ui, id, delta < 0 ? WV_CMD_BACK : WV_CMD_FORWARD);
     }
-    kuaw_ext_ok_cstr(res, call->host, can ? "1" : "0");
+    wv_ok(call, res, can ? "1" : "0");
     return;
   }
 
@@ -529,23 +568,41 @@ static void wv_method_hist_step(KuawExtCall *call, KuawExtResult *res, int delta
   }
   wv_mu_unlock(&g_wv_mu);
   if (!ok) {
-    kuaw_ext_err(res, call->host, "WebView 实例不存在");
+    wv_fail(call, res, "WebView 实例不存在");
     return;
   }
   if (moved) hl_load_content(id, is_html, u, h, b, false);
   free(u); free(h); free(b);
-  kuaw_ext_ok_cstr(res, call->host, moved ? "1" : "0");
+  wv_ok(call, res, moved ? "1" : "0");
 }
 
 static void wv_method_back(KuawExtCall *call, KuawExtResult *res) { wv_method_hist_step(call, res, -1); }
 static void wv_method_fwd(KuawExtCall *call, KuawExtResult *res) { wv_method_hist_step(call, res, +1); }
 
-static void wv_method_sync(KuawExtCall *call, KuawExtResult *res) {
-  wv_on_ui_sync();
-  kuaw_ext_ok_cstr(res, call->host, "1");
+// 外挂内核没有原生视图，画面贴在 <WebView> 组件里的一个 <surface> 上。节点是创建之后才加的，所以单独告诉它
+static void wv_method_attach(KuawExtCall *call, KuawExtResult *res) {
+  uint32_t id = 0;
+  const char *rest = NULL;
+  if (!wv_parse_id_line(call, &id, &rest, NULL, res)) return;
+  const WvBackendOps *ops = NULL;
+  wv_mu_lock(&g_wv_mu);
+  WvSlot *s = wv_find_locked(id);
+  if (s && s->sc) {
+    s->surface_id = (uint32_t)strtoul(rest, NULL, 10);
+    ops = s->ops;
+  }
+  wv_mu_unlock(&g_wv_mu);
+  if (ops) ops->schedule_cmd(kuaw_ext_get_ui_bridge(), id, WV_CMD_SYNC_OR_NAV);
+  wv_ok(call, res, ops ? "1" : "0");
 }
 
-static void wv_format_cached_inspect(uint32_t id, const char *backend, KuawExtCall *call, KuawExtResult *res) {
+static void wv_method_sync(KuawExtCall *call, KuawExtResult *res) {
+  wv_on_ui_sync();
+  wv_ok(call, res, "1");
+}
+
+static void wv_format_cached_inspect(uint32_t id, KuawExtCall *call, KuawExtResult *res) {
+  const char *backend = "";
   uint32_t node_id = 0, load_count = 0;
   bool realized = false, visible = false, occluded = false, back = false, fwd = false;
   float box[4] = {0}, cl[4] = {0};
@@ -554,6 +611,7 @@ static void wv_format_cached_inspect(uint32_t id, const char *backend, KuawExtCa
   WvSlot *s = wv_find_locked(id);
   if (s) {
     node_id = s->node_id;
+    backend = s->sc ? s->sc->name : s->ops->name;
     realized = s->realized;
     visible = s->visible;
     occluded = s->occluded;
@@ -569,7 +627,7 @@ static void wv_format_cached_inspect(uint32_t id, const char *backend, KuawExtCa
   if (!node_id) {
     free(url);
     free(title);
-    kuaw_ext_err(res, call->host, "WebView 实例不存在");
+    wv_fail(call, res, "WebView 实例不存在");
     return;
   }
   WvStr j = {0};
@@ -589,7 +647,7 @@ static void wv_format_cached_inspect(uint32_t id, const char *backend, KuawExtCa
   wvs_add(&j, buf);
   free(url);
   free(title);
-  kuaw_ext_ok_cstr(res, call->host, j.b ? j.b : "{}");
+  wv_ok(call, res, j.b ? j.b : "{}");
   wvs_free(&j);
 }
 
@@ -597,8 +655,7 @@ static void wv_method_inspect(KuawExtCall *call, KuawExtResult *res) {
   uint32_t id = 0;
   if (!wv_parse_id_line(call, &id, NULL, NULL, res)) return;
   const KuawExtUiBridge *ui = kuaw_ext_get_ui_bridge();
-  uint32_t plat = ui ? ui->platform : KUAW_EXT_UI_HEADLESS;
-  const WvBackendOps *ops = wv_select_backend(plat);
+  const WvBackendOps *ops = wv_ops_of(id);
 
   if (ops && ops->inspect_on_main && ui && ui->run_on_main &&
       !(ui->is_main_thread && ui->is_main_thread())) {
@@ -606,12 +663,10 @@ static void wv_method_inspect(KuawExtCall *call, KuawExtResult *res) {
     if (t) {
       ui->run_on_main(ops->inspect_on_main, t);
       wv_wait_and_respond(t, 5000u, call, res);
-      return;
+      if (ops != &WV_SIDECAR_OPS || !res->ok) return;
     }
   }
-  bool nat = false;
-  const char *backend = wv_backend_info(plat, &nat);
-  wv_format_cached_inspect(id, backend, call, res);
+  wv_format_cached_inspect(id, call, res);
 }
 
 static bool wv_on_init(const KuawExtHostApi *host, void **out_state) {
@@ -620,6 +675,7 @@ static bool wv_on_init(const KuawExtHostApi *host, void **out_state) {
   g_wv_host = host;
   if (out_state) *out_state = NULL;
   kuaw_ext_add_ui_hooks(wv_on_ui_sync, wv_on_node_drop);
+  kuaw_ext_provide_service(KUAW_WV_SIDECAR_SERVICE, KUAW_WV_SIDECAR_V1, &WV_SIDECAR_API);
   return true;
 }
 
@@ -637,6 +693,9 @@ static void wv_on_cleanup(const KuawExtHostApi *host, void *state) {
     wv_mu_unlock(&g_wv_mu);
   }
   for (uint32_t i = 0; i < cnt; i++) wv_destroy_slot_by_id(ids[i]);
+  wv_mu_lock(&g_wv_mu);
+  memset(g_wv_sc, 0, sizeof g_wv_sc); // 正常是空的：动态插件比内置扩展先清理
+  wv_mu_unlock(&g_wv_mu);
   g_wv_host = NULL;
 }
 
@@ -644,13 +703,14 @@ static const KuawExtMethod WEBVIEW_METHODS[] = {
   {"info", wv_method_info, KUAW_EXT_SYNC},
   {"create", wv_method_create, KUAW_EXT_ASYNC},
   {"destroy", wv_method_destroy, KUAW_EXT_ASYNC},
-  {"navigate", wv_method_navigate, KUAW_EXT_ASYNC},
-  {"setHtml", wv_method_set_html, KUAW_EXT_ASYNC},
+  {"navigate", wv_method_navigate, KUAW_EXT_SERIAL}, // 这几个只登记不等待。串行是为了先调的先生效，否则两个工作线程抢着跑，连发的消息会乱序
+  {"setHtml", wv_method_set_html, KUAW_EXT_SERIAL},
   {"eval", wv_method_eval, KUAW_EXT_ASYNC},
-  {"postMessage", wv_method_post_msg, KUAW_EXT_ASYNC},
-  {"reload", wv_method_reload, KUAW_EXT_ASYNC},
-  {"goBack", wv_method_back, KUAW_EXT_ASYNC},
-  {"goForward", wv_method_fwd, KUAW_EXT_ASYNC},
+  {"postMessage", wv_method_post_msg, KUAW_EXT_SERIAL},
+  {"reload", wv_method_reload, KUAW_EXT_SERIAL},
+  {"goBack", wv_method_back, KUAW_EXT_SERIAL},
+  {"goForward", wv_method_fwd, KUAW_EXT_SERIAL},
+  {"attach", wv_method_attach, KUAW_EXT_ASYNC},
   {"sync", wv_method_sync, KUAW_EXT_SYNC},
   {"inspect", wv_method_inspect, KUAW_EXT_ASYNC},
 };

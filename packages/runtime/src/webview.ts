@@ -5,7 +5,15 @@ import { callExtension, callExtensionSync, onExtensionEvent } from './ext.ts';
 import { utf8Encode } from './prelude/encoding.ts';
 import { batch } from './protocol.ts';
 
-export type WebViewBackend = 'wkwebview' | 'webview2' | 'webkitgtk' | 'android-webview' | 'headless' | 'unavailable';
+export type WebViewBackend = 'wkwebview' | 'webview2' | 'webkitgtk' | 'android-webview' | 'headless' | 'unavailable' | 'cef' | 'servo' | (string & {});
+/**
+ * 用哪个浏览器内核：
+ * - auto（默认）：桌面上装了 @kuaw-ext/webview-cef 且能用就用它，否则用系统的；
+ * - system：总是用系统的；
+ * - cef / servo：点名，用不了就报错，不会悄悄换成别的。
+ * iOS 和 Android 不看这个值，永远是系统内核（iOS 是 App Store 审核条款 2.5.6 的要求）。
+ */
+export type WebViewBackendChoice = 'auto' | 'system' | 'cef' | 'servo' | (string & {});
 export type WebViewPlatform = 'macos' | 'windows' | 'linux' | 'ios' | 'android' | 'headless';
 
 export interface WebViewBackendInfo {
@@ -28,6 +36,16 @@ export interface WebViewCreateOptions {
   userAgent?: string;
   /** 文档创建起点（DocumentStart）预注入的用户脚本（在 window.kuaw 桥就绪后立即执行） */
   initScript?: string;
+  /** 用哪个浏览器内核，默认 auto */
+  backend?: WebViewBackendChoice;
+}
+
+export interface WebViewOpened {
+  readonly id: number;
+  /** 外挂内核的名字；系统内核时是空串 */
+  readonly sidecar: string;
+  /** 为 true 时画面要贴到一个 <surface> 节点上：建好节点后调 webview.attach */
+  readonly needsSurface: boolean;
 }
 
 export interface WebViewInspectInfo {
@@ -112,8 +130,13 @@ export const webview = {
     return JSON.parse(r.text) as WebViewBackendInfo;
   },
 
-  /** 在指定 <View> 容器节点上创建并挂载系统原生 WebView 实例，返回实例 ID */
+  /** 在指定 <View> 容器节点上创建并挂载 WebView 实例，返回实例 ID。用外挂内核（CEF、Servo）时改用 open，它会告诉你要不要再给一个 <surface> */
   async create(options: WebViewCreateOptions): Promise<number> {
+    return (await webview.open(options)).id;
+  },
+
+  /** 同 create，多返回用的是哪个外挂内核、画面要不要贴到 <surface> 上。直接写 <WebView> 组件的话这些它都替你做了 */
+  async open(options: WebViewCreateOptions): Promise<WebViewOpened> {
     const nodeId = assertValidId(options?.nodeId, 'nodeId');
     if (nodeId <= 1) throw RangeError('webview.create: nodeId 必须为具体子容器节点（> 1）');
     // 先提交当前待发帧，确保 OP_CREATE / OP_INSERT 已送达微内核再触发主线程 core_box 同步
@@ -122,11 +145,20 @@ export const webview = {
     const url = cleanSingleLine(options.url);
     const baseUrl = cleanSingleLine(options.baseUrl);
     const initScript = String(options.initScript ?? '');
-    const text = `${nodeId}\t${ua}\n${url}\n${baseUrl}\n${initScript}`;
+    const text = `${nodeId}\t${ua}\t${cleanSingleLine(options.backend)}\n${url}\n${baseUrl}\n${initScript}`;
     const hasHtml = options.html !== undefined && options.html !== null;
     const htmlBytes = hasHtml ? utf8Encode(String(options.html || ' ')) : null;
     const r = await callExtension('webview', 'create', text, htmlBytes ? { input: htmlBytes } : undefined);
-    return assertValidId(Number(r.text), 'instanceId');
+    const [id, sidecar = '', surface] = r.text.split('\t');
+    return { id: assertValidId(Number(id), 'instanceId'), sidecar, needsSurface: surface === '1' };
+  },
+
+  /** 把外挂内核的画面贴到指定的 <surface> 节点上 */
+  async attach(id: number, surfaceNodeId: number): Promise<boolean> {
+    const wid = assertValidId(id), sid = assertValidId(surfaceNodeId, 'surfaceNodeId');
+    batch.commit();
+    const r = await callExtension('webview', 'attach', `${wid}\n${sid}`);
+    return r.text === '1';
   },
 
   /** 销毁并从原生视图树卸载指定 WebView 实例 */

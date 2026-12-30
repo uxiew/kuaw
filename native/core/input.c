@@ -477,14 +477,15 @@ int core_cursor(float x, float y) {
   if (drag_kind == DRAG_NODE && core_alive(drag_id)) return is_lazy(drag_id) ? CUR_ARROW : CUR_COL_RESIZE;
   if (drag_kind == DRAG_SPLIT && core_alive(drag_id)) return (style_of(&g_nodes[drag_id])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
   if (drag_kind == DRAG_BAR) return CUR_ARROW;
-  if (drag_kind == DRAG_SURF) return CUR_IBEAM;
+  if (drag_kind == DRAG_SURF) return core_surface_cursor(drag_id);
   uint32_t click = 0, scr = 0, deep = walk_at(x, y, &click, &scr);
   if (find_bar_at(x, y, deep, NULL, NULL, NULL, NULL, NULL)) return CUR_ARROW;
   uint32_t dn = find_drag_node(deep);
   if (dn && !is_lazy(dn)) return CUR_COL_RESIZE;
   uint32_t sp = find_split_at(g_kw->root, x, y, NULL);
   if (sp && nearest_float(sp) == nearest_float(deep)) return (style_of(&g_nodes[sp])->flags & S_ROW) ? CUR_COL_RESIZE : CUR_ROW_RESIZE;
-  if ((click && g_nodes[click].kind == K_INPUT) || core_is_surface(deep)) return CUR_IBEAM;
+  if (core_is_surface(deep)) return core_surface_cursor(deep);
+  if (click && g_nodes[click].kind == K_INPUT) return CUR_IBEAM;
   if (!click && !dn && core_is_selectable(deep)) return CUR_IBEAM;
   return CUR_ARROW;
 }

@@ -25,19 +25,8 @@ static const KuawAndroidWvHostApi *and_wv_api(void) {
 
 static void and_deliver_queued_on_main(const KuawAndroidWvHostApi *api, uint32_t wv_id) {
   if (!api || !api->op) return;
-  char *items[KUAW_WV_MSGQ_MAX];
   uint32_t cnt = 0;
-  wv_mu_lock(&g_wv_mu);
-  WvSlot *s = wv_find_locked(wv_id);
-  if (s && s->loaded && s->msg_q_count > 0) {
-    cnt = s->msg_q_count;
-    for (uint32_t i = 0; i < cnt; i++) {
-      items[i] = s->msg_q[i];
-      s->msg_q[i] = NULL;
-    }
-    s->msg_q_count = 0;
-  }
-  wv_mu_unlock(&g_wv_mu);
+  char **items = wv_take_msgs(wv_id, &cnt);
   for (uint32_t i = 0; i < cnt; i++) {
     char *js = wv_wrap_deliver_js(items[i]);
     if (js) {
@@ -46,6 +35,7 @@ static void and_deliver_queued_on_main(const KuawAndroidWvHostApi *api, uint32_t
     }
     free(items[i]);
   }
+  free(items);
 }
 
 static void and_wv_on_host_event(

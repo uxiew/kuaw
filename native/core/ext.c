@@ -219,6 +219,39 @@ static void host_surface_damage(uint32_t id, const float *rect) {
 #endif
 }
 
+static struct {
+  const char *name;
+  uint32_t version;
+  const void *table;
+} g_services[4];
+void kuaw_ext_provide_service(const char *name, uint32_t version, const void *table) {
+  ext_lock();
+  for (uint32_t i = 0; i < 4; i++) {
+    if (g_services[i].name && strcmp(g_services[i].name, name)) continue;
+    g_services[i].name = name;
+    g_services[i].version = version;
+    g_services[i].table = table;
+    break;
+  }
+  ext_unlock();
+}
+static const void *host_query_service(const char *name, uint32_t version) {
+  const void *t = NULL;
+  ext_lock();
+  for (uint32_t i = 0; name && i < 4 && !t; i++)
+    if (g_services[i].name && !strcmp(g_services[i].name, name) && g_services[i].version == version) t = g_services[i].table;
+  ext_unlock();
+  return t;
+}
+
+static void host_surface_cursor(uint32_t id, uint32_t cursor) {
+#ifdef KUAW_WITH_EXT
+  core_surface_set_cursor(id, cursor);
+#else
+  (void)id; (void)cursor;
+#endif
+}
+
 static const KuawExtHostApi g_host_api = {
   KUAW_EXT_ABI_V1,
   host_alloc,
@@ -232,6 +265,8 @@ static const KuawExtHostApi g_host_api = {
   host_surface_bind,
   host_surface_focus,
   host_surface_damage,
+  host_query_service,
+  host_surface_cursor,
 };
 
 void kuaw_ext_set_event_sink(KuawExtEventSinkFn sink) { g_event_sink = sink; }
@@ -829,6 +864,7 @@ void kuaw_ext_shutdown(void) {
     if (s->def && s->def->on_cleanup) s->def->on_cleanup(&g_host_api, s->state);
   }
   __atomic_store_n(&g_ui_hook_count, 0u, __ATOMIC_RELEASE);
+  memset(g_services, 0, sizeof g_services);
   for (uint32_t i = dcnt; i > 0; i--) {
     close_dylib_handle(dsnap[i - 1].handle);
   }

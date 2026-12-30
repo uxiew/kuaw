@@ -2,13 +2,14 @@
 // - 以单个原生 <View> 容器承载系统 WKWebView / WebView2 / WebKitGTK / android.webkit.WebView，C 主线程在每次布局、分栏拖拽、滚动裁剪、动画步进与模态开关时自动同步几何与显隐；
 // - 采用 /* @__PURE__ */ 纯组件导出且不注入全局 createAppWith 注册表：未 import { WebView } 的应用 100% 摇树剥离，默认单文件 +0 B。
 import {
-  defineComponent, h, onBeforeUnmount, onMounted, shallowRef, watch,
+  defineComponent, h, nextTick, onBeforeUnmount, onMounted, shallowRef, watch,
   type PropType, type VNode,
 } from '@vue/runtime-core';
 import {
   webview,
   type NodeRect,
   type StyleProps,
+  type WebViewBackendChoice,
   type WebViewErrorEvent,
   type WebViewInspectInfo,
   type WebViewLoadEvent,
@@ -49,6 +50,8 @@ export interface WebViewProps extends BaseProps {
   userAgent?: string;
   /** 文档起点（DocumentStart）预注入脚本（挂载时生效） */
   initScript?: string;
+  /** 用哪个浏览器内核（挂载时生效）：auto（默认，装了 CEF 就用 CEF）、system、cef、servo。iOS 和 Android 上固定用系统的 */
+  backend?: WebViewBackendChoice;
   class?: any;
   style?: StyleProps;
   /** 页面调用 window.kuaw.postMessage(data) 时触发 */
@@ -70,10 +73,14 @@ export const WebView = /* @__PURE__ */ defineComponent({
     baseUrl: { type: String, default: undefined },
     userAgent: { type: String, default: undefined },
     initScript: { type: String, default: undefined },
+    backend: { type: String as PropType<WebViewBackendChoice>, default: undefined },
   },
   emits: ['message', 'load', 'error', 'title-change'],
   setup(p, { attrs, emit, expose }) {
     const boxRef = shallowRef<NodeHandle | null>(null);
+    // 外挂内核没有自己的原生视图，画面贴在容器里铺满的一个 <surface> 上，键盘鼠标也从它进。用系统内核时不建这个节点
+    const surfaceRef = shallowRef<NodeHandle | null>(null);
+    const needsSurface = shallowRef(false);
     let currentId = 0;
     let hostNodeId = 0;
     let unmounted = false;
@@ -117,14 +124,20 @@ export const WebView = /* @__PURE__ */ defineComponent({
       lastAppliedUrl = initUrl;
       lastAppliedHtml = p.html;
       lastAppliedBase = p.baseUrl ?? '';
-      readyPromise = webview.create({
+      readyPromise = webview.open({
         nodeId,
         url: initUrl || undefined,
         html: p.html,
         baseUrl: p.baseUrl,
         userAgent: p.userAgent,
         initScript: p.initScript,
-      }).then(id => {
+        backend: p.backend,
+      }).then(async ({ id, needsSurface: draw }) => {
+        if (draw && !unmounted) {
+          needsSurface.value = true;
+          await nextTick();
+          if (surfaceRef.value) await webview.attach(id, surfaceRef.value.id);
+        }
         if (unmounted) {
           void webview.destroy(id).catch(() => {});
           return 0;
@@ -238,7 +251,7 @@ export const WebView = /* @__PURE__ */ defineComponent({
         ...attrs,
         ref: boxRef,
         class: `col ${(attrs.class as string) ?? ''}`.trim(),
-      });
+      }, needsSurface.value ? [h('surface', { ref: surfaceRef, style: { position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 } })] : undefined);
   },
 }) as unknown as (props: WebViewProps & { ref?: any }) => VNode & {
   __ctx?: { props: WebViewProps & { ref?: any }; expose(e: WebViewHandle): void };

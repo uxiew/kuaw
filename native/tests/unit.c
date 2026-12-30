@@ -4033,6 +4033,64 @@ static void m30_wasm_ext(void) {
   ok("M30 WAMR call_buf 跨页自动扩容零拷贝批处理、线性内存越界护栏、模块卸载与 ASan 零泄漏清理通过", mem_ok);
 }
 
+// ---------- 外挂浏览器内核（Sidecar） ----------
+#include "../include/kuaw_webview_sidecar.h"
+static struct { int probe, create, place, load, js, destroy, pump, cmd; uint32_t last; void *held[8]; int nheld; bool fail, live[64]; char js_text[64]; } g_sc;
+static const KuawWvSidecarApiV1 *g_sc_api;
+static bool sct_probe(uint32_t p, bool load, char *why, size_t cap) { (void)p; (void)load; g_sc.probe++; if (g_sc.fail) snprintf(why, cap, "缺文件"); return !g_sc.fail; }
+static bool sct_surface(void) { return true; }
+static void sct_create(uint32_t id, const KuawWvPlace *at, const char *ua, const char *init) { (void)at; (void)ua; (void)init; g_sc.create++; g_sc.last = id; g_sc.live[id % 64] = true; }
+static void sct_place(uint32_t id, const KuawWvPlace *at) { (void)id; (void)at; g_sc.place++; }
+static void sct_load(uint32_t id, bool html, const char *s, const char *b) { (void)html; (void)b; g_sc.load++; g_sc_api->event(id, KUAW_WV_EV_LOAD, s, "页", false, false); }
+static void sct_cmd(uint32_t id, int op) { (void)id; g_sc.cmd = op; }
+static void sct_js(uint32_t id, const char *js, void *token) {
+  (void)id;
+  g_sc.js++;
+  snprintf(g_sc.js_text, sizeof g_sc.js_text, "%s", js);
+  if (token && strstr(js, "hold") && g_sc.nheld < 8) g_sc.held[g_sc.nheld++] = token; // 装作脚本一直没跑完
+  else if (token) g_sc_api->js_done(token, true, "\"好\"");
+}
+static void sct_destroy(uint32_t id) {
+  if (!g_sc.live[id % 64]) return;
+  g_sc.live[id % 64] = false;
+  g_sc.destroy++;
+  KuawExtResult r = {0}; // 持着锁调进来的话，这一句会死锁
+  kuaw_ext_call_sync("webview", "info", "", 0, NULL, 0, &r);
+  kuaw_ext_result_dispose(&r);
+  while (g_sc.nheld) g_sc_api->js_done(g_sc.held[--g_sc.nheld], false, "已销毁");
+}
+static void sct_pump(void) { g_sc.pump++; }
+static const KuawWvSidecarBackendV1 SCT = {KUAW_WV_SIDECAR_V1, sizeof(KuawWvSidecarBackendV1), "fake", 5, sct_probe, sct_surface, sct_create, sct_place, sct_load, sct_cmd, sct_js, sct_destroy, sct_pump};
+static bool sct_on_init(const KuawExtHostApi *host, void **st) { (void)st; g_sc_api = (const KuawWvSidecarApiV1 *)host->query_service(KUAW_WV_SIDECAR_SERVICE, KUAW_WV_SIDECAR_V1); return true; }
+static void sct_on_cleanup(const KuawExtHostApi *host, void *st) { (void)host; (void)st; if (g_sc_api) g_sc_api->unregister_backend(&SCT); }
+static const KuawExtMethod SCT_M[] = {{"noop", NULL, KUAW_EXT_ASYNC}};
+static const KuawExtensionV1 SCT_EXT = {KUAW_EXT_ABI_V1, "sidecar_test", "1.0.0", sct_on_init, sct_on_cleanup, SCT_M, 0};
+/** 发一个异步调用，等它时照样跑主线程任务 */
+static bool sct_call(const char *method, const char *text, KuawExtResult *out) {
+  memset(out, 0, sizeof *out);
+  pthread_mutex_lock(&g_ut_ext_mu);
+  int target = g_ut_done_cnt + 1;
+  pthread_mutex_unlock(&g_ut_ext_mu);
+  if (!kuaw_ext_call_async((uint32_t)target, "webview", method, text, strlen(text), NULL, 0, ut_async_collect_cb, (void *)1)) return false;
+  for (int i = 0; i < 4000; i++) {
+    ut_run_main();
+    pthread_mutex_lock(&g_ut_ext_mu);
+    bool done = g_ut_done_cnt >= target;
+    if (done) { *out = g_ut_last_res; memset(&g_ut_last_res, 0, sizeof g_ut_last_res); }
+    pthread_mutex_unlock(&g_ut_ext_mu);
+    if (done) return out->ok;
+    usleep(1000);
+  }
+  return false;
+}
+static bool sct_is(const char *method, const char *text, bool want_ok, const char *part) {
+  KuawExtResult r;
+  bool good = sct_call(method, text, &r) == want_ok && (!part || (r.text && strstr(r.text, part)));
+  if (!good) printf("  %s %s → %d %s\n", method, text, r.ok, r.text ? r.text : "(空)");
+  kuaw_ext_result_dispose(&r);
+  return good;
+}
+
 static int g_ra_calls, g_ra_mid;
 static void ra_on_drop(uint32_t id) { (void)id; g_ra_calls++; g_ra_mid += core_applying(); }
 /** 扩展在“节点没了”的回调里调 run_on_main 时，宿主靠 core_applying 知道这一帧还没执行完，不能接着执行下一帧 */
@@ -4049,6 +4107,126 @@ static void m32_no_reentrant_frames(void) {
   f = (Fb){0};
   FB_OP(&f, OP_REMOVE, 2); // 拒收的帧也要把标记放下，否则以后再也收不到帧
   ok("删节点的回调里能看出“这一帧还没执行完”；执行完或被拒收之后标记都会放下", good && fb_apply(&f) != NULL && !core_applying());
+  core_reset();
+}
+
+static void m32_webview_sidecar(void) {
+  static KuawExtUiBridge ui = {.platform = KUAW_EXT_UI_MACOS, .run_on_main = ut_post_main};
+  kuaw_ext_shutdown();
+  core_reset();
+  memset(&g_sc, 0, sizeof g_sc);
+  g_ut_done_cnt = 0;
+  kuaw_ext_set_ui_bridge(&ui);
+  kuaw_ext_register(kuaw_ext_webview());
+  kuaw_ext_register(&SCT_EXT);
+  Fb f = {0};
+  for (uint32_t n = 2; n < 6; n++) { FB_OP(&f, OP_CREATE, n, K_BOX, 0); FB_OP(&f, OP_INSERT, 1, n, 0); }
+  bool up = !fb_apply(&f) && g_sc_api != NULL;
+  core_layout(400, 300);
+
+  // 登记时就把不合规矩的挡在外面
+  KuawWvSidecarBackendV1 bad = SCT;
+  bool refuse = up && !g_sc_api->register_backend(NULL);
+  bad.abi_version = 99; refuse = refuse && !g_sc_api->register_backend(&bad);
+  bad = SCT; bad.struct_size = 8; refuse = refuse && !g_sc_api->register_backend(&bad);
+  bad = SCT; bad.name = ""; refuse = refuse && !g_sc_api->register_backend(&bad);
+  bad.name = "a-name-that-is-too-long"; refuse = refuse && !g_sc_api->register_backend(&bad);
+  ok("Sidecar：版本不对、结构体太小、没名字、名字太长的一律不收", refuse);
+
+  // iOS 只许用系统 WebKit（App Store 审核条款 2.5.6）
+  bool lock = true;
+  static const uint32_t MOBILE[] = {KUAW_EXT_UI_IOS, KUAW_EXT_UI_ANDROID};
+  for (int i = 0; i < 2; i++) {
+    ui.platform = MOBILE[i];
+    kuaw_ext_set_ui_bridge(&ui);
+    lock = lock && !g_sc_api->register_backend(&SCT);
+  }
+  ui.platform = KUAW_EXT_UI_MACOS;
+  kuaw_ext_set_ui_bridge(&ui);
+  lock = lock && g_sc_api->register_backend(&SCT) && !g_sc_api->register_backend(&SCT); // 重名的也不收
+  ui.platform = KUAW_EXT_UI_IOS; // 就算已经登记进来了，在 iOS 上也选不到它
+  kuaw_ext_set_ui_bridge(&ui);
+  char why[64];
+  static const char *const WANT[] = {"", "auto", "fake", "cef", "servo", "system"};
+  for (int i = 0; i < 6; i++) {
+    KuawExtResult r;
+    char req[40];
+    snprintf(req, sizeof req, "2\t\t%s\nabout:blank\n\n", WANT[i]);
+    bool made = sct_call("create", req, &r); // 能不能真建出来看这台机器有没有 WebKit，只要不是外挂的就对
+    lock = lock && !(made && r.text && strchr(r.text, '\t'));
+    kuaw_ext_result_dispose(&r);
+  }
+  KuawExtResult ir = {0};
+  lock = lock && g_sc.probe == 0 && g_sc.create == 0 && kuaw_ext_call_sync("webview", "info", "", 0, NULL, 0, &ir) && strstr(ir.text, "\"backend\":\"wkwebview\"");
+  if (!lock) printf("  probe %d create %d %s\n", g_sc.probe, g_sc.create, ir.text ? ir.text : "");
+  kuaw_ext_result_dispose(&ir);
+  sct_is("destroy", "0", false, NULL);
+  ok("Sidecar：iOS、Android 拒绝登记；iOS 上点名要 cef / servo 也锁死在系统 WebKit，外挂内核一次都没被碰到", lock);
+
+  ui.platform = KUAW_EXT_UI_MACOS;
+  kuaw_ext_set_ui_bridge(&ui);
+  ut_run_main();
+  bool route = sct_is("create", "3\t\t\nabout:blank\n\n", true, "\tfake\t1") && sct_is("create", "4\t\tevil\nabout:blank\n\n", false, "没有安装 evil");
+  ut_run_main();
+  char id[80], id2[80];
+  snprintf(id, sizeof id, "%u\n1", g_sc.last);
+  route = route && g_sc.create == 1 && g_sc.load == 1 && sct_is("eval", id, true, "\"好\"");
+  g_sc.fail = true;
+  bool named = sct_is("create", "5\t\tfake\nabout:blank\n\n", false, "缺文件"); // 点名要的用不了就报错，不悄悄换一个
+  g_sc.fail = false;
+  ok("Sidecar：auto 选中排名高的外挂内核并告诉前端要 surface；点名的用不了时报出原因", route && named);
+
+  // 连发：主线程一直没空也不能丢、不能乱
+  bool flow = true;
+  g_sc.js = 0;
+  for (int i = 0; i < 300 && flow; i++) {
+    KuawExtResult r = {0};
+    snprintf(id2, sizeof id2, "%u\n第%d条", g_sc.last, i);
+    flow = ut_call_async_once("webview", "postMessage", id2, NULL, 0, &r); // 这个不跑主线程
+    kuaw_ext_result_dispose(&r);
+  }
+  ut_run_main();
+  flow = flow && g_sc.js == 300;
+  int sent = 0;
+  KuawExtResult full = {0};
+  for (; sent < 5000; sent++) {
+    snprintf(id2, sizeof id2, "%u\nx", g_sc.last);
+    bool sok = ut_call_async_once("webview", "postMessage", id2, NULL, 0, &full);
+    if (!sok) break;
+    kuaw_ext_result_dispose(&full);
+  }
+  flow = flow && sent == 4096 && full.text && strstr(full.text, "积压");
+  kuaw_ext_result_dispose(&full);
+  ut_run_main();
+  if (!flow) printf("  收到 %d，积压到 %d\n", g_sc.js, sent);
+  ok("Sidecar：主线程没空时连发 300 条一条不丢；积压到 4096 条才报错，不悄悄扔", flow && g_sc.js == 300 + 4096);
+
+  // 逆序卸载：先把活着的网页关掉、没跑完的脚本给个交代，再注销；之后的唤醒和事件都不能再跳进它的代码
+  snprintf(why, sizeof why, "%u\nhold", g_sc.last);
+  pthread_mutex_lock(&g_ut_ext_mu);
+  int target = g_ut_done_cnt + 1;
+  pthread_mutex_unlock(&g_ut_ext_mu);
+  kuaw_ext_call_async((uint32_t)target, "webview", "eval", why, strlen(why), NULL, 0, ut_async_collect_cb, (void *)1);
+  for (int i = 0; i < 2000 && !g_sc.nheld; i++) { ut_run_main(); usleep(1000); }
+  bool held = g_sc.nheld == 1;
+  uint32_t gone = g_sc.last;
+  g_sc_api->wake(&SCT); // 注销前投递、注销后才轮到
+  g_sc_api->unregister_backend(&SCT);
+  ut_wait_done(target);
+  int pumps = g_sc.pump, js = g_sc.js;
+  ut_run_main();
+  g_sc_api->wake(&SCT);
+  g_sc_api->event(gone, KUAW_WV_EV_MESSAGE, "晚到的", NULL, false, false);
+  ut_run_main();
+  bool clean = held && g_sc.destroy == 1 && g_sc.nheld == 0 && g_ut_last_res.text && !g_ut_last_res.ok && strstr(g_ut_last_res.text, "已销毁") && g_sc.pump == pumps && g_sc.js == js;
+  if (!clean) printf("  held %d destroy %d pump %d/%d %s\n", held, g_sc.destroy, pumps, g_sc.pump, g_ut_last_res.text ? g_ut_last_res.text : "(空)");
+  kuaw_ext_result_dispose(&g_ut_last_res);
+  memset(&g_ut_last_res, 0, sizeof g_ut_last_res);
+  ok("Sidecar：注销时同步关掉活着的网页，挂着的脚本有结果；之后的唤醒和事件都不再进它的代码", clean);
+
+  kuaw_ext_shutdown();
+  ut_run_main();
+  kuaw_ext_set_ui_bridge(NULL);
   core_reset();
 }
 
@@ -4090,6 +4268,7 @@ int main(void) {
   m29_dylib_ext();
   m30_wasm_ext();
   m32_no_reentrant_frames();
+  m32_webview_sidecar();
   shims();
   free(ed_text);
   free(clip_text);
