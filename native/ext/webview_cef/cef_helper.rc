@@ -1,0 +1,2 @@
+// 声明支持 Windows 10 / 11。不声明的话系统按 Windows 7 对待，GPU 进程建不了分层子窗口，网页可能是黑的或白的
+1 24 "cef_helper.manifest"

@@ -78,7 +78,7 @@ export function buildPhase5Plugin(o) {
       const winLibs = win ? ['-luser32', '-lgdi32', '-lshell32'] : [];
       await Promise.all([
         existsSync(out) ? null : compileC({ srcs: [join(dir, `ext_${plugin}.c`)], out, target, arch, sanitize, libs: [...macLibs, ...winLibs] }),
-        !helper || existsSync(helper) ? null : compileC({ srcs: [join(dir, 'cef_helper.c')], out: helper, kind: 'exe', target, arch, libs: winLibs }), // helper 不开 ASan：它跑在 Chromium 的沙盒里
+        !helper || existsSync(helper) ? null : compileC({ srcs: [join(dir, 'cef_helper.c'), ...(win ? [join(dir, 'cef_helper.rc')] : [])], out: helper, kind: 'exe', target, arch, libs: winLibs }), // helper 不开 ASan：它跑在 Chromium 的沙盒里
       ]);
     })().finally(() => inflight.delete(outDir)));
   }
