@@ -40,7 +40,12 @@ export async function fetchCef(platform, { out = CEF_OUT, archive, force = false
     if (!archive) {
       const url = `https://cef-builds.spotifycdn.com/${encodeURIComponent(`cef_binary_${CEF_VERSION}_${name}_minimal.tar.xz`)}`;
       log(`下载 ${url}`);
-      run('curl', ['-fL', '--retry', '4', '--retry-delay', '2', '--connect-timeout', '20', '-o', file, url]);
+      for (let left = 8; ; left--) { // 一百多 MB，中途断线很常见。curl 自己的 --retry 不管这种，要接着上次的位置再来
+        try { run('curl', ['-fL', '-C', '-', '--retry', '4', '--retry-delay', '2', '--connect-timeout', '20', '-o', file, url]); break; } catch (e) {
+          if (!left || !existsSync(file)) throw e;
+          log(`连接断了，已经下了 ${(statSync(file).size / 1048576).toFixed(0)} MB，接着下…`);
+        }
+      }
     }
     const got = await sha256(file);
     if (got !== want) throw Error(`${basename(file)} 的 SHA-256 不对，没有解压。应为 ${want}，实际 ${got}`);
