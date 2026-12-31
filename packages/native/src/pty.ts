@@ -5,6 +5,7 @@ export {
   type AgentState,
   type PtyAttachOptions,
   type PtyBackend,
+  type PtyCursorShape,
   type PtyEventMap,
   type PtyForeground,
   type PtyPaneMeta,

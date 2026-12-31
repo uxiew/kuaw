@@ -1,12 +1,12 @@
 // @kuaw/ui 表单与高频交互控件组件族：
 // UiButton / Label / Field / Checkbox (含 indeterminate) / Switch / RadioGroup / Slider / NumberInput / Textarea / InputGroup / Combobox。
 import {
-  computed, defineComponent, h, inject, nextTick, onBeforeUnmount, ref, shallowRef,
+  computed, defineComponent, h, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch,
   type FunctionalComponent, type PropType, type SlotsType, type VNode, type VNodeChild,
 } from '@vue/runtime-core';
-import type { StyleProps } from '@kuaw/runtime';
+import { getMotionProfile, type StyleProps } from '@kuaw/runtime';
 import {
-  Input, KUAW_MODAL_SCOPE, Overlay, useHotkey, useViewport,
+  Input, KUAW_MODAL_SCOPE, Overlay, useAnimate, useHotkey, useViewport,
   type BaseProps, type ClickEvent, type DragEvent, type InputHandle, type NodeHandle,
 } from '@kuaw/vue';
 import { Spinner } from './display.ts';
@@ -42,6 +42,8 @@ export const UiButton = /* @__PURE__ */ defineComponent({
   emits: ['click'],
   slots: Object as SlotsType<{ default?: Record<string, never> }>,
   setup(p, { emit, slots }) {
+    const btnRef = ref<NodeHandle | null>(null);
+    const anim = useAnimate();
     return () => {
       ensureUiTokens();
       const m = SIZE_METRICS[p.size];
@@ -88,13 +90,19 @@ export const UiButton = /* @__PURE__ */ defineComponent({
       }
       if (p.trailingIcon) children.push(h(UiIcon, { name: p.trailingIcon, size: m.icon, class: iconToneCls }));
       return h('view', {
+        ref: btnRef,
         role: 'button',
         ariaLabel: p.ariaLabel ?? p.label,
         class: `row items-center justify-center gap-${m.gap} px-${m.px} h-${m.h} rounded-${m.radius} ${vCls} ${p.block ? 'grow' : ''} ${p.class ?? ''}`,
         style: p.style,
         hoverClass: hCls,
         onClick: (e: ClickEvent) => {
-          if (!off) emit('click', e);
+          if (!off) {
+            if (getMotionProfile() !== 'off') {
+              void anim(btnRef, { from: { scale: 0.965 }, to: { scale: 1 }, duration: 135, easing: 'spring' });
+            }
+            emit('click', e);
+          }
         },
       }, children);
     };
@@ -221,6 +229,23 @@ export const Switch = /* @__PURE__ */ defineComponent({
   },
   emits: ['update:modelValue', 'change'],
   setup(p, { emit }) {
+    const knobRef = ref<NodeHandle | null>(null);
+    const anim = useAnimate();
+    watch(
+      () => p.modelValue,
+      (now, was) => {
+        if (now === was || getMotionProfile() === 'off') return;
+        const travel = p.size === 'sm' ? 12 : 16;
+        void nextTick(() => {
+          void anim(knobRef, {
+            from: { x: now ? -travel : travel, scale: 0.92 },
+            to: { x: 0, scale: 1 },
+            duration: 185,
+            easing: 'spring',
+          });
+        });
+      },
+    );
     const toggle = () => {
       if (p.disabled) return;
       const next = !p.modelValue;
@@ -248,7 +273,7 @@ export const Switch = /* @__PURE__ */ defineComponent({
           class: `row items-center px-2 w-${w} h-${hgt} rounded-${rad} ${p.modelValue ? 'justify-end' : 'justify-start'} ${trackCls}`,
           hoverClass: p.disabled ? undefined : 'border-accent',
         }, [
-          h('view', { class: `w-${knob} h-${knob} rounded-${kRad} bg-panel` }),
+          h('view', { ref: knobRef, class: `w-${knob} h-${knob} rounded-${kRad} bg-panel` }),
         ]),
         p.label ? h('text', { class: `text-13 ${p.disabled ? 'text-muted' : 'text-text'}` }, p.label) : null,
       ]);

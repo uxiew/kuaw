@@ -203,22 +203,59 @@ const SegmentedControlImpl = /* @__PURE__ */ defineComponent({
   name: 'SegmentedControl',
   props: ['modelValue', 'options', 'size', 'block', 'class', 'style', 'ariaLabel', 'onUpdate:modelValue', 'onChange'] as any,
   setup(p: SegmentedControlProps<any>) {
+    const segRefs = new Map<string, NodeHandle>();
+    const segXs = new Map<string, number>();
+    let prevActiveX: number | null = null;
+    const anim = useAnimate();
+
+    const syncPositions = () => {
+      for (const [k, node] of segRefs) {
+        void node.measure().then(r => { if (r) segXs.set(k, r.x); });
+      }
+    };
+
+    watch(
+      () => String(p.modelValue),
+      (nowKey, oldKey) => {
+        if (nowKey === oldKey) return;
+        const fromX = prevActiveX ?? segXs.get(oldKey) ?? null;
+        void nextTick(async () => {
+          syncPositions();
+          const target = segRefs.get(nowKey);
+          const rect = await target?.measure();
+          if (rect) segXs.set(nowKey, rect.x);
+          if (target && rect && fromX !== null && Math.abs(fromX - rect.x) > 2 && getMotionProfile() !== 'off') {
+            const delta = Math.max(-220, Math.min(220, fromX - rect.x));
+            void anim(target, { from: { x: delta }, to: { x: 0 }, duration: 190, easing: 'spring' });
+          }
+        });
+      },
+      { flush: 'post' },
+    );
+
     const pick = (opt: SegmentOption<any>) => {
       if (opt.disabled || opt.value === p.modelValue) return;
+      prevActiveX = segXs.get(String(p.modelValue)) ?? null;
       p['onUpdate:modelValue']?.(opt.value);
       p.onChange?.(opt.value);
     };
     return () => {
       const m = SIZE_METRICS[p.size ?? 'sm'];
       const innerH = Math.max(18, m.h - 4);
+      void nextTick(syncPositions);
       return h('view', {
         ariaLabel: p.ariaLabel,
         class: `row items-center gap-2 p-2 rounded-${m.radius + 1} bg-control border-1 border-line ${p.block ? 'grow' : ''} ${p.class ?? ''}`,
         style: p.style,
       }, p.options.map(opt => {
         const active = opt.value === p.modelValue;
+        const k = String(opt.value);
         return h('view', {
-          key: String(opt.value),
+          key: k,
+          ref: (el: any) => {
+            if (el && typeof el.measure === 'function') segRefs.set(k, el as NodeHandle);
+            else segRefs.delete(k);
+          },
           role: 'button',
           ariaLabel: opt.label,
           class: `row items-center justify-center gap-5 px-${m.px} h-${innerH} rounded-${m.radius} ${p.block ? 'grow' : ''} ${active ? 'bg-panel border-1 border-line' : ''}`,

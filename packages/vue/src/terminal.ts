@@ -2,7 +2,7 @@
 // 画屏幕、收键盘和输入法、选字、滚动都在 C 里完成，不经过 JS：程序刷屏时这边一行代码都不跑。这里只负责把节点和窗格配对，以及复制粘贴、开链接。
 // 和 <WebView> 一样是纯组件导出、不进全局注册表：没 import 的应用一个字节都不多。
 import { defineComponent, h, onBeforeUnmount, onMounted, shallowRef, watch, type PropType } from '@vue/runtime-core';
-import { clipboard, pty, shell, type PtyTheme } from '@kuaw/runtime';
+import { clipboard, pty, shell, type PtyCursorShape, type PtyTheme } from '@kuaw/runtime';
 import type { KeyEvent } from './hotkeys.ts';
 import type { BaseProps, InputHandle } from './primitives.ts';
 
@@ -35,6 +35,14 @@ export interface TerminalProps extends Omit<BaseProps, 'onClick' | 'onDrag'> {
    * 带 ⌘ / Win 的、以及 Windows / Linux 上 Ctrl+Shift 开头的本来就归应用，不用写
    */
   appKeys?: readonly string[];
+  /** 光标形态：默认 'auto' 跟随程序 DECSCUSR 请求，也可强制为 block / bar / underline */
+  cursorShape?: PtyCursorShape;
+  /** 聚焦时是否开启 600ms 光标闪烁（持续打字期间自动常亮，默认 false） */
+  cursorBlink?: boolean;
+  /** 聚焦窗格光标跨格临界阻尼弹簧滑行响应时长（毫秒，0 表示瞬移，推荐 95ms；默认 0） */
+  cursorGlide?: number;
+  /** 主屏幕历史回滚是否开启触控板亚行像素级平滑滚动（默认 true） */
+  smoothScroll?: boolean;
   /** 挂载后就拿键盘焦点 */
   autofocus?: boolean;
   onFocus?: () => void;
@@ -57,6 +65,10 @@ const TerminalImpl = /* @__PURE__ */ defineComponent({
     theme: { type: Object as PropType<PtyTheme>, default: undefined },
     leader: { type: String, default: '' },
     appKeys: { type: Array as PropType<readonly string[]>, default: undefined },
+    cursorShape: { type: String as PropType<PtyCursorShape>, default: 'auto' },
+    cursorBlink: { type: Boolean, default: false },
+    cursorGlide: { type: Number, default: 0 },
+    smoothScroll: { type: Boolean, default: true },
     autofocus: { type: Boolean, default: false },
     onLink: { type: Function as PropType<(url: string, info: { readonly paneId: number; readonly cwd: string }) => void>, default: undefined },
     onPaste: { type: Function as PropType<(text: string) => boolean | void | Promise<boolean | void>>, default: undefined },
@@ -65,7 +77,10 @@ const TerminalImpl = /* @__PURE__ */ defineComponent({
   setup(p, { attrs, emit, expose }) {
     const box = shallowRef<(InputHandle & { id: number }) | null>(null);
     const attach = () => {
-      if (box.value) void pty.attach(p.paneId, box.value.id, { fontFamily: p.fontFamily, fontSize: p.fontSize, lineHeight: p.lineHeight, padding: p.padding, dim: p.dim, theme: p.theme, leader: p.leader, appKeys: p.appKeys }).catch(() => {}); // 窗格可能刚好关了
+      if (box.value) void pty.attach(p.paneId, box.value.id, {
+        fontFamily: p.fontFamily, fontSize: p.fontSize, lineHeight: p.lineHeight, padding: p.padding, dim: p.dim, theme: p.theme, leader: p.leader, appKeys: p.appKeys,
+        cursorShape: p.cursorShape, cursorBlink: p.cursorBlink, cursorGlide: p.cursorGlide, smoothScroll: p.smoothScroll,
+      }).catch(() => {}); // 窗格可能刚好关了
     };
     const focus = () => box.value?.focus() ?? Promise.resolve(false);
     const copy = async () => {
@@ -103,7 +118,7 @@ const TerminalImpl = /* @__PURE__ */ defineComponent({
       if (p.autofocus) void focus();
     });
     onBeforeUnmount(off);
-    watch(() => [p.paneId, p.fontFamily, p.fontSize, p.lineHeight, p.padding, p.dim, p.theme, p.leader, p.appKeys?.join(' ')], attach);
+    watch(() => [p.paneId, p.fontFamily, p.fontSize, p.lineHeight, p.padding, p.dim, p.theme, p.leader, p.appKeys?.join(' '), p.cursorShape, p.cursorBlink, p.cursorGlide, p.smoothScroll], attach);
     expose({ focus, copy, paste, resumeKeys: () => pty.holdKeys(p.paneId, false), blur: () => box.value?.blur(), measure: () => box.value?.measure() });
     return () => h('surface', { ...attrs, ref: box, onKeydown, onFocus: () => emit('focus'), onBlur: () => emit('blur') });
   },

@@ -421,6 +421,8 @@ export const CommandPalette = /* @__PURE__ */ defineComponent({
         width: p.width,
         showClose: false,
         autoFocus: false,
+        transition: 'pop',
+        duration: { enter: 155, leave: 105 },
         class: 'col gap-0 p-0 rounded-10 border-1 border-line bg-panel',
         'onUpdate:open': (v: boolean) => { if (!v) close(); },
       }, {
@@ -493,7 +495,7 @@ export const Sheet = /* @__PURE__ */ defineComponent({
       const hgt = isBottom ? Math.min(p.size, Math.max(180, vp.height - 48)) : vp.height;
       const x = p.side === 'right' ? Math.max(0, vp.width - w) : 0;
       const y = isBottom ? Math.max(0, vp.height - hgt) : 0;
-      const preset = isBottom ? 'slide-up' : p.side === 'left' ? 'slide-right' : 'slide-left';
+      const preset = isBottom ? 'drawer-bottom' : p.side === 'left' ? 'drawer-left' : 'drawer-right';
       return h(Overlay, {
         open: p.open,
         x,
@@ -503,7 +505,8 @@ export const Sheet = /* @__PURE__ */ defineComponent({
         closeOnBackdrop: p.closeOnBackdrop,
         closeOnEscape: p.closeOnEscape,
         transition: preset,
-        duration: 160,
+        duration: { enter: 210, leave: 140 },
+        easing: 'spring',
         'onUpdate:open': (v: boolean) => { if (!v) close(); },
       }, {
         default: () =>

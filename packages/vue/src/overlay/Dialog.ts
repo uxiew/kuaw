@@ -3,7 +3,7 @@ import {
   defineComponent, getCurrentInstance, h, nextTick, onBeforeUnmount, provide, ref, watch,
   type PropType, type SlotsType,
 } from '@vue/runtime-core';
-import type { StyleProps } from '@kuaw/runtime';
+import type { Easing, StyleProps } from '@kuaw/runtime';
 import { allocHotkeyModalScope, KUAW_MODAL_SCOPE, popHotkeyModalScope, pushHotkeyModalScope } from '../hotkeys.ts';
 import { useWindowScope } from '../scope.ts';
 import { Icon } from '../icons.ts';
@@ -39,6 +39,8 @@ export interface DialogProps {
   style?: StyleProps;
   /** 进出场动画，默认缩放加淡入 150 毫秒，遮罩淡入淡出；false 关掉 */
   transition?: boolean | TransitionPreset;
+  duration?: number | { enter: number; leave: number };
+  easing?: Easing;
 }
 
 export const Dialog = defineComponent({
@@ -60,6 +62,8 @@ export const Dialog = defineComponent({
     class: { type: null as unknown as PropType<any>, default: undefined },
     style: { type: Object as PropType<StyleProps>, default: undefined },
     transition: transitionProp(true),
+    duration: { type: [Number, Object] as PropType<number | { enter: number; leave: number }>, default: () => ({ enter: 150, leave: 110 }) },
+    easing: { type: String as PropType<Easing>, default: 'ease-out' },
   },
   emits: ['update:open', 'close'],
   slots: Object as SlotsType<{
@@ -145,6 +149,8 @@ export const Dialog = defineComponent({
         closeOnBackdrop: p.closeOnBackdrop,
         closeOnEscape: p.closeOnEscape,
         transition: p.transition,
+        duration: p.duration,
+        easing: p.easing,
         'onUpdate:open': (v: boolean) => { if (!v) close(); },
       }, {
         default: () => h('view', {

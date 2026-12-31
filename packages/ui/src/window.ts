@@ -7,7 +7,7 @@ import {
   getWindowBounds, maximizeWindow, minimizeWindow, os, quitApp, restoreWindow, startWindowDrag,
   type StyleProps, type WindowTitlebarStyle,
 } from '@kuaw/runtime';
-import { KuawTransition, Overlay, useViewport, type DragEvent } from '@kuaw/vue';
+import { Overlay, useViewport, type DragEvent } from '@kuaw/vue';
 import { Badge, Kbd } from './display.ts';
 import { UiIcon } from './icons.ts';
 import { ensureUiTokens } from './tokens.ts';
@@ -169,7 +169,6 @@ export const KeySequenceHud = /* @__PURE__ */ defineComponent({
   setup(p, { emit }) {
     const vp = useViewport();
     return () => {
-      if (!p.open) return null;
       ensureUiTokens();
       const w = Math.min(p.width, Math.max(260, vp.width - 32));
       const rows = Math.ceil(p.hints.length / 2);
@@ -178,56 +177,51 @@ export const KeySequenceHud = /* @__PURE__ */ defineComponent({
       const y = Math.max(16, vp.height - estH - 36);
       const effChord = p.chord ?? p.prefixShortcut;
       return h(Overlay, {
-        open: true,
+        open: p.open,
         x,
         y,
         backdrop: false,
         closeOnEscape: false,
+        transition: 'slide-up',
+        duration: { enter: 160, leave: 105 },
+        easing: 'spring',
       }, {
         default: () =>
-          h(KuawTransition, {
-            preset: 'slide-up',
-            easing: 'spring',
-            duration: 160,
-            appear: true,
-          }, {
-            default: () =>
-              h('view', {
-                ariaLabel: p.modeLabel,
-                class: 'col gap-8 p-12 rounded-9 border-1 border-accent bg-panel',
-                style: { width: w },
-              }, [
-                h('view', { class: 'row items-center justify-between' }, [
-                  h('view', { class: 'row items-center gap-6' }, [
-                    h(Badge, { tone: 'accent', pulse: true, label: p.persistent ? 'MODE' : 'PREFIX' }),
-                    h('text', { class: 'text-12 bold text-text' }, p.title ? `${p.modeLabel} · ${p.title}` : p.modeLabel),
-                    effChord ? h(Kbd, { shortcut: effChord }) : null,
-                  ]),
-                  h('view', {
-                    role: 'button',
-                    ariaLabel: '退出按键模式',
-                    class: 'row items-center gap-4 px-6 h-20 rounded-4 bg-control border-1 border-line',
-                    hoverClass: 'border-accent',
-                    onClick: () => emit('cancel'),
-                  }, [
-                    h('text', { class: 'text-10 text-muted' }, '退出'),
-                    h(Kbd, { shortcut: 'Esc' }),
-                  ]),
-                ]),
-                h('view', { class: 'row wrap gap-6' },
-                  p.hints.map(item =>
-                    h('view', {
-                      key: item.key,
-                      class: 'row items-center gap-6 px-7 h-24 rounded-5 bg-surface border-1 border-line',
-                      style: { width: Math.floor((w - 32) / 2) },
-                    }, [
-                      h(Kbd, { shortcut: item.key }),
-                      h('text', { class: 'text-11 text-text ellipsis grow' }, item.label),
-                    ]),
-                  ),
-                ),
+          h('view', {
+            ariaLabel: p.modeLabel,
+            class: 'col gap-8 p-12 rounded-9 border-1 border-accent bg-panel',
+            style: { width: w },
+          }, [
+            h('view', { class: 'row items-center justify-between' }, [
+              h('view', { class: 'row items-center gap-6' }, [
+                h(Badge, { tone: 'accent', pulse: true, label: p.persistent ? 'MODE' : 'PREFIX' }),
+                h('text', { class: 'text-12 bold text-text' }, p.title ? `${p.modeLabel} · ${p.title}` : p.modeLabel),
+                effChord ? h(Kbd, { shortcut: effChord }) : null,
               ]),
-          }),
+              h('view', {
+                role: 'button',
+                ariaLabel: '退出按键模式',
+                class: 'row items-center gap-4 px-6 h-20 rounded-4 bg-control border-1 border-line',
+                hoverClass: 'border-accent',
+                onClick: () => emit('cancel'),
+              }, [
+                h('text', { class: 'text-10 text-muted' }, '退出'),
+                h(Kbd, { shortcut: 'Esc' }),
+              ]),
+            ]),
+            h('view', { class: 'row wrap gap-6' },
+              p.hints.map(item =>
+                h('view', {
+                  key: item.key,
+                  class: 'row items-center gap-6 px-7 h-24 rounded-5 bg-surface border-1 border-line',
+                  style: { width: Math.floor((w - 32) / 2) },
+                }, [
+                  h(Kbd, { shortcut: item.key }),
+                  h('text', { class: 'text-11 text-text ellipsis grow' }, item.label),
+                ]),
+              ),
+            ),
+          ]),
       });
     };
   },

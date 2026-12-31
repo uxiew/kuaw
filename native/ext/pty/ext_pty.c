@@ -831,6 +831,7 @@ static void pty_ext_cleanup(const KuawExtHostApi *host, void *raw_state) {
   if (!st) return;
 
 #if !KUAW_PTY_MOBILE
+  pty_surface_shutdown();
   for (int i = 0; i < KUAW_MAX_PTY_PANES; i++) {
     if (!g_tvs[i]) continue;
     (void)core_surface_bind(g_tvs[i]->node, NULL, NULL); // 界面节点还在，先解绑，免得退出时又来画

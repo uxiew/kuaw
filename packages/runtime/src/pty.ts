@@ -134,6 +134,8 @@ export interface PtyTheme {
   readonly palette?: readonly string[];
 }
 
+export type PtyCursorShape = 'auto' | 'block' | 'bar' | 'underline';
+
 export interface PtyAttachOptions {
   readonly fontFamily?: string;
   readonly fontSize?: number;
@@ -144,6 +146,14 @@ export interface PtyAttachOptions {
   readonly theme?: PtyTheme;
   readonly leader?: string;
   readonly appKeys?: readonly string[];
+  /** 光标形态：默认 'auto' 跟随程序 DECSCUSR 请求，也可强制为 block / bar / underline */
+  readonly cursorShape?: PtyCursorShape;
+  /** 聚焦时是否开启 600ms 光标闪烁（持续输入期间自动常亮，默认 false） */
+  readonly cursorBlink?: boolean;
+  /** 聚焦窗格光标跨格临界阻尼弹簧滑行响应时长（毫秒，0 表示瞬移，推荐 95ms；默认 0） */
+  readonly cursorGlide?: number;
+  /** 主屏幕历史回滚是否开启触控板亚行像素级平滑滚动（默认 true） */
+  readonly smoothScroll?: boolean;
 }
 
 export interface PtyEventMap {
@@ -261,6 +271,7 @@ export const pty = {
     const t = o.theme ?? {};
     const r = await callExtension('pty', 'attach', JSON.stringify({
       paneId, node, fontFamily: o.fontFamily ?? '', fontSize: Math.round(o.fontSize ?? 13), linePct: Math.round((o.lineHeight ?? 1) * 100), padding: Math.round(o.padding ?? 8), dimPct: Math.round((o.dim ?? 0) * 100), leader: o.leader ?? '', appKeys: o.appKeys?.join(' ').replaceAll('Mod+', 'Ctrl+'), // macOS 上带 ⌘ 的本来就归应用
+      cursorShape: o.cursorShape ?? 'auto', cursorBlink: Boolean(o.cursorBlink), cursorGlide: Math.max(0, Math.round(o.cursorGlide ?? 0)), smoothScroll: o.smoothScroll ?? true,
       fg: t.foreground, bg: t.background, cursor: t.cursor, selection: t.selection, palette: t.palette?.map(c => c.slice(1, 7)).join(','),
     }));
     return (JSON.parse(r.text) as { ok: boolean }).ok;

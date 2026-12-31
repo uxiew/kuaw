@@ -7,15 +7,30 @@ import {
 import type { NodeHandle } from './primitives.ts';
 import type { HostNode } from './renderer.ts';
 
-export type TransitionPreset = 'fade' | 'scale' | 'slide-up' | 'slide-down' | 'slide-left' | 'slide-right' | 'collapse';
-/** 进场从这里开始，退场到这里结束。slide-* 说的是进场时往哪个方向走 */
+export type TransitionPreset =
+  | 'fade'
+  | 'scale'
+  | 'pop'
+  | 'slide-up'
+  | 'slide-down'
+  | 'slide-left'
+  | 'slide-right'
+  | 'drawer-right'
+  | 'drawer-left'
+  | 'drawer-bottom'
+  | 'collapse';
+/** 进场从这里开始，退场到这里结束。slide-* 说的是进场时往哪个方向走，drawer-* 对应边缘侧滑抽屉 */
 const PRESETS: Record<TransitionPreset, AnimValues> = {
   fade: { opacity: 0 },
   scale: { opacity: 0, scale: 0.96 },
+  pop: { opacity: 0, scale: 0.96, y: -8 },
   'slide-up': { opacity: 0, y: 12 },
   'slide-down': { opacity: 0, y: -12 },
   'slide-left': { opacity: 0, x: 24 },
   'slide-right': { opacity: 0, x: -24 },
+  'drawer-right': { opacity: 0, x: 96 },
+  'drawer-left': { opacity: 0, x: -96 },
+  'drawer-bottom': { opacity: 0, y: 72 },
   collapse: { opacity: 0, height: 0 },
 };
 const REST = { opacity: 1, x: 0, y: 0, scale: 1, rotate: 0 } as const;
@@ -134,7 +149,11 @@ export const KuawTransition = defineComponent({
       const base = typeof p.duration === 'object' ? p.duration[way] : p.duration;
       if (prof === 'off') return { duration: 0, delay: 0, easing: 'linear' as Easing };
       if (prof === 'natural') {
-        const useSpring = p.easing === 'ease-out' && (p.preset === 'scale' || p.preset === 'slide-up' || p.preset === 'slide-down');
+        const useSpring = p.easing === 'ease-out' && (
+          p.preset === 'scale' || p.preset === 'pop' ||
+          p.preset === 'slide-up' || p.preset === 'slide-down' ||
+          p.preset === 'drawer-right' || p.preset === 'drawer-left' || p.preset === 'drawer-bottom'
+        );
         return { duration: Math.round(base * 1.45), delay: p.delay, easing: (useSpring ? 'spring' : p.easing) as Easing };
       }
       return { duration: base, delay: p.delay, easing: p.easing };

@@ -4,7 +4,7 @@ import {
   defineComponent, h, inject, onBeforeUnmount, shallowRef, Teleport, watch,
   type PropType, type SlotsType, type VNode,
 } from '@vue/runtime-core';
-import type { StyleProps } from '@kuaw/runtime';
+import type { Easing, StyleProps } from '@kuaw/runtime';
 import { KUAW_MODAL_SCOPE, useHotkey } from '../hotkeys.ts';
 import type { ClickEvent } from '../primitives.ts';
 import { root as overlayRoot } from '../renderer.ts';
@@ -33,8 +33,10 @@ export interface OverlayProps {
   style?: StyleProps;
   /** 进出场动画：预设名，或 true（缩放加淡入）。遮罩固定用淡入淡出。默认没有 */
   transition?: boolean | TransitionPreset;
-  /** 动画时长（毫秒，默认 150） */
-  duration?: number;
+  /** 动画时长（毫秒，支持进退场分别指定，默认 150） */
+  duration?: number | { enter: number; leave: number };
+  /** 内容面板进出场缓动曲线（默认 'ease-out'，侧滑抽屉与浮层可设为 'spring'） */
+  easing?: Easing;
 }
 
 export const transitionProp = (dflt: boolean | TransitionPreset) => ({
@@ -55,7 +57,8 @@ export const Overlay = defineComponent({
     class: { type: null as unknown as PropType<any>, default: undefined },
     style: { type: Object as PropType<StyleProps>, default: undefined },
     transition: transitionProp(false),
-    duration: { type: Number, default: 150 },
+    duration: { type: [Number, Object] as PropType<number | { enter: number; leave: number }>, default: 150 },
+    easing: { type: String as PropType<Easing>, default: 'ease-out' },
   },
   emits: ['update:open', 'close'],
   slots: Object as SlotsType<{ default: { close: () => void } }>,
@@ -90,8 +93,8 @@ export const Overlay = defineComponent({
     // 关掉之后等退场播完再拆。每次打开都重新挂 Teleport（而不是一直留着），后打开的才会叠在上面
     const leaving = shallowRef(0);
     watch(() => p.open, (now, was) => { leaving.value = !now && was && p.transition ? (p.backdrop ? 2 : 1) : 0; });
-    const wrap = (preset: TransitionPreset, body: () => VNode | null) => (p.transition
-      ? h(KuawTransition, { preset, duration: p.duration, appear: true, onAfterLeave: () => { if (leaving.value) leaving.value--; } }, { default: body })
+    const wrap = (preset: TransitionPreset, body: () => VNode | null, isBackdrop = false) => (p.transition
+      ? h(KuawTransition, { preset, duration: p.duration, easing: isBackdrop ? 'ease-out' : p.easing, appear: true, onAfterLeave: () => { if (leaving.value) leaving.value--; } }, { default: body })
       : body());
 
     return () => {
@@ -126,7 +129,7 @@ export const Overlay = defineComponent({
               ariaHidden: true,
               class: p.backdropClass,
               onClick: p.closeOnBackdrop ? () => close() : () => {},
-            }) : null))
+            }) : null), true)
           : null,
         plane,
       ]);
