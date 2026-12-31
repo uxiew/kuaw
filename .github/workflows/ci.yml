@@ -6,6 +6,12 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+# 同一分支或 PR 连续推送时自动取消旧流水线，腾出稀缺的 macOS arm64 并发槽位；v* 发版标签绝不自动取消
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 permissions:
   contents: read
@@ -23,6 +29,18 @@ jobs:
       KUAW_BUILD_DIR: /tmp/kuaw-build
     steps:
       - uses: actions/checkout@v4
+
+      # 打标签发版时最先校验版本号，免得漏改版本白跑半小时门禁
+      - name: Check that the tag matches all workspace package versions
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION="$(jq -r .version packages/cli/package.json)"
+          test "$GITHUB_REF_NAME" = "v$VERSION" || { echo "tag $GITHUB_REF_NAME != package version $VERSION"; exit 1; }
+          for f in packages/*/package.json examples/*/package.json; do
+            PV="$(jq -r .version "$f")"
+            test "$PV" = "$VERSION" || { echo "$f version $PV != $VERSION"; exit 1; }
+          done
+
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -32,6 +50,23 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false # 它把缓存解压到仓库里的 .zig-cache，上一轮漏进去的垃圾会一轮轮传下去。我们的编译用自己的缓存目录，用不上它
+
+      # 上游锁定源码（含预编好的 libghostty-vt 静态库）带 .commit/.sha256/.ok 校验戳，.o 文件名带源码与头文件哈希，可安全跨轮复用以缩短 macOS 占机时间
+      - name: Cache locked upstream native sources
+        uses: actions/cache@v4
+        with:
+          path: /tmp/kuaw-build/src
+          key: kuaw-src-macos-${{ env.ZIG_VERSION }}-${{ hashFiles('native/scripts/*.mjs') }}
+          restore-keys: |
+            kuaw-src-macos-${{ env.ZIG_VERSION }}-
+      - name: Cache content-addressed native objects
+        uses: actions/cache@v4
+        with:
+          path: /tmp/kuaw-build/obj
+          key: kuaw-obj-macos-${{ env.ZIG_VERSION }}-${{ hashFiles('native/**') }}
+          restore-keys: |
+            kuaw-obj-macos-${{ env.ZIG_VERSION }}-
+
       - run: pnpm install --frozen-lockfile
 
       # GitHub 的镜像默认开着“减弱动态效果”，应用会照规矩跳过动画，量动画的 m10 就没东西可量
@@ -68,6 +103,36 @@ jobs:
           path: /tmp/kuaw-stubs/*
           if-no-files-found: error
 
+      # 打 v* 标签时趁这台已排到队的 macOS 机器与热缓存直接把 61 个 npm 包与桌面安装包一次打齐（无标签推送时跳过）；
+      # 这样下游 publish 可以直接跑在秒开的 ubuntu-24.04 上，彻底消除“三端门禁全绿后 publish 再抢第二台 macOS-15 被 15 分钟排队超时取消”的隐患。
+      # KUAW_APPLE_SIGN_IDENTITY / KUAW_APPLE_NOTARY_PROFILE / KUAW_WIN_SIGN_CMD 没配置时出临时签名的包，见 docs/guide.md
+      - name: Build npm tarballs (core + @kuaw-ext/* 5-platform matrix) and desktop release bundles
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          node packages/cli/bin/kuaw.mjs npm-pack --out /tmp/kuaw-npm
+          node packages/cli/bin/kuaw.mjs npm-pack --exts --out /tmp/kuaw-npm-exts
+          for target in "macos --arch universal" "windows" "linux --arch x64" "linux --arch arm64"; do
+            node packages/cli/bin/kuaw.mjs release examples/inspector --target $target --out /tmp/kuaw-bundles
+          done
+          # Release 附件不能是目录，只传安装包；摘要按实际上传的文件重算，把空壳和全部 npm 包也算进去
+          rm -rf /tmp/kuaw-release && mkdir -p /tmp/kuaw-release
+          cp /tmp/kuaw-stubs/* /tmp/kuaw-npm/*.tgz /tmp/kuaw-npm-exts/*.tgz /tmp/kuaw-release/
+          find /tmp/kuaw-bundles -maxdepth 1 -type f ! -name SHA256SUMS.txt -exec cp {} /tmp/kuaw-release/ \;
+          cd /tmp/kuaw-release && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: kuaw-release
+          path: /tmp/kuaw-release/*
+          if-no-files-found: error
+
+      - name: Prune transient native build artifacts before cache save
+        if: always()
+        run: |
+          node native/scripts/build-native.mjs clean-cache || true
+          rm -f /tmp/kuaw-build/src/*.tar.gz
+
   windows:
     name: Windows：本机编译，开真窗口自检
     runs-on: windows-2025
@@ -88,6 +153,13 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
+      - name: Cache locked upstream native sources
+        uses: actions/cache@v4
+        with:
+          path: C:/kuaw-build/src
+          key: kuaw-src-win-${{ env.ZIG_VERSION }}-${{ hashFiles('native/scripts/*.mjs') }}
+          restore-keys: |
+            kuaw-src-win-${{ env.ZIG_VERSION }}-
       - run: pnpm install --frozen-lockfile
 
       # 这台机器没有显卡，Direct2D 自己退回系统自带的软件渲染。真输入法、真显卡、高分屏还得在真机上看
@@ -118,6 +190,13 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
+      - name: Cache locked upstream native sources
+        uses: actions/cache@v4
+        with:
+          path: /tmp/kuaw-build/src
+          key: kuaw-src-linux-${{ env.ZIG_VERSION }}-${{ hashFiles('native/scripts/*.mjs') }}
+          restore-keys: |
+            kuaw-src-linux-${{ env.ZIG_VERSION }}-
       - run: pnpm install --frozen-lockfile
 
       # 桌面、输入法、虚拟显示器全在容器里，和本机跑的是同一份，不受 runner 上装了什么影响
@@ -131,24 +210,15 @@ jobs:
     name: 发布到 GitHub Release 和 npm
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [macos, windows, linux]
-    runs-on: macos-15
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write
-    env:
-      KUAW_BUILD_DIR: /tmp/kuaw-build
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'pnpm'
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
-          use-cache: false
-      - run: pnpm install --frozen-lockfile
 
       # 已发布的 @kuaw/cli 会按 v<包版本> 去 Release 下载空壳，标签和包版本不一致的话用户第一次封包就 404
       - name: Check that the tag matches all workspace package versions
@@ -162,22 +232,11 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: kuaw-stubs
-          path: /tmp/kuaw-stubs
+          name: kuaw-release
+          path: /tmp/kuaw-release
 
-      # KUAW_APPLE_SIGN_IDENTITY / KUAW_APPLE_NOTARY_PROFILE / KUAW_WIN_SIGN_CMD 没配置时出临时签名的包，见 docs/guide.md
-      - name: Build npm tarballs (core + @kuaw-ext/* 5-platform matrix) and desktop release bundles
-        run: |
-          node packages/cli/bin/kuaw.mjs npm-pack --out /tmp/kuaw-npm
-          node packages/cli/bin/kuaw.mjs npm-pack --exts --out /tmp/kuaw-npm-exts
-          for target in "macos --arch universal" "windows" "linux --arch x64" "linux --arch arm64"; do
-            node packages/cli/bin/kuaw.mjs release examples/inspector --target $target --out /tmp/kuaw-bundles
-          done
-          # Release 附件不能是目录，只传安装包；摘要按实际上传的文件重算，把空壳和全部 npm 包也算进去
-          mkdir -p /tmp/kuaw-release
-          cp /tmp/kuaw-stubs/* /tmp/kuaw-npm/*.tgz /tmp/kuaw-npm-exts/*.tgz /tmp/kuaw-release/
-          find /tmp/kuaw-bundles -maxdepth 1 -type f ! -name SHA256SUMS.txt -exec cp {} /tmp/kuaw-release/ \;
-          cd /tmp/kuaw-release && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Verify release artifact SHA-256 checksums
+        run: cd /tmp/kuaw-release && sha256sum -c SHA256SUMS.txt
 
       - name: Publish stubs, npm tarballs and installers to GitHub Release
         env:
@@ -186,7 +245,8 @@ jobs:
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --generate-notes
           gh release upload "$GITHUB_REF_NAME" /tmp/kuaw-release/* --clobber
 
-      # 顺序不能乱：被依赖的核心包先发，再发 @kuaw-ext/* 平台二进制子包，最后发 @kuaw-ext/* 主包。没配 NPM_TOKEN 就跳过
+      # 顺序不能乱：被依赖的核心包先发，再发 @kuaw-ext/* 平台二进制子包，最后发 @kuaw-ext/* 主包。
+      # 已发布过的同版本包自动幂等跳过，方便 npm 偶发网络抖动后直接重跑 publish；没配 NPM_TOKEN 就跳过
       - name: Publish packages to npm
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -194,15 +254,24 @@ jobs:
           if [ -z "$NPM_TOKEN" ]; then echo "NPM_TOKEN is not set, skipping npm publish"; exit 0; fi
           export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc"
           echo "//registry.npmjs.org/:_authToken=\${NPM_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
+          publish_tgz() {
+            local tgz="$1" pkg
+            pkg="$(tar -xzOf "$tgz" package/package.json | jq -r '"\(.name)@\(.version)"')"
+            if npm view "$pkg" version >/dev/null 2>&1; then
+              echo "already published: $pkg (skipping)"
+            else
+              npm publish "$tgz" --access public
+            fi
+          }
           VERSION="${GITHUB_REF_NAME#v}"
           for name in kuaw-runtime kuaw-vue kuaw-ui kuaw-charts kuaw-updater kuaw-cli create-kuaw; do
-            npm publish "/tmp/kuaw-npm/$name-$VERSION.tgz" --access public
+            publish_tgz "/tmp/kuaw-release/$name-$VERSION.tgz"
           done
           for ext in canvas markdown htmlview editor lang-ts gpu webgpu webview-cef webview-servo; do
             for plat in darwin-arm64 darwin-x64 win32-x64 linux-x64 linux-arm64; do
-              npm publish "/tmp/kuaw-npm-exts/kuaw-ext-$ext-$plat-$VERSION.tgz" --access public
+              publish_tgz "/tmp/kuaw-release/kuaw-ext-$ext-$plat-$VERSION.tgz"
             done
           done
           for ext in canvas markdown htmlview editor lang-ts gpu webgpu webview-cef webview-servo; do
-            npm publish "/tmp/kuaw-npm-exts/kuaw-ext-$ext-$VERSION.tgz" --access public
+            publish_tgz "/tmp/kuaw-release/kuaw-ext-$ext-$VERSION.tgz"
           done

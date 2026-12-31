@@ -1,6 +1,6 @@
 # `kuaw` 微内核 v1 工程化与 Vue/TSX 开发体验架构规范
 
-核对日期：2026-12-29
+核对日期：2026-12-31
 配套文档：[`guide.md`](./guide.md)（开发者手册与全量 API 参考）、[`modular-roadmap.md`](./modular-roadmap.md)（10 MB 甜点双档基底与多语言 npm 动态插件演进路线）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M16 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案、避坑契约与全平台验收报告）、[`m1-report.md`](./m1-report.md)（macOS 与 Windows 11 双端工程化实测报告）
 
 ## 一帧画面是怎么来的
@@ -581,13 +581,13 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 
 测试：`tests/m27.mjs`（macOS），`linux-desktop`（装真的 `.deb`、用 `gio open` 点链接），`windows-desktop`（真写注册表，含带引号的恶意链接）。
 
-## 22. M1–M24（`v0.7.0` Beta）量化验收门禁
+## 22. M1–M32（`v0.8.0` Beta）量化验收门禁
 
-所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 **44 步 1,340 项**。
+所有门禁由 `pnpm test`（`kuaw test`）统一把关：本机全量 **48 步**（含 `m29`～`m32` 双档底座、多语言动态插件、WAMR 2.4.6、重场景扩展包与外挂浏览器内核回归）。
 
 推到 GitHub 后三个平台同时跑，互不等待（`.github/workflows/ci.yml`）：
 
-- **macOS**：上面 44 步里的 31 步。没跑的是要安静机器才量得准的（滚动、热更新、断点）和要 Docker 的。
+- **macOS**：上面 48 步里的 35 步，并构建审计 10 个五端双档预编译空壳（5 个 Slim + 5 个 Standard）。没跑的是要安静机器才量得准的（滚动、热更新、断点）和要 Docker 的。
 - **Windows**：`tests/windows-desktop.mjs`，在真 Windows 上现编示例应用，开真窗口跑 `--self-test`。失败时去运行页面下载 `windows-selftest`，里面有报告和截图。
 - **Linux**：`tests/linux-desktop.mjs`，就是下面第 13 项。
 

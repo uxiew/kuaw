@@ -1,6 +1,6 @@
 {
   "name": "@kuaw/example-pty-mini",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "description": "Minimal <100-line native PTY terminal and OSC 7501 agent status example",

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import type { PackTarget, TargetArch } from './packer.ts';
-import { ROOT } from './workspace.ts';
+import { CLI_VERSION, ROOT } from './workspace.ts';
 
 export type PluginPlatformKey = 'darwin-arm64' | 'darwin-x64' | 'win32-x64' | 'linux-x64' | 'linux-arm64';
 export type PluginLang = 'rust' | 'go' | 'cpp' | 'zig' | 'c' | 'wasm';
@@ -1392,7 +1392,7 @@ export function initPluginProject(opts: PluginInitOptions): {
   const folder = basename(targetDir);
   const pluginId = normalizePluginId(opts.name?.trim() || folder);
   const pkgName = normalizeNpmName(opts.name?.trim() || folder, pluginId);
-  const kuawPeerRange = opts.version ? `^${opts.version}` : '>=0.7.0';
+  const kuawPeerRange = opts.version ? `^${opts.version}` : `>=${CLI_VERSION}`;
 
   if (normalizedLang === 'wasm') {
     const wasmFiles = wasmTemplate(pluginId, pkgName, kuawPeerRange);
@@ -1440,7 +1440,7 @@ export function initPluginProject(opts: PluginInitOptions): {
           },
         },
         peerDependencies: {
-          '@kuaw/vue': opts.version ? `^${opts.version}` : '>=0.7.0',
+          '@kuaw/vue': kuawPeerRange,
         },
       },
       null,

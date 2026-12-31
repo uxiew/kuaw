@@ -1,6 +1,6 @@
 # `kuaw` 模块化扩展、多语言 npm 插件与重场景演进规划（`v0.8` → `v1.0+`）
 
-核对日期：2026-12-29
+核对日期：2026-12-31
 配套文档：[`../README.md`](../README.md)（项目总览）、[`guide.md`](./guide.md)（开发者手册与 API 参考）、[`architecture.md`](./architecture.md)（微内核架构规范）、[`roadmap.md`](./roadmap.md)（前期 M0–M24 演进记录）
 
 ## 1. 战略定位校准：前端零门槛体验优先 + `10 MB` 甜点包体
@@ -124,7 +124,9 @@
 | **阶段 4：官方画布、3D、编辑器与富文档包** | **`v0.9.x`** | 基于通道 B 依次发布 `@kuaw-ext/canvas`（`ThorVG` + Canvas2D 垫片）、`@kuaw-ext/markdown`（`md4c`）、`@kuaw-ext/htmlview`（`litehtml`）、`@kuaw-ext/editor`（`tree-sitter` + 按需语法包）与 `@kuaw-ext/webgpu`（`sokol_gfx` / `wgpu-native`） | 按需安装，全套叠加仍 `< 10 MB` | 无浏览器环境下实测跑通 Apache ECharts 交互图表、Three.js WebGPU 3D 场景与 50 MB 源码文件 120Hz 增量高亮编辑（含中文拼音行内预编辑 0 吞字） |
 | **阶段 5：独立浏览器内核 Sidecar 逃生舱** | **`v1.0+`** | 在独立插件仓库基于 `WvBackendOps` 发布桌面 `@kuaw-ext/webview-cef`（`cef_capi.h`），并跟踪孵化 `@kuaw-ext/webview-servo`（`Servo 0.9+` C API） | 主仓 `+0 B`（仅安装 Sidecar 的项目按需引入） | 同一份 `<WebView>` 业务代码在 macOS / Windows / Ubuntu 上切换 CEF 后端后 100% 跑通 Monaco Editor 与复杂现代 Web 应用，双向 `postMessage` 与模态裁剪一致 |
 
-### 4.1 阶段 5 完成情况（2026-12-30）
+### 4.1 阶段 1～5 合流收口与阶段 5 真核进展（2026-12-31，全仓统一 `v0.8.0`）
+
+阶段 1～5 代码、10 个五端双档预编译空壳与 61 包 `kuaw npm-pack --exts`（7 核心包 + 45 个五端二进制子包 + 9 个 `@kuaw-ext/*` 纯 ESM 主包）已在 `v0.8.0` 全部合流并通过 macOS / Windows 2025 / Linux GTK4（X11 + Wayland）三平台 CI 验证；配齐 `NPM_TOKEN` 并推送 `v0.8.0` 标签即可上线公网 npm。
 
 用法见 [`@kuaw-ext/webview-cef`](../packages/ext-webview-cef/README.md) 和 [`@kuaw-ext/webview-servo`](../packages/ext-webview-servo/README.md)，改代码时的约定见 [`architecture.md` 第 16 节](./architecture.md)。
 
@@ -143,7 +145,7 @@
 
 还差的，按要紧程度排：
 
-1. **Windows 上没有网页沙盒**。CEF 要求主程序由它自带的 `bootstrap.exe` 启动才行，和现在的单文件主程序冲突。
+1. **Windows 上没有网页沙盒**。CEF 要求主程序由它自带的 `bootstrap.exe` 启动才行，和现在的单文件主程序冲突；后续按分发形态分层处理：`kuaw pack` 单文件保持免安装便携模式（无 Chromium 沙盒），`kuaw release --target windows` 安装目录模式按需输出 `bootstrap.exe` 启动壳开启沙盒。
 2. **Servo 要等上游**。0.9.0 的 C 接口没有执行 JS、键盘鼠标、标题这些，2026-12 才进主干；上游也不发布编好的 C 动态库，所以没有真内核可验。插件已经按主干的接口接好，缺哪些会如实报告。
 3. **官方 CEF 没法和 ASan 一起跑**。它自带内存分配器，一加载就断言退出。内存错误靠模拟内核来查。
 4. CEF 的原生子窗口模式（`KUAW_CEF_WINDOWED=1`）没有 Linux 版。

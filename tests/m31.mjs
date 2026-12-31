@@ -16,6 +16,7 @@ import { buildPhase4Plugin, PHASE4_PLUGINS, stagePhase4Packages } from '../nativ
 import { bundleApp, readApp } from '../packages/cli/src/compiler.ts';
 import { initProject } from '../packages/cli/src/init.ts';
 import { packApp, STANDARD_LIMIT_MB } from '../packages/cli/src/packer.ts';
+import { CLI_VERSION } from '../packages/cli/src/workspace.ts';
 import { launch } from './lib.mjs';
 
 let total = 0;
@@ -154,13 +155,13 @@ try {
   appPkg.dependencies = {
     ...(appPkg.dependencies ?? {}),
     echarts: '5.6.0',
-    '@kuaw-ext/canvas': '0.7.0',
-    '@kuaw-ext/markdown': '0.7.0',
-    '@kuaw-ext/htmlview': '0.7.0',
-    '@kuaw-ext/editor': '0.7.0',
-    '@kuaw-ext/lang-ts': '0.7.0',
-    '@kuaw-ext/gpu': '0.7.0',
-    '@kuaw-ext/webgpu': '0.7.0',
+    '@kuaw-ext/canvas': CLI_VERSION,
+    '@kuaw-ext/markdown': CLI_VERSION,
+    '@kuaw-ext/htmlview': CLI_VERSION,
+    '@kuaw-ext/editor': CLI_VERSION,
+    '@kuaw-ext/lang-ts': CLI_VERSION,
+    '@kuaw-ext/gpu': CLI_VERSION,
+    '@kuaw-ext/webgpu': CLI_VERSION,
   };
   writeFileSync(join(appDir, 'package.json'), JSON.stringify(appPkg, null, 2) + '\n');
 
