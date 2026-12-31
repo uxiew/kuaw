@@ -1087,7 +1087,8 @@ static bool cf_open(CfWv *w, const char *url) {
   bs.windowless_frame_rate = 60;
   bs.background_color = 0xffffffffu;
   KCef_client *cl = client_new(w->id);
-  KCef_dev_tools_message_observer *dt = cl ? &client_of(cl)->devtools.h : NULL;
+  if (!cl) return false;
+  KCef_dev_tools_message_observer *dt = &client_of(cl)->devtools.h;
   KCef_dictionary_value *extra = C.dict_create();
   if (extra) {
     KCefStr k = kcef_str("init"), v = kcef_str(w->init);
@@ -1095,11 +1096,11 @@ static bool cf_open(CfWv *w, const char *url) {
     C.clear16(&k);
     C.clear16(&v);
   }
-  bool own_ua = dt && w->ua && w->ua[0];
+  bool own_ua = w->ua && w->ua[0];
   if (own_ua) (void)KKEEP(dt); // cl 交给 CEF 之后就不归我们管了，先给回执接收器留一个引用
   uint32_t id = w->id;
   KCefStr u = kcef_str(own_ua ? "" : url);
-  KCef_browser *b = cl ? C.create_browser(&wi, cl, &u, &bs, extra, NULL) : NULL; // cl、extra 的引用都交出去了
+  KCef_browser *b = C.create_browser(&wi, cl, &u, &bs, extra, NULL); // cl、extra 的引用都交出去了
   C.clear16(&u);
   w = cf_find(id); // 创建过程会跑回调，重新找一次
   if (!w) {
@@ -1337,7 +1338,8 @@ static void cf_on_cleanup(const KuawExtHostApi *host, void *state) {
       nat_work();
       nat_sleep_ms(5);
     }
-    if (g_live > 0) { // 硬关会触发 Chromium 的断言。进程马上要退了，让系统回收；插件多加载一次，免得它的回调跳进卸载掉的代码
+    tm_stop();
+    if (g_live > 0) { // 硬关会触发 Chromium 的断言。进程马上要退了，让系统回收；插件多加载一次，免得它的回调跳进卸载掉的代码（资料目录和锁也留到进程退出，不能在 Chromium 后台线程还活着时删文件）
       host->log("CEF 5 秒内没关完，跳过正常收尾");
 #ifndef _WIN32
       Dl_info di;
@@ -1349,6 +1351,7 @@ static void cf_on_cleanup(const KuawExtHostApi *host, void *state) {
     } else {
       uint64_t t1 = host->now_ns();
       C.shutdown();
+      prof_close();
       if (getenv("KUAW_CEF_LOG")) fprintf(stderr, "[webview-cef] 关网页 %llu ms，cef_shutdown %llu ms\n", (unsigned long long)(t1 - t0) / 1000000, (unsigned long long)(host->now_ns() - t1) / 1000000);
       int32_t left = __atomic_load_n(&g_objs, __ATOMIC_ACQUIRE);
       if (left) {
@@ -1357,8 +1360,6 @@ static void cf_on_cleanup(const KuawExtHostApi *host, void *state) {
         host->log(m);
       }
     }
-    tm_stop();
-    prof_close();
     g_started = false;
   }
   g_gave_up = true;

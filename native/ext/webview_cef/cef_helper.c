@@ -95,9 +95,11 @@ static void on_context_created(KCef_render_process_handler *self, KCef_browser *
   (void)self;
   KCef_v8_value *g = ctx->get_global(ctx);
   KCefStr key = kcef_str("__kuaw_post");
-  g_h.post.h.base.add_ref(&g_h.post.h.base);
-  KCef_v8_value *fn = C.v8_function(&key, &g_h.post.h);
-  if (g && fn) g->set_value_bykey(g, &key, fn, 0); // fn 的引用交出去了
+  if (g) {
+    g_h.post.h.base.add_ref(&g_h.post.h.base);
+    KCef_v8_value *fn = C.v8_function(&key, &g_h.post.h);
+    if (fn) g->set_value_bykey(g, &key, fn, 0); // fn 的引用交出去了
+  }
   // 桥把原生函数收进闭包，随后就从 window 上删掉：页面只看得到 window.kuaw
   run(ctx, "(function(){var post=window.__kuaw_post;delete window.__kuaw_post;" KUAW_WV_BRIDGE_JS("post(s===undefined?'null':s);") "})()", NULL, NULL);
   int id = b->get_identifier(b);

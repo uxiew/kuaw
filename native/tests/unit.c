@@ -4061,7 +4061,15 @@ static void sct_destroy(uint32_t id) {
 }
 static void sct_pump(void) { g_sc.pump++; }
 static const KuawWvSidecarBackendV1 SCT = {KUAW_WV_SIDECAR_V1, sizeof(KuawWvSidecarBackendV1), "fake", 5, sct_probe, sct_surface, sct_create, sct_place, sct_load, sct_cmd, sct_js, sct_destroy, sct_pump};
-static bool sct_on_init(const KuawExtHostApi *host, void **st) { (void)st; g_sc_api = (const KuawWvSidecarApiV1 *)host->query_service(KUAW_WV_SIDECAR_SERVICE, KUAW_WV_SIDECAR_V1); return true; }
+static int g_sc_v2_tag = 2;
+static bool sct_on_init(const KuawExtHostApi *host, void **st) {
+  (void)st;
+  kuaw_ext_provide_service("", 1, &g_sc_v2_tag);
+  kuaw_ext_provide_service(KUAW_WV_SIDECAR_SERVICE, 2, &g_sc_v2_tag); // 同名 v2 不得覆盖 v1
+  if (host->query_service("", 1) != NULL || host->query_service(KUAW_WV_SIDECAR_SERVICE, 2) != &g_sc_v2_tag) return false;
+  g_sc_api = (const KuawWvSidecarApiV1 *)host->query_service(KUAW_WV_SIDECAR_SERVICE, KUAW_WV_SIDECAR_V1);
+  return g_sc_api != NULL;
+}
 static void sct_on_cleanup(const KuawExtHostApi *host, void *st) { (void)host; (void)st; if (g_sc_api) g_sc_api->unregister_backend(&SCT); }
 static const KuawExtMethod SCT_M[] = {{"noop", NULL, KUAW_EXT_ASYNC}};
 static const KuawExtensionV1 SCT_EXT = {KUAW_EXT_ABI_V1, "sidecar_test", "1.0.0", sct_on_init, sct_on_cleanup, SCT_M, 0};

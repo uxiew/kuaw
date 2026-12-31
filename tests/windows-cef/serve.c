@@ -66,11 +66,21 @@ static void serve(SOCKET s) {
     reply(s, "404 Not Found", "text/plain", "404", 3);
     return;
   }
-  fseek(f, 0, SEEK_END);
+  if (fseek(f, 0, SEEK_END) != 0) {
+    fclose(f);
+    reply(s, "404 Not Found", "text/plain", "404", 3);
+    return;
+  }
   long len = ftell(f);
+  if (len < 0) {
+    fclose(f);
+    reply(s, "404 Not Found", "text/plain", "404", 3);
+    return;
+  }
   rewind(f);
-  char *b = malloc((size_t)len + 1);
+  char *b = (char *)malloc((size_t)len + 1);
   if (b && fread(b, 1, (size_t)len, f) == (size_t)len) reply(s, "200 OK", type_of(path), b, (size_t)len);
+  else reply(s, "500 Internal Server Error", "text/plain", "500", 3);
   free(b);
   fclose(f);
 }

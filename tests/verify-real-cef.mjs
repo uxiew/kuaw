@@ -46,6 +46,10 @@ if (inc) {
     }
     same(`sizeof(KCef_${name})`, `sizeof(cef_${name}_t)`, `sizeof ${name}`);
   }
+  same('sizeof(KCef_main_args)', 'sizeof(cef_main_args_t)', 'sizeof main_args');
+  same('sizeof(KCef_window_info)', 'sizeof(cef_window_info_t)', 'sizeof window_info');
+  same('offsetof(KCef_window_info, windowless_rendering_enabled)', 'offsetof(cef_window_info_t, windowless_rendering_enabled)', 'window_info.windowless_rendering_enabled');
+  same('offsetof(KCef_window_info, runtime_style)', 'offsetof(cef_window_info_t, runtime_style)', 'window_info.runtime_style');
   writeFileSync(join(W, 'abi.c'), `${out.join('\n')}\n`);
   const r = spawnSync('clang', ['-std=c11', '-fsyntax-only', `-I${inc}`, `-I${join(ROOT, 'native/ext/webview_cef')}`, join(W, 'abi.c')], { encoding: 'utf8' });
   check(`cef_abi.h 的 ${n} 处字段偏移和结构大小与官方头文件一致`, r.status === 0 && n > 500, r.stderr.slice(0, 3000));

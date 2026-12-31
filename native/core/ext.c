@@ -223,11 +223,12 @@ static struct {
   const char *name;
   uint32_t version;
   const void *table;
-} g_services[4];
+} g_services[8];
 void kuaw_ext_provide_service(const char *name, uint32_t version, const void *table) {
+  if (!name || !name[0]) return;
   ext_lock();
-  for (uint32_t i = 0; i < 4; i++) {
-    if (g_services[i].name && strcmp(g_services[i].name, name)) continue;
+  for (uint32_t i = 0; i < 8; i++) {
+    if (g_services[i].name && (strcmp(g_services[i].name, name) || g_services[i].version != version)) continue;
     g_services[i].name = name;
     g_services[i].version = version;
     g_services[i].table = table;
@@ -238,7 +239,7 @@ void kuaw_ext_provide_service(const char *name, uint32_t version, const void *ta
 static const void *host_query_service(const char *name, uint32_t version) {
   const void *t = NULL;
   ext_lock();
-  for (uint32_t i = 0; name && i < 4 && !t; i++)
+  for (uint32_t i = 0; name && i < 8 && !t; i++)
     if (g_services[i].name && !strcmp(g_services[i].name, name) && g_services[i].version == version) t = g_services[i].table;
   ext_unlock();
   return t;
