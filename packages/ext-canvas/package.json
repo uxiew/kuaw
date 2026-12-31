@@ -11,5 +11,17 @@
     "@kuaw/runtime": "workspace:*",
     "@kuaw/vue": "workspace:*",
     "@vue/runtime-core": "3.5.48"
+  },
+  "kuawPlugin": {
+    "name": "canvas",
+    "abi": 1,
+    "entry": "kuaw_ext_entry",
+    "platforms": {
+      "darwin-arm64": "@kuaw-ext/canvas-darwin-arm64",
+      "darwin-x64": "@kuaw-ext/canvas-darwin-x64",
+      "win32-x64": "@kuaw-ext/canvas-win32-x64",
+      "linux-x64": "@kuaw-ext/canvas-linux-x64",
+      "linux-arm64": "@kuaw-ext/canvas-linux-arm64"
+    }
   }
 }

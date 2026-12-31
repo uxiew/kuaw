@@ -10,5 +10,17 @@
   "dependencies": {
     "@kuaw/runtime": "workspace:*",
     "@kuaw/vue": "workspace:*"
+  },
+  "kuawPlugin": {
+    "name": "markdown",
+    "abi": 1,
+    "entry": "kuaw_ext_entry",
+    "platforms": {
+      "darwin-arm64": "@kuaw-ext/markdown-darwin-arm64",
+      "darwin-x64": "@kuaw-ext/markdown-darwin-x64",
+      "win32-x64": "@kuaw-ext/markdown-win32-x64",
+      "linux-x64": "@kuaw-ext/markdown-linux-x64",
+      "linux-arm64": "@kuaw-ext/markdown-linux-arm64"
+    }
   }
 }

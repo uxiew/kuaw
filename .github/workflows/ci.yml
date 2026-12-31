@@ -57,7 +57,7 @@ jobs:
           node native/scripts/build-native.mjs macos --arch x64 --stub --ext sqlite,keychain,webview,wasm --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-macos-x64
           node native/scripts/build-native.mjs windows --arch x64 --stub --ext sqlite,keychain,webview,wasm --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-windows-x64.exe
           node native/scripts/build-native.mjs linux --arch x64 --stub --ext sqlite,keychain,webview,wasm --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-linux-x64
-          node native/scripts/build-native.mjs linux --arch arm64 --stub --ext sqlite,keychain,webview,wasm --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-std-linux-arm64
+          node native/scripts/build-native.mjs linux --arch arm64 --stub --ext sqlite,keychain,webview,wasm --dynamic-ext --out /tmp/kuaw-stubs/kuaw-stub-linux-arm64
           for f in /tmp/kuaw-stubs/*; do
             node native/scripts/build-native.mjs audit "$f"
           done
@@ -151,18 +151,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # 已发布的 @kuaw/cli 会按 v<包版本> 去 Release 下载空壳，标签和包版本不一致的话用户第一次封包就 404
-      - name: Check that the tag matches the package version
+      - name: Check that the tag matches all workspace package versions
         run: |
           VERSION="$(jq -r .version packages/cli/package.json)"
-          UI_VERSION="$(jq -r .version packages/ui/package.json)"
-          APP_VERSION="$(jq -r .version examples/inspector/package.json)"
-          HELLO_VERSION="$(jq -r .version examples/hello/package.json)"
-          PTY_VERSION="$(jq -r .version examples/pty-mini/package.json)"
           test "$GITHUB_REF_NAME" = "v$VERSION" || { echo "tag $GITHUB_REF_NAME != package version $VERSION"; exit 1; }
-          test "$UI_VERSION" = "$VERSION" || { echo "ui version $UI_VERSION != package version $VERSION"; exit 1; }
-          test "$APP_VERSION" = "$VERSION" || { echo "inspector version $APP_VERSION != package version $VERSION"; exit 1; }
-          test "$HELLO_VERSION" = "$VERSION" || { echo "hello version $HELLO_VERSION != package version $VERSION"; exit 1; }
-          test "$PTY_VERSION" = "$VERSION" || { echo "pty-mini version $PTY_VERSION != package version $VERSION"; exit 1; }
+          for f in packages/*/package.json examples/*/package.json; do
+            PV="$(jq -r .version "$f")"
+            test "$PV" = "$VERSION" || { echo "$f version $PV != $VERSION"; exit 1; }
+          done
 
       - uses: actions/download-artifact@v4
         with:
@@ -170,15 +166,16 @@ jobs:
           path: /tmp/kuaw-stubs
 
       # KUAW_APPLE_SIGN_IDENTITY / KUAW_APPLE_NOTARY_PROFILE / KUAW_WIN_SIGN_CMD 没配置时出临时签名的包，见 docs/guide.md
-      - name: Build npm tarballs and desktop release bundles
+      - name: Build npm tarballs (core + @kuaw-ext/* 5-platform matrix) and desktop release bundles
         run: |
           node packages/cli/bin/kuaw.mjs npm-pack --out /tmp/kuaw-npm
+          node packages/cli/bin/kuaw.mjs npm-pack --exts --out /tmp/kuaw-npm-exts
           for target in "macos --arch universal" "windows" "linux --arch x64" "linux --arch arm64"; do
             node packages/cli/bin/kuaw.mjs release examples/inspector --target $target --out /tmp/kuaw-bundles
           done
-          # Release 附件不能是目录，只传安装包；摘要按实际上传的文件重算，把空壳和 npm 包也算进去
+          # Release 附件不能是目录，只传安装包；摘要按实际上传的文件重算，把空壳和全部 npm 包也算进去
           mkdir -p /tmp/kuaw-release
-          cp /tmp/kuaw-stubs/* /tmp/kuaw-npm/*.tgz /tmp/kuaw-release/
+          cp /tmp/kuaw-stubs/* /tmp/kuaw-npm/*.tgz /tmp/kuaw-npm-exts/*.tgz /tmp/kuaw-release/
           find /tmp/kuaw-bundles -maxdepth 1 -type f ! -name SHA256SUMS.txt -exec cp {} /tmp/kuaw-release/ \;
           cd /tmp/kuaw-release && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt
 
@@ -189,7 +186,7 @@ jobs:
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --generate-notes
           gh release upload "$GITHUB_REF_NAME" /tmp/kuaw-release/* --clobber
 
-      # 顺序不能乱：被依赖的包先发。没配 NPM_TOKEN 就跳过
+      # 顺序不能乱：被依赖的核心包先发，再发 @kuaw-ext/* 平台二进制子包，最后发 @kuaw-ext/* 主包。没配 NPM_TOKEN 就跳过
       - name: Publish packages to npm
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -200,4 +197,12 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           for name in kuaw-runtime kuaw-vue kuaw-ui kuaw-charts kuaw-updater kuaw-cli create-kuaw; do
             npm publish "/tmp/kuaw-npm/$name-$VERSION.tgz" --access public
+          done
+          for ext in canvas markdown htmlview editor lang-ts gpu webgpu webview-cef webview-servo; do
+            for plat in darwin-arm64 darwin-x64 win32-x64 linux-x64 linux-arm64; do
+              npm publish "/tmp/kuaw-npm-exts/kuaw-ext-$ext-$plat-$VERSION.tgz" --access public
+            done
+          done
+          for ext in canvas markdown htmlview editor lang-ts gpu webgpu webview-cef webview-servo; do
+            npm publish "/tmp/kuaw-npm-exts/kuaw-ext-$ext-$VERSION.tgz" --access public
           done

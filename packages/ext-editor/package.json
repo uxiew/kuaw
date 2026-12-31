@@ -11,5 +11,17 @@
     "@kuaw/runtime": "workspace:*",
     "@kuaw/vue": "workspace:*",
     "@vue/runtime-core": "3.5.48"
+  },
+  "kuawPlugin": {
+    "name": "editor",
+    "abi": 1,
+    "entry": "kuaw_ext_entry",
+    "platforms": {
+      "darwin-arm64": "@kuaw-ext/editor-darwin-arm64",
+      "darwin-x64": "@kuaw-ext/editor-darwin-x64",
+      "win32-x64": "@kuaw-ext/editor-win32-x64",
+      "linux-x64": "@kuaw-ext/editor-linux-x64",
+      "linux-arm64": "@kuaw-ext/editor-linux-arm64"
+    }
   }
 }

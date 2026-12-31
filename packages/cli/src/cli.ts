@@ -26,7 +26,7 @@ const HELP = `用法：
   kuaw update-keygen [--out <目录>]                                                    生成 @kuaw/updater 用的 Ed25519 私钥种子与客户端公钥
   kuaw update-sign --update-version <x.y.z> [--key <私钥>] [--base-url <URL>] [--app-id <id>] [--notes <说明>] [--out latest.json] <平台=文件|目录…>
                                                                                       为单文件程序生成带 Ed25519 域隔离签名的 latest.json 自更新清单
-  kuaw npm-pack [--out <目录>]                                                         把 @kuaw/* 和 create-kuaw 打成可发布的 npm 包（只在仓库里用）
+  kuaw npm-pack [--exts] [--platforms …] [--plugin …] [--out <目录>]                  把 @kuaw/*、create-kuaw（或 --exts 打 @kuaw-ext/* 及五平台子包）打成 npm 包（只在仓库里用）
   kuaw test [名字…]                                                                    跑全部门禁，或只跑几项（只在仓库里用）
   kuaw doctor                                                                          检查本机编译器、跨编译链与预编译基底缓存
 产物和缓存都在 ${BUILD_DIR}（用 KUAW_BUILD_DIR 改）`;
@@ -105,6 +105,8 @@ export async function main(argv: string[]) {
       notes: { type: 'string' },
       date: { type: 'string' },
       key: { type: 'string' },
+      exts: { type: 'boolean' },
+      platforms: { type: 'string' },
       ext: { type: 'string', multiple: true },
       plugin: { type: 'string', multiple: true },
       version: { type: 'boolean', short: 'v' },
@@ -142,7 +144,12 @@ export async function main(argv: string[]) {
   if ((cmd === 'test' || cmd === 'npm-pack') && !IN_REPO) throw Error(`kuaw ${cmd} 只能在 kuaw 仓库里用`);
   if (cmd === 'npm-pack') {
     ensureDeps();
-    const t = performance.now(), packs = await (await import('./npm-pack.ts')).npmPack(v.out);
+    const t = performance.now();
+    const packs = await (await import('./npm-pack.ts')).npmPack(v.out, {
+      exts: Boolean(v.exts),
+      plugins: v.plugin,
+      platforms: v.platforms,
+    });
     for (const p of packs) console.log(`${p.file}：${p.bytes} 字节，${p.files} 个文件`);
     return console.log(`打好 ${packs.length} 个 npm 包，${Math.round(performance.now() - t)} ms`);
   }

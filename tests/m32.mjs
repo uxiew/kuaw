@@ -2,12 +2,13 @@
 // 默认离线：现编一个模拟的 libcef 和 libservo（tests/fixtures/webview-sidecar/），子进程、线程、引用计数都照真的来，不需要下载几百 MB。
 // 拿真 CEF 跑：KUAW_CEF_DIR=<fetch-cef 取回来的目录> node tests/verify-real-cef.mjs
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { audit, BUILD_DIR, buildNative } from '../native/scripts/build-native.mjs';
 import { buildPhase5Plugin, compileC, PHASE5_PLUGINS, stagePhase5Packages } from '../native/scripts/phase5-exts.mjs';
 import { bundleApp } from '../packages/cli/src/compiler.ts';
 import { initProject } from '../packages/cli/src/init.ts';
+import { npmPack } from '../packages/cli/src/npm-pack.ts';
 import { packApp, STANDARD_LIMIT_MB } from '../packages/cli/src/packer.ts';
 import { release } from '../packages/cli/src/release.ts';
 import { check, finish, launch, note, ROOT } from './lib.mjs';
@@ -246,6 +247,32 @@ lap('三个平台的发布包打好');
   writeFileSync(fake, '不是真的包');
   const { KUAW_FETCH_CEF: _, ...env } = process.env, bad = spawnSync(process.execPath, [fetchCef, '--platform', 'linux-x64', '--archive', fake, '--out', out], { encoding: 'utf8', env }), idle = spawnSync(process.execPath, [fetchCef, '--postinstall'], { encoding: 'utf8', env, timeout: 5000 });
   check('fetch-cef：摘要对不上就不解压，也不留半截文件；装依赖时默认什么都不下载', bad.status === 1 && bad.stderr.includes('SHA-256') && !readdirSync(existsSync(out) ? out : W).some(x => /linux/.test(x)) && idle.status === 0 && !idle.stdout, [bad.stderr, idle]);
+}
+{
+  const extNpm = join(W, 'npm-exts');
+  const mainOnly = await npmPack(join(W, 'npm-exts-main'), { exts: true, platforms: 'none' });
+  const sidecarTgz = await npmPack(extNpm, { exts: true, plugins: ['webview-cef', 'webview-servo'], platforms: 'all' });
+  const un = join(W, 'npm-exts-un');
+  mkdirSync(un, { recursive: true });
+  for (const item of sidecarTgz) {
+    const d = join(un, item.name.replace('@', '').replace('/', '-'));
+    mkdirSync(d, { recursive: true });
+    sh('tar', ['xzf', item.file, '-C', d]);
+  }
+  const cefMain = json(join(un, 'kuaw-ext-webview-cef/package/package.json'));
+  const cefWin = join(un, 'kuaw-ext-webview-cef-win32-x64/package');
+  const mainValid = mainOnly.length === 9 && mainOnly.every(item => {
+    const d = join(W, 'npm-exts-main-un', item.name.replace('@', '').replace('/', '-'));
+    mkdirSync(d, { recursive: true });
+    sh('tar', ['xzf', item.file, '-C', d]);
+    const p = json(join(d, 'package/package.json'));
+    return p && !p.private && Object.keys(p.optionalDependencies ?? {}).length === 5 && !JSON.stringify(p).includes('workspace:*') && existsSync(join(d, 'package/dist/index.mjs')) && existsSync(join(d, 'package/dist/index.d.ts')) && existsSync(join(d, 'package/NOTICE'));
+  });
+  check(
+    'kuaw npm-pack --exts：全部 9 个 @kuaw-ext/* 主包导出纯 ESM .mjs/.d.ts + 5 平台 optionalDependencies + NOTICE；五端二进制子包携带 helper 且通过审计',
+    mainValid && sidecarTgz.length === 12 && existsSync(join(un, 'kuaw-ext-webview-cef/package/scripts/fetch-cef.mjs')) && (statSync(join(un, 'kuaw-ext-webview-cef/package/scripts/fetch-cef.mjs')).mode & 0o111) !== 0 && Object.keys(cefMain?.optionalDependencies ?? {}).length === 5 && existsSync(join(cefWin, 'kuaw_ext_webview_cef.dll')) && existsSync(join(cefWin, 'kuaw-cef-helper.exe')) && existsSync(join(cefWin, 'NOTICE')),
+    { mainCount: mainOnly.length, sidecarCount: sidecarTgz.length, cefMain },
+  );
 }
 lap('全部查完');
 finish();
