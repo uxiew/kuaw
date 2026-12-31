@@ -195,6 +195,7 @@ typedef struct PtyPane {
 #if !KUAW_PTY_MOBILE
   GhosttyTerminal term; // 屏幕内容、回滚、光标和各种模式都在它里面，要用时现取，不另存一份
   GhosttySearch find;
+  uint32_t find_rev;
   GhosttyRenderState view;
   GhosttyRenderStateRowIterator view_rows;
   GhosttyRenderStateRowCells view_cells;

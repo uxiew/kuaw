@@ -18,6 +18,8 @@ export interface TerminalHandle extends InputHandle {
 export interface TerminalProps extends Omit<BaseProps, 'onClick' | 'onDrag'> {
   /** pty.spawn() 返回的窗格编号 */
   paneId: number;
+  /** 自定义等宽字体族（支持逗号分隔回退，如 "JetBrains Mono, Menlo"；留空走系统默认等宽字体） */
+  fontFamily?: string;
   fontSize?: number;
   /** 行高倍数，默认 1；调大后画表格线的字符会断开 */
   lineHeight?: number;
@@ -37,14 +39,17 @@ export interface TerminalProps extends Omit<BaseProps, 'onClick' | 'onDrag'> {
   autofocus?: boolean;
   onFocus?: () => void;
   onBlur?: () => void;
-  /** 按住 ⌘（Windows / Linux 是 Ctrl）点了链接。不监听时用系统浏览器打开 */
-  onLink?: (url: string) => void;
+  /** 按住 ⌘（Windows / Linux 是 Ctrl）点了链接或文件:行:列路径。不监听时对 http(s)/mailto 调用系统浏览器 */
+  onLink?: (url: string, info: { readonly paneId: number; readonly cwd: string }) => void;
+  /** 拦截粘贴（包括纯图像剪贴板 text === '' 的情形）；返回 true 表示已由应用接管处理，不再走默认文本直写 */
+  onPaste?: (text: string) => boolean | void | Promise<boolean | void>;
 }
 
 const TerminalImpl = /* @__PURE__ */ defineComponent({
   name: 'Terminal',
   props: {
     paneId: { type: Number, required: true },
+    fontFamily: { type: String, default: '' },
     fontSize: { type: Number, default: 13 },
     lineHeight: { type: Number, default: 1 },
     padding: { type: Number, default: 8 },
@@ -53,13 +58,14 @@ const TerminalImpl = /* @__PURE__ */ defineComponent({
     leader: { type: String, default: '' },
     appKeys: { type: Array as PropType<readonly string[]>, default: undefined },
     autofocus: { type: Boolean, default: false },
-    onLink: { type: Function as PropType<(url: string) => void>, default: undefined },
+    onLink: { type: Function as PropType<(url: string, info: { readonly paneId: number; readonly cwd: string }) => void>, default: undefined },
+    onPaste: { type: Function as PropType<(text: string) => boolean | void | Promise<boolean | void>>, default: undefined },
   },
   emits: ['focus', 'blur'],
   setup(p, { attrs, emit, expose }) {
     const box = shallowRef<(InputHandle & { id: number }) | null>(null);
     const attach = () => {
-      if (box.value) void pty.attach(p.paneId, box.value.id, { fontSize: p.fontSize, lineHeight: p.lineHeight, padding: p.padding, dim: p.dim, theme: p.theme, leader: p.leader, appKeys: p.appKeys }).catch(() => {}); // 窗格可能刚好关了
+      if (box.value) void pty.attach(p.paneId, box.value.id, { fontFamily: p.fontFamily, fontSize: p.fontSize, lineHeight: p.lineHeight, padding: p.padding, dim: p.dim, theme: p.theme, leader: p.leader, appKeys: p.appKeys }).catch(() => {}); // 窗格可能刚好关了
     };
     const focus = () => box.value?.focus() ?? Promise.resolve(false);
     const copy = async () => {
@@ -69,6 +75,10 @@ const TerminalImpl = /* @__PURE__ */ defineComponent({
     };
     const paste = async () => {
       const text = await clipboard.readText();
+      if (p.onPaste) {
+        const handled = await p.onPaste(text);
+        if (handled === true) return;
+      }
       if (text) await pty.write(p.paneId, text, { paste: true });
     };
     const onKeydown = (e: KeyEvent) => {
@@ -85,15 +95,15 @@ const TerminalImpl = /* @__PURE__ */ defineComponent({
     };
     const off = pty.on('link', e => {
       if (e.paneId !== p.paneId) return;
-      if (p.onLink) p.onLink(e.url);
-      else void shell.openExternal(e.url);
+      if (p.onLink) p.onLink(e.url, { paneId: e.paneId, cwd: e.cwd ?? '' });
+      else if (/^(https?:|mailto:)/i.test(e.url)) void shell.openExternal(e.url);
     });
     onMounted(() => {
       attach();
       if (p.autofocus) void focus();
     });
     onBeforeUnmount(off);
-    watch(() => [p.paneId, p.fontSize, p.lineHeight, p.padding, p.dim, p.theme, p.leader, p.appKeys?.join(' ')], attach);
+    watch(() => [p.paneId, p.fontFamily, p.fontSize, p.lineHeight, p.padding, p.dim, p.theme, p.leader, p.appKeys?.join(' ')], attach);
     expose({ focus, copy, paste, resumeKeys: () => pty.holdKeys(p.paneId, false), blur: () => box.value?.blur(), measure: () => box.value?.measure() });
     return () => h('surface', { ...attrs, ref: box, onKeydown, onFocus: () => emit('focus'), onBlur: () => emit('blur') });
   },

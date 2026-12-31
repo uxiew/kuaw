@@ -1,10 +1,103 @@
 // 查窗格里正在前台跑的是哪个程序、怎么启动的、在哪个目录启动的。应用重启后要把它重新跑起来，靠的就是这些。
-// 只有 macOS / Linux 有：Windows 没有"前台进程组"这个概念，那边一律报 null。
+// macOS / Linux 通过前台进程组（tcgetpgrp）读取完整 argv 与启动目录；
+// Windows 动态解析 kernel32.dll 的 CreateToolhelp32Snapshot 枚举 ConPTY 子进程树（零额外 DLL 导入）。
 #pragma once
 #include "pty_internal.h"
 
-#if defined(_WIN32) || KUAW_PTY_MOBILE
+#if KUAW_PTY_MOBILE
 static void pty_foreground_json(PtyPane *p, PtyBuf *out) { (void)p; pty_buf_puts(out, "null"); }
+#elif defined(_WIN32)
+typedef struct {
+  DWORD dwSize;
+  DWORD cntUsage;
+  DWORD th32ProcessID;
+  ULONG_PTR th32DefaultHeapID;
+  DWORD th32ModuleID;
+  DWORD cntThreads;
+  DWORD th32ParentProcessID;
+  LONG pcPriClassBase;
+  DWORD dwFlags;
+  WCHAR szExeFile[MAX_PATH];
+} PtyWinProcEntryW;
+
+typedef HANDLE(WINAPI *FnCreateToolhelp32Snapshot)(DWORD, DWORD);
+typedef BOOL(WINAPI *FnProcess32FirstW)(HANDLE, PtyWinProcEntryW *);
+typedef BOOL(WINAPI *FnProcess32NextW)(HANDLE, PtyWinProcEntryW *);
+
+static bool pty_win_is_conhost(const char *exe) {
+  return !_stricmp(exe, "conhost.exe") || !_stricmp(exe, "openconsole.exe");
+}
+
+static void pty_foreground_json(PtyPane *p, PtyBuf *out) {
+  if (!p->alive || !p->pid) { pty_buf_puts(out, "null"); return; }
+  static bool tried = false;
+  static FnCreateToolhelp32Snapshot fn_snap = NULL;
+  static FnProcess32FirstW fn_first = NULL;
+  static FnProcess32NextW fn_next = NULL;
+  if (!tried) {
+    tried = true;
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    if (k32) {
+      fn_snap = (FnCreateToolhelp32Snapshot)(void *)GetProcAddress(k32, "CreateToolhelp32Snapshot");
+      fn_first = (FnProcess32FirstW)(void *)GetProcAddress(k32, "Process32FirstW");
+      fn_next = (FnProcess32NextW)(void *)GetProcAddress(k32, "Process32NextW");
+    }
+  }
+  if (!fn_snap || !fn_first || !fn_next) { pty_buf_puts(out, "null"); return; }
+  HANDLE snap = fn_snap(0x00000002u /* TH32CS_SNAPPROCESS */, 0);
+  if (!snap || snap == INVALID_HANDLE_VALUE) { pty_buf_puts(out, "null"); return; }
+
+  typedef struct { DWORD pid, ppid; char exe[128]; } WinNode;
+  WinNode nodes[256];
+  int count = 0;
+  PtyWinProcEntryW pe;
+  memset(&pe, 0, sizeof pe);
+  pe.dwSize = sizeof pe;
+  if (fn_first(snap, &pe)) {
+    do {
+      if (count < 256) {
+        char exe[128] = {0};
+        WideCharToMultiByte(CP_UTF8, 0, pe.szExeFile, -1, exe, (int)sizeof exe, NULL, NULL);
+        if (!pty_win_is_conhost(exe)) {
+          nodes[count].pid = pe.th32ProcessID;
+          nodes[count].ppid = pe.th32ParentProcessID;
+          snprintf(nodes[count].exe, sizeof nodes[count].exe, "%s", exe);
+          count++;
+        }
+      }
+      pe.dwSize = sizeof pe;
+    } while (fn_next(snap, &pe));
+  }
+  CloseHandle(snap);
+
+  DWORD cur_pid = p->pid;
+  const char *cur_exe = "";
+  for (int i = 0; i < count; i++) {
+    if (nodes[i].pid == cur_pid) { cur_exe = nodes[i].exe; break; }
+  }
+  for (int depth = 0; depth < 12; depth++) {
+    DWORD child_pid = 0;
+    const char *child_exe = NULL;
+    for (int i = 0; i < count; i++) {
+      if (nodes[i].ppid == cur_pid && nodes[i].pid != cur_pid) {
+        child_pid = nodes[i].pid;
+        child_exe = nodes[i].exe;
+      }
+    }
+    if (!child_pid) break;
+    cur_pid = child_pid;
+    cur_exe = child_exe;
+  }
+  if (!cur_exe || !cur_exe[0]) { pty_buf_puts(out, "null"); return; }
+  pty_buf_printf(out, "{\"pid\":%u,\"argv\":[", (unsigned)cur_pid);
+  pty_buf_json_str(out, cur_exe);
+  pty_buf_puts(out, "],\"cwd\":");
+  pty_buf_json_str(out, p->cwd);
+  pty_buf_puts(out, ",\"wrapped\":false,\"report\":");
+  bool own = p->resume.len && p->resume_pid == (uint32_t)cur_pid;
+  pty_buf_puts(out, own ? p->resume.data : "null");
+  pty_buf_putc(out, '}');
+}
 #else
 #ifdef __APPLE__
 #include <libproc.h>

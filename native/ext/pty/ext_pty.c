@@ -1278,6 +1278,49 @@ static void pty_m_close(KuawExtCall *call, KuawExtResult *res) {
   kuaw_ext_ok_cstr(res, call->host, ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
+#if !KUAW_PTY_MOBILE
+static void pty_free_malloc_buf(void *data, size_t len, void *opaque) {
+  (void)len;
+  (void)opaque;
+  free(data);
+}
+#endif
+
+static void pty_m_read_clipboard_image(KuawExtCall *call, KuawExtResult *res) {
+#if !KUAW_PTY_MOBILE
+  uint32_t len = 0;
+  uint8_t *png = plat_clipboard_png(&len);
+  if (png && len > 0) {
+    kuaw_ext_ok_buffer(res, png, (size_t)len, pty_free_malloc_buf, NULL);
+    return;
+  }
+  free(png);
+#endif
+  kuaw_ext_ok_cstr(res, call->host, "");
+}
+
+static void pty_m_write_clipboard_image(KuawExtCall *call, KuawExtResult *res) {
+#if !KUAW_PTY_MOBILE
+  bool ok = plat_clipboard_set_png(call->input, (uint32_t)call->input_len);
+  kuaw_ext_ok_cstr(res, call->host, ok ? "{\"ok\":true}" : "{\"ok\":false}");
+#else
+  (void)call;
+  kuaw_ext_ok_cstr(res, call->host, "{\"ok\":false}");
+#endif
+}
+
+static void pty_m_is_paste_safe(KuawExtCall *call, KuawExtResult *res) {
+#if !KUAW_PTY_MOBILE
+  const char *data = call->input ? (const char *)call->input : call->text;
+  size_t len = call->input ? call->input_len : call->text_len;
+  bool safe = ghostty_paste_is_safe(data ? data : "", len);
+  kuaw_ext_ok_cstr(res, call->host, safe ? "{\"safe\":true}" : "{\"safe\":false}");
+#else
+  (void)call;
+  kuaw_ext_ok_cstr(res, call->host, "{\"safe\":true}");
+#endif
+}
+
 static const KuawExtMethod PTY_METHODS[] = {
   {"info", pty_m_info, KUAW_EXT_SYNC},
   {"ensureServer", pty_m_ensure_server, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
@@ -1297,6 +1340,9 @@ static const KuawExtMethod PTY_METHODS[] = {
   {"clearAlerts", pty_m_clear_alerts, KUAW_EXT_ASYNC},
   {"setMeta", pty_m_set_meta, KUAW_EXT_ASYNC},
   {"feedSynthetic", pty_m_feed_synthetic, KUAW_EXT_ASYNC},
+  {"readClipboardImage", pty_m_read_clipboard_image, KUAW_EXT_ASYNC},
+  {"writeClipboardImage", pty_m_write_clipboard_image, KUAW_EXT_ASYNC},
+  {"isPasteSafe", pty_m_is_paste_safe, KUAW_EXT_SYNC},
   {"close", pty_m_close, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
 };
 

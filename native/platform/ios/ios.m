@@ -85,6 +85,9 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
 void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
   cg_surface_blit(g, x, y, w, h, argb_premul, px_w, px_h, stride_px, alpha);
 }
+void plat_surface_set_font(const char *family) { (void)family; }
+uint8_t *plat_clipboard_png(uint32_t *out_len) { if (out_len) *out_len = 0; return NULL; }
+bool plat_clipboard_set_png(const uint8_t *png, uint32_t len) { (void)png; (void)len; return false; }
 #endif
 
 // ---------- 三态原生输入与 UIAccessibility ----------

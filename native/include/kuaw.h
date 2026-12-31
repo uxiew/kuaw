@@ -697,6 +697,9 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
 void plat_surface_cell(float size, float *w, float *h); // 等宽字体一格多大
 #ifdef KUAW_WITH_EXT
 void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha);
+void plat_surface_set_font(const char *family);
+uint8_t *plat_clipboard_png(uint32_t *out_len);
+bool plat_clipboard_set_png(const uint8_t *png, uint32_t len);
 #endif
 void plat_frame(void); // 扩展在主线程上改完东西后调：把攒着的重画区域立刻画出来。不调的话要等到下一次点击或按键才会刷新
 void plat_measure(const char *s, uint32_t n, float size, bool bold, float maxw, float *w, float *h); // maxw <= 0 不限宽

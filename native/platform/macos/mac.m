@@ -40,9 +40,66 @@ static CTFontRef font(float size, bool bold, bool mono) {
 #include "../apple_ws.h"
 
 // ---------- 自绘表面的画笔 ----------
+#ifdef KUAW_WITH_EXT
+static char g_surf_family[128];
+static uint32_t g_surf_font_gen = 1;
+void plat_surface_set_font(const char *family) {
+  const char *f = family ? family : "";
+  if (!strncmp(g_surf_family, f, sizeof g_surf_family - 1) && strlen(f) < sizeof g_surf_family) return;
+  snprintf(g_surf_family, sizeof g_surf_family, "%s", f);
+  g_surf_font_gen++;
+}
+static CTFontRef surf_custom_font(float size, bool bold) {
+  static uint32_t cached_gen;
+  static CTFontRef cache[2][128];
+  static bool resolved_ok;
+  static NSString *resolved_name;
+  if (!g_surf_family[0]) return font(size, bold, true);
+  if (cached_gen != g_surf_font_gen) {
+    for (int b = 0; b < 2; b++)
+      for (int k = 0; k < 128; k++)
+        if (cache[b][k]) { CFRelease(cache[b][k]); cache[b][k] = NULL; }
+    resolved_ok = false;
+    resolved_name = nil;
+    cached_gen = g_surf_font_gen;
+    NSArray<NSString *> *avail = CFBridgingRelease(CTFontManagerCopyAvailableFontFamilyNames());
+    NSString *raw = [NSString stringWithUTF8String:g_surf_family];
+    for (NSString *part in [raw componentsSeparatedByString:@","]) {
+      NSString *cand = [part stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \t\"'"]];
+      if (!cand.length) continue;
+      for (NSString *af in avail) {
+        if ([af caseInsensitiveCompare:cand] == NSOrderedSame) { resolved_name = af; resolved_ok = true; break; }
+      }
+      if (resolved_ok) break;
+    }
+  }
+  if (!resolved_ok || !resolved_name) return font(size, bold, true);
+  int i = MIN(127, MAX(1, (int)size));
+  if (!cache[bold][i]) {
+    CTFontRef base = CTFontCreateWithName((__bridge CFStringRef)resolved_name, (CGFloat)i, NULL);
+    if (base && bold) {
+      CTFontRef bf = CTFontCreateCopyWithSymbolicTraits(base, (CGFloat)i, NULL, kCTFontTraitBold, kCTFontTraitBold);
+      if (bf) { CFRelease(base); base = bf; }
+    }
+    cache[bold][i] = base;
+  }
+  return cache[bold][i] ?: font(size, bold, true);
+}
+#endif
 static CTFontRef surface_font(float size, uint32_t flags) {
   static CTFontRef slant[2][128]; // 系统等宽字体没有斜体，用切变代替
+#ifdef KUAW_WITH_EXT
+  static uint32_t slant_gen;
+  if (slant_gen != g_surf_font_gen) {
+    for (int b = 0; b < 2; b++)
+      for (int k = 0; k < 128; k++)
+        if (slant[b][k]) { CFRelease(slant[b][k]); slant[b][k] = NULL; }
+    slant_gen = g_surf_font_gen;
+  }
+  CTFontRef up = surf_custom_font(size, (flags & SURF_BOLD) != 0);
+#else
   CTFontRef up = font(size, (flags & SURF_BOLD) != 0, true);
+#endif
   if (!(flags & SURF_ITALIC)) return up;
   int b = (flags & SURF_BOLD) != 0, i = MIN(127, MAX(1, (int)size));
   CGAffineTransform m = CGAffineTransformMake(1, 0, .2, 1, 0, 0);
@@ -67,7 +124,11 @@ static CTFontRef symbol_font(float size) {
   return cache[i];
 }
 void plat_surface_cell(float size, float *w, float *h) {
+#ifdef KUAW_WITH_EXT
+  CTFontRef f = surf_custom_font(size, false);
+#else
   CTFontRef f = font(size, false, true);
+#endif
   UniChar m = 'M';
   CGGlyph g = 0;
   CGSize adv = {0, 0};
@@ -1184,6 +1245,52 @@ static void mac_backdrop(uint32_t kind) {
   match_theme();
   mac_flush_damage();
 }
+#ifdef KUAW_WITH_EXT
+static NSData *g_mem_clip_png;
+uint8_t *plat_clipboard_png(uint32_t *out_len) {
+  if (out_len) *out_len = 0;
+  __block NSData *png = nil;
+  void (^grab)(void) = ^{
+    if (headless_mode()) {
+      png = g_mem_clip_png;
+      return;
+    }
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    png = [pb dataForType:NSPasteboardTypePNG];
+    if (!png || !png.length) {
+      NSData *tiff = [pb dataForType:NSPasteboardTypeTIFF];
+      if (tiff && tiff.length) {
+        NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiff];
+        if (rep) png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+      }
+    }
+    if (!png || !png.length) png = g_mem_clip_png;
+  };
+  if (headless_mode() || NSThread.isMainThread) grab();
+  else dispatch_sync(dispatch_get_main_queue(), grab);
+  if (!png || !png.length || png.length > (64u << 20)) return NULL;
+  uint32_t n = (uint32_t)png.length;
+  uint8_t *buf = (uint8_t *)malloc(n);
+  if (!buf) return NULL;
+  memcpy(buf, png.bytes, n);
+  if (out_len) *out_len = n;
+  return buf;
+}
+bool plat_clipboard_set_png(const uint8_t *png, uint32_t len) {
+  NSData *d = (png && len > 0) ? [NSData dataWithBytes:png length:len] : nil;
+  void (^put)(void) = ^{
+    g_mem_clip_png = d;
+    if (!headless_mode()) {
+      NSPasteboard *pb = NSPasteboard.generalPasteboard;
+      [pb clearContents];
+      if (d) [pb setData:d forType:NSPasteboardTypePNG];
+    }
+  };
+  if (headless_mode() || NSThread.isMainThread) put();
+  else dispatch_sync(dispatch_get_main_queue(), put);
+  return true;
+}
+#endif
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
   NSString *payload = str(s ?: "", len);
   uint32_t at = core_win(); // 命令是给哪个窗口的。菜单、对话框要等主循环，那时候当前窗口可能已经换了
@@ -1196,6 +1303,9 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     return;
   }
   if (cmd == CMD_CLIP_SET) {
+#ifdef KUAW_WITH_EXT
+    g_mem_clip_png = nil;
+#endif
     g_mem_clip = payload;
     if (!headless_mode()) {
       [NSPasteboard.generalPasteboard clearContents];

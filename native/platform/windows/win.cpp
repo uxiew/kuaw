@@ -904,6 +904,57 @@ void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgb
   if (rgba & 255) fill(p->rt, p->b, D2D1::RectF(x, y, x + w, y + h), 0, rgba, 0, 0);
 }
 #ifdef KUAW_WITH_EXT
+static char g_surf_family_u8[128];
+static wchar_t g_surf_family_w[64];
+static uint32_t g_surf_font_gen = 1;
+void plat_surface_set_font(const char *family) {
+  const char *f = family ? family : "";
+  if (!strncmp(g_surf_family_u8, f, sizeof g_surf_family_u8 - 1) && strlen(f) < sizeof g_surf_family_u8) return;
+  snprintf(g_surf_family_u8, sizeof g_surf_family_u8, "%s", f);
+  g_surf_family_w[0] = 0;
+  if (g_surf_family_u8[0]) {
+    IDWriteFontCollection *col = nullptr;
+    if (g_dw) g_dw->GetSystemFontCollection(&col, FALSE);
+    const char *p = g_surf_family_u8;
+    while (*p) {
+      while (*p == ' ' || *p == '\t' || *p == '"' || *p == '\'' || *p == ',') p++;
+      const char *st = p;
+      while (*p && *p != ',') p++;
+      const char *ed = p;
+      while (ed > st && (ed[-1] == ' ' || ed[-1] == '\t' || ed[-1] == '"' || ed[-1] == '\'')) ed--;
+      if (ed > st) {
+        Wide cand(st, (uint32_t)(ed - st));
+        UINT32 idx = 0;
+        BOOL exists = FALSE;
+        if (cand.n > 0 && cand.n < 63 && (!col || (SUCCEEDED(col->FindFamilyName(cand.s, &idx, &exists)) && exists))) {
+          memcpy(g_surf_family_w, cand.s, (size_t)(cand.n + 1) * sizeof(wchar_t));
+          break;
+        }
+      }
+    }
+    drop(col);
+  }
+  g_surf_font_gen++;
+}
+static IDWriteTextLayout *make_surf_layout(const char *s, uint32_t n, float size, bool bold) {
+  static IDWriteTextFormat *fmt[2][128];
+  static uint32_t fmt_gen;
+  if (!g_surf_family_w[0]) return make_layout(s, n, size, bold, true, 1e4f, 1e4f, false);
+  if (fmt_gen != g_surf_font_gen) {
+    for (int b = 0; b < 2; b++)
+      for (int k = 0; k < 128; k++) drop(fmt[b][k]);
+    fmt_gen = g_surf_font_gen;
+  }
+  int i = lo(127, hi(1, (int)size));
+  if (!fmt[bold][i] && g_dw)
+    g_dw->CreateTextFormat(g_surf_family_w, nullptr, bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, (float)i, L"zh-cn", &fmt[bold][i]);
+  if (!fmt[bold][i]) return make_layout(s, n, size, bold, true, 1e4f, 1e4f, false);
+  Wide t(s, n);
+  IDWriteTextLayout *l = nullptr;
+  if (FAILED(g_dw->CreateTextLayout(t.s, t.n, fmt[bold][i], 1e4f, 1e4f, &l))) return nullptr;
+  l->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+  return l;
+}
 void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
   if (!g || !argb_premul || !px_w || !px_h || px_w > 16384u || px_h > 16384u || stride_px > 65536u || w <= 0.f || h <= 0.f || alpha <= 0.f) return;
   ID2D1RenderTarget *rt = ((Pen *)g)->rt;
@@ -920,11 +971,19 @@ void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32
 struct SurfFont { float size, adv, h, base; }; // 等宽字体自己的字宽、行高、基线
 static const SurfFont &surf_font(float size) {
   static SurfFont f; // 同一字号只量一次，否则每画一段字都要多建一个排版对象
+#ifdef KUAW_WITH_EXT
+  static uint32_t f_gen;
+  if (f_gen != g_surf_font_gen) { f.size = 0; f_gen = g_surf_font_gen; }
+#endif
   if (f.size == size) return f;
   DWRITE_TEXT_METRICS m = DWRITE_TEXT_METRICS();
   DWRITE_LINE_METRICS lm = DWRITE_LINE_METRICS();
   UINT32 nl = 0;
+#ifdef KUAW_WITH_EXT
+  IDWriteTextLayout *l = make_surf_layout("M", 1, size, false);
+#else
   IDWriteTextLayout *l = make_layout("M", 1, size, false, true, 1e4f, 1e4f, false);
+#endif
   if (!l) return f;
   l->GetMetrics(&m);
   l->GetLineMetrics(&lm, 1, &nl);
@@ -951,7 +1010,11 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
     } else { // 其他字可能来自后备字体，宽度说不准，逐个钉在自己的格子里
       for (i++; i < n && ((uint8_t)s[i] & 0xC0) == 0x80;) i++;
     }
+#ifdef KUAW_WITH_EXT
+    IDWriteTextLayout *l = make_surf_layout(s + from, i - from, size, (flags & SURF_BOLD) != 0);
+#else
     IDWriteTextLayout *l = make_layout(s + from, i - from, size, (flags & SURF_BOLD) != 0, true, 1e4f, 1e4f, false);
+#endif
     if (!l) return;
     DWRITE_TEXT_RANGE all = {0, 0xffffffffu};
     if (flags & SURF_ITALIC) l->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, all);
@@ -2696,6 +2759,74 @@ static void exec_async_cmd(CmdMsg *cm) {
   }
 }
 static char *g_win_clip;
+#ifdef KUAW_WITH_EXT
+static uint8_t *g_win_clip_png;
+static uint32_t g_win_clip_png_len;
+static SRWLOCK g_win_clip_png_mu = SRWLOCK_INIT;
+uint8_t *plat_clipboard_png(uint32_t *out_len) {
+  if (out_len) *out_len = 0;
+  static const uint8_t magic[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+  if (!st_spy && OpenClipboard(nullptr)) {
+    UINT cf = RegisterClipboardFormatW(L"PNG");
+    HANDLE h = cf ? GetClipboardData(cf) : nullptr;
+    SIZE_T sz = h ? GlobalSize(h) : 0;
+    const uint8_t *src = (h && sz >= 8 && sz <= (64u << 20)) ? (const uint8_t *)GlobalLock(h) : nullptr;
+    uint8_t *out = nullptr;
+    if (src && memcmp(src, magic, 8) == 0) {
+      out = (uint8_t *)malloc((size_t)sz);
+      if (out) {
+        memcpy(out, src, (size_t)sz);
+        if (out_len) *out_len = (uint32_t)sz;
+      }
+    }
+    if (src) GlobalUnlock(h);
+    CloseClipboard();
+    if (out) return out;
+  }
+  AcquireSRWLockExclusive(&g_win_clip_png_mu);
+  uint8_t *cp = nullptr;
+  if (g_win_clip_png && g_win_clip_png_len > 0) {
+    cp = (uint8_t *)malloc(g_win_clip_png_len);
+    if (cp) {
+      memcpy(cp, g_win_clip_png, g_win_clip_png_len);
+      if (out_len) *out_len = g_win_clip_png_len;
+    }
+  }
+  ReleaseSRWLockExclusive(&g_win_clip_png_mu);
+  return cp;
+}
+bool plat_clipboard_set_png(const uint8_t *png, uint32_t len) {
+  AcquireSRWLockExclusive(&g_win_clip_png_mu);
+  free(g_win_clip_png);
+  g_win_clip_png = nullptr;
+  g_win_clip_png_len = 0;
+  if (png && len > 0) {
+    g_win_clip_png = (uint8_t *)malloc(len);
+    if (g_win_clip_png) {
+      memcpy(g_win_clip_png, png, len);
+      g_win_clip_png_len = len;
+    }
+  }
+  ReleaseSRWLockExclusive(&g_win_clip_png_mu);
+  if (!st_spy && OpenClipboard(g_win)) {
+    EmptyClipboard();
+    if (png && len > 0) {
+      UINT cf = RegisterClipboardFormatW(L"PNG");
+      HGLOBAL hg = cf ? GlobalAlloc(GMEM_MOVEABLE, len) : nullptr;
+      if (hg) {
+        void *dst = GlobalLock(hg);
+        if (dst) {
+          memcpy(dst, png, len);
+          GlobalUnlock(hg);
+          SetClipboardData(cf, hg);
+        } else GlobalFree(hg);
+      }
+    }
+    CloseClipboard();
+  }
+  return true;
+}
+#endif
 void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char *s, uint32_t len) {
   if (cmd == CMD_WS) {
     if (st_spy) host_emit(EV_WS, a, WSEV_CLOSE, "1006\t0\t", 7);
@@ -2718,6 +2849,13 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     return;
   }
   if (cmd == CMD_CLIP_SET) {
+#ifdef KUAW_WITH_EXT
+    AcquireSRWLockExclusive(&g_win_clip_png_mu);
+    free(g_win_clip_png);
+    g_win_clip_png = nullptr;
+    g_win_clip_png_len = 0;
+    ReleaseSRWLockExclusive(&g_win_clip_png_mu);
+#endif
     free(g_win_clip);
     g_win_clip = (char *)malloc(len + 1);
     if (len) memcpy(g_win_clip, s, len);
@@ -3138,6 +3276,11 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     stop_vsync_clock();
 #ifdef KUAW_WITH_EXT
     kuaw_ext_shutdown();
+    AcquireSRWLockExclusive(&g_win_clip_png_mu);
+    free(g_win_clip_png);
+    g_win_clip_png = nullptr;
+    g_win_clip_png_len = 0;
+    ReleaseSRWLockExclusive(&g_win_clip_png_mu);
 #endif
     if (g_tray_added) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray_added = false; }
     for (uint32_t i = 1; i <= GKEY_MAX_SLOTS; i++) {

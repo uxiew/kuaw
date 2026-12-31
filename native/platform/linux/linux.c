@@ -106,6 +106,12 @@ static void *g_meas_surf, *g_meas_cr;
 static uint32_t g_frames, g_rejects, g_draws;
 static FrameInfo g_fi;
 static char *g_mem_clip;
+#ifdef KUAW_WITH_EXT
+#include <pthread.h>
+static uint8_t *g_mem_clip_png;
+static uint32_t g_mem_clip_png_len;
+static pthread_mutex_t g_clip_png_mu = PTHREAD_MUTEX_INITIALIZER;
+#endif
 static unsigned int g_tick_id;
 static uint32_t g_tick_win; // 帧时钟挂在哪个窗口的画布上
 static bool g_tick_backup;
@@ -131,6 +137,13 @@ void kuaw_linux_shutdown(void) {
   if (g_meas_surf && G.cairo_surface_destroy) { G.cairo_surface_destroy(g_meas_surf); g_meas_surf = NULL; }
   free(g_mem_clip);
   g_mem_clip = NULL;
+#ifdef KUAW_WITH_EXT
+  pthread_mutex_lock(&g_clip_png_mu);
+  free(g_mem_clip_png);
+  g_mem_clip_png = NULL;
+  g_mem_clip_png_len = 0;
+  pthread_mutex_unlock(&g_clip_png_mu);
+#endif
   g_win_visible = true;
   g_win_maximized = false;
   g_win_fullscreen = false;
@@ -436,6 +449,82 @@ static void pen_text(void *cr, uint32_t id, const float in[4], const char *s_ptr
 }
 // ---------- 自绘表面的画笔 ----------
 #ifdef KUAW_WITH_EXT
+static char g_surf_family[160];
+static uint32_t g_surf_font_gen = 1;
+void plat_surface_set_font(const char *family) {
+  char next[160] = {0};
+  if (family && family[0]) snprintf(next, sizeof next, "%s, %s", family, MONO_FAMILY);
+  if (!strcmp(g_surf_family, next)) return;
+  memcpy(g_surf_family, next, sizeof g_surf_family);
+  g_surf_font_gen++;
+}
+static void *build_surf_pango(void *cr, const char *s, uint32_t n, float size, uint32_t flags) {
+  void *lay = G.pango_cairo_create_layout(cr);
+  void *d = G.pango_font_description_new();
+  G.pango_font_description_set_family(d, g_surf_family[0] ? g_surf_family : MONO_FAMILY);
+  G.pango_font_description_set_absolute_size(d, (double)size * PANGO_SCALE_K);
+  G.pango_font_description_set_weight(d, (flags & SURF_BOLD) ? PANGO_WEIGHT_SEMIBOLD_K : PANGO_WEIGHT_NORMAL_K);
+  if ((flags & SURF_ITALIC) && G.pango_font_description_set_style) G.pango_font_description_set_style(d, 2); // PANGO_STYLE_ITALIC
+  G.pango_layout_set_font_description(lay, d);
+  G.pango_font_description_free(d);
+  G.pango_layout_set_text(lay, s ? s : "", (int)n);
+  G.pango_layout_set_width(lay, -1);
+  G.pango_layout_set_alignment(lay, PANGO_ALIGN_LEFT_K);
+  return lay;
+}
+uint8_t *plat_clipboard_png(uint32_t *out_len) {
+  if (out_len) *out_len = 0;
+  pthread_mutex_lock(&g_clip_png_mu);
+  if (g_mem_clip_png && g_mem_clip_png_len > 0) {
+    uint32_t n = g_mem_clip_png_len;
+    uint8_t *cp = (uint8_t *)malloc(n);
+    if (cp) { memcpy(cp, g_mem_clip_png, n); if (out_len) *out_len = n; }
+    pthread_mutex_unlock(&g_clip_png_mu);
+    return cp;
+  }
+  pthread_mutex_unlock(&g_clip_png_mu);
+  if (getenv("KUAW_HIDDEN")) return NULL;
+  FILE *fp = popen("wl-paste --no-newline --type image/png 2>/dev/null || xclip -selection clipboard -t image/png -o 2>/dev/null", "r");
+  if (!fp) return NULL;
+  size_t cap = 16384, len = 0;
+  uint8_t *buf = (uint8_t *)malloc(cap);
+  while (buf && len < (64u << 20)) {
+    if (len == cap) {
+      size_t nc = cap * 2;
+      uint8_t *nb = (uint8_t *)realloc(buf, nc);
+      if (!nb) { free(buf); buf = NULL; break; }
+      buf = nb;
+      cap = nc;
+    }
+    size_t r = fread(buf + len, 1, cap - len, fp);
+    if (!r) break;
+    len += r;
+  }
+  pclose(fp);
+  static const uint8_t magic[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+  if (!buf || len < 8 || memcmp(buf, magic, 8) != 0) {
+    free(buf);
+    return NULL;
+  }
+  if (out_len) *out_len = (uint32_t)len;
+  return buf;
+}
+bool plat_clipboard_set_png(const uint8_t *png, uint32_t len) {
+  pthread_mutex_lock(&g_clip_png_mu);
+  free(g_mem_clip_png);
+  g_mem_clip_png = NULL;
+  g_mem_clip_png_len = 0;
+  bool ok = true;
+  if (png && len > 0) {
+    g_mem_clip_png = (uint8_t *)malloc(len);
+    if (g_mem_clip_png) {
+      memcpy(g_mem_clip_png, png, len);
+      g_mem_clip_png_len = len;
+    } else ok = false;
+  }
+  pthread_mutex_unlock(&g_clip_png_mu);
+  return ok;
+}
 void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
   if (!(rgba & 255)) return;
   G.cairo_new_path(g);
@@ -446,7 +535,7 @@ void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgb
 void plat_surface_cell(float size, float *w, float *h) {
   int pw = 0, ph = 0;
   ensure_measure_cr();
-  void *lay = build_pango(g_meas_cr, "MMMMMMMMMM", 10, size, false, true, 0, false, false, KTA_LEFT);
+  void *lay = build_surf_pango(g_meas_cr, "MMMMMMMMMM", 10, size, 0);
   G.pango_layout_get_pixel_size(lay, &pw, &ph); // Pango 把每个字的宽度取整到像素，所以十个字正好是十倍，整段排也对得齐
   G.g_object_unref(lay);
   *w = (float)pw / 10.f;
@@ -454,28 +543,21 @@ void plat_surface_cell(float size, float *w, float *h) {
 }
 static float surf_base(float size) { // 等宽字体自己的基线，同一字号只量一次
   static float at, base;
-  if (at != size) {
+  static uint32_t gen;
+  if (at != size || gen != g_surf_font_gen) {
     ensure_measure_cr();
-    void *lay = build_pango(g_meas_cr, "M", 1, size, false, true, 0, false, false, KTA_LEFT);
+    void *lay = build_surf_pango(g_meas_cr, "M", 1, size, 0);
     base = (float)G.pango_layout_get_baseline(lay) / PANGO_SCALE_K;
     G.g_object_unref(lay);
     at = size;
+    gen = g_surf_font_gen;
   }
   return base;
 }
 // base：这一行的基线。后备字体（中文、emoji）的上沿和主字体不一样高，按顶边对齐的话中文会比英文低几像素，还会被下一行的底色切掉一截
 static float surf_draw(void *cr, float x, float base, const char *s, uint32_t n, float size, uint32_t flags, uint32_t rgba) {
   int pw = 0, ph = 0;
-  void *lay = build_pango(cr, s, n, size, (flags & SURF_BOLD) != 0, true, 0, false, false, KTA_LEFT);
-  if ((flags & SURF_ITALIC) && G.pango_font_description_set_style) {
-    void *d = G.pango_font_description_new();
-    G.pango_font_description_set_family(d, MONO_FAMILY);
-    G.pango_font_description_set_absolute_size(d, (double)size * PANGO_SCALE_K);
-    G.pango_font_description_set_weight(d, (flags & SURF_BOLD) ? PANGO_WEIGHT_SEMIBOLD_K : PANGO_WEIGHT_NORMAL_K);
-    G.pango_font_description_set_style(d, 2); // PANGO_STYLE_ITALIC
-    G.pango_layout_set_font_description(lay, d);
-    G.pango_font_description_free(d);
-  }
+  void *lay = build_surf_pango(cr, s, n, size, flags);
   G.pango_layout_get_pixel_size(lay, &pw, &ph);
   G.cairo_move_to(cr, x, base - (float)G.pango_layout_get_baseline(lay) / PANGO_SCALE_K);
   set_rgba(cr, rgba);
@@ -1086,6 +1168,13 @@ static int exec_cmd_idle(void *ud) {
     if (g_win) G.gtk_window_set_title(g_win, mc->s);
     host_emit(EV_REPLY, mc->req, 1, "", 0);
   } else if (mc->cmd == CMD_CLIP_SET) {
+#ifdef KUAW_WITH_EXT
+    pthread_mutex_lock(&g_clip_png_mu);
+    free(g_mem_clip_png);
+    g_mem_clip_png = NULL;
+    g_mem_clip_png_len = 0;
+    pthread_mutex_unlock(&g_clip_png_mu);
+#endif
     free(g_mem_clip);
     g_mem_clip = strdup(mc->s);
     void *clip = g_win ? G.gtk_widget_get_clipboard(g_win) : NULL;
@@ -1943,6 +2032,11 @@ int main(int ac, char **av) {
   }
 #ifdef KUAW_WITH_EXT
   kuaw_ext_shutdown();
+  pthread_mutex_lock(&g_clip_png_mu);
+  free(g_mem_clip_png);
+  g_mem_clip_png = NULL;
+  g_mem_clip_png_len = 0;
+  pthread_mutex_unlock(&g_clip_png_mu);
 #endif
   return 0;
 }

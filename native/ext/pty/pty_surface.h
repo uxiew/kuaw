@@ -14,11 +14,17 @@ typedef struct {
   uint32_t fg, bg; // bg = 0：默认底色，不用画
 } TvCell;
 
+typedef struct {
+  uint16_t y, x0, x1;
+  uint8_t active;
+} TvMatchSpan;
+
 typedef struct TermView {
   uint32_t node, pane;
   float size, line, pad;             // 字号、行高倍数、四周留白
   float dim;                         // 压暗：画完后再盖几成底色，0 不盖
   uint32_t fg, bg, cursor, select;
+  char font[128];                    // 自定义等宽字体族（支持逗号分隔回退，空串走系统默认）
   // 前缀键，比如 Ctrl+B：按下后键盘交给应用，直到应用说还回来
   char leader[48];
   char app_keys[256];                // 归应用的组合键，空格隔开，比如 "Ctrl+, F11"
@@ -31,6 +37,9 @@ typedef struct TermView {
   GhosttyRenderStateColors colors;
   GhosttyRenderStateCursor cur;
   TvCell line_buf[KUAW_PTY_MAX_COLS];
+  uint32_t find_rev;
+  uint16_t match_n;
+  TvMatchSpan matches[128];
 
   float w, h, scale, cw, ch;         // 内容区大小、缩放、一格多大
   float wheel;                       // 触控板一次只滚零点几行，攒够一行再动
@@ -63,11 +72,53 @@ static void tv_damage_rows(TermView *v, int from, int to) {
   core_surface_damage(v->node, r);
 }
 
+/** 收集当前视口内的全部查找命中区间（持 p->mu 调用），区分普通命中与当前焦点命中，绝不覆盖用户选区 */
+static void tv_collect_matches(TermView *v, PtyPane *p) {
+  v->match_n = 0;
+  v->find_rev = p->find_rev;
+  if (!p->find) return;
+  (void)ghostty_search_feed(p->find);
+  GhosttySelection active_sel = {0};
+  bool has_active = ghostty_search_get(p->find, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &active_sel) == GHOSTTY_SUCCESS;
+  GhosttySelection stack_buf[96];
+  GhosttySelectionBuffer sb = {.ptr = stack_buf, .cap = 96, .len = 0};
+  GhosttySelection *heap_buf = NULL;
+  GhosttyResult sr = ghostty_search_get(p->find, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &sb);
+  if (sr == GHOSTTY_OUT_OF_SPACE && sb.len <= 1024 && (heap_buf = (GhosttySelection *)calloc(sb.len, sizeof *heap_buf)) != NULL) {
+    sb.ptr = heap_buf;
+    sb.cap = sb.len;
+    sr = ghostty_search_get(p->find, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &sb);
+  }
+  if (sr == GHOSTTY_SUCCESS) {
+    for (size_t i = 0; i < sb.len && v->match_n < 128; i++) {
+      const GhosttySelection *m = &sb.ptr[i];
+      GhosttyPointCoordinate p0 = {0}, p1 = {0};
+      if (ghostty_terminal_point_from_grid_ref(p->term, &m->start, GHOSTTY_POINT_TAG_VIEWPORT, &p0) != GHOSTTY_SUCCESS ||
+          ghostty_terminal_point_from_grid_ref(p->term, &m->end, GHOSTTY_POINT_TAG_VIEWPORT, &p1) != GHOSTTY_SUCCESS) continue;
+      if (p0.y > p1.y || (p0.y == p1.y && p0.x > p1.x)) { GhosttyPointCoordinate tmp = p0; p0 = p1; p1 = tmp; }
+      bool is_act = has_active &&
+                    m->start.node == active_sel.start.node && m->start.x == active_sel.start.x && m->start.y == active_sel.start.y &&
+                    m->end.node == active_sel.end.node && m->end.x == active_sel.end.x && m->end.y == active_sel.end.y;
+      for (uint32_t ry = p0.y; ry <= p1.y && ry < (uint32_t)p->rows && v->match_n < 128; ry++) {
+        uint16_t x0 = (ry == p0.y) ? p0.x : 0;
+        uint16_t x1 = (ry == p1.y) ? p1.x : (uint16_t)(p->cols > 0 ? p->cols - 1 : 0);
+        v->matches[v->match_n++] = (TvMatchSpan){.y = (uint16_t)ry, .x0 = x0, .x1 = x1, .active = (uint8_t)(is_act ? 1 : 0)};
+      }
+    }
+  }
+  free(heap_buf);
+}
+
 /** 从终端取变化。p 已锁；返回时已放锁 */
 static void tv_refresh(TermView *v, PtyPane *p) {
   GhosttyRenderStateCursor was = v->cur;
   GhosttyTerminalScrollbar bar = {0};
+  uint16_t old_mn = v->match_n;
+  uint32_t old_frev = v->find_rev;
+  TvMatchSpan old_m[128];
+  if (old_mn) memcpy(old_m, v->matches, old_mn * sizeof *old_m);
   (void)ghostty_terminal_get(p->term, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar);
+  tv_collect_matches(v, p);
   bool ok = ghostty_render_state_begin_update(v->rs, p->term) == GHOSTTY_SUCCESS;
   pty_mutex_unlock(&p->mu);
   if (!ok || ghostty_render_state_end_update(v->rs) != GHOSTTY_SUCCESS) return;
@@ -85,10 +136,11 @@ static void tv_refresh(TermView *v, PtyPane *p) {
     by = 2.f + (track - bh) * (float)bar.offset / (float)(bar.total - bar.len);
   }
   bool bar_moved = bh != v->bar_h || by != v->bar_y;
+  bool match_changed = old_frev != v->find_rev || old_mn != v->match_n || (old_mn > 0 && memcmp(old_m, v->matches, old_mn * sizeof *old_m) != 0);
   v->bar_h = bh;
   v->bar_y = by;
 
-  if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL || bar_moved) core_surface_damage(v->node, NULL);
+  if (dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL || bar_moved || match_changed) core_surface_damage(v->node, NULL);
   else {
     uint16_t y;
     if (dirty == GHOSTTY_RENDER_STATE_DIRTY_PARTIAL && ghostty_render_state_get(v->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &v->rows) == GHOSTTY_SUCCESS)
@@ -129,7 +181,7 @@ static uint32_t tv_color(const TermView *v, const GhosttyStyleColor *c, uint32_t
 }
 
 /** 把一行读进 line_buf，返回列数 */
-static int tv_read_row(TermView *v) {
+static int tv_read_row(TermView *v, int row_y) {
   GhosttyRenderStateRowSelection sel = GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
   bool has_sel = ghostty_render_state_row_get(v->rows, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS;
   if (ghostty_render_state_row_get(v->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &v->cells) != GHOSTTY_SUCCESS) return 0;
@@ -145,6 +197,12 @@ static int tv_read_row(TermView *v) {
     uint32_t fg = tv_color(v, &c.st.fg_color, v->fg), bg = tv_color(v, &c.st.bg_color, 0);
     if (c.st.flags & GHOSTTY_STYLE_FLAG_INVERSE) { uint32_t t = fg; fg = bg ? bg : v->bg; bg = t; }
     if (c.st.flags & GHOSTTY_STYLE_FLAG_FAINT) fg = tv_fade(fg, .55f);
+    for (uint16_t mi = 0; mi < v->match_n; mi++) {
+      if (v->matches[mi].y == (uint16_t)row_y && n >= v->matches[mi].x0 && n <= v->matches[mi].x1) {
+        bg = v->matches[mi].active ? 0xF97316D8u : 0xF59E0B5Cu;
+        if (v->matches[mi].active) { fg = 0xFFFFFFFFu; break; }
+      }
+    }
     if (has_sel && n >= sel.start_x && n <= sel.end_x) bg = v->select;
     o->fg = fg;
     o->bg = bg;
@@ -309,6 +367,7 @@ static void tv_draw_cursor(TermView *v, void *g, float x0, float y0, int n, floa
 
 static void tv_paint(void *ud, void *g, const float box[4], const float dirty[4], float alpha) {
   TermView *v = (TermView *)ud;
+  plat_surface_set_font(v->font);
   plat_surface_fill(g, box[0], box[1], box[2], box[3], tv_fade(v->bg, alpha));
   if (v->ch <= 0 || ghostty_render_state_get(v->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &v->rows) != GHOSTTY_SUCCESS) return;
   float x = box[0] + v->pad, top = box[1] + v->pad;
@@ -316,7 +375,7 @@ static void tv_paint(void *ud, void *g, const float box[4], const float dirty[4]
     float y = top + (float)r * v->ch;
     if (y >= dirty[1] + dirty[3] || y >= box[1] + box[3]) break;
     if (y + v->ch <= dirty[1]) continue;
-    int n = tv_read_row(v);
+    int n = tv_read_row(v, r);
     tv_draw_row(v, g, x, y, n, alpha);
     if (r == v->cur.viewport_y) tv_draw_cursor(v, g, x, top, n, alpha);
   }
@@ -328,6 +387,7 @@ static void tv_paint(void *ud, void *g, const float box[4], const float dirty[4]
 // ---------- 尺寸与焦点 ----------
 static void tv_fit(TermView *v) {
   float w, h;
+  plat_surface_set_font(v->font);
   plat_surface_cell(v->size, &w, &h);
   v->cw = w;
   v->ch = ceilf(h * v->line);
@@ -499,12 +559,47 @@ static bool tv_ref_at(TermView *v, PtyPane *p, float x, float y, GhosttyGridRef 
     .x = (uint16_t)(c < 0 ? 0 : c >= p->cols ? p->cols - 1 : c), .y = (uint32_t)(r < 0 ? 0 : r >= p->rows ? p->rows - 1 : r)}}};
   return ghostty_terminal_grid_ref(p->term, pt, out) == GHOSTTY_SUCCESS;
 }
-/** 按住 ⌘（其他系统是 Ctrl）点链接：先认程序标的超链接（OSC 8），再看点中的那一串是不是网址。打不打开由前端决定 */
+static bool tv_is_ascii_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static bool tv_is_ascii_alnum(char c) { return tv_is_ascii_alpha(c) || (c >= '0' && c <= '9'); }
+
+/** 判断提取出的词元是否是可点击的网址或代码文件/堆栈路径（排除 127.0.0.1、v0.2.0 等纯数字点号或命令行标志） */
+static bool tv_is_semantic_link(const char *s) {
+  if (!s || !s[0] || s[0] == '-') return false;
+  if (!strncmp(s, "http://", 7) || !strncmp(s, "https://", 8) || !strncmp(s, "mailto:", 7) || !strncmp(s, "file://", 7)) return true;
+  if (strstr(s, "://")) return false;
+  if ((s[0] == '/' && s[1] && s[1] != '/') || !strncmp(s, "./", 2) || !strncmp(s, "../", 3) || !strncmp(s, "~/", 2)) return true;
+  if (tv_is_ascii_alpha(s[0]) && s[1] == ':' && (s[2] == '\\' || s[2] == '/')) return true;
+  const char *sep = strchr(s, '/');
+  if (!sep) sep = strchr(s, '\\');
+  if (sep && sep > s && sep[1] && sep[1] != '/' && sep[1] != '\\') return true;
+  // 独立文件名（如 App.vue:42、Cargo.toml、main.c(12,4)）：扩展名必须至少含一个字母，避免把 IP 或版本号误判为文件
+  const char *end = s + strlen(s);
+  const char *loc = strchr(s, ':');
+  const char *par = strchr(s, '(');
+  if (par && (!loc || par < loc)) loc = par;
+  if (loc) end = loc;
+  const char *dot = NULL;
+  for (const char *q = s + 1; q < end; q++) if (*q == '.') dot = q;
+  if (!dot || dot + 1 >= end || (end - dot - 1) > 10) return false;
+  bool has_alpha = false;
+  for (const char *q = dot + 1; q < end; q++) {
+    if (!tv_is_ascii_alnum(*q)) return false;
+    if (tv_is_ascii_alpha(*q)) has_alpha = true;
+  }
+  return has_alpha;
+}
+
+/** 按住 ⌘（其他系统是 Ctrl）点链接：先认程序标的超链接（OSC 8），再识别网址或文件:行:列路径，连同当前窗格目录交给前端决定如何打开 */
 static bool tv_open_link(TermView *v, float x, float y) {
-  static const uint32_t stops[] = {' ', '\t', '"', '\'', '`', '<', '>', '(', ')', '[', ']', '{', '}', '|', 0x3001, 0x3002, 0xFF0C, 0xFF08, 0xFF09};
-  char url[2048] = {0};
+  static const uint32_t stops[] = {
+    ' ', '\t', '"', '\'', '`', '<', '>', '[', ']', '{', '}', '|',
+    0x3001, 0x3002, 0xFF0C, 0xFF08, 0xFF09, 0xFF1A, 0xFF1B,
+    0x3010, 0x3011, 0x300C, 0x300D, 0x300E, 0x300F, 0x201C, 0x201D, 0x2018, 0x2019
+  };
+  char url[2048] = {0}, cwd_copy[512] = {0};
   PtyPane *p = tv_lock(v->pane);
   if (!p) return false;
+  snprintf(cwd_copy, sizeof cwd_copy, "%s", p->cwd);
   GhosttyTerminalSelectWordOptions o = GHOSTTY_INIT_SIZED(GhosttyTerminalSelectWordOptions);
   if (tv_ref_at(v, p, x, y, &o.ref)) {
     size_t n = 0;
@@ -515,14 +610,41 @@ static bool tv_open_link(TermView *v, float x, float y) {
       uint8_t *t = ghostty_terminal_select_word(p->term, &o, &sel) == GHOSTTY_SUCCESS ? vt_selection_text(p, &sel, &n) : NULL;
       if (t) vt_put(url, sizeof url, t, n);
       if (t) ghostty_free(NULL, t, n);
-      for (n = strlen(url); n && strchr(".,;:!?", url[n - 1]); n--) url[n - 1] = 0; // 句末标点不算网址的一部分
+      // 剥离外层成对圆括号（如 (https://...) 或 (src/a.ts:10)），同时保留编译器堆栈里的 src/a.ts(10,4)
+      while (url[0] == '(') {
+        size_t l = strlen(url);
+        memmove(url, url + 1, l);
+        if (l > 1 && url[l - 2] == ')') url[l - 2] = 0;
+      }
+      for (n = strlen(url); n && strchr(".,;:!?", url[n - 1]); n--) url[n - 1] = 0;
+      for (;;) {
+        int open_p = 0, close_p = 0;
+        n = strlen(url);
+        for (size_t i = 0; i < n; i++) {
+          if (url[i] == '(') open_p++;
+          else if (url[i] == ')') close_p++;
+        }
+        if (n > 0 && url[n - 1] == ')' && close_p > open_p) url[n - 1] = 0;
+        else break;
+      }
+      for (n = strlen(url); n && strchr(".,;:!?", url[n - 1]); n--) url[n - 1] = 0;
     } else url[n] = 0;
   }
   uint64_t seq = p->seq;
   const KuawExtHostApi *host = p->host;
   pty_mutex_unlock(&p->mu);
-  if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8) && strncmp(url, "mailto:", 7)) return false;
-  pty_emit_pane_event(host, "link", v->pane, seq, 0, "url", url);
+  if (!tv_is_semantic_link(url)) return false;
+  if (host && host->emit_event) {
+    PtyBuf jb;
+    pty_buf_init(&jb, 256);
+    pty_buf_printf(&jb, "{\"paneId\":%u,\"seq\":%llu,\"url\":", v->pane, (unsigned long long)seq);
+    pty_buf_json_str(&jb, url);
+    pty_buf_puts(&jb, ",\"cwd\":");
+    pty_buf_json_str(&jb, cwd_copy);
+    pty_buf_putc(&jb, '}');
+    if (jb.data) host->emit_event("pty", "link", jb.data, jb.len);
+    pty_buf_free(&jb);
+  }
   return true;
 }
 
@@ -675,7 +797,8 @@ static void tv_attach(void *ud) {
   v->bg = tv_json_color(json, "bg", 0x0B0F19FFu);
   v->cursor = tv_json_color(json, "cursor", v->fg);
   v->select = tv_json_color(json, "selection", 0x33467CFFu);
-  v->leader[0] = v->app_keys[0] = 0;
+  v->font[0] = v->leader[0] = v->app_keys[0] = 0;
+  pty_json_get_str(json, "fontFamily", v->font, sizeof v->font);
   pty_json_get_str(json, "leader", v->leader, sizeof v->leader);
   pty_json_get_str(json, "appKeys", v->app_keys, sizeof v->app_keys);
   // 配色也告诉终端本身：程序会查询底色来决定用深色还是浅色方案，不答的话 vim 之类会猜错

@@ -406,6 +406,31 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
 }
 void plat_surface_cell(float size, float *w, float *h) { *w = size * .6f, *h = size * 1.2f; }
 #ifdef KUAW_WITH_EXT
+static char g_hl_surf_font[128];
+static uint8_t *g_mem_clip_png;
+static uint32_t g_mem_clip_png_len;
+void plat_surface_set_font(const char *family) {
+  snprintf(g_hl_surf_font, sizeof g_hl_surf_font, "%s", family ? family : "");
+}
+uint8_t *plat_clipboard_png(uint32_t *out_len) {
+  if (out_len) *out_len = g_mem_clip_png_len;
+  if (!g_mem_clip_png || !g_mem_clip_png_len) return NULL;
+  uint8_t *out = (uint8_t *)malloc(g_mem_clip_png_len);
+  if (out) memcpy(out, g_mem_clip_png, g_mem_clip_png_len);
+  else if (out_len) *out_len = 0;
+  return out;
+}
+bool plat_clipboard_set_png(const uint8_t *png, uint32_t len) {
+  free(g_mem_clip_png);
+  g_mem_clip_png = NULL;
+  g_mem_clip_png_len = 0;
+  if (!png || !len) return true;
+  g_mem_clip_png = (uint8_t *)malloc(len);
+  if (!g_mem_clip_png) return false;
+  memcpy(g_mem_clip_png, png, len);
+  g_mem_clip_png_len = len;
+  return true;
+}
 void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
   (void)g; (void)x; (void)y;
   if (!argb_premul || !px_w || !px_h || w <= 0.f || h <= 0.f || alpha <= 0.f) return;
@@ -626,6 +651,11 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     return;
   }
   if (cmd == CMD_CLIP_SET) {
+#ifdef KUAW_WITH_EXT
+    free(g_mem_clip_png);
+    g_mem_clip_png = NULL;
+    g_mem_clip_png_len = 0;
+#endif
     set_str_slot(&g_mem_clip, s ? s : "", len);
     if (req_id) host_emit(EV_REPLY, req_id, 1, "", 0);
     return;
@@ -2496,6 +2526,9 @@ int main(int ac, char **av) {
   free(g_mem_clip);
   free(g_last_tray);
 #ifdef KUAW_WITH_EXT
+  free(g_mem_clip_png);
+  g_mem_clip_png = NULL;
+  g_mem_clip_png_len = 0;
   kuaw_ext_shutdown();
 #endif
   return 0;

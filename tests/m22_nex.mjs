@@ -47,7 +47,7 @@ function rawHttpGet(port, path, token) {
   writeFileSync(
     vtSrc,
     `import { defineComponent, h, onMounted, ref } from 'vue';
-import { createApp, pty, RichText, Text, View } from '@kuaw/vue';
+import { clipboard, createApp, pty, RichText, Text, View } from '@kuaw/vue';
 
 const ROOT_CWD = ${JSON.stringify(ROOT)};
 
@@ -123,6 +123,22 @@ const App = defineComponent({
         const searchRes = await pty.search(meta.id, 'MK_12_END');
         const capTail = await pty.capture(meta.id, { lines: 3, scrollback: true, trim: true });
 
+        // 无损全屏检索 + 粘贴安全审计 + PNG 剪贴板图像零拷贝读写回环
+        const find1 = await pty.find(meta.id, 'MK_1', 0);
+        const find2 = await pty.find(meta.id, 'MK_1', 1);
+        await pty.find(meta.id, '', 0);
+        const safeOk = (await pty.isPasteSafe('npm run test')) === true &&
+          (await pty.isPasteSafe('rm -rf /\\n')) === false &&
+          (await pty.isPasteSafe('evil\\x1b[201~inject')) === false;
+        const samplePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+        const wrotePng = await pty.writeClipboardImage(samplePng);
+        const readPng = await pty.readClipboardImage();
+        await clipboard.writeText('plain-after-png');
+        const clearedPng = await pty.readClipboardImage();
+        const extraOk = find1.count >= 11 && find1.index === 1 && find2.index === 2 &&
+          safeOk && wrotePng && !!readPng && readPng.byteLength === samplePng.byteLength &&
+          readPng[0] === 0x89 && readPng[11] === 4 && clearedPng === null;
+
         await pty.close(meta.id);
 
         status.value = [
@@ -133,6 +149,7 @@ const App = defineComponent({
           inAltOk && leaveAltOk ? 'ALT_1049_OK' : 'ALT_BAD',
           oscOk && clearedSnap.unreadAlerts === 0 && clearedSnap.agentState === 'idle' ? 'OSC_7501_OK' : 'OSC_BAD',
           searchRes.count === 1 && (searchRes.matches[0]?.scrollOffset ?? 0) > 0 && capTail.includes('MK_59_END') ? 'SCROLL_SEARCH_OK' : 'SEARCH_BAD',
+          extraOk ? 'EXT_UPGRADES_OK' : 'EXT_UPGRADES_BAD',
         ].join('|');
       } catch (e: any) {
         status.value = 'VT_ERR:' + (e?.message ?? String(e));
@@ -163,7 +180,7 @@ createApp(App).mount();
   await h.quit();
 
   check('M23 --ext pty 引擎（ASan + UBSan）：真实 PTY 子进程、中日韩双宽折行、24-bit 真彩 RLE、?1049h/l 主备屏、OSC 7/9;4/7501 与历史回滚检索全通过',
-    line === 'SRV_OK|ENV_OK|CJK_WRAP_OK|TRUECOLOR_RLE_OK|ALT_1049_OK|OSC_7501_OK|SCROLL_SEARCH_OK' &&
+    line === 'SRV_OK|ENV_OK|CJK_WRAP_OK|TRUECOLOR_RLE_OK|ALT_1049_OK|OSC_7501_OK|SCROLL_SEARCH_OK|EXT_UPGRADES_OK' &&
     d.rejects === 0 && h.err === '',
     { line, rejects: d.rejects, err: h.err });
 }
@@ -194,7 +211,7 @@ createApp(defineComponent({ setup() {
       out.value = ['屏幕', s.replaceAll('\\n', '⏎'), g.cols + 'x' + g.rows, 'dirty=' + (g.cols === 80 ? -1 : dirty)].join('|');
     }
   });
-  return () => h(View, { class: 'col grow' }, () => [h(Text, null, () => out.value), id.value ? h(Busy) : null, id.value ? h(Terminal, { ref: term, paneId: id.value, padding: 4, class: 'grow' }) : null]);
+  return () => h(View, { class: 'col grow' }, () => [h(Text, null, () => out.value), id.value ? h(Busy) : null, id.value ? h(Terminal, { ref: term, paneId: id.value, fontFamily: 'Menlo, Monaco', padding: 4, class: 'grow' }) : null]);
 } })).mount();
 `);
   await bundleApp({ dir: ROOT, name: 'term', entry: src }, js);
@@ -289,6 +306,7 @@ createApp(defineComponent({ setup() {
 
   const lsRes = runKex(kexBin, ['ls']);
   const lsObj = JSON.parse(lsRes.stdout || '{}');
+  const skillRes = runKex(kexBin, ['skill']);
 
   check('bin/kex 与 bin/rex 多智能体 CLI 全指令联调：whoami / run --split / send --submit / wait / capture --trim / agent / ls 与 examples/pty-mini 实时同步',
     who.status === 0 && whoObj.ok === true &&
@@ -298,6 +316,7 @@ createApp(defineComponent({ setup() {
     captured.stdout.includes('KEX_MULTI_AGENT_READY_42') &&
     agRes.status === 0 &&
     lsObj.panes?.length === 2 &&
+    skillRes.status === 0 && skillRes.stdout.includes('name: kex-terminal-orchestration') &&
     uiTextsAfterKex.includes('2 窗') &&
     uiTextsAfterKex.some(s => s.includes('claude · attention')),
     {

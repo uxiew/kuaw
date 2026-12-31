@@ -131,6 +131,7 @@ export interface PtyTheme {
 }
 
 export interface PtyAttachOptions {
+  readonly fontFamily?: string;
   readonly fontSize?: number;
   readonly lineHeight?: number;
   readonly padding?: number;
@@ -149,8 +150,8 @@ export interface PtyEventMap {
   alert: { readonly paneId: number; readonly seq: number; readonly message: string };
   clipboard: { readonly paneId: number; readonly seq: number; readonly text: string };
   bell: { readonly paneId: number; readonly seq: number };
-  /** 在 <Terminal> 里按住 ⌘ / Ctrl 点了链接 */
-  link: { readonly paneId: number; readonly seq: number; readonly url: string };
+  /** 在 <Terminal> 里按住 ⌘ / Ctrl 点了链接或文件:行:列路径（附带点击时刻的窗格工作目录） */
+  link: { readonly paneId: number; readonly seq: number; readonly url: string; readonly cwd?: string };
   exit: { readonly paneId: number; readonly seq: number; readonly exitCode: number };
   cli_spawn: {
     readonly paneId: number;
@@ -253,7 +254,7 @@ export const pty = {
     batch.commit(); // 绑定走另一个线程，不等这一帧。不先把节点交出去就会扑空，终端一片空白，还没有任何报错
     const t = o.theme ?? {};
     const r = await callExtension('pty', 'attach', JSON.stringify({
-      paneId, node, fontSize: Math.round(o.fontSize ?? 13), linePct: Math.round((o.lineHeight ?? 1) * 100), padding: Math.round(o.padding ?? 8), dimPct: Math.round((o.dim ?? 0) * 100), leader: o.leader ?? '', appKeys: o.appKeys?.join(' ').replaceAll('Mod+', 'Ctrl+'), // macOS 上带 ⌘ 的本来就归应用
+      paneId, node, fontFamily: o.fontFamily ?? '', fontSize: Math.round(o.fontSize ?? 13), linePct: Math.round((o.lineHeight ?? 1) * 100), padding: Math.round(o.padding ?? 8), dimPct: Math.round((o.dim ?? 0) * 100), leader: o.leader ?? '', appKeys: o.appKeys?.join(' ').replaceAll('Mod+', 'Ctrl+'), // macOS 上带 ⌘ 的本来就归应用
       fg: t.foreground, bg: t.background, cursor: t.cursor, selection: t.selection, palette: t.palette?.map(c => c.slice(1, 7)).join(','),
     }));
     return (JSON.parse(r.text) as { ok: boolean }).ok;
@@ -303,6 +304,24 @@ export const pty = {
       return;
     }
     await callExtension('pty', 'feedSynthetic', JSON.stringify({ paneId }), { input: data });
+  },
+
+  /** 读取系统剪贴板中的 PNG 图像字节（macOS 自动兼容 TIFF 截图转 PNG；剪贴板无图像时返回 null） */
+  async readClipboardImage(): Promise<Uint8Array | null> {
+    const r = await callExtension('pty', 'readClipboardImage', '');
+    return r.buffer && r.buffer.byteLength > 0 ? new Uint8Array(r.buffer) : null;
+  },
+
+  /** 将 PNG 图像字节写入系统剪贴板（传 null 或空字节清空剪贴板图像） */
+  async writeClipboardImage(png: Uint8Array | ArrayBuffer | null): Promise<boolean> {
+    const r = await callExtension('pty', 'writeClipboardImage', '', { input: png });
+    return (JSON.parse(r.text) as { ok: boolean }).ok;
+  },
+
+  /** 调用 libghostty-vt ghostty_paste_is_safe 校验粘贴文本是否安全（含换行或 \x1b[201~ 括号逃逸序列时返回 false） */
+  async isPasteSafe(text: string): Promise<boolean> {
+    const r = await callExtension('pty', 'isPasteSafe', text);
+    return (JSON.parse(r.text) as { safe: boolean }).safe;
   },
 
   /** 终止并释放指定终端窗格 */

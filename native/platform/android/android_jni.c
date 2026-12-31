@@ -778,6 +778,9 @@ void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32
   }
   d->len += total_bytes;
 }
+void plat_surface_set_font(const char *family) { (void)family; }
+uint8_t *plat_clipboard_png(uint32_t *out_len) { if (out_len) *out_len = 0; return NULL; }
+bool plat_clipboard_set_png(const uint8_t *png, uint32_t len) { (void)png; (void)len; return false; }
 #endif
 
 size_t kuaw_android_encode_display_list(uint8_t *buf, size_t cap) {

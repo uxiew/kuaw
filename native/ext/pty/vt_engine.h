@@ -944,16 +944,15 @@ static void vt_scroll_by(PtyPane *p, const char *to, int delta) {
   (void)ghostty_terminal_scroll_viewport(p->term, s);
 }
 
-/** 查找并选中一处，屏幕跟着滚过去。step：1 往更早找，-1 往更新找，0 只换关键词；空关键词结束查找。index 从 1 起，0 = 没有 */
+/** 查找并把视口滚到当前命中处（不破坏用户原有的文字选区）。step：1 往更早找，-1 往更新找，0 只换关键词；空关键词结束查找。index 从 1 起，0 = 没有 */
 static void vt_find(PtyPane *p, const char *needle, int step, size_t *count, size_t *index) {
   GhosttyString s = {(const uint8_t *)needle, strlen(needle)};
-  GhosttySelection sel;
   *count = *index = 0;
+  p->find_rev++;
   if (!p->find && (!s.len || ghostty_search_new(NULL, &p->find, p->term) != GHOSTTY_SUCCESS)) return;
   if (!s.len) {
     ghostty_search_free(p->find);
     p->find = NULL;
-    (void)ghostty_terminal_set(p->term, GHOSTTY_TERMINAL_OPT_SELECTION, NULL);
     return;
   }
   if (ghostty_search_set(p->find, GHOSTTY_SEARCH_OPT_NEEDLE, &s) != GHOSTTY_SUCCESS || ghostty_search_run(p->find) != GHOSTTY_SUCCESS) return;
@@ -963,8 +962,6 @@ static void vt_find(PtyPane *p, const char *needle, int step, size_t *count, siz
   (void)ghostty_search_get(p->find, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, count);
   picked = ghostty_search_get(p->find, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, index) == GHOSTTY_SUCCESS;
   *index = picked ? *index + 1 : 0;
-  bool got = picked && ghostty_search_get(p->find, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &sel) == GHOSTTY_SUCCESS;
-  (void)ghostty_terminal_set(p->term, GHOSTTY_TERMINAL_OPT_SELECTION, got ? &sel : NULL); // 借选区来高亮
 }
 
 static void vt_capture(PtyPane *p, int max_lines, bool history, bool trim, PtyBuf *out) {

@@ -126,6 +126,30 @@ void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32
   size_t n = strlen(surf_log);
   snprintf(surf_log + n, sizeof surf_log - n, "图:%g,%g,%g,%g,%ux%u@%.2f\n", x, y, w, h, px_w, px_h, alpha);
 }
+#ifdef KUAW_WITH_EXT
+static uint8_t *clip_png;
+static uint32_t clip_png_len;
+void plat_surface_set_font(const char *family) { (void)family; }
+uint8_t *plat_clipboard_png(uint32_t *out_len) {
+  if (out_len) *out_len = clip_png_len;
+  if (!clip_png || !clip_png_len) return NULL;
+  uint8_t * out = (uint8_t *)malloc(clip_png_len);
+  if (out) memcpy(out, clip_png, clip_png_len);
+  else if (out_len) *out_len = 0;
+  return out;
+}
+bool plat_clipboard_set_png(const uint8_t *png, uint32_t len) {
+  free(clip_png);
+  clip_png = NULL;
+  clip_png_len = 0;
+  if (!png || !len) return true;
+  clip_png = (uint8_t *)malloc(len);
+  if (!clip_png) return false;
+  memcpy(clip_png, png, len);
+  clip_png_len = len;
+  return true;
+}
+#endif
 void plat_damage(uint32_t id) {
   last_damaged = id;
   float b[4], c[4];
@@ -164,6 +188,11 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   cmd_last[0] = req_id, cmd_last[1] = cmd, cmd_last[2] = a, cmd_last[3] = b;
   snprintf(cmd_text, sizeof cmd_text, "%.*s", (int)len, len ? s : "");
   if (cmd == CMD_CLIP_SET) {
+#ifdef KUAW_WITH_EXT
+    free(clip_png);
+    clip_png = NULL;
+    clip_png_len = 0;
+#endif
     free(clip_text);
     clip_text = (char *)malloc(len + 1);
     if (len) memcpy(clip_text, s, len);
