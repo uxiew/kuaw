@@ -12,6 +12,7 @@
     "./env": "./src/env.d.ts"
   },
   "dependencies": {
+    "@kuaw/native": "workspace:*",
     "@kuaw/runtime": "workspace:*",
     "@vue/runtime-core": "3.5.48"
   }

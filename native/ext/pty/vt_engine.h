@@ -14,10 +14,12 @@ enum {
   VT_EV_ALERT = 1 << 3,
   VT_EV_CLIP = 1 << 4,
   VT_EV_BELL = 1 << 5,
-  VT_EV_FG = 1 << 6 // 换了前台程序
+  VT_EV_FG = 1 << 6,       // 换了前台程序
+  VT_EV_CMD_DONE = 1 << 7, // OSC 133 命令执行完毕
+  VT_EV_PORTS = 1 << 8     // 子进程树 TCP 监听端口变化
 };
 
-// ---------- 字符串工具 ----------
+// ---------- 字符串工具与 Bidi/零宽伪造清洗 ----------
 /** 拷进定长缓冲，放不下就在整个字符的边界截断：截出半个汉字的话，整段 JSON 都会带上乱码 */
 static void vt_put(char *dst, size_t cap, const void *src, size_t n) {
   const uint8_t *s = (const uint8_t *)src;
@@ -27,6 +29,34 @@ static void vt_put(char *dst, size_t cap, const void *src, size_t n) {
   }
   if (n) memcpy(dst, s, n);
   dst[n] = 0;
+}
+
+/** 剥离不可信终端标题/通知中的控制字符、Bidi 双向覆盖符（Trojan Source）与零宽隐形格式符 */
+static void vt_sanitize_inplace(char *s) {
+  if (!s) return;
+  uint8_t *r = (uint8_t *)s, *w = (uint8_t *)s;
+  while (*r) {
+    uint8_t b0 = r[0];
+    if (b0 < 0x20 || b0 == 0x7F) { r++; continue; }
+    if (b0 == 0xC2 && r[1] >= 0x80 && r[1] <= 0x9F) { r += 2; continue; } // C1 controls
+    if (b0 == 0xD8 && r[1] == 0x9C) { r += 2; continue; } // U+061C ALM
+    if (b0 == 0xE2 && r[1] == 0x80 && ((r[2] >= 0x8B && r[2] <= 0x8F) || (r[2] >= 0xAA && r[2] <= 0xAE))) {
+      r += 3; continue; // U+200B..U+200F & U+202A..U+202E Bidi overrides
+    }
+    if (b0 == 0xE2 && r[1] == 0x81 && r[2] >= 0xA0 && r[2] <= 0xA9) {
+      r += 3; continue; // U+2060..U+2069 Word Joiner & Bidi isolates
+    }
+    if (b0 == 0xEF && r[1] == 0xBB && r[2] == 0xBF) {
+      r += 3; continue; // U+FEFF BOM / ZWNBSP
+    }
+    *w++ = *r++;
+  }
+  *w = 0;
+}
+
+static void vt_put_clean(char *dst, size_t cap, const void *src, size_t n) {
+  vt_put(dst, cap, src, n);
+  vt_sanitize_inplace(dst);
 }
 
 static char vt_lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
@@ -164,7 +194,7 @@ static void vt_set_state(PtyPane *p, const char *s) {
 }
 static void vt_alert(PtyPane *p, const char *text) {
   p->unread_alerts++;
-  vt_put(p->last_alert, sizeof p->last_alert, text, strlen(text));
+  vt_put_clean(p->last_alert, sizeof p->last_alert, text, strlen(text));
   p->ev |= VT_EV_ALERT;
 }
 
@@ -218,10 +248,15 @@ static int vt_status_from_json(PtyPane *p, const char *json) {
   p->ev = 0;
   pty_json_get_str(json, "state", state, sizeof state);
   pty_json_get_str(json, "kind", kind, sizeof kind);
-  if (pty_json_get_str(json, "agent", name, sizeof name) && name[0]) snprintf(p->agent_name, sizeof p->agent_name, "%s", name);
+  if (pty_json_get_str(json, "agent", name, sizeof name) && name[0]) {
+    vt_sanitize_inplace(name);
+    snprintf(p->agent_name, sizeof p->agent_name, "%s", name);
+  }
   pty_json_get_str(json, "id", p->agent_id, sizeof p->agent_id);
   pty_json_get_str(json, "title", p->agent_title, sizeof p->agent_title);
   pty_json_get_str(json, "summary", p->agent_summary, sizeof p->agent_summary);
+  vt_sanitize_inplace(p->agent_title);
+  vt_sanitize_inplace(p->agent_summary);
   vt_apply_status(p, state, kind, pty_json_get_int(json, "progress", -1));
   p->seq++;
   return p->ev;
@@ -253,7 +288,7 @@ static void vt_on_title(GhosttyTerminal t, void *ud) {
   PtyPane *p = (PtyPane *)ud;
   GhosttyString s = {0};
   if (ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_TITLE, &s) != GHOSTTY_SUCCESS) return;
-  vt_put(p->title, sizeof p->title, s.ptr, s.len);
+  vt_put_clean(p->title, sizeof p->title, s.ptr, s.len);
   vt_infer_agent(p);
   p->ev |= VT_EV_TITLE;
 }
@@ -289,11 +324,11 @@ static void vt_on_notify(GhosttyTerminal t, void *ud, const GhosttyTerminalDeskt
   char text[256];
   size_t o = 0;
   if (n->title.len) {
-    vt_put(text, sizeof text - 3, n->title.ptr, n->title.len);
+    vt_put_clean(text, sizeof text - 3, n->title.ptr, n->title.len);
     o = strlen(text);
     if (n->body.len) { memcpy(text + o, ": ", 3); o += 2; }
   }
-  if (n->body.len || !o) vt_put(text + o, sizeof text - o, n->body.ptr, n->body.len);
+  if (n->body.len || !o) vt_put_clean(text + o, sizeof text - o, n->body.ptr, n->body.len);
   if (!text[0]) return;
   vt_alert(p, text);
   if (vt_state_is(p, "idle") || vt_state_is(p, "working")) vt_set_state(p, "attention");
@@ -318,9 +353,9 @@ static void vt_on_status(GhosttyTerminal t, void *ud, const GhosttyTerminalProgr
   size_t n = strlen(id);
   if (r->state == GHOSTTY_PROGRAM_STATUS_STATE_CLEAR && n && (strncmp(p->agent_id, id, n) || (p->agent_id[n] && p->agent_id[n] != '/'))) return;
   memcpy(p->agent_id, id, sizeof id);
-  if (r->app.len) vt_put(p->agent_name, sizeof p->agent_name, r->app.ptr, r->app.len);
-  vt_put(p->agent_title, sizeof p->agent_title, r->title.ptr, r->title.len);
-  vt_put(p->agent_summary, sizeof p->agent_summary, r->message.ptr, r->message.len);
+  if (r->app.len) vt_put_clean(p->agent_name, sizeof p->agent_name, r->app.ptr, r->app.len);
+  vt_put_clean(p->agent_title, sizeof p->agent_title, r->title.ptr, r->title.len);
+  vt_put_clean(p->agent_summary, sizeof p->agent_summary, r->message.ptr, r->message.len);
   vt_apply_status(p, states[st], kd < sizeof kinds / sizeof *kinds ? kinds[kd] : "", r->progress);
 }
 
@@ -371,9 +406,19 @@ static void vt_mark_prompt(PtyPane *p) {
   p->prompts[p->prompt_count++] = ref;
 }
 
+static void vt_finish_cmd_timing(PtyPane *p) {
+  if (!p->cmd_start_ns) return;
+  uint64_t now = p->host && p->host->now_ns ? p->host->now_ns() : 0;
+  uint64_t dur_ms = (now > p->cmd_start_ns) ? (now - p->cmd_start_ns) / 1000000ull : 0;
+  p->last_cmd_ms = dur_ms > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)dur_ms;
+  p->cmd_start_ns = 0;
+  p->ev |= VT_EV_CMD_DONE | VT_EV_AGENT;
+}
+
 static void vt_on_prompt(GhosttyTerminal t, void *ud, const GhosttyTerminalSemanticPrompt *e) {
   PtyPane *p = (PtyPane *)ud;
   if (e->kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_START && e->prompt_kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY) {
+    vt_finish_cmd_timing(p);
     vt_mark_prompt(p);
     // 回到提示符说明程序已经退出，"进行中""等你确认"不可能还成立；"完成""出错"要留到人看过为止
     if (vt_state_is(p, "working") || vt_state_is(p, "blocked") || vt_state_is(p, "attention")) {
@@ -382,8 +427,11 @@ static void vt_on_prompt(GhosttyTerminal t, void *ud, const GhosttyTerminalSeman
       vt_set_state(p, "idle");
     }
   } else if (e->kind == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START) {
+    uint64_t now = p->host && p->host->now_ns ? p->host->now_ns() : 0;
+    p->cmd_start_ns = now ? now : 1ull;
     if (!p->agent_name[0]) vt_set_state(p, "working");
   } else if (e->kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
+    vt_finish_cmd_timing(p);
     if (!p->agent_name[0] && vt_state_is(p, "working")) vt_set_state(p, "idle");
   }
 }
@@ -750,6 +798,10 @@ static void vt_meta_json(PtyPane *p, int scroll, PtyBuf *out) {
     if (!vt_prompt_at(p->prompts[i], &y)) continue; // 那一行已经被淘汰
     pty_buf_printf(out, first ? "%u" : ",%u", y);
     first = false;
+  }
+  pty_buf_printf(out, "],\"lastCommandMs\":%u,\"ports\":[", (unsigned)p->last_cmd_ms);
+  for (int i = 0; i < p->listen_port_count; i++) {
+    pty_buf_printf(out, i ? ",%u" : "%u", (unsigned)p->listen_ports[i]);
   }
   pty_buf_putc(out, ']');
 }

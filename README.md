@@ -6,9 +6,7 @@
 
 ![kuaw 2 万行实时抓包示例 inspector](./docs/inspector.png)
 
-*上图：仓库内置的 `examples/inspector`（20,000 行实时表、可拖拽分栏、矢量折线图与 JSON 着色，`--slim` macOS 单文件 `1.11 MB`）。下图：基于 `kuaw` + `--ext pty,keychain` 构建的独立终端与多智能体工作台 [Kex](https://github.com/uxiew/kex)（单文件 `2.1～2.8 MB`）。*
-
-![基于 kuaw 构建的原生终端工作台 Kex](./docs/kex.png)
+*上图：仓库内置的 `examples/inspector`（20,000 行实时表、可拖拽分栏、矢量折线图与 JSON 着色，`--slim` macOS 单文件 `1.11 MB`）。*
 
 ## 快速开始
 
@@ -92,9 +90,9 @@ const dark = ref(false);
 
 ## 能做什么
 
-- **开箱即用的组件库与图表**：除了 `<View>`、`<Text>`、`<Input>`、`<ScrollView>`、`<Split>` 等基础原语，配套按需摇树的 `@kuaw/ui`（38+ 常用表单、对话框、下拉、树、拖动排序 `<Sortable>`、日期选择 `<DatePicker>`、沉浸式标题栏 `<WindowTitlebar>`，只引单个组件仅增加约 `2.3 KB`）与微图表 `@kuaw/charts`（`<Sparkline>` / `<BarChart>`）（[组件手册](./docs/guide.md#36-零默认膨胀跨平台基础组件库kuawui)）。
+- **开箱即用的组件库与图表**：除了 `<View>`、`<Text>`、`<Input>`、`<ScrollView>`、`<Split>` 等基础原语，配套按需摇树、支持子路径导入与自定义图标注册的 `@kuaw/ui`（50+ 表单、数据表、描述列表、代码框、动态标签、时间线、步骤条、对话框、树、拖动排序 `<Sortable>`、日期选择 `<DatePicker>`、沉浸式标题栏 `<WindowTitlebar>` 与 `useDialog` / `useNotification` / `useLoadingBar` / `useMessage` 编程式反馈，只引单个组件仅增加约 `2.0 KB`）与微图表 `@kuaw/charts`（`<Sparkline>` / `<BarChart>`）（[组件手册](./docs/guide.md#36-零默认膨胀跨平台基础组件库kuawui)）。
 - **高密数据表与多窗口桌面交互**：`<VirtualTable>` 支持 2 万+ 行实时流零白屏、首尾冻结列、拖拽列宽、三态排序与框选复制 CSV/TSV；`<Window>` 支持多开桌面窗口，面板（含正在运行的终端和网页）可在不同缩放比的屏幕和窗口间直接搬家而不重载；支持主线程进出场/旋转/呼吸动画、窗口云母与毛玻璃、`<RichText>` 搜索高亮与代码着色、静态文字划词复制、外部文件拖入（[多窗口用法](./docs/guide.md#52-多窗口window)）。
-- **完整的系统服务与网络栈**：内置与 Node 开发态同构的流式 `fetch`（支持 SSE / NDJSON 与即时中断）和标准 `WebSocket`（直接复用系统 TLS，零第三方网络库）；提供文件读写与原子写盘、剪贴板、原生菜单与文件对话框、系统托盘常驻、全局唤醒热键、单实例锁、`myapp://` 自定义协议唤醒、开机自启，以及窗口位置和分栏比例自动记忆（[系统服务手册](./docs/guide.md#6-原生系统服务与嵌入式-web-标准网络栈)）。
+- **框架无关的原生系统服务、扩展 SDK 与网络栈（`@kuaw/native`）**：将所有非 Vue 的系统能力独立封装于零 Vue 依赖的 `@kuaw/native`（支持 `@kuaw/native/fs`、`os`、`window`、`net`、`ext`、`pty`、`sqlite`、`keychain`、`wasm`、`webview` 子路径导入与 `defineExtension` 强类型扩展 SDK，并在 `@kuaw/vue` 保留 100% 向后兼容重导出）；内置与 Node 开发态同构的流式 `fetch`（支持 SSE / NDJSON 与即时中断）和标准 `WebSocket`（直接复用系统 TLS，零第三方网络库）；提供文件读写与原子写盘、剪贴板、原生菜单与文件对话框、系统托盘常驻、全局唤醒热键、单实例锁、`myapp://` 自定义协议唤醒、开机自启，以及窗口位置和分栏比例自动记忆（[系统服务手册](./docs/guide.md#6-原生系统服务扩展-sdkkuawnative与嵌入式-web-标准网络栈)）。
 - **三层原生扩展与多语言动态插件生态（不用就不占体积）**：
   - **内置核心扩展**：默认标准基底已预置 `sqlite`（SQLite 3.55 WAL + FTS5 全文检索，百万行后台扫描不卡界面）、`keychain`（系统钥匙串 / Windows DPAPI / Linux Secret Service）、`webview`（按需挂载系统 `WKWebView` / `WebView2` / `WebKitGTK`）与 `wasm`（`WAMR 2.4.6` 零拷贝共享线性内存，iOS 支持 `wamrc` AOT）；终端场景可静态编入 `pty`（基于 `libghostty-vt` 的伪终端引擎，含 `examples/pty-mini`）。
   - **官方 `@kuaw-ext/*` 重场景动态插件包**：`@kuaw-ext/canvas`（ThorVG 矢量画布，零浏览器运行 Apache ECharts 5 与 Lottie）、`@kuaw-ext/markdown` + `@kuaw-ext/htmlview`（`md4c` + `litehtml` 富文档排版与 XSS 净化）、`@kuaw-ext/editor` + `@kuaw-ext/lang-ts`（64 位 PieceTable + Tree-sitter，50 MB 百万行源码 `< 8.33 ms` 120Hz 增量高亮与中文行内预编辑）、`@kuaw-ext/gpu`（`sokol_gfx` 跨端 3D）与 `@kuaw-ext/webgpu`（`wgpu-native` 标准 `navigator.gpu` 3D 与 `@compute`）。

@@ -130,6 +130,17 @@ static void pty_emit_pane_event(const KuawExtHostApi *host, const char *ev_name,
   pty_buf_free(&jb);
 }
 
+static void pty_emit_cmd_done_event(const KuawExtHostApi *host, uint32_t pane_id, uint64_t seq, uint32_t duration_ms, const char *title) {
+  if (!host || !host->emit_event) return;
+  PtyBuf jb;
+  pty_buf_init(&jb, 192);
+  pty_buf_printf(&jb, "{\"paneId\":%u,\"seq\":%llu,\"durationMs\":%u,\"title\":", pane_id, (unsigned long long)seq, (unsigned)duration_ms);
+  pty_buf_json_str(&jb, title ? title : "");
+  pty_buf_putc(&jb, '}');
+  if (jb.data) host->emit_event("pty", "command_done", jb.data, jb.len);
+  pty_buf_free(&jb);
+}
+
 static void pty_surface_wake(uint32_t pane);
 #define PTY_WAKE_GAP_NS 8000000ull // 连续刷屏时每 8 毫秒最多叫一次界面：显示器也就刷这么快，叫多了只是互相抢锁
 #define PTY_HOLD_MAX_NS 1000000000ull // 程序说"正在画一帧"之后最多等这么久，免得它崩在半路，屏幕就一直冻着
@@ -183,7 +194,8 @@ static uint64_t pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) 
   const KuawExtHostApi *host = p->host;
   uint64_t now = host && host->now_ns ? host->now_ns() : 0;
   bool emit_dirty = false, wake = false;
-  char alert[256] = {0}, state[32] = {0};
+  char alert[256] = {0}, state[32] = {0}, title[256] = {0};
+  uint32_t cmd_ms = 0;
   char *clip = NULL;
 
   pty_mutex_lock(&p->mu);
@@ -213,6 +225,10 @@ static uint64_t pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) 
   }
   if (ev & VT_EV_ALERT) snprintf(alert, sizeof alert, "%s", p->last_alert);
   if (ev & VT_EV_AGENT) snprintf(state, sizeof state, "%s", p->agent_state);
+  if (ev & VT_EV_CMD_DONE) {
+    cmd_ms = p->last_cmd_ms;
+    snprintf(title, sizeof title, "%s", p->title);
+  }
   if (ev & VT_EV_CLIP) { clip = p->clip; p->clip = NULL; }
 #if !defined(_WIN32) && !KUAW_PTY_MOBILE
   if (p->type_first && pty_at_prompt(p)) {
@@ -228,7 +244,8 @@ static uint64_t pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) 
   pty_buf_free(&reply);
   if (wake) pty_surface_wake(id);
   if (emit_dirty) pty_emit_pane_event(host, "dirty", id, seq, 0, NULL, NULL);
-  if (ev & (VT_EV_TITLE | VT_EV_CWD | VT_EV_AGENT | VT_EV_FG)) pty_emit_pane_event(host, "meta", id, seq, 0, state[0] ? "agentState" : NULL, state[0] ? state : NULL);
+  if (ev & (VT_EV_TITLE | VT_EV_CWD | VT_EV_AGENT | VT_EV_FG | VT_EV_PORTS | VT_EV_CMD_DONE)) pty_emit_pane_event(host, "meta", id, seq, 0, state[0] ? "agentState" : NULL, state[0] ? state : NULL);
+  if (ev & VT_EV_CMD_DONE) pty_emit_cmd_done_event(host, id, seq, cmd_ms, title);
   if (ev & VT_EV_ALERT) pty_emit_pane_event(host, "alert", id, seq, 0, "message", alert);
   if (clip) pty_emit_pane_event(host, "clipboard", id, seq, 0, "text", clip);
   if (ev & VT_EV_BELL) pty_emit_pane_event(host, "bell", id, seq, 0, NULL, NULL);
@@ -239,7 +256,7 @@ static uint64_t pty_on_chunk_received(PtyPane *p, const uint8_t *buf, size_t n) 
 #if !defined(_WIN32) && !KUAW_PTY_MOBILE
 /** 程序安静的时候：放开画了一半就不动的画面；静了 1 秒后把回滚历史一点点压缩，3000 行彩色日志能从 3.2 MB 降到 1 MB */
 static int pty_on_idle(PtyPane *p) {
-  uint64_t next = 5000000000ull; // 没事时 5 秒看一次：翻过历史、改过窗口大小之后，压缩过的回滚会解开，得再压回去
+  uint64_t next = 2500000000ull; // 没事时 2.5 秒看一次：增量压缩回滚并扫描子进程树新打开的本地开发端口
   uint64_t now = p->host && p->host->now_ns ? p->host->now_ns() : 0, token = 0, seq = 0;
   bool thaw = false, wake = false;
   pty_mutex_lock(&p->mu);
@@ -267,6 +284,10 @@ static int pty_on_idle(PtyPane *p) {
   p->ev = 0;
   pty_track_cwd(p);
   ev |= p->ev;
+  if (!p->last_ports_ns || now - p->last_ports_ns >= 2000000000ull) {
+    p->last_ports_ns = now;
+    if (pty_refresh_listening_ports(p)) ev |= VT_EV_PORTS;
+  }
   seq = p->seq;
   pty_mutex_unlock(&p->mu);
   if (ev) pty_emit_pane_event(p->host, "meta", p->id, seq, 0, NULL, NULL);
@@ -645,6 +666,8 @@ static bool pty_os_spawn(
     }
     setenv("KUAW_NEX_PANE_ID", pane_id_str, 1);
     setenv("REX_BLOCK", pane_id_str, 1);
+    unsetenv("REX_SESSION");
+    unsetenv("REX_WINDOW");
     if (p->session_id[0]) setenv("KUAW_NEX_SESSION_ID", p->session_id, 1);
     if (srv_url_str[0]) setenv("REX_SERVER", srv_url_str, 1);
     if (p->osc7577_token[0]) setenv("OSC7577_TOKEN", p->osc7577_token, 1);

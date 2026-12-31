@@ -17,7 +17,8 @@ async function compilerSfc(): Promise<typeof Sfc> {
 /** 框架模块 → 仓库里的源码位置（packages/ 下）。装成 npm 包时按同样的名字去 node_modules 里找编译好的 .mjs */
 const SOURCES: Record<string, string> = {
   '@kuaw/vue': 'vue/src/index.ts', '@kuaw/vue/vue': 'vue/src/vue.ts', '@kuaw/vue/jsx-runtime': 'vue/src/jsx-runtime.ts', '@kuaw/vue/jsx-dev-runtime': 'vue/src/jsx-runtime.ts', '@kuaw/vue/hmr': 'vue/src/hmr.ts',
-  '@kuaw/ui': 'ui/src/index.ts',
+  '@kuaw/native': 'native/src/index.ts', '@kuaw/native/fs': 'native/src/fs.ts', '@kuaw/native/os': 'native/src/os.ts', '@kuaw/native/window': 'native/src/window.ts', '@kuaw/native/net': 'native/src/net.ts', '@kuaw/native/ext': 'native/src/ext.ts', '@kuaw/native/pty': 'native/src/pty.ts', '@kuaw/native/sqlite': 'native/src/sqlite.ts', '@kuaw/native/keychain': 'native/src/keychain.ts', '@kuaw/native/wasm': 'native/src/wasm.ts', '@kuaw/native/webview': 'native/src/webview.ts',
+  '@kuaw/ui': 'ui/src/index.ts', '@kuaw/ui/tokens': 'ui/src/tokens.ts', '@kuaw/ui/icons': 'ui/src/icons.ts', '@kuaw/ui/display': 'ui/src/display.ts', '@kuaw/ui/forms': 'ui/src/forms.ts', '@kuaw/ui/navigation': 'ui/src/navigation.ts', '@kuaw/ui/overlays': 'ui/src/overlays.ts', '@kuaw/ui/feedback': 'ui/src/feedback.ts', '@kuaw/ui/data': 'ui/src/data.ts', '@kuaw/ui/date': 'ui/src/date.ts', '@kuaw/ui/sortable': 'ui/src/sortable.ts', '@kuaw/ui/tree': 'ui/src/tree.ts', '@kuaw/ui/window': 'ui/src/window.ts',
   '@kuaw/charts': 'charts/src/index.ts',
   '@kuaw/updater': 'updater/src/index.ts',
   '@kuaw/runtime': 'runtime/src/index.ts', '@kuaw/runtime/wasm': 'runtime/src/wasm.ts', '@kuaw/runtime/node-host': 'runtime/src/node-host.ts', '@kuaw/runtime/qjs-prelude': 'runtime/src/qjs-prelude.ts',

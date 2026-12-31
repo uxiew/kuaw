@@ -1,12 +1,15 @@
-// @kuaw/ui：零默认体积膨胀的跨平台原生桌面与移动 GUI 基础组件库。
+// @kuaw/ui：零默认体积膨胀的跨平台原生桌面与移动 GUI 组件库（对标 fuckmp-ui / Naive UI 工程化品质与可扩展性）。
 // 所有导出均标记无模块级副作用（package.json "sideEffects": false + /* @__PURE__ */），
-// 业务应用仅对实际引用的组件买单，未使用的组件在 kuaw pack / build 阶段被 100% 树摇裁剪。
+// 支持根入口按需树摇或子路径导入（@kuaw/ui/forms、@kuaw/ui/feedback、@kuaw/ui/data 等）。
 export {
   ensureUiTokens, registerUiThemes, SIZE_METRICS, toneDotClass, toneSurfaceClass,
-  UI_DARK_TOKENS, UI_LIGHT_TOKENS,
-  type SizeMetric, type UiButtonVariant, type UiSize, type UiTone,
+  UI_DARK_TOKENS, UI_LIGHT_TOKENS, UiConfigProvider, useUiConfig,
+  type SizeMetric, type UiButtonVariant, type UiConfigContext, type UiSize, type UiThemeOverrides, type UiTone,
 } from './tokens.ts';
-export { UI_ICONS, UiIcon, type UiIconName, type UiIconProps } from './icons.ts';
+export {
+  getUiIconPath, registerUiIcons, UI_ICONS, UiIcon,
+  type BuiltinUiIconName, type CustomUiIcons, type UiIconName, type UiIconProps,
+} from './icons.ts';
 export {
   Accordion, Alert, Avatar, Badge, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle,
   Collapsible, Empty, formatShortcutLabel, Kbd, Progress, Separator, Skeleton, Spinner,
@@ -26,6 +29,15 @@ export {
   AlertDialog, CommandPalette, ContextMenu, DropdownMenu, scoreFuzzyMatch, Sheet, ToastHost, useToast,
   type CommandItem, type SheetSide, type ToastEntry, type ToastInput, type UiMenuItem,
 } from './overlays.ts';
+export {
+  DialogHost, LoadingBarHost, NotificationHost, useDialog, useLoadingBar, useMessage, useNotification,
+  type DialogConfirmOptions, type DialogPromptOptions, type MessageOptions, type NotificationEntry, type NotificationInput,
+} from './feedback.ts';
+export {
+  ButtonGroup, CodeBlock, DataTable, Descriptions, DescriptionsItem, DynamicTags, Popconfirm, StatCard, Steps, Tag, Timeline, UiSelect,
+  type DataTableProps, type DescriptionRecord, type DescriptionsItemProps, type StepItem,
+  type TagProps, type TimelineItem, type UiSelectOption, type UiSelectProps,
+} from './data.ts';
 export { Calendar, DatePicker, type DateLabels } from './date.ts';
 export { moveItem, Sortable, type SortableProps, type SortableSlot } from './sortable.ts';
 export {

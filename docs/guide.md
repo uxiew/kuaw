@@ -50,7 +50,7 @@ node packages/cli/bin/kuaw.mjs eject ./my-app --target all [--ext sqlite,webview
 node packages/cli/bin/kuaw.mjs update-keygen [--out ./keys]
 node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/kuaw-update.key --base-url <静态发布目录URL> /tmp/kuaw-build/dist/
 
-# 8. 把 @kuaw/*（含 @kuaw/ui 与 @kuaw/updater 共 7 个包）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
+# 8. 把 @kuaw/*（含 @kuaw/native、@kuaw/ui 与 @kuaw/updater 共 8 个包）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
 node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
 # 9. 运行全套或单项自动化验收门禁（全量 44 步 1,340 项）
@@ -403,16 +403,16 @@ async function onMenu() {
 
 ### 3.6 零默认膨胀跨平台基础组件库（`@kuaw/ui`）
 
-`@kuaw/ui`（`packages/ui/`）在 `@kuaw/vue` 原语之上提供一套开箱即用、键盘可导航、读屏友好且**默认零体积膨胀**（`"sideEffects": false` + 全量 `/* @__PURE__ */` 标记，实测仅引入 `<Badge>` 时打包增量仅 **`+1,987 B`**，未引用组件 100% 摇树剥离）的跨端基础组件库：
+`@kuaw/ui`（`packages/ui/`）在 `@kuaw/vue` 原语之上提供一套开箱即用、键盘可导航、读屏友好、支持子路径导入（`@kuaw/ui/forms`、`@kuaw/ui/feedback`、`@kuaw/ui/data` 等）且**默认零体积膨胀**（`"sideEffects": false` + 全量 `/* @__PURE__ */` 标记，仅引入 `<Badge>` 时打包增量 `< 2.5 KB`，未引用组件 100% 摇树剥离）的跨端组件与编程式反馈体系：
 
 | 分组 | 组件和函数 |
 | --- | --- |
-| **主题和图标** | `registerUiThemes()`（启动时调一次，浅色深色两套颜色就都有了）、`<UiIcon name="…">`（图标名字见 `UI_ICONS`） |
-| **展示** | `<Badge>`（`tone` 有 `neutral / accent / success / warning / danger / info`）、`<Avatar>`、`<Alert>`、`<Card>`（配 `<CardHeader>` `<CardTitle>` `<CardDescription>` `<CardContent>` `<CardFooter>`）、`<Empty>`、`<Kbd>`（快捷键，macOS 上显示成 `⌘⇧`）、`<Progress>`、`<Separator>`、`<Skeleton>`、`<Spinner>`、`<Accordion>`、`<Collapsible>` |
-| **表单** | `<UiButton>`（`variant` 有 `primary / secondary / outline / ghost / destructive`）、`<Checkbox>`、`<Switch>`、`<RadioGroup>`、`<Slider>`、`<NumberInput>`、`<Textarea>`、`<InputGroup>`（带前后缀、清除按钮、密码态的输入框）、`<Combobox>`、`<DatePicker>`、`<Calendar>`（直接铺在页面上的日历）、`<Field>`（标签、说明、报错）、`<Label>` |
+| **主题、配置和图标** | `registerUiThemes()`（注入浅色/深色语义令牌）、`<UiConfigProvider>` + `useUiConfig()`（作用域尺寸与主题覆盖）、`<UiIcon name="…">`（内置 68+ 工作台图标 `UI_ICONS`）、`registerUiIcons()`（按需注册自定义 SVG 图标，配合 `CustomUiIcons` 模块类型扩展） |
+| **展示与工作台数据** | `<Badge>`、`<Tag>`（可关闭/可选中标签）、`<DynamicTags>`（交互式动态标签组）、`<Avatar>`、`<Alert>`、`<Card>`（配 `<CardHeader>` `<CardTitle>` `<CardDescription>` `<CardContent>` `<CardFooter>`）、`<StatCard>`（KPI 指标卡）、`<Descriptions>` + `<DescriptionsItem>`（多列结构化键值详情，支持一键复制）、`<CodeBlock>`（原生语法高亮与一键复制代码框）、`<Timeline>`、`<Steps>`、`<Empty>`、`<Kbd>`、`<Progress>`、`<Separator>`、`<Skeleton>`、`<Spinner>`、`<Accordion>`、`<Collapsible>` |
+| **表单** | `<UiButton>`、`<ButtonGroup>`、`<UiSelect>`（遵循 UI 尺寸令牌的下拉选择）、`<Checkbox>`、`<Switch>`、`<RadioGroup>`、`<Slider>`、`<NumberInput>`、`<Textarea>`、`<InputGroup>`、`<Combobox>`、`<DatePicker>`、`<Calendar>`、`<Field>`、`<Label>` |
 | **导航** | `<Tabs>`（配 `<TabsList>` `<TabsTrigger>` `<TabsContent>`）、`<SegmentedControl>`、`<Toggle>`、`<ToggleGroup>`、`<Breadcrumb>` |
-| **弹层** | `<DropdownMenu>`、`<ContextMenu>`、`<CommandPalette>`、`<Sheet>`（从左、右、下滑出来的面板）、`<AlertDialog>`、`<ToastHost>` + `useToast()` |
-| **列表** | `<Tree>`、`<Sortable>`（拖着换顺序） |
+| **弹层与编程式反馈** | `<DropdownMenu>`、`<ContextMenu>`、`<Popconfirm>`（行内气泡确认）、`<CommandPalette>`、`<Sheet>`、`<AlertDialog>`、`<DialogHost>` + `useDialog()`（Promise 化模态确认与输入）、`<NotificationHost>` + `useNotification()`（右上角富通知卡片）、`<LoadingBarHost>` + `useLoadingBar()`（顶边异步加载条）、`<ToastHost>` + `useToast()` + `useMessage()` |
+| **数据表与列表** | `<DataTable>`（内置实时过滤与一键 CSV 复制的高阶虚拟表）、`<Tree>`、`<Sortable>`（拖着换顺序） |
 | **窗口** | `<WindowTitlebar>`、`<WindowDragRegion>`、`<KeySequenceHud>`（按了前缀键之后，提示还能按什么） |
 
 ```vue
@@ -617,7 +617,12 @@ await win.setAlwaysOnTop(true);
 - 手机上只有一个窗口，`<Window>` 不显示，控制台提醒一次。
 - Linux 的 Wayland 桌面不许应用决定自己的窗口摆在哪，`setBounds` 里的 `x`、`y` 在那里不起作用。
 
-## 6. 原生系统服务与嵌入式 Web 标准网络栈
+## 6. 原生系统服务、扩展 SDK（`@kuaw/native`）与嵌入式 Web 标准网络栈
+
+`kuaw` 将**框架无关的操作系统原生能力与扩展 SDK**独立封装在零 Vue 依赖的 **`@kuaw/native`** 包中（同时在 `@kuaw/vue` 中保留 100% 向后兼容重导出）：
+
+- **分层职责清晰**：`.vue` / `.tsx` 视图层使用 `@kuaw/vue`（渲染器、原生组件与 `useViewport` / `useHotkey` / `useWindow` 等响应式生命周期组合式 API）与 `@kuaw/ui`；纯 TypeScript 业务领域层、持久化存储、CLI 工具或第三方扩展包可直接依赖 `@kuaw/native` 或其子路径（`@kuaw/native/fs`、`@kuaw/native/os`、`@kuaw/native/window`、`@kuaw/native/net`、`@kuaw/native/ext`、`@kuaw/native/pty`、`@kuaw/native/sqlite`、`@kuaw/native/keychain`、`@kuaw/native/wasm`、`@kuaw/native/webview`），彻底解耦 UI 框架与系统底座。
+- **强类型用户扩展 SDK（`defineExtension`）**：基于 `@kuaw/native/ext` 的 `defineExtension(name, schema)`（配套 `encodeUtf8` / `decodeUtf8`），用户编写自定义 Rust / Go / Zig / C++ / C 动态插件或 `--ext ./my_ext.c` 静态扩展时，无需手写 JSON 序列化与事件分发胶水即可获得完整的同步/异步方法与事件类型推导。
 
 ### 6.1 嵌入式 Web 标准全局对象（开发态与单文件发布态 100% 同构）
 

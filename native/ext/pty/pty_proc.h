@@ -6,6 +6,7 @@
 
 #if KUAW_PTY_MOBILE
 static void pty_foreground_json(PtyPane *p, PtyBuf *out) { (void)p; pty_buf_puts(out, "null"); }
+static bool pty_refresh_listening_ports(PtyPane *p) { bool ch = p->listen_port_count != 0; p->listen_port_count = 0; return ch; }
 #elif defined(_WIN32)
 typedef struct {
   DWORD dwSize;
@@ -98,10 +99,18 @@ static void pty_foreground_json(PtyPane *p, PtyBuf *out) {
   pty_buf_puts(out, own ? p->resume.data : "null");
   pty_buf_putc(out, '}');
 }
+static bool pty_refresh_listening_ports(PtyPane *p) {
+  bool ch = p->listen_port_count != 0;
+  p->listen_port_count = 0;
+  return ch;
+}
 #else
+#include <arpa/inet.h>
 #ifdef __APPLE__
 #include <libproc.h>
 #include <sys/sysctl.h>
+#else
+#include <dirent.h>
 #endif
 
 typedef struct {
@@ -244,5 +253,146 @@ static void pty_foreground_json(PtyPane *p, PtyBuf *out) {
   bool own = p->resume.len && p->resume_pid == leader && p->resume_start == me.start;
   pty_buf_puts(out, own ? p->resume.data : "null");
   pty_buf_putc(out, '}');
+}
+
+static void pty_insert_port_sorted(uint16_t *ports, int *cnt, int cap, uint16_t port) {
+  if (!port) return;
+  for (int i = 0; i < *cnt; i++) {
+    if (ports[i] == port) return;
+  }
+  if (*cnt >= cap) return;
+  int pos = *cnt;
+  while (pos > 0 && ports[pos - 1] > port) {
+    ports[pos] = ports[pos - 1];
+    pos--;
+  }
+  ports[pos] = port;
+  (*cnt)++;
+}
+
+static void pty_push_unique_pid(pid_t *pids, int *cnt, int cap, pid_t pid) {
+  if (pid <= 1) return;
+  for (int i = 0; i < *cnt; i++) {
+    if (pids[i] == pid) return;
+  }
+  if (*cnt < cap) pids[(*cnt)++] = pid;
+}
+
+/** 扫描当前窗格子进程树正在监听的本地 TCP 端口（零子进程 fork，需持有 p->mu），变化时返回 true */
+static bool pty_refresh_listening_ports(PtyPane *p) {
+  if (!p->alive || p->child_pid <= 0) {
+    bool ch = p->listen_port_count != 0;
+    p->listen_port_count = 0;
+    if (ch) p->seq++;
+    return ch;
+  }
+  uint16_t ports[8] = {0};
+  int port_cnt = 0;
+  pid_t pids[64] = {0};
+  int n_pids = 0;
+  pids[n_pids++] = p->child_pid;
+
+#ifdef __APPLE__
+  for (int idx = 0; idx < n_pids; idx++) {
+    pid_t kids[64];
+    int bytes = proc_listpids(PROC_PPID_ONLY, (uint32_t)pids[idx], kids, (int)sizeof kids);
+    int n_kids = bytes > 0 ? bytes / (int)sizeof(pid_t) : 0;
+    for (int k = 0; k < n_kids; k++) pty_push_unique_pid(pids, &n_pids, 64, kids[k]);
+  }
+  for (int idx = 0; idx < n_pids && port_cnt < 8; idx++) {
+    struct proc_fdinfo fds[128];
+    int fb = proc_pidinfo(pids[idx], PROC_PIDLISTFDS, 0, fds, (int)sizeof fds);
+    int nf = fb > 0 ? fb / (int)sizeof(struct proc_fdinfo) : 0;
+    for (int f = 0; f < nf && port_cnt < 8; f++) {
+      if (fds[f].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+      struct socket_fdinfo si;
+      if (proc_pidfdinfo(pids[idx], fds[f].proc_fd, PROC_PIDFDSOCKETINFO, &si, (int)sizeof si) != (int)sizeof si) continue;
+      if (si.psi.soi_kind != SOCKINFO_TCP) continue;
+      if (si.psi.soi_proto.pri_tcp.tcpsi_state != TSI_S_LISTEN) continue;
+      int lport = si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport;
+      if (lport > 0) pty_insert_port_sorted(ports, &port_cnt, 8, ntohs((uint16_t)lport));
+    }
+  }
+#else
+  typedef struct { pid_t pid, ppid; } LinuxPair;
+  LinuxPair all[512];
+  int n_all = 0;
+  DIR *dp = opendir("/proc");
+  if (dp) {
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL && n_all < 512) {
+      if (de->d_name[0] < '1' || de->d_name[0] > '9') continue;
+      pid_t cpid = (pid_t)atoi(de->d_name);
+      PtyProc info;
+      if (cpid > 1 && pty_proc_info(cpid, &info)) {
+        all[n_all].pid = cpid;
+        all[n_all].ppid = info.ppid;
+        n_all++;
+      }
+    }
+    closedir(dp);
+  }
+  for (int pass = 0; pass < 8; pass++) {
+    int before = n_pids;
+    for (int i = 0; i < n_all; i++) {
+      for (int j = 0; j < n_pids; j++) {
+        if (all[i].ppid == pids[j]) {
+          pty_push_unique_pid(pids, &n_pids, 64, all[i].pid);
+          break;
+        }
+      }
+    }
+    if (n_pids == before) break;
+  }
+  unsigned long long inodes[128];
+  int n_inodes = 0;
+  for (int idx = 0; idx < n_pids && n_inodes < 128; idx++) {
+    char fd_dir[48];
+    snprintf(fd_dir, sizeof fd_dir, "/proc/%d/fd", (int)pids[idx]);
+    DIR *fdp = opendir(fd_dir);
+    if (!fdp) continue;
+    struct dirent *fde;
+    while ((fde = readdir(fdp)) != NULL && n_inodes < 128) {
+      if (fde->d_name[0] == '.') continue;
+      char lpath[80], target[80];
+      snprintf(lpath, sizeof lpath, "%s/%s", fd_dir, fde->d_name);
+      ssize_t ln = readlink(lpath, target, sizeof target - 1);
+      if (ln <= 8) continue;
+      target[ln] = 0;
+      unsigned long long ino = 0;
+      if (sscanf(target, "socket:[%llu]", &ino) == 1 && ino > 0) inodes[n_inodes++] = ino;
+    }
+    closedir(fdp);
+  }
+  static const char *const net_files[2] = {"/proc/net/tcp", "/proc/net/tcp6"};
+  for (int nf = 0; n_inodes > 0 && nf < 2; nf++) {
+    FILE *tf = fopen(net_files[nf], "rb");
+    if (!tf) continue;
+    char line[512];
+    (void)!fgets(line, sizeof line, tf);
+    while (fgets(line, sizeof line, tf)) {
+      unsigned lport = 0, st = 0;
+      unsigned long long ino = 0;
+      if (sscanf(line, " %*d: %*[0-9A-Fa-f]:%x %*[0-9A-Fa-f]:%*x %x %*s %*s %*s %*u %*d %llu", &lport, &st, &ino) != 3) continue;
+      if (st != 0x0Au || !lport || !ino) continue;
+      for (int k = 0; k < n_inodes; k++) {
+        if (inodes[k] == ino) {
+          pty_insert_port_sorted(ports, &port_cnt, 8, (uint16_t)lport);
+          break;
+        }
+      }
+    }
+    fclose(tf);
+  }
+#endif
+
+  bool changed = port_cnt != p->listen_port_count ||
+                 (port_cnt > 0 && memcmp(ports, p->listen_ports, (size_t)port_cnt * sizeof(uint16_t)) != 0);
+  if (changed) {
+    memcpy(p->listen_ports, ports, sizeof p->listen_ports);
+    p->listen_port_count = port_cnt;
+    p->seq++;
+  }
+  return changed;
 }
 #endif

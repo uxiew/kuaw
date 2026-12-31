@@ -1,7 +1,7 @@
 // 官方可选原生伪终端与编程智能体协作 SDK（对接 ext-pty，需 kuaw build --ext pty 或 kuaw dev --ext pty）：
 // - 跨平台桌面伪终端：macOS / Linux 对接 POSIX PTY，Windows 对接动态 ConPTY；
 // - 终端引擎 libghostty-vt：主/备双屏幕、历史回滚、重新折行、中日韩/Emoji 双宽对齐，取 24-bit 真彩行快照；
-// - 原生感知 OSC 0/2/7/9/9;4/133/777/7501 编程智能体（Claude Code / Codex / Gemini CLI）状态与通知，并驱动本地认证 kex CLI。
+// - 原生感知 OSC 0/2/7/9/9;4/133/777/7501 编程智能体（Claude Code / Codex / Gemini CLI）状态、命令耗时与监听端口，并驱动本地认证 kex CLI。
 import { callExtension, callExtensionSync, onExtensionEvent } from './ext.ts';
 import { batch } from './protocol.ts';
 
@@ -97,6 +97,10 @@ export interface PtyPaneMeta {
   readonly unreadAlerts: number;
   readonly lastAlert: string;
   readonly promptRows: readonly number[];
+  /** 最近一次经 OSC 133 语义提示符记录的命令执行耗时（毫秒，未记录时为 0） */
+  readonly lastCommandMs: number;
+  /** 当前窗格子进程树正在监听的本地 TCP 端口号列表（升序去重，最多 8 个） */
+  readonly ports: readonly number[];
   readonly nexHome?: string;
   /** 只有 pty.list() 会给。Windows 上、或者读不到时（比如 sudo 起的程序）是 null */
   readonly foreground?: PtyForeground | null;
@@ -145,9 +149,11 @@ export interface PtyAttachOptions {
 export interface PtyEventMap {
   /** 没显示在 <Terminal> 里的窗格有新输出。发一次后，要等你调过 pty.snapshot() 才会再发 */
   dirty: { readonly paneId: number; readonly seq: number };
-  /** 标题、目录、智能体状态或前台程序变了，用 pty.list() 取新的 */
+  /** 标题、目录、智能体状态、前台程序或监听端口变了，用 pty.list() 取新的 */
   meta: { readonly paneId: number; readonly seq: number; readonly agentState?: AgentState };
   alert: { readonly paneId: number; readonly seq: number; readonly message: string };
+  /** OSC 133 命令执行完毕事件（附带命令耗时毫秒数与当前窗格标题，可用于后台长耗时命令完成提醒） */
+  command_done: { readonly paneId: number; readonly seq: number; readonly durationMs: number; readonly title: string };
   clipboard: { readonly paneId: number; readonly seq: number; readonly text: string };
   bell: { readonly paneId: number; readonly seq: number };
   /** 在 <Terminal> 里按住 ⌘ / Ctrl 点了链接或文件:行:列路径（附带点击时刻的窗格工作目录） */
@@ -287,6 +293,12 @@ export const pty = {
     return JSON.parse(r.text) as PtyPaneMeta[];
   },
 
+  /** 立即扫描并返回指定窗格子进程树正在监听的本地 TCP 端口列表 */
+  async ports(paneId = 0): Promise<number[]> {
+    const r = await callExtension('pty', 'ports', JSON.stringify({ paneId }));
+    return ((JSON.parse(r.text) as { ports?: number[] }).ports ?? []);
+  },
+
   /** 清除指定窗格的未读智能体提醒计数 */
   async clearAlerts(paneId: number): Promise<void> {
     await callExtension('pty', 'clearAlerts', JSON.stringify({ paneId }));
@@ -330,7 +342,7 @@ export const pty = {
     return (JSON.parse(r.text) as { ok: boolean }).ok;
   },
 
-  /** 订阅底层 PTY 引擎事件（dirty / meta / alert / exit / cli_spawn / cli_close），返回取消订阅函数 */
+  /** 订阅底层 PTY 引擎事件（dirty / meta / alert / command_done / exit / cli_spawn / cli_close），返回取消订阅函数 */
   on<K extends keyof PtyEventMap>(event: K, handler: (payload: PtyEventMap[K]) => void): () => void {
     return onExtensionEvent('pty', (eventName, data, rawText) => {
       if (eventName !== event) return;

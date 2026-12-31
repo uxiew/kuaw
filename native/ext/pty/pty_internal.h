@@ -237,6 +237,11 @@ typedef struct PtyPane {
   bool status_progress; // 当前进度是 OSC 7501 报的，不是 OSC 9;4
   int unread_alerts;
   char last_alert[256];
+  uint64_t cmd_start_ns;
+  uint32_t last_cmd_ms;
+  uint16_t listen_ports[8];
+  int listen_port_count;
+  uint64_t last_ports_ns;
 
   // 状态同步与速率节流
   uint64_t seq;

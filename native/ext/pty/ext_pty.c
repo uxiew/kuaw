@@ -272,9 +272,32 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       pty_http_reply(c, 404, "Not Found", "application/json; charset=utf-8", out.data, out.len);
     } else {
       pty_mutex_lock(&p->mu);
+      (void)pty_refresh_listening_ports(p);
       pty_buf_puts(&out, "{\"ok\":true,");
       vt_meta_json(p, -1, &out);
       pty_buf_putc(&out, '}');
+      pty_mutex_unlock(&p->mu);
+      pty_mutex_unlock(&st->reg_mu);
+      pty_http_reply(c, 200, "OK", "application/json; charset=utf-8", out.data, out.len);
+    }
+  } else if (!strcmp(method, "GET") && !strncmp(path, "/v1/ports", 9)) {
+    uint32_t pid_q = 0;
+    const char *pq = strstr(path, "pane=");
+    if (pq) pid_q = (uint32_t)strtoul(pq + 5, NULL, 10);
+    pty_mutex_lock(&st->reg_mu);
+    PtyPane *p = pty_find_pane_locked(st, pid_q);
+    if (!p) {
+      pty_mutex_unlock(&st->reg_mu);
+      pty_buf_puts(&out, "{\"ok\":false,\"error\":\"pane not found\"}");
+      pty_http_reply(c, 404, "Not Found", "application/json; charset=utf-8", out.data, out.len);
+    } else {
+      pty_mutex_lock(&p->mu);
+      (void)pty_refresh_listening_ports(p);
+      pty_buf_printf(&out, "{\"ok\":true,\"paneId\":%u,\"ports\":[", p->id);
+      for (int k = 0; k < p->listen_port_count; k++) {
+        pty_buf_printf(&out, k ? ",%u" : "%u", (unsigned)p->listen_ports[k]);
+      }
+      pty_buf_puts(&out, "]}");
       pty_mutex_unlock(&p->mu);
       pty_mutex_unlock(&st->reg_mu);
       pty_http_reply(c, 200, "OK", "application/json; charset=utf-8", out.data, out.len);
@@ -288,6 +311,7 @@ static void pty_handle_ipc_client(PtyState *st, PtySock c) {
       PtyPane *p = &st->panes[i];
       if (cnt++) pty_buf_putc(&out, ',');
       pty_mutex_lock(&p->mu);
+      (void)pty_refresh_listening_ports(p);
       pty_buf_putc(&out, '{');
       vt_meta_json(p, -1, &out);
       pty_buf_puts(&out, ",\"foreground\":");
@@ -1184,6 +1208,7 @@ static void pty_m_selection(KuawExtCall *call, KuawExtResult *res) {
 
 static void pty_m_list(KuawExtCall *call, KuawExtResult *res) {
   PtyState *st = (PtyState *)call->ext_state;
+  uint64_t now = st->host && st->host->now_ns ? st->host->now_ns() : 0;
   PtyBuf b;
   pty_buf_init(&b, 1024);
   pty_buf_putc(&b, '[');
@@ -1194,6 +1219,10 @@ static void pty_m_list(KuawExtCall *call, KuawExtResult *res) {
     PtyPane *p = &st->panes[i];
     if (cnt++) pty_buf_putc(&b, ',');
     pty_mutex_lock(&p->mu);
+    if (!p->last_ports_ns || now - p->last_ports_ns >= 1000000000ull) {
+      p->last_ports_ns = now;
+      (void)pty_refresh_listening_ports(p);
+    }
     pty_buf_putc(&b, '{');
     vt_meta_json(p, -1, &b);
     pty_buf_puts(&b, ",\"foreground\":");
@@ -1321,6 +1350,22 @@ static void pty_m_is_paste_safe(KuawExtCall *call, KuawExtResult *res) {
 #endif
 }
 
+static void pty_m_ports(KuawExtCall *call, KuawExtResult *res) {
+  PtyPane *p = pty_call_pane(call, res);
+  if (!p) return;
+  (void)pty_refresh_listening_ports(p);
+  PtyBuf b;
+  pty_buf_init(&b, 128);
+  pty_buf_puts(&b, "{\"ports\":[");
+  for (int i = 0; i < p->listen_port_count; i++) {
+    pty_buf_printf(&b, i ? ",%u" : "%u", (unsigned)p->listen_ports[i]);
+  }
+  pty_buf_puts(&b, "]}");
+  pty_mutex_unlock(&p->mu);
+  kuaw_ext_ok_text(res, call->host, b.data, b.len);
+  pty_buf_free(&b);
+}
+
 static const KuawExtMethod PTY_METHODS[] = {
   {"info", pty_m_info, KUAW_EXT_SYNC},
   {"ensureServer", pty_m_ensure_server, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
@@ -1337,6 +1382,7 @@ static const KuawExtMethod PTY_METHODS[] = {
   {"find", pty_m_find, KUAW_EXT_ASYNC | KUAW_EXT_SERIAL},
   {"selection", pty_m_selection, KUAW_EXT_ASYNC},
   {"list", pty_m_list, KUAW_EXT_ASYNC},
+  {"ports", pty_m_ports, KUAW_EXT_ASYNC},
   {"clearAlerts", pty_m_clear_alerts, KUAW_EXT_ASYNC},
   {"setMeta", pty_m_set_meta, KUAW_EXT_ASYNC},
   {"feedSynthetic", pty_m_feed_synthetic, KUAW_EXT_ASYNC},

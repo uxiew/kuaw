@@ -466,6 +466,188 @@ const summary = computed(() => [
     { tFinal: tFinal.slice(0, 12), rejects: d.rejects, err: h.err });
 }
 
+// ============================================================================
+// 4. @kuaw/native 框架解耦 + defineExtension + @kuaw/ui 高阶工作台组件与编程式反馈（ASan + UBSan）
+// ============================================================================
+{
+  const extVue = join(W, 'ExtUiBench.vue');
+  const extEntry = join(W, 'ext-ui-entry.ts');
+  const extBundle = join(W, 'ext-ui-bench.mjs');
+  writeFileSync(
+    extVue,
+    `<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { Text, View } from '@kuaw/vue';
+import { fs as nativeFs } from '@kuaw/native/fs';
+import { os as nativeOs } from '@kuaw/native/os';
+import { decodeUtf8, defineExtension, encodeUtf8, type ExtensionMethodSpec } from '@kuaw/native/ext';
+import {
+  ButtonGroup, CodeBlock, DataTable, Descriptions, DialogHost, DynamicTags,
+  LoadingBarHost, NotificationHost, Popconfirm, registerUiIcons, registerUiThemes,
+  StatCard, Steps, Tag, Timeline, ToastHost, UiButton, UiConfigProvider, UiIcon, UiSelect,
+  useDialog, useLoadingBar, useMessage, useNotification,
+} from '@kuaw/ui';
+
+registerUiThemes();
+registerUiIcons({ customRocket: 'M12 2L15 9l7 3-7 3-3 7-3-7-7-3 7-3z' });
+
+const mockExt = defineExtension('nonexistent_probe', {
+  methods: {
+    ping: { sync: true } as ExtensionMethodSpec<void, { ok: boolean }>,
+  },
+});
+const utf8Roundtrip = decodeUtf8(encodeUtf8('kuaw-原生解耦-🚀')) === 'kuaw-原生解耦-🚀';
+const nativeClean = typeof nativeFs.exists === 'function' && nativeOs.info().pid > 0 && mockExt.isAvailable() === false && utf8Roundtrip;
+
+const dialog = useDialog();
+const notifyCard = useNotification();
+const loadingBar = useLoadingBar();
+const message = useMessage();
+
+const tags = ref<string[]>(['rust', 'zig']);
+const stepIdx = ref(1);
+const selMode = ref('compact');
+const dialogRes = ref('pending');
+const popRes = ref(0);
+
+const tableRows = ref([
+  { id: 1, mod: '@kuaw/native', role: '系统底座与扩展 SDK', size: '0 Vue' },
+  { id: 2, mod: '@kuaw/ui', role: '高阶原生组件与反馈', size: 'Tree-shake' },
+]);
+
+async function triggerDialog() {
+  loadingBar.start();
+  const ok = await dialog.confirm({ title: '确认应用新架构？', content: '验证编程式 DialogHost', positiveText: '立即应用' });
+  dialogRes.value = ok ? 'confirmed' : 'cancelled';
+  loadingBar.finish();
+  message.success('架构切换完成');
+  notifyCard.success({ title: '扩展就绪', content: '自定义图标与反馈宿主正常', meta: 'v0.8.0' });
+}
+
+const probeSummary = computed(() => [
+  nativeClean ? 'NATIVE_OK' : 'NATIVE_BAD',
+  'TAGS:' + tags.value.join(','),
+  'STEP:' + stepIdx.value,
+  'SEL:' + selMode.value,
+  'DLG:' + dialogRes.value,
+  'POP:' + popRes.value,
+].join('|'));
+</script>
+
+<template>
+  <UiConfigProvider size="sm">
+    <View class="col grow p-10 gap-8 bg-surface">
+      <View class="row items-center justify-between gap-8">
+        <View class="row items-center gap-6">
+          <UiIcon name="customRocket" :size="16" class="text-accent" />
+          <Tag label="Core Decoupled" tone="accent" closable @close="tags = tags.slice(0, 1)" />
+          <DynamicTags v-model="tags" add-label="加标签" />
+        </View>
+        <ButtonGroup>
+          <UiButton size="xs" variant="primary" label="弹确认框" @click="triggerDialog" />
+          <Popconfirm title="确认重置计数？" confirm-label="确认重置" @confirm="popRes++">
+            <template #trigger="{ toggle }">
+              <UiButton size="xs" variant="outline" label="气泡确认" @click="toggle" />
+            </template>
+          </Popconfirm>
+        </ButtonGroup>
+      </View>
+
+      <Text>{{ probeSummary }}</Text>
+
+      <View class="row gap-8">
+        <StatCard label="核心包数" value="8" trend="+1 @kuaw/native" tone="success" icon="layers" />
+        <UiSelect
+          v-model="selMode"
+          :options="[
+            { label: 'Compact 紧凑', value: 'compact', icon: 'grid' },
+            { label: 'Comfortable 舒适', value: 'comfortable', icon: 'columns' },
+          ]"
+        />
+      </View>
+
+      <Descriptions
+        title="运行时诊断"
+        :columns="2"
+        :items="[
+          { label: 'Native SDK', value: 'defineExtension', mono: true, copyable: true },
+          { label: 'UI Icons', value: 'registerUiIcons', mono: true },
+        ]"
+      />
+
+      <Steps
+        v-model:current="stepIdx"
+        clickable
+        :items="[
+          { title: '解耦底座' },
+          { title: '扩充 UI' },
+          { title: '终端赋能' },
+        ]"
+      />
+
+      <View class="row gap-8 grow">
+        <DataTable
+          title="模块职责表"
+          searchable
+          exportable
+          :columns="[
+            { title: '包名', key: 'mod', width: 120 },
+            { title: '职责', key: 'role' },
+            { title: '依赖特征', key: 'size', width: 90 },
+          ]"
+          :rows="tableRows"
+        />
+        <View class="col gap-6 w-280">
+          <CodeBlock language="json" title="ext.json" code='{"ext":"pty","ports":[3000,5173]}' :max-height="90" />
+          <Timeline
+            :items="[
+              { key: 't1', title: '加载 @kuaw/native', time: '0ms', tone: 'success' },
+              { key: 't2', title: '挂载反馈宿主', time: '2ms', tone: 'accent' },
+            ]"
+          />
+        </View>
+      </View>
+
+      <DialogHost />
+      <NotificationHost />
+      <LoadingBarHost />
+      <ToastHost />
+    </View>
+  </UiConfigProvider>
+</template>
+`,
+  );
+  writeFileSync(extEntry, `import { createApp } from '@kuaw/vue';\nimport ExtUiBench from './ExtUiBench.vue';\ncreateApp(ExtUiBench).mount();\n`);
+  await bundleApp({ dir: W, name: 'ext-ui-bench', entry: extEntry }, extBundle);
+
+  const h = launch(hlAsan, ['--size', '1120x860', extBundle]);
+  await h.cmd('start');
+  await h.cmd('wait 50');
+
+  await h.cmd('click 终端赋能');
+  await h.cmd('wait 30');
+  await h.cmd('click 气泡确认');
+  await h.cmd('wait 40');
+  await h.cmd('click 确认重置');
+  await h.cmd('wait 40');
+  await h.cmd('click 弹确认框');
+  await h.cmd('wait 40');
+  await h.cmd('click 立即应用');
+  await h.cmd('wait 50');
+
+  const tExt = await h.text();
+  const dExt = await h.cmd('dump');
+  await h.quit();
+
+  check('@kuaw/native 子路径 + defineExtension + @kuaw/ui 新增组件族与编程式反馈宿主（ASan + UBSan）：0 拒收 0 警告',
+    tExt.some(s => s.includes('NATIVE_OK|TAGS:rust,zig|STEP:2|SEL:compact|DLG:confirmed|POP:1')) &&
+    tExt.includes('扩展就绪') &&
+    tExt.includes('架构切换完成') &&
+    dExt.rejects === 0 &&
+    h.err === '',
+    { tExt: tExt.slice(0, 16), rejects: dExt.rejects, err: h.err });
+}
+
 rmSync(W, { recursive: true, force: true });
 rmSync(hlBin, { force: true });
 rmSync(hlAsan, { force: true });

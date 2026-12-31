@@ -355,6 +355,12 @@ importers:
         specifier: workspace:*
         version: link:../runtime
 
+  packages/native:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
   packages/runtime: {}
 
   packages/ui:
@@ -380,6 +386,9 @@ importers:
 
   packages/vue:
     dependencies:
+      '@kuaw/native':
+        specifier: workspace:*
+        version: link:../native
       '@kuaw/runtime':
         specifier: workspace:*
         version: link:../runtime

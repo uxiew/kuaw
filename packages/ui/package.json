@@ -5,7 +5,19 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./tokens": "./src/tokens.ts",
+    "./icons": "./src/icons.ts",
+    "./display": "./src/display.ts",
+    "./forms": "./src/forms.ts",
+    "./navigation": "./src/navigation.ts",
+    "./overlays": "./src/overlays.ts",
+    "./feedback": "./src/feedback.ts",
+    "./data": "./src/data.ts",
+    "./date": "./src/date.ts",
+    "./sortable": "./src/sortable.ts",
+    "./tree": "./src/tree.ts",
+    "./window": "./src/window.ts"
   },
   "dependencies": {
     "@kuaw/runtime": "workspace:*",

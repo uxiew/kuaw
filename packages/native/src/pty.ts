@@ -1,0 +1,20 @@
+// @kuaw/native/pty：框架无关的伪终端引擎与编程智能体（Claude / Codex / Gemini）本地控制面客户端。
+export {
+  pty,
+  type AgentBlockKind,
+  type AgentState,
+  type PtyAttachOptions,
+  type PtyBackend,
+  type PtyEventMap,
+  type PtyForeground,
+  type PtyPaneMeta,
+  type PtyRuntimeInfo,
+  type PtySearchMatch,
+  type PtySearchResult,
+  type PtyServerInfo,
+  type PtySnapshot,
+  type PtySnapshotLine,
+  type PtySpanTuple,
+  type PtySpawnOptions,
+  type PtyTheme,
+} from '@kuaw/runtime';

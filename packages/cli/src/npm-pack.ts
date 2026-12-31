@@ -14,7 +14,7 @@ import { validatePluginBinary, type KuawPluginManifest, type PluginPlatformKey }
 import { BUILD_DIR, CLI_VERSION, load, modulesDir, ROOT } from './workspace.ts';
 
 /** 发布顺序：被依赖的在前 */
-const PACKAGES = ['runtime', 'vue', 'ui', 'charts', 'updater', 'cli', 'create-kuaw'];
+const PACKAGES = ['runtime', 'native', 'vue', 'ui', 'charts', 'updater', 'cli', 'create-kuaw'];
 /** 9 个官方按需动态插件包（阶段 4 重渲染/编辑器/富文档 + 阶段 5 外挂浏览器内核） */
 export const EXT_PACKAGES = [
   'ext-canvas',

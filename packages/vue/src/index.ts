@@ -50,23 +50,5 @@ export type {
   FileDropState, GlobalHotkeyOptions, HotkeyOptions, KeyEvent, PersistedStateOptions, PersistedWindowState,
   SafeInsets, TerminalHandle, TerminalProps, UseAppLifecycleState, UseFileDropOptions, UseTrayConfig, ViewportState, WebViewHandle, WebViewProps, WindowPersistHandle, WindowPersistOptions, WindowProps,
 };
-export {
-  alertDialog, APP_ICON_VARIANTS, autoLaunch, base64ToBytes, basename, blurField, bytesToBase64, callExtension, callExtensionSync, centerWindow, clipboard, confirmDialog, createStorage, currentTheme, defineTheme, dirname,
-  encodeRichSpans, encodeSqlParams, extname, focusNode, fs, getAppLifecycleState, getExecutablePath, getPlatformTarget, getSelectedText, getWindowBounds, hasExtension, hideWindow, highlightCode, highlightMatches,
-  generateAppIconPngUri, getMotionProfile, getWindowState,
-  httpAbort, httpRequest, httpStream, isSafeExternalUrl, joinPath,
-  jsEngineName, keychain, listExtensions, listExtensionsAsync, MAX_RICH_SPANS, MAX_RICH_TEXT_CHARS, maximizeWindow, measureNode, minimizeWindow, normalizePath, notify, onAppLifecycle, onExtensionEvent,
-  onAppMenu, onLaunch, onTrayEvent, openDatabase, openFileDialog, openFilesDialog, openWasm, openWasmSync, os, parseHotkeyChord, parseNdjson, parseSse, playSound, playSoundCue, pty, quitApp,
-  registerGlobalHotkey, removeTray, requestUserAttention, resolveMotionTiming, restoreWindow, saveFileDialog, setAppBadge, setAppIcon, setAppMenu, setModalRoot, setMotionProfile, setTheme, setTray, setWindowAlwaysOnTop, setWindowBounds,
-  setWindowBackdrop, setWindowFullscreen, setWindowMinSize, setWindowTitle, setWindowTitlebar, share, shell, showMenu, showWindow, SqliteBinaryTable, sqliteVersion, startWindowDrag, synthesizeCueWavUri, toggleWindow, toggleWindowFullscreen, truncateRichText, unregisterAllGlobalHotkeys,
-  wasmRuntimeInfo, webview, windowControl,
-  type AgentBlockKind, type AgentState, type AlertDialogOptions, type AlertLevel, type AnimSpec, type AnimValues, type AppIconAccent, type AppIconBase, type AppIconVariantId, type AppLifecycleEvent, type AppLifecycleState, type AppMenuEntry, type AppMenuRole, type AppMenuSection, type ByteStreamSource, type CodeLanguage, type CodePalette, type Color, type ConfirmDialogOptions, type DirEntry, type Easing, type EncodedSpans,
-  type ExtensionCallOptions, type ExtensionInfo, type ExtensionResult, type FileStat, type Launch, type AutoLaunchState,
-  type GlobalHotkeyHandle, type GlobalKeyEvent, type HighlightCodeOptions, type HighlightMatchOptions, type HttpRequestOptions, type HttpResponse, type HttpStreamCallbacks, type JsEngineId, type MotionProfile,
-  type HttpStreamController, type KeychainBackend, type KeychainBackendInfo, type KvStorage, type MenuItem, type NodeRect, type NotifyOptions,
-  type OpenFileOptions, type OsArch, type OsPlatform, type OsRuntimeInfo, type PtyAttachOptions, type PtyBackend, type PtyEventMap, type PtyForeground, type PtyPaneMeta, type PtyRuntimeInfo, type PtyTheme, type PtySearchMatch, type PtySearchResult, type PtyServerInfo, type PtySnapshot, type PtySnapshotLine, type PtySpanTuple, type PtySpawnOptions, type RichTextTruncateResult, type SaveFileOptions, type ShareOptions, type ShareResult, type SpanRange, type SpanStyle, type SqliteBatchResult, type SqliteDatabase, type SqliteOpenOptions,
-  type SqliteRunResult, type SqlValue, type SseMessage, type StorageOptions, type StyleProps, type SystemSoundCue, type Theme, type TrayAction,
-  type TrayEvent, type TrayOptions, type WasmBufferCallOptions, type WasmBufferCallResult, type WasmExportDesc, type WasmModule, type WasmOpenOptions, type WasmRuntimeInfo, type WasmScalar, type WasmValKind, type WebViewBackend, type WebViewBackendInfo, type WebViewCreateOptions, type WebViewErrorEvent,
-  type WebViewEventMap, type WebViewInspectInfo, type WebViewLoadEvent, type WebViewMessageEvent, type WebViewPlatform, type WebViewTitleEvent,
-  type WindowBackdrop, type WindowBounds, type WindowBoundsPatch, type WindowExtendedBounds, type WindowTitlebarStyle,
-} from '@kuaw/runtime';
+// 向后兼容重导出：所有框架无关的系统/原生能力已正式解耦至 @kuaw/native（纯业务逻辑与第三方扩展推荐直接从 @kuaw/native 导入）
+export * from '@kuaw/native';

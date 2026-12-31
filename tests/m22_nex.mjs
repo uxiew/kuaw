@@ -139,6 +139,45 @@ const App = defineComponent({
           safeOk && wrotePng && !!readPng && readPng.byteLength === samplePng.byteLength &&
           readPng[0] === 0x89 && readPng[11] === 4 && clearedPng === null;
 
+        // huacnlee/nex 反向赋能：Bidi/零宽伪造清洗 + OSC 133 命令执行耗时 + 子进程树监听端口实时发现
+        let cmdDoneMs = -1;
+        const offCmdDone = pty.on('command_done', ev => {
+          if (ev.paneId === meta.id) cmdDoneMs = ev.durationMs;
+        });
+        await pty.feedSynthetic(
+          meta.id,
+          '\\x1b]0;Safe\\u202eEvil\\u200bTitle\\u2066!\\x07' +
+          '\\x1b]9;Alert\\u202dBody\\ufeff\\x07' +
+          '\\x1b]133;C\\x07',
+        );
+        await new Promise(r => setTimeout(r, 35));
+        await pty.feedSynthetic(meta.id, '\\x1b]133;D;0\\x07');
+        await new Promise(r => setTimeout(r, 20));
+        offCmdDone();
+        const nexSnap = await pty.snapshot(meta.id);
+        const bidiOk = nexSnap.title === 'SafeEvilTitle!' && nexSnap.lastAlert === 'AlertBody';
+        const timingOk = nexSnap.lastCommandMs >= 20 && cmdDoneMs >= 20;
+
+        const portPane = await pty.spawn({
+          cols: 40,
+          rows: 6,
+          cwd: ROOT_CWD,
+          shell: '/bin/sh',
+          cmd: ${JSON.stringify(`${process.execPath} --input-type=module -e "import net from 'node:net';const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const a=s.address();console.log('LISTEN_OK:'+a.port);setInterval(()=>{},900000);});"`)},
+          sessionId: 'port-test',
+        });
+        let boundPort = 0;
+        for (let i = 0; i < 60 && !boundPort; i++) {
+          await new Promise(r => setTimeout(r, 30));
+          const cap = await pty.capture(portPane.id);
+          const m = /LISTEN_OK:(\\d+)/.exec(cap);
+          if (m) boundPort = Number(m[1]);
+        }
+        const detectedPorts = boundPort > 0 ? await pty.ports(portPane.id) : [];
+        const portSnap = await pty.snapshot(portPane.id);
+        const portsOk = boundPort > 0 && detectedPorts.includes(boundPort) && portSnap.ports.includes(boundPort);
+        await pty.close(portPane.id);
+
         await pty.close(meta.id);
 
         status.value = [
@@ -150,6 +189,7 @@ const App = defineComponent({
           oscOk && clearedSnap.unreadAlerts === 0 && clearedSnap.agentState === 'idle' ? 'OSC_7501_OK' : 'OSC_BAD',
           searchRes.count === 1 && (searchRes.matches[0]?.scrollOffset ?? 0) > 0 && capTail.includes('MK_59_END') ? 'SCROLL_SEARCH_OK' : 'SEARCH_BAD',
           extraOk ? 'EXT_UPGRADES_OK' : 'EXT_UPGRADES_BAD',
+          bidiOk && timingOk && portsOk ? 'NEX_PARITY_OK' : ('NEX_BAD:' + bidiOk + '/' + timingOk + '/' + portsOk + '/' + nexSnap.title + '/' + nexSnap.lastCommandMs + '/' + boundPort),
         ].join('|');
       } catch (e: any) {
         status.value = 'VT_ERR:' + (e?.message ?? String(e));
@@ -170,7 +210,7 @@ createApp(App).mount();
   const h = launch(ptyHlAsan, [vtBundle], { KUAW_NEX_HOME: nexHome1, KUAW_KEYCHAIN_DIR: join(W, 'kc1') });
   await h.cmd('start');
   let line = '';
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 80; i++) {
     await h.cmd('wait 60');
     const all = await h.text();
     line = all.find(s => s.startsWith('SRV_') || s.startsWith('VT_ERR:')) ?? '';
@@ -179,8 +219,8 @@ createApp(App).mount();
   const d = await h.cmd('dump');
   await h.quit();
 
-  check('M23 --ext pty 引擎（ASan + UBSan）：真实 PTY 子进程、中日韩双宽折行、24-bit 真彩 RLE、?1049h/l 主备屏、OSC 7/9;4/7501 与历史回滚检索全通过',
-    line === 'SRV_OK|ENV_OK|CJK_WRAP_OK|TRUECOLOR_RLE_OK|ALT_1049_OK|OSC_7501_OK|SCROLL_SEARCH_OK|EXT_UPGRADES_OK' &&
+  check('M23 --ext pty 引擎（ASan + UBSan）：真实 PTY 子进程、中日韩双宽折行、24-bit 真彩 RLE、?1049h/l 主备屏、OSC 7/9;4/133/7501、Bidi 清洗、监听端口发现与历史回滚检索全通过',
+    line === 'SRV_OK|ENV_OK|CJK_WRAP_OK|TRUECOLOR_RLE_OK|ALT_1049_OK|OSC_7501_OK|SCROLL_SEARCH_OK|EXT_UPGRADES_OK|NEX_PARITY_OK' &&
     d.rejects === 0 && h.err === '',
     { line, rejects: d.rejects, err: h.err });
 }
@@ -306,9 +346,11 @@ createApp(defineComponent({ setup() {
 
   const lsRes = runKex(kexBin, ['ls']);
   const lsObj = JSON.parse(lsRes.stdout || '{}');
+  const portsRes = runKex(kexBin, ['ports', '--pane', String(newPaneId)]);
+  const portsObj = JSON.parse(portsRes.stdout || '{}');
   const skillRes = runKex(kexBin, ['skill']);
 
-  check('bin/kex 与 bin/rex 多智能体 CLI 全指令联调：whoami / run --split / send --submit / wait / capture --trim / agent / ls 与 examples/pty-mini 实时同步',
+  check('bin/kex 与 bin/rex 多智能体 CLI 全指令联调：whoami / run --split / send --submit / wait / capture --trim / agent / ports / ls 与 examples/pty-mini 实时同步',
     who.status === 0 && whoObj.ok === true &&
     newPaneId > whoObj.id &&
     sent.status === 0 &&
@@ -316,7 +358,8 @@ createApp(defineComponent({ setup() {
     captured.stdout.includes('KEX_MULTI_AGENT_READY_42') &&
     agRes.status === 0 &&
     lsObj.panes?.length === 2 &&
-    skillRes.status === 0 && skillRes.stdout.includes('name: kex-terminal-orchestration') &&
+    portsRes.status === 0 && portsObj.ok === true && Array.isArray(portsObj.ports) &&
+    skillRes.status === 0 && skillRes.stdout.includes('name: kex-terminal-orchestration') && skillRes.stdout.includes('kex ports') &&
     uiTextsAfterKex.includes('2 窗') &&
     uiTextsAfterKex.some(s => s.includes('claude · attention')),
     {

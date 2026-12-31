@@ -1,0 +1,23 @@
+{
+  "name": "@kuaw/native",
+  "version": "0.8.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./fs": "./src/fs.ts",
+    "./os": "./src/os.ts",
+    "./window": "./src/window.ts",
+    "./net": "./src/net.ts",
+    "./ext": "./src/ext.ts",
+    "./pty": "./src/pty.ts",
+    "./sqlite": "./src/sqlite.ts",
+    "./keychain": "./src/keychain.ts",
+    "./wasm": "./src/wasm.ts",
+    "./webview": "./src/webview.ts"
+  },
+  "dependencies": {
+    "@kuaw/runtime": "workspace:*"
+  }
+}
