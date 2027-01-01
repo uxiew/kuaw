@@ -113,5 +113,6 @@ export {
   type WindowBounds,
   type WindowBoundsPatch,
   type WindowExtendedBounds,
+  type WindowTitlebarOptions,
   type WindowTitlebarStyle,
 } from '@kuaw/runtime';

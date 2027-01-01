@@ -23,7 +23,7 @@ typedef struct {
   id scroll_watch;
   uint32_t marked_for, titlebar, bg_rgba;
   bool active_secure, was_multi, logical_vis, logical_max, logical_full, has_logical_pos, logical_topmost, inc_on;
-  float logical_x, logical_y, min_w, min_h;
+  float logical_x, logical_y, min_w, min_h, tb_h, tb_x, tb_orig_h, tb_orig_x, tb_orig_y, tb_pitch;
   int dark, front; // dark：上一次按页面底色判断出来的深浅，-1 = 还没判断过，或者要重新刷一遍。front：屏幕上是哪张画布
   IOSurface *surf[CANVAS_MAX];
   CGContextRef ctx[CANVAS_MAX], inc_ctx;
@@ -80,3 +80,4 @@ void mac_damage_stats(MacDamageStats *out, bool reset);
 void mac_pixdiff_enable(bool on);
 bool mac_pixdiff_check(MacPixDiff *out);
 bool mac_golden_region(float x, float y, float w, float h, int corrupt_dx, MacGoldenRegion *out);
+bool mac_shot_with_tl(const char *path);

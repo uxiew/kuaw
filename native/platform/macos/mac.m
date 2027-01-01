@@ -11,8 +11,9 @@
 #import <IOSurface/IOSurfaceObjC.h>
 static bool mac_should_close(NSWindow *sender);
 static void mac_flush_damage(void);
+static void mac_sync_traffic_lights(MacWin *m);
 
-#define MW_START .logical_vis = true, .logical_x = 120.f, .logical_y = 80.f, .min_w = 320.f, .min_h = 200.f, .dark = -1, .front = -1, .last_doc_w = -1, .last_doc_h = -1
+#define MW_START .logical_vis = true, .logical_x = 120.f, .logical_y = 80.f, .min_w = 320.f, .min_h = 200.f, .tb_h = 40.f, .tb_x = 14.f, .dark = -1, .front = -1, .last_doc_w = -1, .last_doc_h = -1
 MacWin g_main_mw = {MW_START};
 #define g_secure (mw()->secure)
 #define g_clip (mw()->clip)
@@ -749,6 +750,11 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   return NO;
 }
 - (void)windowDidResize:(NSNotification *)n { mac_render(); }
+- (void)windowDidExitFullScreen:(NSNotification *)n {
+  HERE;
+  mac_sync_traffic_lights(mw());
+  mac_render();
+}
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { // 拖到另一块屏幕：只有这个窗口换缩放
   {
     IN_WIN(_at);
@@ -1721,8 +1727,16 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       }
       if (a == WIN_OP_TITLEBAR) {
         g_mac_titlebar = b;
-        if (g_win && !headless_mode()) {
+        float to[2] = {NAN, NAN};
+        if (payload.length) {
+          kuaw_parse_nums(payload.UTF8String, to, 2);
+          if (isfinite(to[0]) && to[0] >= 24.f && to[0] <= 120.f) mw()->tb_h = to[0];
+          if (isfinite(to[1]) && to[1] >= 6.f && to[1] <= 80.f) mw()->tb_x = to[1];
+        }
+        if (g_win && !st_spy) {
+          if (mw()->tb_orig_h <= 0.f) mac_sync_traffic_lights(mw());
           NSSize keep = g_scroll.contentSize;
+          if (g_win.toolbar) g_win.toolbar = nil;
           NSWindowStyleMask sm = g_win.styleMask;
           if (b == WIN_TITLEBAR_HIDDEN_INSET || b == WIN_TITLEBAR_FRAMELESS) {
             g_win.styleMask = sm | NSWindowStyleMaskFullSizeContentView;
@@ -1733,23 +1747,16 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
             g_win.titlebarAppearsTransparent = NO;
             g_win.titleVisibility = NSWindowTitleVisible;
           }
-          if (b == WIN_TITLEBAR_HIDDEN_INSET) {
-            if (!g_win.toolbar) {
-              NSToolbar *tb = [[NSToolbar alloc] initWithIdentifier:@"kuaw.unified.tb"];
-              tb.showsBaselineSeparator = NO;
-              g_win.toolbar = tb;
-            }
-            if ([g_win respondsToSelector:@selector(setToolbarStyle:)]) {
-              g_win.toolbarStyle = NSWindowToolbarStyleUnified;
-            }
-          } else if (g_win.toolbar) {
-            g_win.toolbar = nil;
+          g_scroll.automaticallyAdjustsContentInsets = NO;
+          g_scroll.contentInsets = NSEdgeInsetsZero;
+          NSRect cb = g_scroll.contentView.bounds;
+          if (cb.origin.y < 0) {
+            cb.origin.y = 0;
+            [g_scroll.contentView setBoundsOrigin:cb.origin];
           }
-          BOOL hideBtns = (b == WIN_TITLEBAR_FRAMELESS);
-          [g_win standardWindowButton:NSWindowCloseButton].hidden = hideBtns;
-          [g_win standardWindowButton:NSWindowMiniaturizeButton].hidden = hideBtns;
-          [g_win standardWindowButton:NSWindowZoomButton].hidden = hideBtns;
           [g_win setContentSize:keep];
+          mac_sync_traffic_lights(mw());
+          core_damage_all();
           mac_render();
         }
         host_emit(EV_REPLY, req_id, 1, "", 0);
@@ -1977,6 +1984,63 @@ static NSMenu *menu(void) {
 @implementation KWindow
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s { return s ? [super constrainFrameRect:r toScreen:s] : r; }
 @end
+// 原生红绿灯（_NSThemeWidget）垂直居中与水平定位：不挂载假 NSToolbar（保留标准圆角且零安全区偏移），直接调整系统 NSTitlebarContainerView 与三颗原生控制按钮坐标
+static void mac_sync_traffic_lights(MacWin *m) {
+  if (!m || !m->win || st_spy) return;
+  NSWindow *win = m->win;
+  if ((win.styleMask & NSWindowStyleMaskFullScreen) != 0) return;
+  NSButton *bClose = [win standardWindowButton:NSWindowCloseButton];
+  NSButton *bMin = [win standardWindowButton:NSWindowMiniaturizeButton];
+  NSButton *bZoom = [win standardWindowButton:NSWindowZoomButton];
+  if (!bClose) return;
+  NSView *tbView = bClose.superview;
+  NSView *tbCont = tbView ? tbView.superview : nil;
+  NSView *theme = tbCont ? tbCont.superview : nil;
+  if (m->tb_orig_h <= 0.f && tbCont) {
+    m->tb_orig_h = (float)tbCont.frame.size.height;
+    m->tb_orig_x = (float)bClose.frame.origin.x;
+    m->tb_orig_y = (float)bClose.frame.origin.y;
+    CGFloat rawPitch = bMin ? (bMin.frame.origin.x - bClose.frame.origin.x) : 20.0;
+    m->tb_pitch = (rawPitch >= 16.0 && rawPitch <= 32.0) ? (float)rawPitch : 20.f;
+  }
+  BOOL hideBtns = (m->titlebar == WIN_TITLEBAR_FRAMELESS);
+  bClose.hidden = hideBtns;
+  if (bMin) bMin.hidden = hideBtns;
+  if (bZoom) bZoom.hidden = hideBtns;
+  if (hideBtns || !tbView || !tbCont || m->tb_orig_h <= 0.f) return;
+  CGFloat barH = (m->titlebar == WIN_TITLEBAR_HIDDEN_INSET) ? MAX(24.0, (CGFloat)m->tb_h) : (CGFloat)m->tb_orig_h;
+  CGFloat leftX = (m->titlebar == WIN_TITLEBAR_HIDDEN_INSET) ? MAX(6.0, (CGFloat)m->tb_x) : (CGFloat)m->tb_orig_x;
+  CGFloat pitch = m->tb_pitch > 0.f ? (CGFloat)m->tb_pitch : 20.0;
+  BOOL changed = NO;
+  NSRect cf = tbCont.frame;
+  CGFloat wantCy = (theme && !theme.isFlipped) ? (theme.bounds.size.height - barH) : 0.0;
+  if (fabs(cf.size.height - barH) > 0.25 || fabs(cf.origin.y - wantCy) > 0.25) {
+    cf.size.height = barH;
+    cf.origin.y = wantCy;
+    tbCont.frame = cf;
+    changed = YES;
+  }
+  NSRect vf = tbCont.bounds;
+  if (fabs(tbView.frame.size.height - vf.size.height) > 0.25 || fabs(tbView.frame.size.width - vf.size.width) > 0.25 || fabs(tbView.frame.origin.y - vf.origin.y) > 0.25) {
+    tbView.frame = vf;
+    changed = YES;
+  }
+  NSButton *btns[3] = {bClose, bMin, bZoom};
+  for (int i = 0; i < 3; i++) {
+    NSButton *btn = btns[i];
+    if (!btn) continue;
+    NSRect f = btn.frame;
+    CGFloat wx = round(leftX + pitch * (CGFloat)i);
+    CGFloat wy = (m->titlebar == WIN_TITLEBAR_HIDDEN_INSET) ? round((barH - f.size.height) * 0.5) : (CGFloat)m->tb_orig_y;
+    if (fabs(f.origin.x - wx) > 0.25 || fabs(f.origin.y - wy) > 0.25) {
+      f.origin.x = wx;
+      f.origin.y = wy;
+      btn.frame = f;
+      changed = YES;
+    }
+  }
+  if (changed) [tbView updateTrackingAreas];
+}
 // 给当前窗口建系统窗口和里面的视图。at：第几个窗口
 static void win_make(uint32_t at, NSString *title, CGFloat w, CGFloat h, bool visible) {
   MacWin *m = mw();
@@ -1994,6 +2058,8 @@ static void win_make(uint32_t at, NSString *title, CGFloat w, CGFloat h, bool vi
     win.ignoresMouseEvents = YES;
   }
   NSScrollView *s = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+  s.automaticallyAdjustsContentInsets = NO;
+  s.contentInsets = NSEdgeInsetsZero;
   s.hasVerticalScroller = YES;
   s.autohidesScrollers = YES;
   s.drawsBackground = NO;
@@ -2112,6 +2178,7 @@ static void match_theme(void) {
   if (dark != g_dark) {
     g_dark = dark;
     g_win.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    mac_sync_traffic_lights(mw());
   }
   if (!g_glass && c != g_bg_rgba) {
     g_bg_rgba = c;
@@ -2338,6 +2405,59 @@ bool mac_golden_region(float x, float y, float w, float h, int corrupt_dx, MacGo
   }
   return cnt > 0;
 }
+bool mac_shot_with_tl(const char *path) {
+  if (!path || !path[0] || !g_doc || !g_canvas || !g_win) return false;
+  mac_flush_damage();
+  NSSize cs = g_canvas.bounds.size;
+  if (cs.width <= 0 || cs.height <= 0) return false;
+  CGFloat scale = MAX(2.0, g_win.backingScaleFactor);
+  size_t pw = MAX((size_t)1, (size_t)llround(cs.width * scale)), ph = MAX((size_t)1, (size_t)llround(cs.height * scale));
+  uint8_t *px = NULL;
+  CGContextRef ctx = mac_make_srgb_ctx(pw, ph, scale, &px);
+  if (!ctx) return false;
+  uint32_t saved_f = g_field;
+  g_field = 0;
+  NSRect full = NSMakeRect(0, 0, cs.width, cs.height);
+  NSPoint org = canvas_origin();
+  mac_clear_bg(ctx, full);
+  CGContextSaveGState(ctx);
+  CGContextTranslateCTM(ctx, org.x, org.y);
+  if (g_cap) paint(ctx, NSOffsetRect(full, -org.x, -org.y));
+  CGContextRestoreGState(ctx);
+  g_field = saved_f;
+  if (mw()->titlebar != WIN_TITLEBAR_FRAMELESS) {
+    NSWindowButton btns[3] = {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
+    for (int i = 0; i < 3; i++) {
+      NSButton *btn = [g_win standardWindowButton:btns[i]];
+      if (!btn || btn.hidden) continue;
+      NSBitmapImageRep *br = [btn bitmapImageRepForCachingDisplayInRect:btn.bounds];
+      if (!br) continue;
+      [btn cacheDisplayInRect:btn.bounds toBitmapImageRep:br];
+      if (!br.CGImage) continue;
+      NSRect r = [g_canvas convertRect:btn.bounds fromView:btn];
+      CGContextSaveGState(ctx);
+      CGContextTranslateCTM(ctx, r.origin.x, NSMaxY(r));
+      CGContextScaleCTM(ctx, 1.0, -1.0);
+      CGContextDrawImage(ctx, CGRectMake(0, 0, r.size.width, r.size.height), br.CGImage);
+      CGContextRestoreGState(ctx);
+    }
+  }
+  CGImageRef img = CGBitmapContextCreateImage(ctx);
+  bool ok = false;
+  if (img) {
+    NSURL *url = [NSURL fileURLWithPath:@(path)];
+    CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)url, CFSTR("public.png"), 1, NULL);
+    if (dst) {
+      CGImageDestinationAddImage(dst, img, NULL);
+      ok = CGImageDestinationFinalize(dst);
+      CFRelease(dst);
+    }
+    CGImageRelease(img);
+  }
+  CGContextRelease(ctx);
+  free(px);
+  return ok;
+}
 
 static double ms(uint64_t a) { return (kuaw_now() - a) / 1e6; }
 static void show_now(void) {
@@ -2366,6 +2486,7 @@ void mac_render(void) {
     }
 #endif
     match_theme();
+    mac_sync_traffic_lights(mw());
     lay += ms(t);
     t = kuaw_now();
     [(KView *)g_doc stale];

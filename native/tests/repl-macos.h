@@ -460,6 +460,48 @@ static NSDictionary *run(NSString *line) {
     };
   }
   if ([c isEqual:@"shot"]) return @{@"ok" : @([[snapshot() representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:a atomically:YES])};
+  if ([c isEqual:@"shottl"]) return @{@"ok" : @(mac_shot_with_tl(a.UTF8String))};
+  if ([c isEqual:@"tlinfo"]) { // 读取原生红绿灯几何坐标、NSScrollView 安全区 inset 与顶栏命中透传状态
+    MacWin *m = mw();
+    NSButton *bClose = [g_win standardWindowButton:NSWindowCloseButton];
+    NSButton *bMin = [g_win standardWindowButton:NSWindowMiniaturizeButton];
+    NSButton *bZoom = [g_win standardWindowButton:NSWindowZoomButton];
+    NSView *cv = m->canvas;
+    if (!bClose || !cv) return NO_;
+    NSPoint org = [cv convertPoint:NSZeroPoint fromView:g_doc];
+    NSRect rc = [cv convertRect:bClose.bounds fromView:bClose];
+    NSRect rm = bMin ? [cv convertRect:bMin.bounds fromView:bMin] : NSZeroRect;
+    NSRect rz = bZoom ? [cv convertRect:bZoom.bounds fromView:bZoom] : NSZeroRect;
+    NSView *root = g_win.contentView.superview;
+    NSPoint pCloseWin = [cv convertPoint:NSMakePoint(NSMidX(rc), NSMidY(rc)) toView:nil];
+    NSPoint pBarWin = [cv convertPoint:NSMakePoint(NSMaxX(rz) + 24.0, NSMidY(rc)) toView:nil];
+    NSView *hit0 = root ? [root hitTest:pCloseWin] : nil;
+    NSView *hit1 = root ? [root hitTest:pBarWin] : nil;
+    BOOL hitClose = (hit0 == bClose || (hit0 && [hit0 isDescendantOf:bClose]));
+    BOOL hitPass = (hit1 == g_doc || (hit1 && [hit1 isDescendantOf:g_doc]));
+    return @{
+      @"ok" : @YES,
+      @"titlebar" : @(m->titlebar),
+      @"tbHeight" : @(m->tb_h),
+      @"tbX" : @(m->tb_x),
+      @"hasToolbar" : @(g_win.toolbar ? YES : NO),
+      @"insetTop" : @(g_scroll.contentInsets.top),
+      @"clipOriginY" : @(g_scroll.contentView.bounds.origin.y),
+      @"originX" : @(org.x),
+      @"originY" : @(org.y),
+      @"closeX" : @(rc.origin.x),
+      @"closeY" : @(rc.origin.y),
+      @"closeW" : @(rc.size.width),
+      @"closeH" : @(rc.size.height),
+      @"minX" : @(rm.origin.x),
+      @"zoomX" : @(rz.origin.x),
+      @"zoomMaxX" : @(NSMaxX(rz)),
+      @"centerY" : @(NSMidY(rc)),
+      @"hidden" : @(bClose.hidden),
+      @"hitClose" : @(hitClose),
+      @"hitPassThrough" : @(hitPass)
+    };
+  }
   if ([c isEqual:@"colorhits"]) { // colorhits <x> <y> <w> <h> <rrggbb> [容差]：窗口截图的这块区域里，有多少物理像素是这个颜色
     if (w.count < 5) return NO_;
     NSBitmapImageRep *b = snapshot();

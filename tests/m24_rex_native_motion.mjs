@@ -694,6 +694,80 @@ createApp(App).mount();
     { restoredPanes, uiSample: ui2, rejects: dump2.rejects, err: h2.err });
 }
 
+// ============================================================================
+// 5. macOS AppKit 实机隐藏窗口原生红绿灯零偏移与垂直居中回归门禁（ASan + UBSan）
+// ============================================================================
+if (process.platform === 'darwin') {
+  const tlSrc = join(W, 'mac-tl-align.ts');
+  const tlBundle = join(W, 'mac-tl-align.mjs');
+  writeFileSync(
+    tlSrc,
+    `import { defineComponent, h } from 'vue';
+import { createApp, Text, View } from '@kuaw/vue';
+import { WindowTitlebar } from '@kuaw/ui';
+
+const App = defineComponent({
+  setup() {
+    return () => h(View, { class: 'col grow bg-surface' }, [
+      h(WindowTitlebar, { titlebarStyle: 'hiddenInset', height: 42, trafficLightX: 14, bordered: false }, {
+        left: () => h(View, { class: 'row items-center h-28 px-8 rounded-7 bg-panel' }, [
+          h(Text, { class: 'text-12' }, () => 'TLAnchor'),
+        ]),
+      }),
+    ]);
+  },
+});
+
+createApp(App).mount();
+`,
+  );
+  await bundleApp({ dir: ROOT, name: 'm24-mac-tl', entry: tlSrc }, tlBundle);
+
+  const macAsan = join(BUILD_DIR, 'bin', `m24-mac-asan-${process.pid}`);
+  await buildNative({
+    target: 'macos',
+    kind: 'app',
+    test: true,
+    sanitize: true,
+    bundle: tlBundle,
+    out: macAsan,
+  });
+
+  const hm = launch(macAsan, ['--size', '880x420'], { ...process.env, KUAW_HIDDEN: '1' });
+  await hm.cmd('start');
+  await hm.cmd('wait 140');
+  const tl = await hm.cmd('tlinfo');
+  const ax = await hm.cmd('axtree');
+  const anchor = (ax.items ?? []).find(x => x.label === 'TLAnchor' || x.value === 'TLAnchor');
+  const anchorCenterY = anchor ? anchor.y + anchor.h * 0.5 : -1;
+  const dumpTl = await hm.cmd('dump');
+  await hm.quit();
+  rmSync(macAsan, { force: true });
+
+  check(
+    'macOS AppKit 原生红绿灯零 contentInsets 偏移与 42pt 顶栏像素级水平居中对齐（无假 NSToolbar、centerY=21±0.5pt、顶栏点击透传）',
+    Boolean(tl?.ok) &&
+      tl.titlebar === 1 &&
+      !tl.hasToolbar &&
+      tl.insetTop === 0 &&
+      tl.clipOriginY === 0 &&
+      tl.originX === 0 &&
+      tl.originY === 0 &&
+      tl.hidden === false &&
+      Math.abs(tl.closeX - 14) <= 0.5 &&
+      tl.zoomMaxX <= 76 &&
+      Math.abs(tl.centerY - 21) <= 0.5 &&
+      anchor !== undefined &&
+      anchor.x >= 80 &&
+      Math.abs(anchorCenterY - tl.centerY) <= 0.5 &&
+      tl.hitClose === true &&
+      tl.hitPassThrough === true &&
+      dumpTl.rejects === 0 &&
+      hm.err === '',
+    { tl, anchor, anchorCenterY, rejects: dumpTl.rejects, err: hm.err },
+  );
+}
+
 rmSync(W, { recursive: true, force: true });
 rmSync(hlAsan, { force: true });
 finish();

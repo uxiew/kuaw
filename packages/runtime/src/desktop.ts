@@ -482,10 +482,28 @@ const TITLEBAR_MAP: Record<WindowTitlebarStyle, number> = {
   frameless: WIN_TITLEBAR.FRAMELESS,
 };
 
-/** 切换主窗口原生标题栏形态（macOS hiddenInset 内嵌红绿灯沉浸式顶栏 / Windows & Linux 无边框自定义顶栏） */
-export async function setWindowTitlebar(style: WindowTitlebarStyle, win = 0): Promise<boolean> {
+export interface WindowTitlebarOptions {
+  /** 目标窗口槽位（默认 0 为主窗口） */
+  win?: number;
+  /** macOS hiddenInset 沉浸式顶栏高度（pt，原生红绿灯将在此高度内精确垂直居中，默认 40） */
+  height?: number;
+  /** macOS hiddenInset 最左侧关闭红灯距窗口左边缘间距（pt，默认 14） */
+  trafficLightX?: number;
+}
+
+/** 切换窗口原生标题栏形态（macOS hiddenInset 原生红绿灯垂直居中沉浸式顶栏 / Windows & Linux 无边框自定义顶栏） */
+export async function setWindowTitlebar(
+  style: WindowTitlebarStyle,
+  winOrOptions: number | WindowTitlebarOptions = 0,
+): Promise<boolean> {
   const code = TITLEBAR_MAP[style] ?? WIN_TITLEBAR.DEFAULT;
-  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.TITLEBAR, win), code, '');
+  const win = typeof winOrOptions === 'number' ? winOrOptions : (winOrOptions.win ?? 0);
+  const opts = typeof winOrOptions === 'object' && winOrOptions !== null ? winOrOptions : undefined;
+  const hasGeom = opts !== undefined && (opts.height !== undefined || opts.trafficLightX !== undefined);
+  const payload = hasGeom
+    ? `${opts?.height !== undefined ? opts.height : 'nan'},${opts?.trafficLightX !== undefined ? opts.trafficLightX : 'nan'}`
+    : '';
+  const r = await sendCmd(CMD.WINDOW, at(WIN_OP.TITLEBAR, win), code, payload);
   return r.ok;
 }
 

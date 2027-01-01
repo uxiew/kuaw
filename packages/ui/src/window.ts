@@ -1,13 +1,13 @@
 // @kuaw/ui 跨平台沉浸式原生窗口顶栏与快捷键序列提示浮层组件（对标 Superlogical Rex / huacnlee Nex）：
 // - <WindowDragRegion>：空白顶栏拖拽区，移动 >= 2px 立即接管操作系统原生窗口移动（performWindowDragWithEvent / WM_NCLBUTTONDOWN），原地双击切换最大化/还原；
-// - <WindowTitlebar>：自动适配 macOS hiddenInset 红绿灯左侧安全间距（非全屏 78px）与 Windows/Linux 无边框窗口右上角最小化/最大化/关闭按钮；
+// - <WindowTitlebar>：自动同步 macOS hiddenInset 原生红绿灯垂直居中高度与紧凑左侧安全间距（trafficLightX + 68）及 Windows/Linux 无边框窗口右上角控制按钮；
 // - <KeySequenceHud>：which-key 风格前缀键序列与模态按键（如 Ctrl+B / Resize Mode）实时提示胶囊。
-import { defineComponent, h, type PropType, type SlotsType } from '@vue/runtime-core';
+import { defineComponent, h, watch, type PropType, type SlotsType } from '@vue/runtime-core';
 import {
-  getWindowBounds, maximizeWindow, minimizeWindow, os, quitApp, restoreWindow, startWindowDrag,
+  os, quitApp,
   type StyleProps, type WindowTitlebarStyle,
 } from '@kuaw/runtime';
-import { Overlay, useViewport, type DragEvent } from '@kuaw/vue';
+import { Overlay, useViewport, useWindow, type DragEvent } from '@kuaw/vue';
 import { Badge, Kbd } from './display.ts';
 import { UiIcon } from './icons.ts';
 import { ensureUiTokens } from './tokens.ts';
@@ -21,6 +21,7 @@ export const WindowDragRegion = /* @__PURE__ */ defineComponent({
   },
   slots: Object as SlotsType<{ default?: Record<string, never> }>,
   setup(p, { slots }) {
+    const win = useWindow();
     let lastTapAt = 0;
     let maxTravel = 0;
     let dragTriggered = false;
@@ -36,7 +37,7 @@ export const WindowDragRegion = /* @__PURE__ */ defineComponent({
         if (dist > maxTravel) maxTravel = dist;
         if (!dragTriggered && dist >= 2) {
           dragTriggered = true;
-          void startWindowDrag();
+          void win.startDrag();
         }
         return;
       }
@@ -44,9 +45,9 @@ export const WindowDragRegion = /* @__PURE__ */ defineComponent({
         const now = Date.now();
         if (now - lastTapAt <= 320) {
           lastTapAt = 0;
-          void getWindowBounds().then(b => {
-            if (b?.maximized) void restoreWindow();
-            else void maximizeWindow();
+          void win.getBounds().then(b => {
+            if (b?.maximized) void win.restore();
+            else void win.maximize();
           });
         } else {
           lastTapAt = now;
@@ -67,11 +68,13 @@ export const WindowTitlebar = /* @__PURE__ */ defineComponent({
   name: 'WindowTitlebar',
   props: {
     height: { type: Number, default: 40 },
-    /** 窗口标题栏原生样式（传入时自动决定 macOS 红绿灯避让与 Windows/Linux 无边框控制按钮） */
+    /** macOS hiddenInset 最左侧红灯起点 x（pt，默认 14；内容区自动留出 trafficLightX + 68 的紧凑避让宽度） */
+    trafficLightX: { type: Number, default: 14 },
+    /** 窗口标题栏原生样式（传入时自动同步 macOS 原生红绿灯居中几何与 Windows/Linux 无边框控制按钮） */
     titlebarStyle: { type: String as PropType<WindowTitlebarStyle>, default: undefined },
     /** 当前是否启用了沉浸式标题栏（macOS hiddenInset / Windows & Linux frameless） */
     immersive: { type: Boolean, default: true },
-    /** 当前窗口是否处于全屏态（全屏时 macOS 红绿灯收起，无需左侧 78px 避让留白） */
+    /** 当前窗口是否处于全屏态（全屏时 macOS 红绿灯收起，无需左侧避让留白） */
     fullscreen: { type: Boolean, default: false },
     /** Windows / Linux 无边框模式下是否渲染右侧窗口控制按钮组 */
     showWindowControls: { type: Boolean, default: true },
@@ -87,14 +90,25 @@ export const WindowTitlebar = /* @__PURE__ */ defineComponent({
     right?: Record<string, never>;
   }>,
   setup(p, { slots }) {
+    const win = useWindow();
     const plat = os.platform();
     const isMac = plat === 'macos';
     const isDeskOther = plat === 'windows' || plat === 'linux';
 
+    watch(
+      () => [p.titlebarStyle, p.height, p.trafficLightX] as const,
+      ([st, h, x]) => {
+        if (isMac && st === 'hiddenInset') {
+          void win.setTitlebar('hiddenInset', { height: h, trafficLightX: x });
+        }
+      },
+      { immediate: true },
+    );
+
     const toggleMax = async () => {
-      const b = await getWindowBounds();
-      if (b?.maximized) await restoreWindow();
-      else await maximizeWindow();
+      const b = await win.getBounds();
+      if (b?.maximized) await win.restore();
+      else await win.maximize();
     };
 
     return () => {
@@ -103,7 +117,7 @@ export const WindowTitlebar = /* @__PURE__ */ defineComponent({
       const showControls = p.titlebarStyle
         ? p.titlebarStyle === 'frameless' && p.showWindowControls
         : effImmersive && p.showWindowControls;
-      const leftPad = isMac && effImmersive && !p.fullscreen ? 80 : 10;
+      const leftPad = isMac && effImmersive && !p.fullscreen ? Math.round(p.trafficLightX + 68) : 10;
       const borderCls = p.bordered ? 'border-1 border-line' : 'border-0';
       return h('view', {
         class: `row items-center justify-between gap-6 pr-10 bg-panel ${borderCls} ${p.class ?? ''}`,
@@ -123,7 +137,7 @@ export const WindowTitlebar = /* @__PURE__ */ defineComponent({
                   ariaLabel: '最小化窗口',
                   class: 'row items-center justify-center w-28 h-26 rounded-5',
                   hoverClass: 'bg-control',
-                  onClick: () => { void minimizeWindow(); },
+                  onClick: () => { void win.minimize(); },
                 }, [h(UiIcon, { name: 'minus', size: 12, class: 'text-muted' })]),
                 h('view', {
                   role: 'button',

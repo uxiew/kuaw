@@ -4,7 +4,7 @@
 import { defineComponent, h, nextTick, provide, ref, Teleport, type SlotsType } from '@vue/runtime-core';
 import {
   centerWindow, getPlatformTarget, getWindowBounds, getWindowState, hideWindow, maximizeWindow, minimizeWindow, restoreWindow, setWindowAlwaysOnTop, setWindowBackdrop, setWindowBounds,
-  setWindowFullscreen, setWindowMinSize, setWindowTitle, setWindowTitlebar, showWindow, startWindowDrag, type StyleProps, type WindowBackdrop, type WindowBoundsPatch, type WindowTitlebarStyle,
+  setWindowFullscreen, setWindowMinSize, setWindowTitle, setWindowTitlebar, showWindow, startWindowDrag, type StyleProps, type WindowBackdrop, type WindowBoundsPatch, type WindowTitlebarOptions, type WindowTitlebarStyle,
 } from '@kuaw/runtime';
 import { root, type HostNode } from './renderer.ts';
 import { useWindowScope, WINDOW_SCOPE, type WindowScope } from './scope.ts';
@@ -74,7 +74,8 @@ export function useWindow() {
     center: () => centerWindow(id()),
     setAlwaysOnTop: (on: boolean) => setWindowAlwaysOnTop(on, id()),
     setBackdrop: (b: WindowBackdrop) => setWindowBackdrop(b, id()),
-    setTitlebar: (s: WindowTitlebarStyle) => setWindowTitlebar(s, id()),
+    setTitlebar: (s: WindowTitlebarStyle, opts?: Omit<WindowTitlebarOptions, 'win'>) =>
+      setWindowTitlebar(s, opts ? { ...opts, win: id() } : id()),
     setFullscreen: (on?: boolean) => setWindowFullscreen(on, id()),
     startDrag: () => startWindowDrag(id()),
   };
