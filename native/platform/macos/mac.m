@@ -6,10 +6,12 @@
 #import <QuartzCore/QuartzCore.h>
 #include <ctype.h>
 #include <dlfcn.h>
+#include <malloc/malloc.h>
 #include <objc/message.h>
 #include <string.h>
 #import <IOSurface/IOSurfaceObjC.h>
 static bool mac_should_close(NSWindow *sender);
+static bool headless_mode(void);
 static void mac_flush_damage(void);
 static void mac_sync_traffic_lights(MacWin *m);
 
@@ -152,10 +154,42 @@ void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32
   cg_surface_blit(g, x, y, w, h, argb_premul, px_w, px_h, stride_px, alpha);
 }
 #endif
+typedef struct {
+  uint32_t cp;
+  uint16_t size_i;
+  uint16_t flags;
+  uint32_t gen;
+  bool color_glyph;
+  CGGlyph glyph;
+  float adv;
+  CTFontRef font;
+  CTLineRef color_line;
+} SurfFbGlyph;
+
+// 避开 AppKit .AppleSystemUIFontMonospaced (TSplicedFont) 在 CoreText 后备字形查找中持续向 sSplicedFonts 追加 TTenuousComponentFont 导致驻留内存无限增长
+static CTFontRef mono_cascade_seed(float size, uint32_t flags) {
+  static CTFontRef seeds[2][128];
+  int b = (flags & SURF_BOLD) != 0, i = MIN(127, MAX(1, (int)size));
+  if (!seeds[b][i]) {
+    CFStringRef nm = b ? CFSTR("Menlo-Bold") : CFSTR("Menlo-Regular");
+    CTFontRef base = CTFontCreateWithName(nm, (CGFloat)i, NULL);
+    if (!base) base = CTFontCreateUIFontForLanguage(kCTFontUIFontUserFixedPitch, (CGFloat)i, NULL);
+    seeds[b][i] = base;
+  }
+  return seeds[b][i];
+}
+
 void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, float cell_w, float size, uint32_t flags, uint32_t rgba) {
   enum { BATCH = 256 };
+  static SurfFbGlyph fb_cache[512];
   CGContextRef c = g;
   CTFontRef f = surface_font(size, flags);
+  uint16_t size_i = (uint16_t)MIN(127, MAX(1, (int)size));
+  uint16_t style_key = (uint16_t)(flags & (SURF_BOLD | SURF_ITALIC));
+  uint32_t cur_gen = 1;
+#ifdef KUAW_WITH_EXT
+  cur_gen = g_surf_font_gen;
+#endif
   CGFloat base = y + ceil(CTFontGetAscent(f));
   CGContextSaveGState(c);
   CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
@@ -165,13 +199,14 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
   uint32_t ng = 0, col = 0;
   float right = x;
   for (uint32_t i = 0; i < n; col++) {
-    uint32_t len = 1, cp = (uint8_t)s[i];
-    if (cp >= 0xf0) len = 4, cp &= 7;
-    else if (cp >= 0xe0) len = 3, cp &= 15;
-    else if (cp >= 0xc0) len = 2, cp &= 31;
-    if (i + len > n) break;
-    for (uint32_t k = 1; k < len; k++) cp = cp << 6 | ((uint8_t)s[i + k] & 63);
-    if (cell_w <= 0) len = n;
+    uint32_t cp_len = 1, cp = (uint8_t)s[i];
+    if (cp >= 0xf0) cp_len = 4, cp &= 7;
+    else if (cp >= 0xe0) cp_len = 3, cp &= 15;
+    else if (cp >= 0xc0) cp_len = 2, cp &= 31;
+    if (i + cp_len > n) break;
+    for (uint32_t k = 1; k < cp_len; k++) cp = cp << 6 | ((uint8_t)s[i + k] & 63);
+    bool single_cp = (cell_w > 0) || (cp_len == n);
+    uint32_t len = (cell_w <= 0) ? n : cp_len;
     float gx = x + (float)col * cell_w;
     UniChar u[2] = {(UniChar)cp, 0};
     CGGlyph gl[2] = {0, 0};
@@ -182,18 +217,92 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
       nu = 2;
     }
     if (cp == ' ' && cell_w > 0) {
-    } else if (cell_w > 0 && CTFontGetGlyphsForCharacters(f, u, gl, nu) && gl[0]) {
-      glyphs[ng] = gl[0];
-      at[ng++] = CGPointMake(gx, -base); // 文字矩阵把 y 翻了过来
-      if (ng == BATCH) {
-        CTFontDrawGlyphs(f, glyphs, at, ng, c);
-        ng = 0;
+    } else if (single_cp && CTFontGetGlyphsForCharacters(f, u, gl, nu) && gl[0]) {
+      if (cell_w > 0) {
+        glyphs[ng] = gl[0];
+        at[ng++] = CGPointMake(gx, -base); // 文字矩阵把 y 翻了过来
+        if (ng == BATCH) {
+          CTFontDrawGlyphs(f, glyphs, at, ng, c);
+          ng = 0;
+        }
+      } else {
+        if (ng) { CTFontDrawGlyphs(f, glyphs, at, ng, c); ng = 0; }
+        CGPoint pt = CGPointMake(gx, -base);
+        CTFontDrawGlyphs(f, &gl[0], &pt, 1, c);
+        if (flags & (SURF_UNDERLINE | SURF_STRIKE)) {
+          CGSize adv = {0, 0};
+          CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, &gl[0], &adv, 1);
+          right = gx + (float)adv.width;
+        }
       }
-    } else { // 等宽字体里没有这个字：交给 CoreText 找后备字体。它靠改文字矩阵来定位，所以攒着的要先画掉，画完再把矩阵改回来，否则后面的字全偏到屏幕外
+    } else if (single_cp) {
+      if (ng) { CTFontDrawGlyphs(f, glyphs, at, ng, c); ng = 0; }
+      uint32_t slot = ((cp * 2654435761u) ^ ((uint32_t)size_i << 4) ^ (uint32_t)style_key) & 511u;
+      SurfFbGlyph *e = &fb_cache[slot];
+      if (e->cp != cp || e->size_i != size_i || e->flags != style_key || e->gen != cur_gen || (!e->font && !e->color_line)) {
+        if (e->font) CFRelease(e->font);
+        if (e->color_line) CFRelease(e->color_line);
+        memset(e, 0, sizeof *e);
+        e->cp = cp; e->size_i = size_i; e->flags = style_key; e->gen = cur_gen;
+        bool icon = (cp >= 0xe000 && cp <= 0xf8ff) || (cp >= 0xf0000 && cp <= 0x10ffff);
+        CTFontRef sym = icon ? symbol_font(size) : NULL;
+        CTFontRef cand = NULL;
+        if (sym && CTFontGetGlyphsForCharacters(sym, u, gl, nu) && gl[0]) {
+          cand = (CTFontRef)CFRetain(sym);
+        } else {
+          CFStringRef cf = CFStringCreateWithCharactersNoCopy(NULL, u, nu, kCFAllocatorNull);
+          CTFontRef seed = mono_cascade_seed(size, flags) ?: f;
+          if (cf) {
+            cand = CTFontCreateForString(seed, cf, CFRangeMake(0, nu));
+            CFRelease(cf);
+          }
+        }
+        if (cand && CTFontGetGlyphsForCharacters(cand, u, gl, nu) && gl[0]) {
+          bool is_color = (CTFontGetSymbolicTraits(cand) & kCTFontTraitColorGlyphs) != 0;
+          if ((flags & SURF_ITALIC) && !is_color) {
+            CGAffineTransform m = CGAffineTransformMake(1, 0, .2, 1, 0, 0);
+            CTFontRef sl = CTFontCreateCopyWithAttributes(cand, 0, &m, NULL);
+            if (sl) { CFRelease(cand); cand = sl; }
+          }
+          e->font = cand;
+          e->glyph = gl[0];
+          e->color_glyph = is_color;
+          CGSize adv = {0, 0};
+          CTFontGetAdvancesForGlyphs(cand, kCTFontOrientationHorizontal, &gl[0], &adv, 1);
+          e->adv = (float)adv.width;
+          if (is_color) {
+            CFAttributedStringRef ca = attr(s + i, cp_len, cand, 0xffffffffu, KTA_LEFT);
+            if (ca) { e->color_line = CTLineCreateWithAttributedString(ca); CFRelease(ca); }
+          }
+        } else if (cand) {
+          CFRelease(cand);
+        }
+      }
+      if (e->color_glyph && e->color_line) {
+        CGContextSetTextPosition(c, gx, base);
+        CTLineDraw(e->color_line, c);
+        CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
+        if (cell_w <= 0) right = gx + e->adv;
+      } else if (e->font && e->glyph) {
+        CGPoint pt = CGPointMake(gx, -base);
+        CTFontDrawGlyphs(e->font, &e->glyph, &pt, 1, c);
+        if (cell_w <= 0) right = gx + e->adv;
+      } else {
+        CTFontRef seed = mono_cascade_seed(size, flags) ?: f;
+        CFAttributedStringRef a = attr(s + i, cp_len, seed, rgba, KTA_LEFT);
+        CTLineRef l = CTLineCreateWithAttributedString(a);
+        CGContextSetTextPosition(c, gx, base);
+        CTLineDraw(l, c);
+        CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
+        if (cell_w <= 0) right = gx + (float)CTLineGetTypographicBounds(l, NULL, NULL, NULL);
+        CFRelease(l);
+        CFRelease(a);
+      }
+    } else { // 多码点组合 emoji 或组字串：使用实体等宽种子字体走 CoreText 排版，避免触发 TSplicedFont 泄漏
       if (ng) CTFontDrawGlyphs(f, glyphs, at, ng, c);
       ng = 0;
-      bool icon = (cp >= 0xe000 && cp <= 0xf8ff) || (cp >= 0xf0000 && cp <= 0x10ffff);
-      CFAttributedStringRef a = attr(s + i, len, icon ? symbol_font(size) ?: f : f, rgba, KTA_LEFT);
+      CTFontRef seed = mono_cascade_seed(size, flags) ?: f;
+      CFAttributedStringRef a = attr(s + i, len, seed, rgba, KTA_LEFT);
       CTLineRef l = CTLineCreateWithAttributedString(a);
       CGContextSetTextPosition(c, gx, base);
       CTLineDraw(l, c);
@@ -268,10 +377,21 @@ static void canvas_drop(MacWin *m, int i) {
   m->surf[i] = nil;
   m->nstale[i] = 0;
 }
+static void mac_malloc_relief(void) {
+#if !defined(__SANITIZE_ADDRESS__)
+#if !defined(__has_feature) || !__has_feature(address_sanitizer)
+  malloc_zone_pressure_relief(NULL, 0);
+#endif
+#endif
+}
 static void on_canvas_idle(CFRunLoopTimerRef t, void *x) {
-  MacWin *m = x;
-  for (int i = 0; i < CANVAS_MAX; i++)
-    if (i != m->front) canvas_drop(m, i);
+  @autoreleasepool {
+    MacWin *m = x;
+    bool dropped = false;
+    for (int i = 0; i < CANVAS_MAX; i++)
+      if (i != m->front && m->surf[i]) { canvas_drop(m, i); dropped = true; }
+    if (dropped) mac_malloc_relief();
+  }
 }
 static bool canvas_make(int i) {
   IOSurface *s = [[IOSurface alloc] initWithProperties:@{
@@ -334,7 +454,17 @@ static void canvas_present(const KDamage *dmg) {
     cv_scale = k;
   }
   cv_org = canvas_origin();
+  double dmg_area = 0.0, win_area = MAX(1.0, (double)z.width * (double)z.height);
+  if (!full) {
+    for (uint32_t i = 0; i < dmg->count; i++)
+      dmg_area += (double)MAX(0.f, dmg->rects[i][2]) * (double)MAX(0.f, dmg->rects[i][3]);
+  }
   int to = -1;
+  // 小面积局部脏区（光标闪烁、滑行、单行输出、按钮悬停 <= 25% 面积）直接在前台 IOSurface 原地锁定微秒级修补，
+  // 因为 WindowServer 持有 CALayer.contents 期间 s.inUse 恒为 YES，原地锁定并递增 seed 可彻底省去常驻第 2 张整窗 IOSurface (16~31 MB) 与整窗拷贝
+  if (!full && cv_front >= 0 && cv_surf[cv_front] && dmg_area <= win_area * 0.25) {
+    to = cv_front;
+  }
   for (int i = 0; i < CANVAS_MAX && to < 0; i++)
     if (i != cv_front && cv_surf[i] && !cv_surf[i].inUse) to = i;
   for (int i = 0; i < CANVAS_MAX && to < 0; i++)
@@ -343,8 +473,9 @@ static void canvas_present(const KDamage *dmg) {
   if (!cv_surf[to]) return;
   IOSurface *s = cv_surf[to];
   CGContextRef c = cv_ctx[to];
+  bool inplace = (to == cv_front);
   [s lockWithOptions:0 seed:nil];
-  if (!full && cv_nstale[to]) {
+  if (!inplace && !full && cv_nstale[to]) {
     IOSurface *was = cv_surf[cv_front];
     [was lockWithOptions:kIOSurfaceLockReadOnly seed:nil];
     for (uint32_t i = 0; i < cv_nstale[to]; i++) canvas_copy(cv_front, to, cv_stale[to][i]);
@@ -366,14 +497,23 @@ static void canvas_present(const KDamage *dmg) {
   }
   [s unlockWithOptions:0 seed:nil];
   cv_front = to;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
   g_canvas.layer.contentsScale = k;
+  if (inplace) g_canvas.layer.contents = nil;
   g_canvas.layer.contents = s;
+  [CATransaction commit];
   g_draws++;
-  if (!cv_idle) {
-    cv_idle = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, on_canvas_idle, &(CFRunLoopTimerContext){.info = mw()});
-    CFRunLoopAddTimer(CFRunLoopGetMain(), cv_idle, kCFRunLoopCommonModes);
+  bool has_back = false;
+  for (int j = 0; j < CANVAS_MAX; j++)
+    if (j != cv_front && cv_surf[j]) has_back = true;
+  if (has_back) {
+    if (!cv_idle) {
+      cv_idle = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, on_canvas_idle, &(CFRunLoopTimerContext){.info = mw()});
+      CFRunLoopAddTimer(CFRunLoopGetMain(), cv_idle, kCFRunLoopCommonModes);
+    }
+    CFRunLoopTimerSetNextFireDate(cv_idle, CFAbsoluteTimeGetCurrent() + .5);
   }
-  CFRunLoopTimerSetNextFireDate(cv_idle, CFAbsoluteTimeGetCurrent() + .5);
 }
 @interface KCanvas : NSView
 @property uint32_t at; // 是第几个窗口的
@@ -790,6 +930,21 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   HERE;
   core_win_active(_at);
   if (g_win_n > 1) mac_render(); // 换窗口时终端光标一个变空心、一个变实心，两边都要重画
+}
+- (void)windowDidMiniaturize:(NSNotification *)n {
+  HERE;
+  if (!headless_mode()) {
+    MacWin *m = mw();
+    for (int i = 0; i < CANVAS_MAX; i++) canvas_drop(m, i);
+    m->front = -1;
+    if (m->canvas) m->canvas.layer.contents = nil;
+    mac_malloc_relief();
+  }
+}
+- (void)windowDidDeminiaturize:(NSNotification *)n {
+  HERE;
+  core_damage_all();
+  mac_render();
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
   HERE;
@@ -2584,11 +2739,13 @@ static void anim_step(void) {
 @end
 @implementation KTicker
 - (void)tick:(id)link {
-  if (g_link_timer) CFRunLoopTimerSetNextFireDate(g_link_timer, CFAbsoluteTimeGetCurrent() + .04);
-  anim_step();
+  @autoreleasepool {
+    if (g_link_timer) CFRunLoopTimerSetNextFireDate(g_link_timer, CFAbsoluteTimeGetCurrent() + .04);
+    anim_step();
+  }
 }
 @end
-static void on_link_timer(CFRunLoopTimerRef t, void *x) { anim_step(); }
+static void on_link_timer(CFRunLoopTimerRef t, void *x) { @autoreleasepool { anim_step(); } }
 void mac_anim_clock(void) {
   bool want = core_animating();
   if (want == (g_link_timer != NULL)) return;
@@ -2634,8 +2791,10 @@ typedef struct {
 static void mac_ext_invoke_main(void *ctx) {
   MacExtMainCall *c = (MacExtMainCall *)ctx;
   if (!c) return;
-  if (g_main_mw.doc) mac_drain_pending();
-  if (c->fn) c->fn(c->ud);
+  @autoreleasepool {
+    if (g_main_mw.doc) mac_drain_pending();
+    if (c->fn) c->fn(c->ud);
+  }
   free(c);
 }
 static void *mac_ext_root_view(void) { return (__bridge void *)g_doc; }

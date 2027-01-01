@@ -250,7 +250,7 @@ static void on_js_dispose(void);
 static void spawn_thread(void *p) {
   pthread_attr_t a;
   pthread_attr_init(&a);
-  pthread_attr_setstacksize(&a, 8 << 20);
+  pthread_attr_setstacksize(&a, 2 << 20);
   kuaw_ext_set_js_lifecycle(on_js_quiesce, on_js_dispose);
   if (pthread_create(&g_js_thr, &a, js_thread_main, p) == 0) g_js_thr_started = true;
   pthread_attr_destroy(&a);
@@ -260,7 +260,7 @@ static void spawn_thread(void *p) {
   pthread_t t;
   pthread_attr_t a;
   pthread_attr_init(&a);
-  pthread_attr_setstacksize(&a, 8 << 20);
+  pthread_attr_setstacksize(&a, 2 << 20);
   pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
   pthread_create(&t, &a, js_thread_main, p);
   pthread_attr_destroy(&a);

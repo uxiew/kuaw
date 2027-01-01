@@ -632,8 +632,11 @@ static void tv_draw_cursor(TermView *v, void *g, float x0, float y0, const TvCel
 
 static void tv_paint(void *ud, void *g, const float box[4], const float dirty[4], float alpha) {
   TermView *v = (TermView *)ud;
+  float fx0 = fmaxf(box[0], dirty[0]), fy0 = fmaxf(box[1], dirty[1]);
+  float fx1 = fminf(box[0] + box[2], dirty[0] + dirty[2]), fy1 = fminf(box[1] + box[3], dirty[1] + dirty[3]);
+  if (fx1 <= fx0 || fy1 <= fy0) return;
   plat_surface_set_font(v->font);
-  plat_surface_fill(g, box[0], box[1], box[2], box[3], tv_fade(v->bg, alpha));
+  plat_surface_fill(g, fx0, fy0, fx1 - fx0, fy1 - fy0, tv_fade(v->bg, alpha));
   if (v->ch <= 0 || ghostty_render_state_get(v->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &v->rows) != GHOSTTY_SUCCESS) return;
   float sub = (v->smooth_scroll && v->bar_h > 0.f) ? v->sub_y : 0.f;
   float x = box[0] + v->pad, top = box[1] + v->pad;
@@ -662,7 +665,7 @@ static void tv_paint(void *ud, void *g, const float box[4], const float dirty[4]
     plat_surface_fill(g, box[0] + box[2] - 6, box[1] + v->bar_y, 4, v->bar_h, tv_fade(v->fg, .38f * ba * alpha));
   }
   // 在这里盖而不是让应用在上面叠一层半透明的框：有底色的浮动框会拦住点击，压暗的窗格就点不动了
-  if (v->dim > 0) plat_surface_fill(g, box[0], box[1], box[2], box[3], tv_fade(v->bg, v->dim * alpha));
+  if (v->dim > 0) plat_surface_fill(g, fx0, fy0, fx1 - fx0, fy1 - fy0, tv_fade(v->bg, v->dim * alpha));
 }
 
 // ---------- 尺寸与焦点 ----------

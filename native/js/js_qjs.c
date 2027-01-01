@@ -5,9 +5,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__) && !defined(__SANITIZE_ADDRESS__)
+#if !defined(__has_feature) || !__has_feature(address_sanitizer)
+#include <malloc/malloc.h>
+#define KUAW_HAS_MALLOC_RELIEF 1
+#endif
+#endif
+
+static void kuaw_malloc_relief(void) {
+#ifdef KUAW_HAS_MALLOC_RELIEF
+  malloc_zone_pressure_relief(NULL, 0);
+#endif
+}
 
 static JSContext *ctx;
 static JSRuntime *rt;
+static uint64_t g_last_idle_gc_ns;
+static uint32_t g_dirty_calls_since_gc;
 
 #ifdef KUAW_WITH_EXT
 static int qjs_interrupt_cb(JSContext *c, void *opaque) {
@@ -457,6 +471,7 @@ static void release_ext_pin(uint32_t req_id) {
 
 static double qjs_call_method(const char *name, int n, JSValue *a) {
   double d = -1;
+  g_dirty_calls_since_gc++;
   JSValue g = JS_GetGlobalObject(ctx), k = JS_GetPropertyStr(ctx, g, "kuaw"), f = JS_GetPropertyStr(ctx, k, name);
   if (JS_IsFunction(ctx, f)) {
     JSValue r = JS_Call(ctx, f, k, n, a);
@@ -489,7 +504,8 @@ static bool qjs_init(void) {
   };
   rt = JS_NewRuntime();
   if (!rt) return false;
-  JS_SetMaxStackSize(rt, 4 << 20);
+  JS_SetMaxStackSize(rt, 2 << 20);
+  JS_SetGCThreshold(rt, 1536 * 1024);
   JS_SetHostPromiseRejectionTracker(rt, rejected, NULL);
 #ifdef KUAW_WITH_EXT
   JS_SetInterruptHandler(rt, qjs_interrupt_cb, NULL);
@@ -511,10 +527,28 @@ static bool qjs_eval_bundle(const char *src, size_t len, const char *mod_name) {
     JS_FreeValue(ctx, p);
     p = JS_Throw(ctx, r);
   }
-  return !failed(p);
+  bool ok = !failed(p);
+  if (ok && rt) {
+    JS_RunGC(rt);
+    kuaw_malloc_relief();
+    g_last_idle_gc_ns = kuaw_now();
+    g_dirty_calls_since_gc = 0;
+  }
+  return ok;
 }
 
-static double qjs_call_ontimer(void) { return qjs_call_method("ontimer", 0, NULL); }
+static double qjs_call_ontimer(void) {
+  double d = qjs_call_method("ontimer", 0, NULL);
+  if (d < 0.0 && g_dirty_calls_since_gc >= 64 && rt) {
+    uint64_t now = kuaw_now();
+    if (now > g_last_idle_gc_ns && now - g_last_idle_gc_ns >= 15000000000ull) {
+      JS_RunGC(rt);
+      g_last_idle_gc_ns = now;
+      g_dirty_calls_since_gc = 0;
+    }
+  }
+  return d;
+}
 
 static void qjs_call_onevent(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
   JSValue a[4] = {JS_NewUint32(ctx, kind), JS_NewUint32(ctx, node), JS_NewUint32(ctx, seq), JS_NewStringLen(ctx, s, n)};

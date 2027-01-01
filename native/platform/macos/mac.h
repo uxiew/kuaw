@@ -5,7 +5,7 @@
 #endif
 #import <IOSurface/IOSurfaceObjC.h>
 // 每个窗口一份：系统窗口、画布、输入框控件，挂在 KWin.plat 上。下面的 g_win、g_doc 这些名字说的都是当前窗口（g_kw）的
-#define CANVAS_MAX 3 // 屏幕上一张、正在画一张；系统还没放手上一张时才会用到第三张
+#define CANVAS_MAX 2 // 默认常驻单张前台 IOSurface（小脏区原地绘制）；仅整窗动画或前台被合成器占用时按需启用第二张并在静止 0.5s 后回收
 #define CANVAS_STALE 8
 typedef struct {
   uint32_t batches, full_batches;
