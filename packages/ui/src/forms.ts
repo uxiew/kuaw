@@ -44,8 +44,6 @@ export const UiButton = /* @__PURE__ */ defineComponent({
   emits: ['click'],
   slots: Object as SlotsType<{ default?: Record<string, never> }>,
   setup(p, { emit, slots }) {
-    const btnRef = ref<NodeHandle | null>(null);
-    const anim = useAnimate();
     return () => {
       ensureUiTokens();
       const m = SIZE_METRICS[p.size];
@@ -98,7 +96,6 @@ export const UiButton = /* @__PURE__ */ defineComponent({
       }
       if (p.trailingIcon) children.push(h(UiIcon, { name: p.trailingIcon, size: m.icon, class: iconToneCls }));
       return h('view', {
-        ref: btnRef,
         role: 'button',
         ariaLabel: p.ariaLabel ?? p.label,
         class: `row items-center justify-center gap-${m.gap} px-${m.px} h-${m.h} rounded-${m.radius} ${vCls} ${p.block ? 'grow' : ''} ${p.class ?? ''}`,
@@ -106,12 +103,7 @@ export const UiButton = /* @__PURE__ */ defineComponent({
         hoverClass: off ? undefined : (p.hoverClass ?? hCls),
         activeClass: off ? undefined : (p.activeClass ?? aCls),
         onClick: (e: ClickEvent) => {
-          if (!off) {
-            if (getMotionProfile() !== 'off') {
-              void anim(btnRef, { from: { scale: 0.965 }, to: { scale: 1 }, duration: 135, easing: 'spring' });
-            }
-            emit('click', e);
-          }
+          if (!off) emit('click', e);
         },
       }, children);
     };
@@ -243,17 +235,17 @@ export const Switch = /* @__PURE__ */ defineComponent({
     watch(
       () => p.modelValue,
       (now, was) => {
-        if (now === was || getMotionProfile() === 'off') return;
+        const prof = getMotionProfile();
+        if (now === was || prof === 'off') return;
         const travel = p.size === 'sm' ? 12 : 16;
-        void nextTick(() => {
-          void anim(knobRef, {
-            from: { x: now ? -travel : travel, scale: 0.92 },
-            to: { x: 0, scale: 1 },
-            duration: 185,
-            easing: 'spring',
-          });
+        void anim(knobRef, {
+          from: { x: now ? -travel : travel },
+          to: { x: 0 },
+          duration: prof === 'natural' ? 185 : 145,
+          easing: 'ease-out',
         });
       },
+      { flush: 'post' },
     );
     const toggle = () => {
       if (p.disabled) return;

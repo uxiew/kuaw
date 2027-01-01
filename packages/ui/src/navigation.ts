@@ -1,7 +1,7 @@
 // @kuaw/ui 导航与视图切换组件族：
 // Tabs (TabsList / TabsTrigger / TabsContent) / SegmentedControl / Toggle / ToggleGroup / Breadcrumb。
 import {
-  computed, defineComponent, h, inject, nextTick, provide, ref, shallowRef, watch,
+  computed, defineComponent, h, inject, nextTick, onMounted, provide, queuePostFlushCb, ref, shallowRef, watch,
   type FunctionalComponent, type InjectionKey, type PropType, type SlotsType, type VNode, type VNodeChild,
 } from '@vue/runtime-core';
 import { getMotionProfile, type StyleProps } from '@kuaw/runtime';
@@ -10,13 +10,32 @@ import { Badge } from './display.ts';
 import { UiIcon, type UiIconName } from './icons.ts';
 import { ensureUiTokens, SIZE_METRICS, type UiSize } from './tokens.ts';
 
+interface PillBox {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+function glideDuration(base = 155): number {
+  const prof = getMotionProfile();
+  if (prof === 'off') return 0;
+  return prof === 'natural' ? Math.round(base * 1.32) : base;
+}
+
 interface TabsCtx {
   readonly active: () => string;
   readonly select: (val: string) => void;
   readonly register: (val: string, disabled?: boolean) => void;
   readonly step: (from: string, dir: 1 | -1) => void;
-  readonly recordTriggerX: (val: string, x: number) => void;
-  readonly lastActiveX: () => number | null;
+  readonly bindTrigger: (val: string, el: NodeHandle | null) => void;
+  readonly syncLayout: () => void;
+  readonly hasIndicator: () => boolean;
+  readonly switchTick: () => number;
+  readonly attachList: (
+    measureAll: () => Promise<Map<string, PillBox> | null>,
+    glideTo: (box: PillBox, animate: boolean) => void,
+  ) => void;
 }
 
 const TABS_KEY: InjectionKey<TabsCtx> = Symbol('kuaw-ui-tabs');
@@ -33,18 +52,78 @@ export const Tabs = /* @__PURE__ */ defineComponent({
   slots: Object as SlotsType<{ default?: Record<string, never> }>,
   setup(p, { emit, slots }) {
     const inner = shallowRef(p.defaultValue);
+    const indicatorReady = shallowRef(false);
+    const switchedCount = shallowRef(0);
     const items: { val: string; disabled?: boolean }[] = [];
-    const triggerXs = new Map<string, number>();
-    let prevActiveX: number | null = null;
+    const triggerHandles = new Map<string, NodeHandle>();
+    let cachedBoxes = new Map<string, PillBox>();
+    let listMeasure: (() => Promise<Map<string, PillBox> | null>) | null = null;
+    let listGlide: ((box: PillBox, animate: boolean) => void) | null = null;
+    let measuring = false;
+
     const active = () => (p.modelValue !== undefined ? p.modelValue : inner.value);
+
+    const refreshBoxes = async (snapActive: boolean) => {
+      if (!listMeasure || measuring) return;
+      measuring = true;
+      try {
+        const boxes = await listMeasure();
+        if (!boxes) return;
+        cachedBoxes = boxes;
+        const curBox = boxes.get(active());
+        if (curBox && listGlide) {
+          if (!indicatorReady.value) {
+            indicatorReady.value = true;
+            queuePostFlushCb(() => listGlide?.(curBox, false));
+          } else if (snapActive) {
+            listGlide(curBox, false);
+          }
+        }
+      } finally {
+        measuring = false;
+      }
+    };
+
+    const moveIndicatorTo = (val: string) => {
+      const nextBox = cachedBoxes.get(val);
+      if (nextBox && indicatorReady.value && listGlide) {
+        queuePostFlushCb(() => listGlide?.(nextBox, getMotionProfile() !== 'off'));
+        void nextTick(() => refreshBoxes(false));
+      } else {
+        void nextTick(async () => {
+          if (!listMeasure) return;
+          const boxes = await listMeasure();
+          if (!boxes) return;
+          cachedBoxes = boxes;
+          const hit = boxes.get(active());
+          if (hit && listGlide) {
+            const wasReady = indicatorReady.value;
+            indicatorReady.value = true;
+            queuePostFlushCb(() => listGlide?.(hit, wasReady && getMotionProfile() !== 'off'));
+          }
+        });
+      }
+    };
+
     const select = (val: string) => {
       const curVal = active();
       if (val === curVal) return;
-      prevActiveX = triggerXs.get(curVal) ?? null;
+      switchedCount.value++;
       if (p.modelValue === undefined) inner.value = val;
       emit('update:modelValue', val);
       emit('change', val);
+      moveIndicatorTo(val);
     };
+
+    watch(
+      () => p.modelValue,
+      (now, old) => {
+        if (now !== undefined && old !== undefined && now !== old) {
+          moveIndicatorTo(now);
+        }
+      },
+    );
+
     const register = (val: string, disabled?: boolean) => {
       const hit = items.find(x => x.val === val);
       if (hit) hit.disabled = disabled;
@@ -57,9 +136,53 @@ export const Tabs = /* @__PURE__ */ defineComponent({
       const next = enabled[(cur + dir + enabled.length) % enabled.length];
       if (next) select(next.val);
     };
-    const recordTriggerX = (val: string, x: number) => { triggerXs.set(val, x); };
-    const lastActiveX = () => prevActiveX;
-    provide(TABS_KEY, { active, select, register, step, recordTriggerX, lastActiveX });
+    const bindTrigger = (val: string, el: NodeHandle | null) => {
+      if (el) triggerHandles.set(val, el);
+      else triggerHandles.delete(val);
+    };
+    const syncLayout = () => {
+      void nextTick(() => refreshBoxes(!indicatorReady.value));
+    };
+    const attachList = (
+       _measureFn: () => Promise<Map<string, PillBox> | null>,
+      glideFn: (box: PillBox, animate: boolean) => void,
+    ) => {
+      listMeasure = async () => {
+        const entries = [...triggerHandles.entries()];
+        if (!entries.length) return null;
+        const baseMap = await _measureFn();
+        if (!baseMap) return null;
+        const listOrigin = baseMap.get('__list__');
+        if (!listOrigin) return null;
+        const measured = await Promise.all(entries.map(async ([k, hdl]) => [k, await hdl.measure()] as const));
+        const out = new Map<string, PillBox>();
+        for (const [k, r] of measured) {
+          if (r && r.width > 0 && r.height > 0) {
+            out.set(k, {
+              x: Math.round(r.x - listOrigin.x),
+              y: Math.round(r.y - listOrigin.y),
+              w: Math.round(r.width),
+              h: Math.round(r.height),
+            });
+          }
+        }
+        return out;
+      };
+      listGlide = glideFn;
+      syncLayout();
+    };
+
+    provide(TABS_KEY, {
+      active,
+      select,
+      register,
+      step,
+      bindTrigger,
+      syncLayout,
+      hasIndicator: () => indicatorReady.value,
+      switchTick: () => switchedCount.value,
+      attachList,
+    });
     return () => h('view', { class: `col gap-10 ${p.class ?? ''}`, style: p.style }, slots.default?.());
   },
 });
@@ -72,11 +195,60 @@ export const TabsList = /* @__PURE__ */ defineComponent({
   },
   slots: Object as SlotsType<{ default?: Record<string, never> }>,
   setup(p, { slots }) {
-    return () =>
-      h('view', {
-        class: `row items-center gap-4 p-3 rounded-7 bg-control border-1 border-line ${p.class ?? ''}`,
+    const ctx = inject(TABS_KEY, null);
+    const listRef = ref<NodeHandle | null>(null);
+    const indicatorRef = ref<NodeHandle | null>(null);
+    const pillBox = shallowRef<PillBox | null>(null);
+    const anim = useAnimate();
+    let lastBox: PillBox | null = null;
+
+    onMounted(() => {
+      ctx?.attachList(
+        async () => {
+          const lr = await listRef.value?.measure();
+          if (!lr || lr.width <= 0) return null;
+          return new Map([['__list__', { x: lr.x, y: lr.y, w: lr.width, h: lr.height }]]);
+        },
+        (box, animate) => {
+          const prev = lastBox;
+          lastBox = box;
+          pillBox.value = box;
+          queuePostFlushCb(() => {
+            if (!indicatorRef.value) return;
+            const dur = animate && prev ? glideDuration(155) : 0;
+            void anim(indicatorRef, {
+              from: { x: prev ? prev.x : box.x, width: prev ? prev.w : box.w },
+              to: { x: box.x, width: box.w },
+              fromCurrent: animate && Boolean(prev),
+              duration: dur,
+              easing: 'ease-out',
+              hold: true,
+              force: dur === 0,
+            });
+          });
+        },
+      );
+    });
+
+    return () => {
+      const box = pillBox.value;
+      return h('view', {
+        ref: listRef,
+        class: `relative row items-center gap-2 p-3 rounded-8 bg-control border-1 border-line ${p.class ?? ''}`,
         style: p.style,
-      }, slots.default?.());
+      }, [
+        ctx?.hasIndicator() && box
+          ? h('view', {
+              key: '__tabs_pill__',
+              ref: indicatorRef,
+              ariaHidden: true,
+              class: 'absolute rounded-6 bg-panel border-1 border-line shadow-sm',
+              style: { left: 0, top: box.y, width: box.w, height: box.h, zIndex: 0 },
+            })
+          : null,
+        ...(slots.default?.() ?? []),
+      ]);
+    };
   },
 });
 
@@ -95,48 +267,26 @@ export const TabsTrigger = /* @__PURE__ */ defineComponent({
   slots: Object as SlotsType<{ default?: Record<string, never> }>,
   setup(p, { emit, slots }) {
     const ctx = inject(TABS_KEY, null);
-    const pillRef = ref<NodeHandle | null>(null);
-    const anim = useAnimate();
-
-    const cachePos = () => {
-      void pillRef.value?.measure().then(r => {
-        if (r) ctx?.recordTriggerX(p.value, r.x);
-      });
-    };
-
-    watch(
-      () => ctx?.active(),
-      nowVal => {
-        void nextTick(async () => {
-          const rect = await pillRef.value?.measure();
-          if (rect) ctx?.recordTriggerX(p.value, rect.x);
-          if (nowVal === p.value && rect && getMotionProfile() !== 'off') {
-            const fromX = ctx?.lastActiveX();
-            if (fromX !== null && fromX !== undefined && Math.abs(fromX - rect.x) > 2) {
-              const delta = Math.max(-180, Math.min(180, fromX - rect.x));
-              void anim(pillRef, { from: { x: delta }, to: { x: 0 }, duration: 190, easing: 'spring' });
-            }
-          }
-        });
-      },
-      { flush: 'post' },
-    );
+    onMounted(() => ctx?.syncLayout());
 
     return () => {
       ctx?.register(p.value, p.disabled);
       const isAct = ctx?.active() === p.value;
-      void nextTick(cachePos);
+      const useStaticPill = isAct && !ctx?.hasIndicator();
       const cls = p.disabled
         ? 'text-muted'
         : isAct
-          ? 'bg-panel border-1 border-line bold text-text'
+          ? `${useStaticPill ? 'bg-panel border-1 border-line ' : ''}bold text-text`
           : 'text-muted';
       return h('view', {
-        ref: pillRef,
+        ref: (el: unknown) => {
+          ctx?.bindTrigger(p.value, el && typeof (el as NodeHandle).measure === 'function' ? (el as NodeHandle) : null);
+        },
         role: 'button',
         ariaLabel: p.label ?? p.value,
-        class: `row items-center gap-6 px-10 h-26 rounded-5 ${cls} ${p.class ?? ''}`,
-        hoverClass: p.disabled || isAct ? undefined : 'bg-panel text-text',
+        class: `row items-center gap-6 px-10 h-26 rounded-6 ${cls} ${p.class ?? ''}`,
+        style: { zIndex: 1 },
+        hoverClass: p.disabled || isAct ? undefined : 'text-text',
         onClick: (e: ClickEvent) => {
           e.stopPropagation();
           if (!p.disabled) ctx?.select(p.value);
@@ -176,9 +326,27 @@ export const TabsContent = /* @__PURE__ */ defineComponent({
   slots: Object as SlotsType<{ default?: Record<string, never> }>,
   setup(p, { slots }) {
     const ctx = inject(TABS_KEY, null);
+    const contentRef = ref<NodeHandle | null>(null);
+    const anim = useAnimate();
+    let lastAnimatedTick = 0;
+
     return () => {
       if (ctx && ctx.active() !== p.value) return null;
-      return h('view', { class: `col ${p.class ?? ''}`, style: p.style }, slots.default?.());
+      const tick = ctx?.switchTick() ?? 0;
+      if (tick > 0 && tick !== lastAnimatedTick) {
+        lastAnimatedTick = tick;
+        queuePostFlushCb(() => {
+          if (contentRef.value && getMotionProfile() !== 'off') {
+            void anim(contentRef, {
+              from: { opacity: 0.42, y: 3 },
+              to: { opacity: 1, y: 0 },
+              duration: glideDuration(120),
+              easing: 'ease-out',
+            });
+          }
+        });
+      }
+      return h('view', { ref: contentRef, class: `col ${p.class ?? ''}`, style: p.style }, slots.default?.());
     };
   },
 });
@@ -203,69 +371,150 @@ const SegmentedControlImpl = /* @__PURE__ */ defineComponent({
   name: 'SegmentedControl',
   props: ['modelValue', 'options', 'size', 'block', 'class', 'style', 'ariaLabel', 'onUpdate:modelValue', 'onChange'] as any,
   setup(p: SegmentedControlProps<any>) {
+    const trackRef = ref<NodeHandle | null>(null);
+    const indicatorRef = ref<NodeHandle | null>(null);
     const segRefs = new Map<string, NodeHandle>();
-    const segXs = new Map<string, number>();
-    let prevActiveX: number | null = null;
+    const indicatorReady = shallowRef(false);
+    const pillBox = shallowRef<PillBox | null>(null);
     const anim = useAnimate();
+    let cachedBoxes = new Map<string, PillBox>();
+    let lastBox: PillBox | null = null;
+    let measuring = false;
 
-    const syncPositions = () => {
-      for (const [k, node] of segRefs) {
-        void node.measure().then(r => { if (r) segXs.set(k, r.x); });
+    const applyGlide = (box: PillBox, animate: boolean) => {
+      const prev = lastBox;
+      lastBox = box;
+      pillBox.value = box;
+      queuePostFlushCb(() => {
+        if (!indicatorRef.value) return;
+        const dur = animate && prev ? glideDuration(150) : 0;
+        void anim(indicatorRef, {
+          from: { x: prev ? prev.x : box.x, width: prev ? prev.w : box.w },
+          to: { x: box.x, width: box.w },
+          fromCurrent: animate && Boolean(prev),
+          duration: dur,
+          easing: 'ease-out',
+          hold: true,
+          force: dur === 0,
+        });
+      });
+    };
+
+    const measureBoxes = async (): Promise<Map<string, PillBox> | null> => {
+      const tr = await trackRef.value?.measure();
+      if (!tr || tr.width <= 0) return null;
+      const entries = [...segRefs.entries()];
+      const measured = await Promise.all(entries.map(async ([k, hdl]) => [k, await hdl.measure()] as const));
+      const out = new Map<string, PillBox>();
+      for (const [k, r] of measured) {
+        if (r && r.width > 0 && r.height > 0) {
+          out.set(k, {
+            x: Math.round(r.x - tr.x),
+            y: Math.round(r.y - tr.y),
+            w: Math.round(r.width),
+            h: Math.round(r.height),
+          });
+        }
+      }
+      return out;
+    };
+
+    const syncPositions = async (snapActive: boolean) => {
+      if (measuring) return;
+      measuring = true;
+      try {
+        const boxes = await measureBoxes();
+        if (!boxes) return;
+        cachedBoxes = boxes;
+        const cur = boxes.get(String(p.modelValue));
+        if (cur) {
+          if (!indicatorReady.value) {
+            indicatorReady.value = true;
+            applyGlide(cur, false);
+          } else if (snapActive) {
+            applyGlide(cur, false);
+          }
+        }
+      } finally {
+        measuring = false;
       }
     };
+
+    onMounted(() => {
+      void nextTick(() => syncPositions(true));
+    });
 
     watch(
       () => String(p.modelValue),
       (nowKey, oldKey) => {
         if (nowKey === oldKey) return;
-        const fromX = prevActiveX ?? segXs.get(oldKey) ?? null;
-        void nextTick(async () => {
-          syncPositions();
-          const target = segRefs.get(nowKey);
-          const rect = await target?.measure();
-          if (rect) segXs.set(nowKey, rect.x);
-          if (target && rect && fromX !== null && Math.abs(fromX - rect.x) > 2 && getMotionProfile() !== 'off') {
-            const delta = Math.max(-220, Math.min(220, fromX - rect.x));
-            void anim(target, { from: { x: delta }, to: { x: 0 }, duration: 190, easing: 'spring' });
-          }
-        });
+        const nextBox = cachedBoxes.get(nowKey);
+        if (nextBox && indicatorReady.value) {
+          applyGlide(nextBox, getMotionProfile() !== 'off');
+          void nextTick(() => syncPositions(false));
+        } else {
+          void nextTick(async () => {
+            const boxes = await measureBoxes();
+            if (!boxes) return;
+            cachedBoxes = boxes;
+            const hit = boxes.get(String(p.modelValue));
+            if (hit) {
+              const wasReady = indicatorReady.value;
+              indicatorReady.value = true;
+              applyGlide(hit, wasReady && getMotionProfile() !== 'off');
+            }
+          });
+        }
       },
-      { flush: 'post' },
     );
 
     const pick = (opt: SegmentOption<any>) => {
       if (opt.disabled || opt.value === p.modelValue) return;
-      prevActiveX = segXs.get(String(p.modelValue)) ?? null;
       p['onUpdate:modelValue']?.(opt.value);
       p.onChange?.(opt.value);
     };
+
     return () => {
       const m = SIZE_METRICS[p.size ?? 'sm'];
       const innerH = Math.max(18, m.h - 4);
-      void nextTick(syncPositions);
+      const box = pillBox.value;
       return h('view', {
+        ref: trackRef,
         ariaLabel: p.ariaLabel,
-        class: `row items-center gap-2 p-2 rounded-${m.radius + 1} bg-control border-1 border-line ${p.block ? 'grow' : ''} ${p.class ?? ''}`,
+        class: `relative row items-center gap-2 p-2 rounded-${m.radius + 1} bg-control border-1 border-line ${p.block ? 'grow' : ''} ${p.class ?? ''}`,
         style: p.style,
-      }, p.options.map(opt => {
-        const active = opt.value === p.modelValue;
-        const k = String(opt.value);
-        return h('view', {
-          key: k,
-          ref: (el: any) => {
-            if (el && typeof el.measure === 'function') segRefs.set(k, el as NodeHandle);
-            else segRefs.delete(k);
-          },
-          role: 'button',
-          ariaLabel: opt.label,
-          class: `row items-center justify-center gap-5 px-${m.px} h-${innerH} rounded-${m.radius} ${p.block ? 'grow' : ''} ${active ? 'bg-panel border-1 border-line' : ''}`,
-          hoverClass: opt.disabled || active ? undefined : 'bg-panel',
-          onClick: (e: ClickEvent) => { e.stopPropagation(); pick(opt); },
-        }, [
-          opt.icon ? h(UiIcon, { name: opt.icon, size: m.icon - 1, class: active ? 'text-accent' : 'text-muted' }) : null,
-          h('text', { class: `text-${m.font} ${active ? 'bold text-text' : 'text-muted'}` }, opt.label),
-        ]);
-      }));
+      }, [
+        indicatorReady.value && box
+          ? h('view', {
+              key: '__seg_pill__',
+              ref: indicatorRef,
+              ariaHidden: true,
+              class: `absolute rounded-${m.radius} bg-panel border-1 border-line shadow-sm`,
+              style: { left: 0, top: box.y, width: box.w, height: box.h, zIndex: 0 },
+            })
+          : null,
+        ...p.options.map(opt => {
+          const active = opt.value === p.modelValue;
+          const useStatic = active && !indicatorReady.value;
+          const k = String(opt.value);
+          return h('view', {
+            key: k,
+            ref: (el: any) => {
+              if (el && typeof el.measure === 'function') segRefs.set(k, el as NodeHandle);
+              else segRefs.delete(k);
+            },
+            role: 'button',
+            ariaLabel: opt.label,
+            class: `row items-center justify-center gap-5 px-${m.px} h-${innerH} rounded-${m.radius} ${p.block ? 'grow' : ''} ${useStatic ? 'bg-panel border-1 border-line' : ''}`,
+            style: { zIndex: 1 },
+            hoverClass: opt.disabled || active ? undefined : 'text-text',
+            onClick: (e: ClickEvent) => { e.stopPropagation(); pick(opt); },
+          }, [
+            opt.icon ? h(UiIcon, { name: opt.icon, size: m.icon - 1, class: active ? 'text-accent' : 'text-muted' }) : null,
+            h('text', { class: `text-${m.font} ${active ? 'bold text-text' : 'text-muted'}` }, opt.label),
+          ]);
+        }),
+      ]);
     };
   },
 });

@@ -421,8 +421,9 @@ export const CommandPalette = /* @__PURE__ */ defineComponent({
         width: p.width,
         showClose: false,
         autoFocus: false,
-        transition: 'pop',
-        duration: { enter: 155, leave: 105 },
+        transition: 'scale',
+        duration: { enter: 145, leave: 105 },
+        easing: 'ease-out',
         class: 'col gap-0 p-0 rounded-10 border-1 border-line bg-panel',
         'onUpdate:open': (v: boolean) => { if (!v) close(); },
       }, {
@@ -505,8 +506,8 @@ export const Sheet = /* @__PURE__ */ defineComponent({
         closeOnBackdrop: p.closeOnBackdrop,
         closeOnEscape: p.closeOnEscape,
         transition: preset,
-        duration: { enter: 210, leave: 140 },
-        easing: 'spring',
+        duration: { enter: 185, leave: 130 },
+        easing: 'ease-out',
         'onUpdate:open': (v: boolean) => { if (!v) close(); },
       }, {
         default: () =>
@@ -678,8 +679,8 @@ export const ToastHost = /* @__PURE__ */ defineComponent({
               return h(KuawTransition, {
                 key: t.id,
                 preset: 'slide-up',
-                easing: 'spring',
-                duration: 190,
+                easing: 'ease-out',
+                duration: 165,
                 appear: true,
               }, {
                 default: () =>

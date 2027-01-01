@@ -1,6 +1,6 @@
 // @kuaw/ui 跨平台沉浸式原生窗口顶栏与快捷键序列提示浮层组件（对标 Superlogical Rex / huacnlee Nex）：
 // - <WindowDragRegion>：空白顶栏拖拽区，移动 >= 2px 立即接管操作系统原生窗口移动（performWindowDragWithEvent / WM_NCLBUTTONDOWN），原地双击切换最大化/还原；
-// - <WindowTitlebar>：自动适配 macOS hiddenInset 红绿灯左侧安全间距（非全屏 74px）与 Windows/Linux 无边框窗口右上角最小化/最大化/关闭按钮；
+// - <WindowTitlebar>：自动适配 macOS hiddenInset 红绿灯左侧安全间距（非全屏 78px）与 Windows/Linux 无边框窗口右上角最小化/最大化/关闭按钮；
 // - <KeySequenceHud>：which-key 风格前缀键序列与模态按键（如 Ctrl+B / Resize Mode）实时提示胶囊。
 import { defineComponent, h, type PropType, type SlotsType } from '@vue/runtime-core';
 import {
@@ -66,15 +66,17 @@ export const WindowDragRegion = /* @__PURE__ */ defineComponent({
 export const WindowTitlebar = /* @__PURE__ */ defineComponent({
   name: 'WindowTitlebar',
   props: {
-    height: { type: Number, default: 38 },
+    height: { type: Number, default: 40 },
     /** 窗口标题栏原生样式（传入时自动决定 macOS 红绿灯避让与 Windows/Linux 无边框控制按钮） */
     titlebarStyle: { type: String as PropType<WindowTitlebarStyle>, default: undefined },
     /** 当前是否启用了沉浸式标题栏（macOS hiddenInset / Windows & Linux frameless） */
     immersive: { type: Boolean, default: true },
-    /** 当前窗口是否处于全屏态（全屏时 macOS 红绿灯收起，无需左侧 74px 避让留白） */
+    /** 当前窗口是否处于全屏态（全屏时 macOS 红绿灯收起，无需左侧 78px 避让留白） */
     fullscreen: { type: Boolean, default: false },
     /** Windows / Linux 无边框模式下是否渲染右侧窗口控制按钮组 */
     showWindowControls: { type: Boolean, default: true },
+    /** 是否显示外框线（沉浸式一体顶栏可设为 false） */
+    bordered: { type: Boolean, default: true },
     onCloseWindow: { type: Function as PropType<() => void>, default: undefined },
     class: { type: null as unknown as PropType<any>, default: undefined },
     style: { type: Object as PropType<StyleProps>, default: undefined },
@@ -101,9 +103,10 @@ export const WindowTitlebar = /* @__PURE__ */ defineComponent({
       const showControls = p.titlebarStyle
         ? p.titlebarStyle === 'frameless' && p.showWindowControls
         : effImmersive && p.showWindowControls;
-      const leftPad = isMac && effImmersive && !p.fullscreen ? 74 : 10;
+      const leftPad = isMac && effImmersive && !p.fullscreen ? 78 : 10;
+      const borderCls = p.bordered ? 'border-1 border-line' : 'border-0';
       return h('view', {
-        class: `row items-center justify-between gap-6 pr-8 bg-panel border-1 border-line ${p.class ?? ''}`,
+        class: `row items-center justify-between gap-6 pr-10 bg-panel ${borderCls} ${p.class ?? ''}`,
         style: { height: p.height, paddingLeft: leftPad, ...p.style },
       }, [
         h('view', { class: 'row items-center gap-6 grow' }, [
@@ -183,8 +186,8 @@ export const KeySequenceHud = /* @__PURE__ */ defineComponent({
         backdrop: false,
         closeOnEscape: false,
         transition: 'slide-up',
-        duration: { enter: 160, leave: 105 },
-        easing: 'spring',
+        duration: { enter: 150, leave: 105 },
+        easing: 'ease-out',
       }, {
         default: () =>
           h('view', {

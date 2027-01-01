@@ -1733,6 +1733,18 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
             g_win.titlebarAppearsTransparent = NO;
             g_win.titleVisibility = NSWindowTitleVisible;
           }
+          if (b == WIN_TITLEBAR_HIDDEN_INSET) {
+            if (!g_win.toolbar) {
+              NSToolbar *tb = [[NSToolbar alloc] initWithIdentifier:@"kuaw.unified.tb"];
+              tb.showsBaselineSeparator = NO;
+              g_win.toolbar = tb;
+            }
+            if ([g_win respondsToSelector:@selector(setToolbarStyle:)]) {
+              g_win.toolbarStyle = NSWindowToolbarStyleUnified;
+            }
+          } else if (g_win.toolbar) {
+            g_win.toolbar = nil;
+          }
           BOOL hideBtns = (b == WIN_TITLEBAR_FRAMELESS);
           [g_win standardWindowButton:NSWindowCloseButton].hidden = hideBtns;
           [g_win standardWindowButton:NSWindowMiniaturizeButton].hidden = hideBtns;
