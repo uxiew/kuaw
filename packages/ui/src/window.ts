@@ -103,7 +103,7 @@ export const WindowTitlebar = /* @__PURE__ */ defineComponent({
       const showControls = p.titlebarStyle
         ? p.titlebarStyle === 'frameless' && p.showWindowControls
         : effImmersive && p.showWindowControls;
-      const leftPad = isMac && effImmersive && !p.fullscreen ? 78 : 10;
+      const leftPad = isMac && effImmersive && !p.fullscreen ? 80 : 10;
       const borderCls = p.bordered ? 'border-1 border-line' : 'border-0';
       return h('view', {
         class: `row items-center justify-between gap-6 pr-10 bg-panel ${borderCls} ${p.class ?? ''}`,

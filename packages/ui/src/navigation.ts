@@ -17,10 +17,10 @@ interface PillBox {
   readonly h: number;
 }
 
-function glideDuration(base = 155): number {
+function glideDuration(base = 195): number {
   const prof = getMotionProfile();
   if (prof === 'off') return 0;
-  return prof === 'natural' ? Math.round(base * 1.32) : base;
+  return prof === 'natural' ? Math.round(base * 1.3) : base;
 }
 
 interface TabsCtx {
@@ -59,9 +59,15 @@ export const Tabs = /* @__PURE__ */ defineComponent({
     let cachedBoxes = new Map<string, PillBox>();
     let listMeasure: (() => Promise<Map<string, PillBox> | null>) | null = null;
     let listGlide: ((box: PillBox, animate: boolean) => void) | null = null;
+    let appliedBox: PillBox | null = null;
     let measuring = false;
 
     const active = () => (p.modelValue !== undefined ? p.modelValue : inner.value);
+
+    const applyPill = (box: PillBox, animate: boolean) => {
+      appliedBox = box;
+      listGlide?.(box, animate);
+    };
 
     const refreshBoxes = async (snapActive: boolean) => {
       if (!listMeasure || measuring) return;
@@ -74,9 +80,15 @@ export const Tabs = /* @__PURE__ */ defineComponent({
         if (curBox && listGlide) {
           if (!indicatorReady.value) {
             indicatorReady.value = true;
-            queuePostFlushCb(() => listGlide?.(curBox, false));
+            queuePostFlushCb(() => applyPill(curBox, false));
           } else if (snapActive) {
-            listGlide(curBox, false);
+            applyPill(curBox, false);
+          } else if (
+            !appliedBox ||
+            Math.abs(appliedBox.x - curBox.x) >= 1 ||
+            Math.abs(appliedBox.w - curBox.w) >= 1
+          ) {
+            applyPill(curBox, getMotionProfile() !== 'off');
           }
         }
       } finally {
@@ -87,7 +99,7 @@ export const Tabs = /* @__PURE__ */ defineComponent({
     const moveIndicatorTo = (val: string) => {
       const nextBox = cachedBoxes.get(val);
       if (nextBox && indicatorReady.value && listGlide) {
-        queuePostFlushCb(() => listGlide?.(nextBox, getMotionProfile() !== 'off'));
+        queuePostFlushCb(() => applyPill(nextBox, getMotionProfile() !== 'off'));
         void nextTick(() => refreshBoxes(false));
       } else {
         void nextTick(async () => {
@@ -99,7 +111,7 @@ export const Tabs = /* @__PURE__ */ defineComponent({
           if (hit && listGlide) {
             const wasReady = indicatorReady.value;
             indicatorReady.value = true;
-            queuePostFlushCb(() => listGlide?.(hit, wasReady && getMotionProfile() !== 'off'));
+            queuePostFlushCb(() => applyPill(hit, wasReady && getMotionProfile() !== 'off'));
           }
         });
       }
@@ -215,7 +227,7 @@ export const TabsList = /* @__PURE__ */ defineComponent({
           pillBox.value = box;
           queuePostFlushCb(() => {
             if (!indicatorRef.value) return;
-            const dur = animate && prev ? glideDuration(155) : 0;
+            const dur = animate && prev ? glideDuration(195) : 0;
             void anim(indicatorRef, {
               from: { x: prev ? prev.x : box.x, width: prev ? prev.w : box.w },
               to: { x: box.x, width: box.w },
@@ -276,7 +288,7 @@ export const TabsTrigger = /* @__PURE__ */ defineComponent({
       const cls = p.disabled
         ? 'text-muted'
         : isAct
-          ? `${useStaticPill ? 'bg-panel border-1 border-line ' : ''}bold text-text`
+          ? `${useStaticPill ? 'bg-panel border-1 border-line ' : ''}text-text`
           : 'text-muted';
       return h('view', {
         ref: (el: unknown) => {
@@ -284,7 +296,7 @@ export const TabsTrigger = /* @__PURE__ */ defineComponent({
         },
         role: 'button',
         ariaLabel: p.label ?? p.value,
-        class: `row items-center gap-6 px-10 h-26 rounded-6 ${cls} ${p.class ?? ''}`,
+        class: `row items-center gap-6 px-11 h-26 rounded-6 ${cls} ${p.class ?? ''}`,
         style: { zIndex: 1 },
         hoverClass: p.disabled || isAct ? undefined : 'text-text',
         onClick: (e: ClickEvent) => {
@@ -297,7 +309,7 @@ export const TabsTrigger = /* @__PURE__ */ defineComponent({
         },
       }, [
         p.icon ? h(UiIcon, { name: p.icon, size: 13, class: isAct ? 'text-accent' : 'text-muted' }) : null,
-        h('text', { class: `text-12 ${isAct ? 'bold text-text' : 'text-muted'}` }, [p.label ?? slots.default?.()]),
+        h('text', { class: `text-12 ${isAct ? 'text-text' : 'text-muted'}` }, [p.label ?? slots.default?.()]),
         p.badge ? h(Badge, { label: p.badge, tone: isAct ? 'accent' : 'neutral' }) : null,
         p.closable
           ? h('view', {
@@ -338,9 +350,9 @@ export const TabsContent = /* @__PURE__ */ defineComponent({
         queuePostFlushCb(() => {
           if (contentRef.value && getMotionProfile() !== 'off') {
             void anim(contentRef, {
-              from: { opacity: 0.42, y: 3 },
-              to: { opacity: 1, y: 0 },
-              duration: glideDuration(120),
+              from: { opacity: 0.72 },
+              to: { opacity: 1 },
+              duration: glideDuration(135),
               easing: 'ease-out',
             });
           }
@@ -387,7 +399,7 @@ const SegmentedControlImpl = /* @__PURE__ */ defineComponent({
       pillBox.value = box;
       queuePostFlushCb(() => {
         if (!indicatorRef.value) return;
-        const dur = animate && prev ? glideDuration(150) : 0;
+        const dur = animate && prev ? glideDuration(185) : 0;
         void anim(indicatorRef, {
           from: { x: prev ? prev.x : box.x, width: prev ? prev.w : box.w },
           to: { x: box.x, width: box.w },
@@ -433,6 +445,8 @@ const SegmentedControlImpl = /* @__PURE__ */ defineComponent({
             applyGlide(cur, false);
           } else if (snapActive) {
             applyGlide(cur, false);
+          } else if (!lastBox || Math.abs(lastBox.x - cur.x) >= 1 || Math.abs(lastBox.w - cur.w) >= 1) {
+            applyGlide(cur, getMotionProfile() !== 'off');
           }
         }
       } finally {
@@ -511,7 +525,7 @@ const SegmentedControlImpl = /* @__PURE__ */ defineComponent({
             onClick: (e: ClickEvent) => { e.stopPropagation(); pick(opt); },
           }, [
             opt.icon ? h(UiIcon, { name: opt.icon, size: m.icon - 1, class: active ? 'text-accent' : 'text-muted' }) : null,
-            h('text', { class: `text-${m.font} ${active ? 'bold text-text' : 'text-muted'}` }, opt.label),
+            h('text', { class: `text-${m.font} ${active ? 'text-text' : 'text-muted'}` }, opt.label),
           ]);
         }),
       ]);
