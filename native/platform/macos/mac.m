@@ -21,7 +21,7 @@ MacWin g_main_mw = {MW_START};
 #define g_active_secure (mw()->active_secure)
 FrameInfo g_fi;
 uint32_t g_frames, g_rejects, g_draws;
-static bool g_switching;
+static bool g_switching, g_in_mac_render;
 
 static NSTextField *active_tf(void) { return g_active_secure && g_secure ? g_secure : g_edit; }
 NSTextView *mac_editor(void) { return (NSTextView *)active_tf().currentEditor; }
@@ -749,11 +749,35 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
   }
   return NO;
 }
-- (void)windowDidResize:(NSNotification *)n { mac_render(); }
-- (void)windowDidExitFullScreen:(NSNotification *)n {
+- (void)windowDidResize:(NSNotification *)n {
+  if (!g_in_mac_render) mac_render();
+}
+- (void)windowDidEndLiveResize:(NSNotification *)n {
   HERE;
   mac_sync_traffic_lights(mw());
+}
+- (void)windowWillEnterFullScreen:(NSNotification *)n {
+  HERE;
+  mw()->fs_transition = true;
+}
+- (void)windowDidEnterFullScreen:(NSNotification *)n {
+  HERE;
+  mw()->fs_transition = false;
   mac_render();
+}
+- (void)windowWillExitFullScreen:(NSNotification *)n {
+  HERE;
+  mw()->fs_transition = true;
+}
+- (void)windowDidExitFullScreen:(NSNotification *)n {
+  HERE;
+  MacWin *m = mw();
+  m->fs_transition = false;
+  mac_sync_traffic_lights(m);
+  mac_render();
+  dispatch_async(dispatch_get_main_queue(), ^{
+    mac_sync_traffic_lights(m);
+  });
 }
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { // 拖到另一块屏幕：只有这个窗口换缩放
   {
@@ -1671,15 +1695,27 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
       }
       if (a == WIN_OP_MAXIMIZE) {
         g_logical_max = true;
-        if (g_win && !headless_mode() && !g_win.isZoomed) [g_win zoom:nil];
+        MacWin *m = mw();
+        NSWindow *win = g_win;
+        if (win && !headless_mode()) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (!win.isZoomed) [win zoom:nil];
+            mac_sync_traffic_lights(m);
+          });
+        }
         host_emit(EV_REPLY, req_id, 1, "", 0);
         return;
       }
       if (a == WIN_OP_RESTORE) {
         g_logical_max = false;
-        if (g_win && !headless_mode()) {
-          if (g_win.isMiniaturized) [g_win deminiaturize:nil];
-          else if (g_win.isZoomed) [g_win zoom:nil];
+        MacWin *m = mw();
+        NSWindow *win = g_win;
+        if (win && !headless_mode()) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (win.isMiniaturized) [win deminiaturize:nil];
+            else if (win.isZoomed) [win zoom:nil];
+            mac_sync_traffic_lights(m);
+          });
         }
         host_emit(EV_REPLY, req_id, 1, "", 0);
         return;
@@ -1766,7 +1802,13 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
         bool cur = headless_mode() ? g_logical_full : (g_win && (g_win.styleMask & NSWindowStyleMaskFullScreen) != 0);
         bool want = (b == 2u) ? !cur : (b == 1u);
         g_logical_full = want;
-        if (g_win && !headless_mode() && want != cur) [g_win toggleFullScreen:nil];
+        NSWindow *win = g_win;
+        if (win && !headless_mode() && want != cur) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            bool now_fs = (win.styleMask & NSWindowStyleMaskFullScreen) != 0;
+            if (want != now_fs) [win toggleFullScreen:nil];
+          });
+        }
         host_emit(EV_REPLY, req_id, 1, "", 0);
         return;
       }
@@ -1986,7 +2028,7 @@ static NSMenu *menu(void) {
 @end
 // 原生红绿灯（_NSThemeWidget）垂直居中与水平定位：不挂载假 NSToolbar（保留标准圆角且零安全区偏移），直接调整系统 NSTitlebarContainerView 与三颗原生控制按钮坐标
 static void mac_sync_traffic_lights(MacWin *m) {
-  if (!m || !m->win || st_spy) return;
+  if (!m || !m->win || st_spy || m->syncing_tl || m->fs_transition) return;
   NSWindow *win = m->win;
   if ((win.styleMask & NSWindowStyleMaskFullScreen) != 0) return;
   NSButton *bClose = [win standardWindowButton:NSWindowCloseButton];
@@ -1996,7 +2038,9 @@ static void mac_sync_traffic_lights(MacWin *m) {
   NSView *tbView = bClose.superview;
   NSView *tbCont = tbView ? tbView.superview : nil;
   NSView *theme = tbCont ? tbCont.superview : nil;
-  if (m->tb_orig_h <= 0.f && tbCont) {
+  if (!tbView || !tbCont || tbCont.window != win || (win.contentView && theme != win.contentView.superview)) return;
+  m->syncing_tl = true;
+  if (m->tb_orig_h <= 0.f) {
     m->tb_orig_h = (float)tbCont.frame.size.height;
     m->tb_orig_x = (float)bClose.frame.origin.x;
     m->tb_orig_y = (float)bClose.frame.origin.y;
@@ -2007,7 +2051,12 @@ static void mac_sync_traffic_lights(MacWin *m) {
   bClose.hidden = hideBtns;
   if (bMin) bMin.hidden = hideBtns;
   if (bZoom) bZoom.hidden = hideBtns;
-  if (hideBtns || !tbView || !tbCont || m->tb_orig_h <= 0.f) return;
+  if (hideBtns || m->tb_orig_h <= 0.f) {
+    m->syncing_tl = false;
+    return;
+  }
+  tbCont.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+  tbView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   CGFloat barH = (m->titlebar == WIN_TITLEBAR_HIDDEN_INSET) ? MAX(24.0, (CGFloat)m->tb_h) : (CGFloat)m->tb_orig_h;
   CGFloat leftX = (m->titlebar == WIN_TITLEBAR_HIDDEN_INSET) ? MAX(6.0, (CGFloat)m->tb_x) : (CGFloat)m->tb_orig_x;
   CGFloat pitch = m->tb_pitch > 0.f ? (CGFloat)m->tb_pitch : 20.0;
@@ -2040,6 +2089,7 @@ static void mac_sync_traffic_lights(MacWin *m) {
     }
   }
   if (changed) [tbView updateTrackingAreas];
+  m->syncing_tl = false;
 }
 // 给当前窗口建系统窗口和里面的视图。at：第几个窗口
 static void win_make(uint32_t at, NSString *title, CGFloat w, CGFloat h, bool visible) {
@@ -2467,6 +2517,8 @@ static void show_now(void) {
   }
 }
 void mac_render(void) {
+  if (g_in_mac_render) return;
+  g_in_mac_render = true;
   g_measured = 0;
   bool laid = false;
   double lay = 0, draw = 0;
@@ -2486,7 +2538,6 @@ void mac_render(void) {
     }
 #endif
     match_theme();
-    mac_sync_traffic_lights(mw());
     lay += ms(t);
     t = kuaw_now();
     [(KView *)g_doc stale];
@@ -2497,6 +2548,7 @@ void mac_render(void) {
   g_fi.measured = g_measured;
   g_fi.layout_ms = lay;
   g_fi.draw_ms = draw;
+  g_in_mac_render = false;
   mac_anim_clock();
 }
 // ---------- 动画时钟：有动画才走，播完就停，平时一次都不唤醒 ----------

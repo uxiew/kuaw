@@ -9,7 +9,7 @@ import {
   flushPersistedState, readPersistedValue, usePersistedState, useWindowPersist, writePersistedValue,
   type PersistedStateOptions, type PersistedWindowState, type WindowPersistHandle, type WindowPersistOptions,
 } from './persist.ts';
-import { createAppWith } from './renderer.ts';
+import { createAppWith, vShow } from './renderer.ts';
 import { Terminal, type TerminalHandle, type TerminalProps } from './terminal.ts';
 import { useGlobalHotkey, useTray, type GlobalHotkeyOptions, type UseTrayConfig } from './tray.ts';
 import { useViewport, type SafeInsets, type ViewportState } from './viewport.ts';
@@ -38,7 +38,7 @@ export {
   Button, Dialog, flushPersistedState, Icon, ICONS, Image, Input, KUAW_MODAL_SCOPE, KuawTransition, Overlay, overlayRoot, Popover,
   readPersistedValue, RichText, ScrollView, Select, Span, Split, Svg, Terminal, Text, Tooltip, Transition,
   useAnimate, useAppLifecycle, useFileDrop, useGlobalHotkey, useHotkey, usePersistedState, useTray, useViewport, useWindowPersist,
-  useWindow, View, VirtualList, VirtualTable, WebView, Window, writePersistedValue,
+  useWindow, View, VirtualList, VirtualTable, vShow, WebView, Window, writePersistedValue,
 };
 export type {
   Animate, AnimateTarget, AriaRole, BaseProps, ButtonProps, ClickEvent, Column, ColumnPin, ContextEvent, DelimitedExportOptions, DelimitedFormat,
