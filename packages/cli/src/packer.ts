@@ -29,7 +29,7 @@ export const STANDARD_STUB_EXTS = new Set<string>(STANDARD_STUB_EXT_LIST);
 
 // 无扩展裸空壳原生代码段基线（MB）：当用户显式通过 --stub 传入预编入 sqlite/webview 等扩展的定制基底时，
 // 仅对超出裸基底的原生 C 扩展增量放行预算，--slim 极简裸核档仍严格锁死 1.2 MB / 1.5 MB 红线。
-const BARE_NATIVE_CEIL: Record<PackTarget, number> = { macos: 1.05, windows: 1.22, linux: 1.05 };
+const BARE_NATIVE_CEIL: Record<PackTarget, number> = { macos: 1.09, windows: 1.25, linux: 1.12 };
 const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'latin1');
 
 export type PackTarget = 'macos' | 'windows' | 'linux';

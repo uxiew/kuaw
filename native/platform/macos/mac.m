@@ -42,6 +42,10 @@ static CTFontRef font(float size, bool bold, bool mono) {
 #include "../cg_pen.h"
 #include "../apple_ws.h"
 
+void plat_frame(void) {
+  if (g_doc) mac_render();
+}
+
 // ---------- 自绘表面的画笔 ----------
 #ifdef KUAW_WITH_EXT
 static char g_surf_family[128];
@@ -88,10 +92,8 @@ static CTFontRef surf_custom_font(float size, bool bold) {
   }
   return cache[bold][i] ?: font(size, bold, true);
 }
-#endif
 static CTFontRef surface_font(float size, uint32_t flags) {
   static CTFontRef slant[2][128]; // 系统等宽字体没有斜体，用切变代替
-#ifdef KUAW_WITH_EXT
   static uint32_t slant_gen;
   if (slant_gen != g_surf_font_gen) {
     for (int b = 0; b < 2; b++)
@@ -100,9 +102,6 @@ static CTFontRef surface_font(float size, uint32_t flags) {
     slant_gen = g_surf_font_gen;
   }
   CTFontRef up = surf_custom_font(size, (flags & SURF_BOLD) != 0);
-#else
-  CTFontRef up = font(size, (flags & SURF_BOLD) != 0, true);
-#endif
   if (!(flags & SURF_ITALIC)) return up;
   int b = (flags & SURF_BOLD) != 0, i = MIN(127, MAX(1, (int)size));
   CGAffineTransform m = CGAffineTransformMake(1, 0, .2, 1, 0, 0);
@@ -127,11 +126,7 @@ static CTFontRef symbol_font(float size) {
   return cache[i];
 }
 void plat_surface_cell(float size, float *w, float *h) {
-#ifdef KUAW_WITH_EXT
   CTFontRef f = surf_custom_font(size, false);
-#else
-  CTFontRef f = font(size, false, true);
-#endif
   UniChar m = 'M';
   CGGlyph g = 0;
   CGSize adv = {0, 0};
@@ -141,19 +136,14 @@ void plat_surface_cell(float size, float *w, float *h) {
   *w = (float)(round(adv.width * k) / k); // 对齐到物理像素，否则每列的字清晰度不一样
   *h = (float)ceil(CTFontGetAscent(f) + CTFontGetDescent(f) + CTFontGetLeading(f));
 }
-void plat_frame(void) {
-  if (g_doc) mac_render();
-}
 void plat_surface_fill(void *g, float x, float y, float w, float h, uint32_t rgba) {
   if (!(rgba & 255)) return;
   CGContextSetFillColorWithColor(g, color(rgba));
   CGContextFillRect(g, CGRectMake(x, y, w, h));
 }
-#ifdef KUAW_WITH_EXT
 void plat_surface_blit(void *g, float x, float y, float w, float h, const uint32_t *argb_premul, uint32_t px_w, uint32_t px_h, uint32_t stride_px, float alpha) {
   cg_surface_blit(g, x, y, w, h, argb_premul, px_w, px_h, stride_px, alpha);
 }
-#endif
 typedef struct {
   uint32_t cp;
   uint16_t size_i;
@@ -186,10 +176,7 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
   CTFontRef f = surface_font(size, flags);
   uint16_t size_i = (uint16_t)MIN(127, MAX(1, (int)size));
   uint16_t style_key = (uint16_t)(flags & (SURF_BOLD | SURF_ITALIC));
-  uint32_t cur_gen = 1;
-#ifdef KUAW_WITH_EXT
-  cur_gen = g_surf_font_gen;
-#endif
+  uint32_t cur_gen = g_surf_font_gen;
   CGFloat base = y + ceil(CTFontGetAscent(f));
   CGContextSaveGState(c);
   CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
@@ -319,6 +306,7 @@ void plat_surface_text(void *g, float x, float y, const char *s, uint32_t n, flo
   if (flags & SURF_UNDERLINE) plat_surface_fill(g, x, (float)base + 2, right - x, 1, rgba);
   if (flags & SURF_STRIKE) plat_surface_fill(g, x, (float)(base - CTFontGetXHeight(f) / 2), right - x, 1, rgba);
 }
+#endif
 
 // ---------- 无障碍 ----------
 @interface KAxNode : NSAccessibilityElement
@@ -385,12 +373,14 @@ static void mac_malloc_relief(void) {
 #endif
 }
 static void on_canvas_idle(CFRunLoopTimerRef t, void *x) {
+  (void)t;
   @autoreleasepool {
     MacWin *m = x;
-    bool dropped = false;
+    bool relief = m->need_relief;
+    m->need_relief = false;
     for (int i = 0; i < CANVAS_MAX; i++)
-      if (i != m->front && m->surf[i]) { canvas_drop(m, i); dropped = true; }
-    if (dropped) mac_malloc_relief();
+      if (i != m->front && m->surf[i]) { canvas_drop(m, i); relief = true; }
+    if (relief) mac_malloc_relief();
   }
 }
 static bool canvas_make(int i) {
@@ -420,20 +410,6 @@ static bool canvas_make(int i) {
   cv_stale[i][0] = NSMakeRect(0, 0, cv_w / cv_scale, cv_h / cv_scale);
   return true;
 }
-static void canvas_mark(int i, NSRect r) {
-  uint32_t n = cv_nstale[i];
-  if (n < CANVAS_STALE) cv_stale[i][cv_nstale[i]++] = r;
-  else cv_stale[i][n - 1] = NSUnionRect(cv_stale[i][n - 1], r);
-}
-static void canvas_copy(int from, int to, NSRect r) {
-  size_t x0 = (size_t)MAX(0., floor(NSMinX(r) * cv_scale)), y0 = (size_t)MAX(0., floor(NSMinY(r) * cv_scale));
-  size_t x1 = MIN(cv_w, (size_t)MAX(0., ceil(NSMaxX(r) * cv_scale))), y1 = MIN(cv_h, (size_t)MAX(0., ceil(NSMaxY(r) * cv_scale)));
-  if (x1 <= x0) return;
-  size_t sb = (size_t)cv_surf[from].bytesPerRow, db = (size_t)cv_surf[to].bytesPerRow;
-  const uint8_t *s = cv_surf[from].baseAddress;
-  uint8_t *d = cv_surf[to].baseAddress;
-  for (size_t y = y0; y < y1; y++) memcpy(d + y * db + x0 * 4, s + y * sb + x0 * 4, (x1 - x0) * 4);
-}
 static NSPoint canvas_origin(void) { return [g_canvas convertPoint:NSZeroPoint fromView:g_doc]; }
 static bool canvas_outdated(void) { // 窗口大小、缩放、整页滚动位置变了，旧画面不能再局部修补
   NSSize z = g_canvas.bounds.size;
@@ -447,40 +423,23 @@ static void canvas_present(const KDamage *dmg) {
   if (!pw || !ph) return;
   bool full = dmg->full || canvas_outdated();
   if (pw != cv_w || ph != cv_h || k != cv_scale) {
-    for (int i = 0; i < CANVAS_MAX; i++) canvas_drop(mw(), i); // 屏幕上那张由图层继续留着，换上新的才放
+    if (g_canvas) g_canvas.layer.contents = nil;
+    for (int i = 0; i < CANVAS_MAX; i++) canvas_drop(mw(), i);
     cv_front = -1;
     cv_w = pw;
     cv_h = ph;
     cv_scale = k;
+    mw()->need_relief = true;
   }
   cv_org = canvas_origin();
-  double dmg_area = 0.0, win_area = MAX(1.0, (double)z.width * (double)z.height);
-  if (!full) {
-    for (uint32_t i = 0; i < dmg->count; i++)
-      dmg_area += (double)MAX(0.f, dmg->rects[i][2]) * (double)MAX(0.f, dmg->rects[i][3]);
-  }
-  int to = -1;
-  // 小面积局部脏区（光标闪烁、滑行、单行输出、按钮悬停 <= 25% 面积）直接在前台 IOSurface 原地锁定微秒级修补，
-  // 因为 WindowServer 持有 CALayer.contents 期间 s.inUse 恒为 YES，原地锁定并递增 seed 可彻底省去常驻第 2 张整窗 IOSurface (16~31 MB) 与整窗拷贝
-  if (!full && cv_front >= 0 && cv_surf[cv_front] && dmg_area <= win_area * 0.25) {
-    to = cv_front;
-  }
+  int to = (cv_front >= 0 && cv_surf[cv_front]) ? cv_front : -1;
   for (int i = 0; i < CANVAS_MAX && to < 0; i++)
-    if (i != cv_front && cv_surf[i] && !cv_surf[i].inUse) to = i;
-  for (int i = 0; i < CANVAS_MAX && to < 0; i++)
-    if (i != cv_front && !cv_surf[i] && canvas_make(i)) to = i;
-  if (to < 0) to = (cv_front + 1) % CANVAS_MAX;
-  if (!cv_surf[to]) return;
+    if (!cv_surf[i] && canvas_make(i)) to = i;
+  if (to < 0 || !cv_surf[to]) return;
   IOSurface *s = cv_surf[to];
   CGContextRef c = cv_ctx[to];
   bool inplace = (to == cv_front);
   [s lockWithOptions:0 seed:nil];
-  if (!inplace && !full && cv_nstale[to]) {
-    IOSurface *was = cv_surf[cv_front];
-    [was lockWithOptions:kIOSurfaceLockReadOnly seed:nil];
-    for (uint32_t i = 0; i < cv_nstale[to]; i++) canvas_copy(cv_front, to, cv_stale[to][i]);
-    [was unlockWithOptions:kIOSurfaceLockReadOnly seed:nil];
-  }
   cv_nstale[to] = 0;
   NSRect whole = NSMakeRect(0, 0, z.width, z.height);
   for (uint32_t i = 0; i < (full ? 1u : dmg->count); i++) {
@@ -492,8 +451,6 @@ static void canvas_present(const KDamage *dmg) {
     CGContextTranslateCTM(c, cv_org.x, cv_org.y);
     if (g_cap) paint(c, NSOffsetRect(r, -cv_org.x, -cv_org.y));
     CGContextRestoreGState(c);
-    for (int j = 0; j < CANVAS_MAX; j++)
-      if (j != to && cv_surf[j]) canvas_mark(j, r);
   }
   [s unlockWithOptions:0 seed:nil];
   cv_front = to;
@@ -504,15 +461,14 @@ static void canvas_present(const KDamage *dmg) {
   g_canvas.layer.contents = s;
   [CATransaction commit];
   g_draws++;
-  bool has_back = false;
-  for (int j = 0; j < CANVAS_MAX; j++)
-    if (j != cv_front && cv_surf[j]) has_back = true;
-  if (has_back) {
+  if (mw()->need_relief) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (!cv_idle) {
-      cv_idle = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, on_canvas_idle, &(CFRunLoopTimerContext){.info = mw()});
+      cv_idle = CFRunLoopTimerCreate(NULL, now + .5, 1e9, 0, 0, on_canvas_idle, &(CFRunLoopTimerContext){.info = mw()});
       CFRunLoopAddTimer(CFRunLoopGetMain(), cv_idle, kCFRunLoopCommonModes);
+    } else if (CFRunLoopTimerGetNextFireDate(cv_idle) > now + 5.0 || CFRunLoopTimerGetNextFireDate(cv_idle) <= now) {
+      CFRunLoopTimerSetNextFireDate(cv_idle, now + .5);
     }
-    CFRunLoopTimerSetNextFireDate(cv_idle, CFAbsoluteTimeGetCurrent() + .5);
   }
 }
 @interface KCanvas : NSView
@@ -1084,6 +1040,10 @@ void mac_win_front(void) {
   g_logical_vis = true;
   if (!g_win || headless_mode()) return;
   if (g_win.isMiniaturized) [g_win deminiaturize:nil];
+  if (mw()->front < 0 && g_doc) {
+    core_damage_all();
+    mac_render();
+  }
   [g_win makeKeyAndOrderFront:nil];
   [NSApp activateIgnoringOtherApps:YES];
 }
@@ -1296,7 +1256,14 @@ static uint32_t mac_carbon_mods(uint32_t m) {
 static bool mac_should_close(NSWindow *sender) {
   if (!g_force_quit && (g_tray_flags & (TRAY_ENABLE | TRAY_CLOSE_HIDE)) == (TRAY_ENABLE | TRAY_CLOSE_HIDE)) {
     g_logical_vis = false;
-    if (!headless_mode()) [sender orderOut:nil];
+    if (!headless_mode()) {
+      [sender orderOut:nil];
+      MacWin *m = mw();
+      for (int i = 0; i < CANVAS_MAX; i++) canvas_drop(m, i);
+      m->front = -1;
+      if (m->canvas) m->canvas.layer.contents = nil;
+      mac_malloc_relief();
+    }
     host_emit(EV_TRAY, 0, TRAY_EV_CLOSE_HIDE, "", 0);
     return false;
   }
@@ -2315,9 +2282,18 @@ void mac_open(const char *title, int w, int h, bool visible) {
   [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
     core_set_reduce_motion(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
   }];
+  [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
+    (void)x;
+    if (!st_spy && !headless_mode()) host_emit(EV_LIFECYCLE, 0, LIFE_INACTIVE, "inactive", 8);
+  }];
+  [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
+    (void)x;
+    if (!st_spy && !headless_mode()) host_emit(EV_LIFECYCLE, 0, LIFE_ACTIVE, "active", 6);
+  }];
 #ifdef KUAW_WITH_EXT
   [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *x) {
     (void)x;
+    if (!st_spy && !headless_mode()) host_emit(EV_LIFECYCLE, 0, LIFE_BACKGROUND, "background", 10);
     kuaw_ext_shutdown();
   }];
 #endif

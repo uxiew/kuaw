@@ -5,7 +5,7 @@
 #endif
 #import <IOSurface/IOSurfaceObjC.h>
 // 每个窗口一份：系统窗口、画布、输入框控件，挂在 KWin.plat 上。下面的 g_win、g_doc 这些名字说的都是当前窗口（g_kw）的
-#define CANVAS_MAX 2 // 默认常驻单张前台 IOSurface（小脏区原地绘制）；仅整窗动画或前台被合成器占用时按需启用第二张并在静止 0.5s 后回收
+#define CANVAS_MAX 1 // 严格单张前台 IOSurface 原地增量/整窗绘制（零双缓冲 16~31 MB 峰值膨胀）
 #define CANVAS_STALE 8
 typedef struct {
   uint32_t batches, full_batches;
@@ -22,7 +22,7 @@ typedef struct {
   NSString *marked; // 自绘表面里正在组的拼音。输入框的归系统控件管，不在这里
   id scroll_watch;
   uint32_t marked_for, titlebar, bg_rgba;
-  bool active_secure, was_multi, logical_vis, logical_max, logical_full, has_logical_pos, logical_topmost, inc_on, fs_transition, syncing_tl;
+  bool active_secure, was_multi, logical_vis, logical_max, logical_full, has_logical_pos, logical_topmost, inc_on, fs_transition, syncing_tl, need_relief;
   float logical_x, logical_y, min_w, min_h, tb_h, tb_x, tb_orig_h, tb_orig_x, tb_orig_y, tb_pitch;
   int dark, front; // dark：上一次按页面底色判断出来的深浅，-1 = 还没判断过，或者要重新刷一遍。front：屏幕上是哪张画布
   IOSurface *surf[CANVAS_MAX];

@@ -554,6 +554,7 @@ bool core_ax_press(uint32_t id);                   // 执行无障碍默认动�
 bool kuaw_inflate(const uint8_t *src, size_t n, uint8_t *dst, size_t want); // 解 deflate，正好解出 want 字节才算成功
 char *kuaw_unpack_js(const uint8_t *b, size_t n, size_t *len);              // 解开程序里压缩存放的 JS（调用方 free）；坏了返回 NULL
 const PackInfo *pack_load(void);                   // O(1) 读取 kuaw pack 注入到可执行文件内的 JS 包与窗口元数据；无则返回 NULL
+void pack_drop_js(void);                           // JS 引擎完成源码编译后释放 PackInfo.js 常驻缓冲，保留窗口元数据
 #ifdef KUAW_WITH_EXT
 uint32_t pack_extract_plugins(char specs[][1024], uint32_t max_specs); // 解压并按 SHA-256 校验单文件内嵌动态扩展（KUAWEXT1）
 #endif

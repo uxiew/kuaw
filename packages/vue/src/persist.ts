@@ -3,7 +3,7 @@
 // - 提供 readPersistedValue / writePersistedValue / flushPersistedState / usePersistedState / useWindowPersist。
 import { getCurrentScope, onScopeDispose, ref, watch, type Ref } from '@vue/runtime-core';
 import {
-  fs, getWindowBounds, maximizeWindow, onTrayEvent, setWindowBounds,
+  fs, getWindowBounds, maximizeWindow, onAppLifecycle, onTrayEvent, setWindowBounds,
   type WindowBounds,
 } from '@kuaw/runtime';
 import { useViewport } from './viewport.ts';
@@ -17,6 +17,17 @@ interface AppPersistBucket {
 }
 
 const buckets = new Map<string, AppPersistBucket>();
+let lifeHooked = false;
+
+function ensureLifecycleFlushHook(): void {
+  if (lifeHooked) return;
+  lifeHooked = true;
+  onAppLifecycle(ev => {
+    if (ev.state === 'inactive' || ev.state === 'background') {
+      flushPersistedState();
+    }
+  });
+}
 
 function joinDataFile(dir: string, leaf: string): string {
   const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
@@ -53,8 +64,7 @@ function flushBucket(b: AppPersistBucket): boolean {
     b.timer = null;
   }
   if (!b.dirty) return true;
-  if (!fs.mkdir(b.dir)) return false;
-  const ok = fs.writeText(b.file, `${JSON.stringify(b.data, null, 2)}\n`);
+  const ok = fs.writeAtomic(b.file, `${JSON.stringify(b.data, null, 2)}\n`);
   if (ok) b.dirty = false;
   return ok;
 }
@@ -79,6 +89,7 @@ export function readPersistedValue<T = unknown>(key: string, appName = 'kuaw'): 
 
 /** 写入键值并按 20 ms 防抖合并落盘（避免 120Hz 拖拽分栏或缩放窗口时产生高频磁盘 I/O） */
 export function writePersistedValue<T = unknown>(key: string, value: T | undefined, appName = 'kuaw'): void {
+  ensureLifecycleFlushHook();
   const b = getBucket(appName);
   if (value === undefined) delete b.data[key];
   else b.data[key] = value;

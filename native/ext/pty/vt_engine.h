@@ -589,8 +589,10 @@ static bool vt_init(PtyPane *p, int cols, int rows, int scrollback) {
   p->rows = rows;
   pty_buf_init(&p->reply, 64);
 
-  // 字节上限默认只有 1 万字节，不放开的话行数设多少都没用
-  size_t max_lines = (size_t)scrollback, max_bytes = (size_t)64 << 20, osc_max = 2048;
+  // 字节上限默认只有 1 万字节，不放开的话行数设多少都没用；按回滚行数等比设上限（默认 3000 行 -> 6 MB），避免多窗格狂刷超长日志时单窗格膨胀到 64 MB
+  size_t max_lines = (size_t)scrollback, max_bytes = max_lines * 2048u, osc_max = 2048;
+  if (max_bytes < ((size_t)4 << 20)) max_bytes = (size_t)4 << 20;
+  if (max_bytes > ((size_t)48 << 20)) max_bytes = (size_t)48 << 20;
   uint64_t no_images = 0; // 还画不了图片，关掉它，程序探测到不支持就会退回文字
   const struct { GhosttyTerminalOption opt; const void *val; } opts[] = {
     {GHOSTTY_TERMINAL_OPT_USERDATA, p},

@@ -32,34 +32,56 @@ function sanitizeNamespace(ns: string): string {
   return clean || 'preferences';
 }
 
+interface SharedStorageFile {
+  data: Record<string, unknown> | null;
+  readonly listeners: Set<(changedKey: string | null) => void>;
+}
+
+const sharedFiles = new Map<string, SharedStorageFile>();
+
+function getSharedFile(filePath: string): SharedStorageFile {
+  let hit = sharedFiles.get(filePath);
+  if (!hit) {
+    hit = { data: null, listeners: new Set() };
+    sharedFiles.set(filePath, hit);
+  }
+  return hit;
+}
+
 export function createStorage(options?: StorageOptions): KvStorage {
   const ns = sanitizeNamespace(options?.namespace ?? 'preferences');
   const filePath = options?.filePath?.trim() || joinPath(fs.dataDir(options?.appName ?? 'kuaw'), `${ns}.json`);
   const defaults = options?.defaults ? { ...options.defaults } : {};
-  const listeners = new Set<(changedKey: string | null) => void>();
-  let cache: Record<string, unknown> = {};
-  let loaded = false;
+  const shared = getSharedFile(filePath);
 
-  const ensureLoaded = () => {
-    if (loaded) return;
-    loaded = true;
-    cache = { ...defaults };
-    const raw = fs.readText(filePath);
-    if (!raw) return;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        cache = { ...defaults, ...(parsed as Record<string, unknown>) };
+  const ensureLoaded = (): Record<string, unknown> => {
+    if (shared.data === null) {
+      shared.data = {};
+      const raw = fs.readText(filePath);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            shared.data = { ...(parsed as Record<string, unknown>) };
+          }
+        } catch {
+          // 损坏的旧文件保留在内存中回退至 defaults，下次 set 时由 writeAtomic 原子修复
+        }
       }
-    } catch {
-      // 损坏的旧文件保留在内存中回退至 defaults，下次 set 时由 writeAtomic 原子修复
     }
+    for (const [k, v] of Object.entries(defaults)) {
+      if (!Object.prototype.hasOwnProperty.call(shared.data, k) || shared.data[k] === undefined) {
+        shared.data[k] = v;
+      }
+    }
+    return shared.data;
   };
 
   const persist = (changedKey: string | null): boolean => {
+    const cache = ensureLoaded();
     const ok = fs.writeAtomic(filePath, `${JSON.stringify(cache, null, 2)}\n`, true); // 应用会往里存命令行、令牌之类的，同机的别人不该读得到
     if (ok) {
-      for (const fn of [...listeners]) fn(changedKey);
+      for (const fn of [...shared.listeners]) fn(changedKey);
     }
     return ok;
   };
@@ -67,7 +89,7 @@ export function createStorage(options?: StorageOptions): KvStorage {
   return {
     filePath,
     get<T = unknown>(key: string, fallback?: T): T | undefined {
-      ensureLoaded();
+      const cache = ensureLoaded();
       if (Object.prototype.hasOwnProperty.call(cache, key) && cache[key] !== undefined) {
         return cache[key] as T;
       }
@@ -75,7 +97,7 @@ export function createStorage(options?: StorageOptions): KvStorage {
     },
     set<T = unknown>(key: string, value: T): boolean {
       if (!key) return false;
-      ensureLoaded();
+      const cache = ensureLoaded();
       if (value === undefined) {
         delete cache[key];
       } else {
@@ -84,11 +106,11 @@ export function createStorage(options?: StorageOptions): KvStorage {
       return persist(key);
     },
     has(key: string): boolean {
-      ensureLoaded();
+      const cache = ensureLoaded();
       return Object.prototype.hasOwnProperty.call(cache, key) && cache[key] !== undefined;
     },
     delete(key: string): boolean {
-      ensureLoaded();
+      const cache = ensureLoaded();
       if (!Object.prototype.hasOwnProperty.call(cache, key)) return false;
       delete cache[key];
       if (Object.prototype.hasOwnProperty.call(defaults, key)) {
@@ -97,26 +119,24 @@ export function createStorage(options?: StorageOptions): KvStorage {
       return persist(key);
     },
     clear(): boolean {
-      loaded = true;
-      cache = { ...defaults };
+      shared.data = { ...defaults };
       return persist(null);
     },
     keys(): string[] {
-      ensureLoaded();
+      const cache = ensureLoaded();
       return Object.keys(cache).filter(k => cache[k] !== undefined);
     },
     all(): Record<string, unknown> {
-      ensureLoaded();
-      return { ...cache };
+      return { ...ensureLoaded() };
     },
     reload(): void {
-      loaded = false;
+      shared.data = null;
       ensureLoaded();
-      for (const fn of [...listeners]) fn(null);
+      for (const fn of [...shared.listeners]) fn(null);
     },
     subscribe(listener: (changedKey: string | null) => void): () => void {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      shared.listeners.add(listener);
+      return () => { shared.listeners.delete(listener); };
     },
   };
 }

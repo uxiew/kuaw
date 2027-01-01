@@ -138,56 +138,139 @@ function sdSegment(px: number, py: number, ax: number, ay: number, bx: number, b
   return Math.hypot(dx, dy);
 }
 
+function sdRRect(px: number, py: number, cx: number, cy: number, hx: number, hy: number, r: number): number {
+  const dx = Math.abs(px - cx) - (hx - r);
+  const dy = Math.abs(py - cy) - (hy - r);
+  return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - r;
+}
+
+function sdSquircle(px: number, py: number, cx: number, cy: number, h: number, r: number): number {
+  const dr = sdRRect(px, py, cx, cy, h, h, r);
+  const nx = Math.max(Math.abs(px - cx) / h, 1e-5);
+  const ny = Math.max(Math.abs(py - cy) / h, 1e-5);
+  const dse = (Math.pow(Math.pow(nx, 4.7) + Math.pow(ny, 4.7), 1 / 4.7) - 1) * h;
+  return 0.62 * dr + 0.38 * dse;
+}
+
+function sstep(e0: number, e1: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
 const iconCache = new Map<string, string>();
 
-/** 按指定配色（如 'green-graphite' | 'blue-black' | 'amber-white'）即时合成抗锯齿圆角终端图标 PNG data URI */
-export function generateAppIconPngUri(variant: AppIconVariantId = 'green-graphite', size = 64): string {
-  const key = `${variant}:${size}`;
+/** 按指定配色（如 'green-graphite' | 'blue-black' | 'amber-white'）即时合成高对比分屏智能体工作台图标 PNG data URI */
+export function generateAppIconPngUri(variant: AppIconVariantId = 'green-graphite', size = 192): string {
+  const n = Math.max(32, Math.min(256, Math.round(size)));
+  const key = `${variant}:${n}`;
   const hit = iconCache.get(key);
   if (hit) return hit;
   const [accKey, baseKey] = variant.split('-') as [AppIconAccent, AppIconBase];
   const acc = ICON_ACCENTS[accKey] ?? ICON_ACCENTS.green;
   const base = ICON_BASES[baseKey] ?? ICON_BASES.graphite;
-  const n = Math.max(32, Math.min(128, Math.round(size)));
+  const isLight = baseKey === 'white';
   const rgba = new Uint8Array(n * n * 4);
-  const half = (n - 1) * 0.5;
-  const boxHalf = n * 0.41;
-  const corner = n * 0.21;
-  const stroke = n * 0.055;
+  const aa = 1.15 / n;
+  const bodyH = 0.415;
+  const bodyR = 0.184;
+  const bezel = 0.036;
 
   for (let y = 0; y < n; y++) {
-    const ny = y / (n - 1);
+    const v = (y + 0.5) / n;
     for (let x = 0; x < n; x++) {
-      const dx = Math.abs(x - half) - (boxHalf - corner);
-      const dy = Math.abs(y - half) - (boxHalf - corner);
-      const qx = Math.max(dx, 0), qy = Math.max(dy, 0);
-      const dist = Math.hypot(qx, qy) + Math.min(Math.max(dx, dy), 0) - corner;
+      const u = (x + 0.5) / n;
       const idx = (y * n + x) * 4;
-      if (dist > 0.8) continue;
-      const alpha = Math.min(1, Math.max(0, 0.8 - dist));
-      let r = base.bg0[0] + (base.bg1[0] - base.bg0[0]) * ny;
-      let g = base.bg0[1] + (base.bg1[1] - base.bg0[1]) * ny;
-      let b = base.bg0[2] + (base.bg1[2] - base.bg0[2]) * ny;
-      if (dist > -1.3) {
-        const bt = Math.min(1, Math.max(0, 1.3 + dist));
-        r += (base.border[0] - r) * bt * 0.7;
-        g += (base.border[1] - g) * bt * 0.7;
-        b += (base.border[2] - b) * bt * 0.7;
+      const dBody = sdSquircle(u, v, 0.5, 0.5, bodyH, bodyR);
+      if (dBody > aa * 1.5) continue;
+      const alpha = 1 - sstep(-aa, aa, dBody);
+      const diag = Math.min(1, Math.max(0, u * 0.42 + v * 0.78));
+      let r = base.bg0[0] * (1 - diag) + base.bg1[0] * diag;
+      let g = base.bg0[1] * (1 - diag) + base.bg1[1] * diag;
+      let b = base.bg0[2] * (1 - diag) + base.bg1[2] * diag;
+
+      // 阳极氧化倒角高光边
+      const rim = (1 - sstep(0, 0.014, Math.abs(dBody + 0.005))) * Math.min(1, Math.max(0, 1.16 - (u * 0.85 + v * 1.05)));
+      r += (base.border[0] - r) * rim * 0.85 + (isLight ? 16 : 38) * rim;
+      g += (base.border[1] - g) * rim * 0.85 + (isLight ? 18 : 48) * rim;
+      b += (base.border[2] - b) * rim * 0.85 + (isLight ? 20 : 66) * rim;
+
+      // 同心内嵌工作台玻璃面板
+      const dStage = dBody + bezel;
+      if (dStage < aa) {
+        const sm = 1 - sstep(-aa, aa, dStage);
+        const g1 = Math.exp(-((u - 0.37) ** 2 + (v - 0.56) ** 2) / 0.072);
+        let sr = (isLight ? 244 - 10 * v : 7 + 9 * v) + acc[0] * 0.14 * g1;
+        let sg = (isLight ? 247 - 12 * v : 10 + 13 * v) + acc[1] * 0.16 * g1;
+        let sb = (isLight ? 252 - 14 * v : 17 + 23 * v) + acc[2] * 0.18 * g1;
+
+        // 顶部胶囊栏与分屏线
+        if (v < 0.246) {
+          const hm = 1 - sstep(0.246 - aa, 0.246 + aa, v);
+          sr += ((isLight ? 215 : 38) - sr) * hm * 0.28;
+          sg += ((isLight ? 224 : 52) - sg) * hm * 0.28;
+          sb += ((isLight ? 236 : 78) - sb) * hm * 0.28;
+        }
+        if (v > 0.25 && Math.abs(u - 0.636) < 0.012) {
+          const sl = (1 - sstep(0, 0.0045, Math.abs(u - 0.636))) * 0.32;
+          sr += (acc[0] - sr) * sl;
+          sg += (acc[1] - sg) * sl;
+          sb += (acc[2] - sb) * sl;
+        }
+
+        // 右栏四角智能体星芒 (✦) 与代码节奏条
+        const ax = Math.hypot((u - 0.744) / 0.056, 0.085) - 0.085;
+        const ay = Math.hypot((v - 0.382) / 0.056, 0.085) - 0.085;
+        const dStar = (Math.pow(Math.pow(Math.max(ax, 1e-4), 0.7) + Math.pow(Math.max(ay, 1e-4), 0.7), 1 / 0.7) - 0.86) * 0.035;
+        if (dStar < aa) {
+          const stm = (1 - sstep(-aa, aa, dStar)) * 0.95;
+          sr += ((isLight ? acc[0] : Math.min(255, acc[0] + 95)) - sr) * stm;
+          sg += ((isLight ? acc[1] : Math.min(255, acc[1] + 95)) - sg) * stm;
+          sb += ((isLight ? acc[2] : Math.min(255, acc[2] + 95)) - sb) * stm;
+        }
+        if (u > 0.66 && v > 0.49 && v < 0.66) {
+          const db1 = sdRRect(u, v, 0.744, 0.525, 0.062, 0.012, 0.012);
+          const db2 = sdRRect(u, v, 0.732, 0.585, 0.050, 0.012, 0.012);
+          const dbm = 1 - sstep(-aa, aa, Math.min(db1, db2));
+          if (dbm > 0) {
+            sr += (acc[0] - sr) * dbm * 0.65;
+            sg += (acc[1] - sg) * dbm * 0.65;
+            sb += (acc[2] - sb) * dbm * 0.65;
+          }
+        }
+
+        // 左栏主视觉 `>_` 终端提示符
+        const dChev = Math.min(
+          sdSegment(u, v, 0.258, 0.412, 0.406, 0.540),
+          sdSegment(u, v, 0.406, 0.540, 0.258, 0.668),
+        ) - 0.036;
+        const dCur = sdRRect(u, v, 0.496, 0.658, 0.072, 0.029, 0.024);
+        const dGlyph = Math.min(dChev, dCur);
+        if (dGlyph < 0.035) {
+          const bloom = Math.exp(-Math.max(0, dGlyph) / 0.024) * (isLight ? 0.14 : 0.26);
+          sr += (acc[0] - sr) * bloom;
+          sg += (acc[1] - sg) * bloom;
+          sb += (acc[2] - sb) * bloom;
+        }
+        if (dGlyph < aa) {
+          const gm = 1 - sstep(-aa, aa, dGlyph);
+          const gt = Math.min(1, Math.max(0, (u - 0.23) * 1.8 + (v - 0.39) * 1.1));
+          const gr = Math.min(255, acc[0] * (1 - gt * 0.15) + 38 * gt);
+          const gg = Math.min(255, acc[1] * (1 - gt * 0.1) + 46 * gt);
+          const gb = Math.min(255, acc[2] * (1 - gt * 0.18) + 28 * (1 - gt));
+          sr += (gr - sr) * gm;
+          sg += (gg - sg) * gm;
+          sb += (gb - sb) * gm;
+        }
+
+        r += (sr - r) * sm;
+        g += (sg - g) * sm;
+        b += (sb - b) * sm;
       }
-      const d1 = sdSegment(x, y, n * 0.28, n * 0.35, n * 0.44, n * 0.50);
-      const d2 = sdSegment(x, y, n * 0.44, n * 0.50, n * 0.28, n * 0.65);
-      const d3 = sdSegment(x, y, n * 0.50, n * 0.64, n * 0.71, n * 0.64);
-      const glyphDist = Math.min(d1, d2, d3) - stroke;
-      if (glyphDist < 0.9) {
-        const gt = Math.min(1, Math.max(0, 0.9 - glyphDist));
-        r += (acc[0] - r) * gt;
-        g += (acc[1] - g) * gt;
-        b += (acc[2] - b) * gt;
-      }
-      rgba[idx] = Math.round(r);
-      rgba[idx + 1] = Math.round(g);
-      rgba[idx + 2] = Math.round(b);
-      rgba[idx + 3] = Math.round(alpha * 255);
+
+      rgba[idx] = Math.min(255, Math.max(0, Math.round(r)));
+      rgba[idx + 1] = Math.min(255, Math.max(0, Math.round(g)));
+      rgba[idx + 2] = Math.min(255, Math.max(0, Math.round(b)));
+      rgba[idx + 3] = Math.min(255, Math.max(0, Math.round(alpha * 255)));
     }
   }
   const uri = `data:image/png;base64,${bytesToBase64(encodeRgbaPng(n, n, rgba))}`;

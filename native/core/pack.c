@@ -143,11 +143,12 @@ static uint64_t macho_sig_offset(FILE *f, uint64_t base, uint64_t file_size) {
   return 0;
 }
 
+static int g_pack_state;
+static PackInfo g_pack_info;
+
 const PackInfo *pack_load(void) {
-  static int state;
-  static PackInfo info;
-  if (state) return state > 0 ? &info : NULL;
-  state = -1;
+  if (g_pack_state) return g_pack_state > 0 ? &g_pack_info : NULL;
+  g_pack_state = -1;
   uint64_t file_size = 0;
   FILE *f = open_self(&file_size);
   if (!f) return NULL;
@@ -173,18 +174,24 @@ const PackInfo *pack_load(void) {
     fclose(f);
     return NULL;
   }
-  if (ft.meta_len && ft.meta_len < sizeof info.meta && seek_at(f, base + ft.js_off + ft.js_len + 1) && fread(info.meta, 1, ft.meta_len, f) != ft.meta_len) info.meta[0] = 0;
+  if (ft.meta_len && ft.meta_len < sizeof g_pack_info.meta && seek_at(f, base + ft.js_off + ft.js_len + 1) && fread(g_pack_info.meta, 1, ft.meta_len, f) != ft.meta_len) g_pack_info.meta[0] = 0;
   fclose(f);
   js[ft.js_len] = 0; // QuickJS 要求源码末尾带 '\0'
-  info.js = js;
-  info.js_len = ft.js_len;
-  info.width = ft.width >= 100 && ft.width <= 16384 ? (int)ft.width : 960;
-  info.height = ft.height >= 100 && ft.height <= 16384 ? (int)ft.height : 640;
-  memcpy(info.title, ft.title, sizeof info.title);
-  info.title[sizeof info.title - 1] = 0;
-  if (!info.title[0]) strcpy(info.title, "kuaw");
-  state = 1;
-  return &info;
+  g_pack_info.js = js;
+  g_pack_info.js_len = ft.js_len;
+  g_pack_info.width = ft.width >= 100 && ft.width <= 16384 ? (int)ft.width : 960;
+  g_pack_info.height = ft.height >= 100 && ft.height <= 16384 ? (int)ft.height : 640;
+  memcpy(g_pack_info.title, ft.title, sizeof g_pack_info.title);
+  g_pack_info.title[sizeof g_pack_info.title - 1] = 0;
+  if (!g_pack_info.title[0]) strcpy(g_pack_info.title, "kuaw");
+  g_pack_state = 1;
+  return &g_pack_info;
+}
+
+void pack_drop_js(void) {
+  free(g_pack_info.js);
+  g_pack_info.js = NULL;
+  g_pack_info.js_len = 0;
 }
 
 #ifdef KUAW_WITH_EXT

@@ -764,7 +764,9 @@ typedef struct ExtDone {
 static ExtDone *ext_head, **ext_tail = &ext_head;
 static uint64_t g_qseq;
 static volatile int g_js_stop_req;
+static volatile int g_js_flush_req;
 static bool g_js_quiesced;
+static bool g_js_flushed;
 
 bool js_host_is_stopping(void) { return g_js_stop_req != 0; }
 
@@ -812,6 +814,12 @@ static void on_js_quiesce(void) {
   bool running = g_js_thr_started;
 #endif
   if (running) {
+    if (!g_js_quiesced && !g_js_stop_req && !g_js_flushed) {
+      g_js_flush_req = 1;
+      wake_all();
+      uint64_t deadline = kuaw_now() + 250000000ull;
+      while (!g_js_flushed && !g_js_quiesced && kuaw_now() < deadline) nap(deadline);
+    }
     g_js_stop_req = 1;
     if (drv && drv->request_interrupt) drv->request_interrupt();
     wake_all();
@@ -857,6 +865,7 @@ static bool boot_host(const KuawJsDriver *drv, const char *path) {
   const char *mod = path ? path : pk ? "packed.mjs" : "app.mjs";
   bool ok = drv->eval_bundle(src, n, mod);
   free(own);
+  if (pk) pack_drop_js();
   return ok;
 }
 
@@ -878,8 +887,17 @@ static void *js_thread_main(void *p) {
     uint64_t until = wait < 0 ? 0 : kuaw_now() + (uint64_t)(wait * 1e6) + 1;
     lock();
 #ifdef KUAW_WITH_EXT
-    while (!g_js_stop_req && !head && !ext_head && (!until || kuaw_now() < until)) nap(until);
+    while (!g_js_stop_req && !(g_js_flush_req && !g_js_flushed) && !head && !ext_head && (!until || kuaw_now() < until)) nap(until);
     if (g_js_stop_req) { unlock(); break; }
+    if (g_js_flush_req && !g_js_flushed && !head && !ext_head) {
+      unlock();
+      drv->call_onevent(EV_LIFECYCLE, 0, LIFE_BACKGROUND, "background", 10);
+      lock();
+      g_js_flushed = true;
+      wake_all();
+      unlock();
+      continue;
+    }
     bool take_ext = ext_head && (!head || ext_head->qseq < head->qseq);
     ExtDone *ed = take_ext ? ext_head : NULL;
     if (ed && !(ext_head = ed->next)) ext_tail = &ext_head;

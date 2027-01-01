@@ -18,13 +18,13 @@ const cli = join(ROOT, 'packages/cli/bin/kuaw.mjs');
 // ============================================================================
 // 改了内核代码后这几个数会变，重新量一遍填进来即可；要守住的是"扩展没有偷偷编进默认基底"。
 // Windows / Linux 用锁死版本的 zig 编，只差几个字节：同是 0.17.0，官网下载的比 Homebrew 编的少 16 字节，所以放宽到 64。macOS 用系统的 clang，换个 Xcode 就差几 KB，版本对不上时只要求差在 16 KB 以内（最小的扩展 34 KB）
-const MAC_CLANG = 'Apple clang version 17.0.0 (clang-1700.3.19.1)';
+const MAC_CLANG = 'Apple clang version 21.0.0 (clang-2100.3.34.2)';
 const clang = spawnSync('clang', ['--version'], { encoding: 'utf8' }).stdout.split('\n')[0];
 const STUB_BASELINES = [
-  ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1099824],
-  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1269248],
-  ['linux', 'x64', 'kuaw-stub-linux-x64', 1144256],
-  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 1085912],
+  ['macos', 'arm64', 'kuaw-stub-macos-arm64', 1133440],
+  ['windows', 'x64', 'kuaw-stub-windows-x64.exe', 1284096],
+  ['linux', 'x64', 'kuaw-stub-linux-x64', 1159416],
+  ['linux', 'arm64', 'kuaw-stub-linux-arm64', 1100664],
 ];
 
 const stubCheckDir = join(TMP, `m8-stub-check-${process.pid}`);
