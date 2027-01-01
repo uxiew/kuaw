@@ -300,11 +300,20 @@ export const CommandPalette = /* @__PURE__ */ defineComponent({
     placeholder: { type: String, default: '输入命令或搜索关键字…' },
     emptyText: { type: String, default: '未找到匹配的命令' },
     width: { type: Number, default: 540 },
+    /** 自定义遮罩样式（传空串 '' 可去除全屏暗色黑幕，保持清爽点击外部收起） */
+    backdropClass: { type: String, default: undefined },
+    /** 锚点浮层 X 坐标（传入 anchorX / anchorY 时切换为对标 Rex 的顶栏锚点下拉菜单形态，带 pop 微弹进出场） */
+    anchorX: { type: Number, default: undefined },
+    /** 锚点浮层 Y 坐标 */
+    anchorY: { type: Number, default: undefined },
+    /** 是否展示底部快捷键操作栏 */
+    showFooter: { type: Boolean, default: false },
     /** 上下键游走高亮项时触发实时预览（如主题实时预览），关闭未确认时回调 null */
     onPreview: { type: Function as PropType<(item: CommandItem | null) => void>, default: undefined },
   },
   emits: ['update:open', 'select', 'close'],
   setup(p, { emit }) {
+    const vp = useViewport();
     const query = shallowRef('');
     const cursor = shallowRef(0);
     const inputRef = ref<InputHandle | null>(null);
@@ -416,50 +425,89 @@ export const CommandPalette = /* @__PURE__ */ defineComponent({
         );
       });
 
+      const panelContent = (): VNodeChild[] => [
+        h('view', { class: 'row items-center gap-8 px-12 h-40' }, [
+          h(UiIcon, { name: 'search', size: 15, class: 'text-muted' }),
+          h(Input, {
+            ref: inputRef as any,
+            modelValue: query.value,
+            placeholder: p.placeholder,
+            ariaLabel: p.placeholder,
+            class: 'grow h-34 bg-transparent border-0 text-13',
+            'onUpdate:modelValue': (v: string) => {
+              query.value = v;
+              cursor.value = 0;
+              const first = ranked.value[0];
+              if (first) p.onPreview?.(first);
+            },
+            onEnter: () => {
+              const cur = list[cursor.value];
+              if (cur && !cur.disabled) pick(cur);
+            },
+            onKeydown: e => {
+              if (e.key === 'ArrowDown') { e.stopPropagation(); step(1); }
+              else if (e.key === 'ArrowUp') { e.stopPropagation(); step(-1); }
+            },
+          }),
+          h(Kbd, { shortcut: 'Esc' }),
+        ]),
+        h('view', { class: 'h-1 bg-line' }),
+        list.length === 0
+          ? h('view', { class: 'row items-center justify-center py-24' }, [
+              h('text', { class: 'text-12 text-muted' }, p.emptyText),
+            ])
+          : h('scroll', { class: 'col p-6 gap-2', style: { height: Math.min(336, rows.length * 33 + 12) } }, rows),
+        ...(p.showFooter
+          ? [
+              h('view', { class: 'h-1 bg-line' }),
+              h('view', { class: 'row items-center justify-end gap-12 px-12 h-30 bg-surface' }, [
+                h('view', { class: 'row items-center gap-4' }, [
+                  h('text', { class: 'text-11 text-muted' }, '选择'),
+                  h(Kbd, { shortcut: '↑↓' }),
+                ]),
+                h('view', { class: 'row items-center gap-4' }, [
+                  h('text', { class: 'text-11 text-muted' }, '执行'),
+                  h(Kbd, { shortcut: '↵' }),
+                ]),
+              ]),
+            ]
+          : []),
+      ];
+
+      if (p.anchorX !== undefined && p.anchorY !== undefined) {
+        const cardW = Math.min(p.width, Math.max(240, (vp.width || 960) - 20));
+        const clampedX = Math.max(10, Math.min(p.anchorX, Math.max(10, (vp.width || 960) - cardW - 10)));
+        return h(Overlay, {
+          open: p.open,
+          x: clampedX,
+          y: Math.max(8, p.anchorY),
+          backdrop: true,
+          backdropClass: p.backdropClass ?? '',
+          transition: 'pop',
+          duration: { enter: 135, leave: 95 },
+          easing: 'ease-out',
+          'onUpdate:open': (v: boolean) => { if (!v) close(); },
+        }, {
+          default: () => h('view', {
+            class: 'col gap-0 p-0 rounded-12 border-1 border-line bg-panel shadow-lg',
+            style: { width: cardW },
+          }, panelContent()),
+        });
+      }
+
       return h(Dialog, {
         open: p.open,
         width: p.width,
         showClose: false,
         autoFocus: false,
+        ...(p.backdropClass !== undefined ? { backdropClass: p.backdropClass } : {}),
         transition: 'scale',
         duration: { enter: 145, leave: 105 },
         easing: 'ease-out',
-        class: 'col gap-0 p-0 rounded-10 border-1 border-line bg-panel',
+        class: 'col gap-0 p-0 rounded-12 border-1 border-line bg-panel shadow-lg',
         'onUpdate:open': (v: boolean) => { if (!v) close(); },
       }, {
-        default: () => [
-          h('view', { class: 'row items-center gap-8 px-12 h-40' }, [
-            h(UiIcon, { name: 'search', size: 15, class: 'text-muted' }),
-            h(Input, {
-              ref: inputRef as any,
-              modelValue: query.value,
-              placeholder: p.placeholder,
-              ariaLabel: p.placeholder,
-              class: 'grow h-34 bg-transparent border-0 text-13',
-              'onUpdate:modelValue': (v: string) => {
-                query.value = v;
-                cursor.value = 0;
-                const first = ranked.value[0];
-                if (first) p.onPreview?.(first);
-              },
-              onEnter: () => {
-                const cur = list[cursor.value];
-                if (cur && !cur.disabled) pick(cur);
-              },
-              onKeydown: e => {
-                if (e.key === 'ArrowDown') { e.stopPropagation(); step(1); }
-                else if (e.key === 'ArrowUp') { e.stopPropagation(); step(-1); }
-              },
-            }),
-            h(Kbd, { shortcut: 'Esc' }),
-          ]),
-          h('view', { class: 'h-1 bg-line' }),
-          list.length === 0
-            ? h('view', { class: 'row items-center justify-center py-24' }, [
-                h('text', { class: 'text-12 text-muted' }, p.emptyText),
-              ])
-            : h('scroll', { class: 'col p-6 gap-2', style: { height: Math.min(320, rows.length * 33 + 12) } }, rows),
-        ],
+        default: panelContent,
       });
     };
   },

@@ -4,11 +4,11 @@
 //   松手后自动执行标签合并或创建新水平/垂直分屏并在源组为空时自动坍缩分屏树；
 // - 模块顶层零副作用执行，未引用时 100% 树摇剥离。
 import {
-  computed, defineComponent, h, shallowRef,
+  computed, defineComponent, h, queuePostFlushCb, ref, shallowRef, watch,
   type PropType, type SlotsType, type VNodeChild,
 } from '@vue/runtime-core';
-import type { NodeRect, StyleProps } from '@kuaw/runtime';
-import { Split, type BaseProps, type ClickEvent, type DragEvent, type NodeHandle } from '@kuaw/vue';
+import { resolveMotionTiming, type NodeRect, type StyleProps } from '@kuaw/runtime';
+import { Split, useAnimate, type BaseProps, type ClickEvent, type DragEvent, type NodeHandle } from '@kuaw/vue';
 import { Badge, Empty } from './display.ts';
 import { UiIcon, type UiIconName } from './icons.ts';
 import { ensureUiTokens } from './tokens.ts';
@@ -262,33 +262,97 @@ export function dockMovePanel(
   return res.inserted ? res.node : root;
 }
 
-/** 五向停靠实时高亮预览浮层（可嵌入 <DockArea> 或任意自定义工作台分屏容器内复用） */
+/** 五向停靠实时高亮预览浮层（支持跨窗格 / 外边缘目标切换时 115ms 120Hz VSync 几何形变磁吸过渡） */
 export const DockDropOverlay = /* @__PURE__ */ defineComponent({
   name: 'DockDropOverlay',
   props: {
     zone: { type: String as PropType<DockZone | null>, default: null },
     width: { type: Number, required: true },
     height: { type: Number, required: true },
+    offsetX: { type: Number, default: 0 },
+    offsetY: { type: Number, default: 0 },
+    pad: { type: Number, default: 5 },
+    minimal: { type: Boolean, default: false },
     label: { type: String, default: undefined },
   },
   setup(p) {
-    return () => {
+    const anim = useAnimate();
+    const boxEl = ref<NodeHandle | null>(null);
+    let lastBox: DockZoneFrame | null = null;
+
+    const targetBox = computed<DockZoneFrame | null>(() => {
       if (!p.zone || p.width <= 0 || p.height <= 0) return null;
+      const f = dockZoneOverlayFrame({ width: p.width, height: p.height }, p.zone, p.pad);
+      return {
+        left: Math.round(p.offsetX + f.left),
+        top: Math.round(p.offsetY + f.top),
+        width: f.width,
+        height: f.height,
+      };
+    });
+
+    watch(
+      targetBox,
+      next => {
+        if (!next) {
+          lastBox = null;
+          return;
+        }
+        const prev = lastBox;
+        lastBox = next;
+        queuePostFlushCb(() => {
+          if (!boxEl.value) return;
+          if (!prev) {
+            const { duration } = resolveMotionTiming(95);
+            if (duration > 0) {
+              void anim(boxEl, {
+                from: { opacity: 0, scale: 0.985 },
+                to: { opacity: 1, scale: 1 },
+                duration,
+                easing: 'ease-out',
+              });
+            }
+            return;
+          }
+          const dx = prev.left - next.left;
+          const dy = prev.top - next.top;
+          const dw = Math.abs(prev.width - next.width);
+          const dh = Math.abs(prev.height - next.height);
+          if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && dw < 1 && dh < 1) return;
+          const { duration } = resolveMotionTiming(115);
+          if (duration <= 0) return;
+          void anim(boxEl, {
+            from: { x: dx, y: dy, width: prev.width, height: prev.height },
+            to: { x: 0, y: 0, width: next.width, height: next.height },
+            duration,
+            easing: 'ease-out',
+            fromCurrent: true,
+          });
+        });
+      },
+      { immediate: true },
+    );
+
+    return () => {
+      const box = targetBox.value;
+      if (!p.zone || !box) return null;
       ensureUiTokens();
-      const frame = dockZoneOverlayFrame({ width: p.width, height: p.height }, p.zone);
       const hint = p.label ?? DOCK_ZONE_LABELS[p.zone];
       return h('view', {
+        ref: boxEl as any,
         ariaHidden: true,
-        class: 'absolute z-20 col items-center justify-center rounded-8 border-2 border-accent bg-#38bdf826',
+        class: 'absolute z-20 col items-center justify-center rounded-10 border-1 border-accent bg-#3b82f62b',
         style: {
-          left: frame.left,
-          top: frame.top,
-          width: frame.width,
-          height: frame.height,
+          left: box.left,
+          top: box.top,
+          width: box.width,
+          height: box.height,
         },
-      }, [
+      }, p.minimal ? [  
+        h('view', { class: 'w-8 h-8 rounded-4 border-1 border-accent bg-panel shadow-sm' }),
+      ] : [
         h('view', {
-          class: 'row items-center gap-6 px-10 h-26 rounded-6 bg-panel border-1 border-accent shadow-md',
+          class: 'row items-center gap-6 px-10 h-26 rounded-7 bg-panel border-1 border-accent shadow-md',
         }, [
           h(UiIcon, { name: DOCK_ZONE_ICONS[p.zone], size: 13, class: 'text-accent' }),
           h('text', { class: 'text-12 bold text-accent' }, hint),
