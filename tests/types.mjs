@@ -124,6 +124,9 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
     ['setWindowTitlebar 的标题栏样式枚举值写错', 'App.vue', "} from '@kuaw/vue'", "setWindowTitlebar } from '@kuaw/vue'; void setWindowTitlebar('acrylic')"],
     ['setMotionProfile 的全局动效档位枚举值写错', 'App.vue', "} from '@kuaw/vue'", "setMotionProfile } from '@kuaw/vue'; setMotionProfile('turbo')"],
     ['playSoundCue 的系统音效名枚举值写错', 'App.vue', "} from '@kuaw/vue'", "playSoundCue } from '@kuaw/vue'; void playSoundCue('explosion')"],
+    ['View 的 activeClass 字符串属性类型写错', 'App.vue', '<View class="col grow rounded-6 border-1 border-line bg-panel">', '<View :active-class="123" class="col grow rounded-6 border-1 border-line bg-panel">'],
+    ['@kuaw/ui DiffView 的 mode 枚举值写错', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { DiffView } from '@kuaw/ui'"],
+    ['@kuaw/ui DockArea 的 minPaneSize 数值属性类型写错', 'App.vue', "} from '@kuaw/vue'", "} from '@kuaw/vue'; import { DockArea } from '@kuaw/ui'"],
   ];
   const base = join(TMP, `types-src-${process.pid}`); rmSync(base, { recursive: true, force: true });
   cases.forEach(([n, f, a, b], i) => {
@@ -138,6 +141,10 @@ if (good.ok) { // 每处错误单独一份副本，看是不是恰好报在那�
       s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<Sortable :items="[{ id: 1 }]" :item-key="t => t.id"><template #default="{ item }"><Text>{{ item.idd }}</Text></template></Sortable><View class="col grow rounded-6 border-1 border-line bg-panel">');
     } else if (n === '@kuaw/ui UiButton 的 variant 枚举值写错') {
       s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<UiButton variant="neon" label="x" /><View class="col grow rounded-6 border-1 border-line bg-panel">');
+    } else if (n === '@kuaw/ui DiffView 的 mode 枚举值写错') {
+      s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<DiffView mode="sideways" /><View class="col grow rounded-6 border-1 border-line bg-panel">');
+    } else if (n === '@kuaw/ui DockArea 的 minPaneSize 数值属性类型写错') {
+      s = s.replace('<View class="col grow rounded-6 border-1 border-line bg-panel">', '<DockArea :layout="{ kind: \'tabs\', id: \'g1\', panelIds: [], activeId: \'\' }" :panels="[]" :min-pane-size="\'bad\'" /><View class="col grow rounded-6 border-1 border-line bg-panel">');
     }
     writeFileSync(join(d, f), s);
   });

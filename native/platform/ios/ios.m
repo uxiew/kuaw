@@ -762,6 +762,7 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
   CGRect b = self.bounds;
   KDamage dmg;
   if (!core_take_damage((float)b.size.width, (float)b.size.height, &dmg)) return;
+  if (core_animating()) [self ensureDisplayLink:YES];
   if (dmg.full) {
     [self setNeedsDisplay];
     return;

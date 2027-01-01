@@ -1344,9 +1344,11 @@ static void flush_damage(void) {
     if (rc.right > rc.left && rc.bottom > rc.top) InvalidateRect(g_win, &rc, FALSE);
   }
 }
+static void anim_clock();
 static void flush_all() { // 在一个窗口里按下、移动，可能要重画另一个：清掉那边选中的文字、取消那边的悬停
   IN_WIN(core_win());
   EACH_WIN(i) flush_damage();
+  anim_clock();
 }
 static void *dwm(const char *name) { return (void *)GetProcAddress(LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), name); } // 按需加载：老系统没有的函数和属性会失败，不影响别的
 static bool dwm_set(DWORD attr, const void *v, DWORD n) {
@@ -1405,6 +1407,7 @@ static void relayout() {
   g_fi.laid = laid;
   g_fi.measured = g_measured;
   g_fi.layout_ms = (kuaw_now() - t) / 1e6;
+  anim_clock();
 }
 static void paint_now() { // 直接画，不等空闲：业务连着发帧时 WM_PAINT 会一直排不上
   IN_WIN(core_win());

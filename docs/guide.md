@@ -1,6 +1,6 @@
 # `kuaw` 开发者手册与全量 API 参考
 
-核对日期：2026-12-29
+核对日期：2026-12-31
 配套文档：[`../README.md`](../README.md)（项目总览）、[`architecture.md`](./architecture.md)（微内核 v1 架构契约）、[`modular-roadmap.md`](./modular-roadmap.md)（10 MB 甜点双档基底与多语言 npm 动态插件演进路线）、[`roadmap.md`](./roadmap.md)（路线辨析与 M0–M17 演进）、[`production-plan.md`](./production-plan.md)（走向主力生产按序实施规划 P0–P6）、[`m9-report.md`](./m9-report.md)（M9 v2.0 实施方案与验收报告）、[`m1-report.md`](./m1-report.md)（M1 双端真机实测报告）
 
 ## 1. 快速起步与 CLI 命令全表
@@ -167,7 +167,7 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 一片里**每个**元素都满足下面几条才会下沉，有一处不满足就往里找更小的一片：
 
 - 只有 `View`、`Text`、`Button`（大小写都行），至少 2 个、最多 256 个；自己写的同名组件不算。
-- 除了 `class`、`:class`、`:style`，没有别的属性：指令、事件、`ref`、写死的 `style="…"`、`hover-class`、`aria-*` 都不行，图标这类组件也不行。所以卡片、列表收得多，工具栏这种到处是按钮和图标的界面基本收不了。
+- 除了 `class`、`:class`、`:style`，没有别的属性：指令、事件、`ref`、写死的 `style="…"`、`hover-class`、`active-class`、`aria-*` 都不行，图标这类组件也不行。所以卡片、列表收得多，工具栏这种到处是按钮和图标的界面基本收不了。
 - **只有最外层例外**，可以写 `v-for`、`v-if` / `v-else-if` / `v-else` 和 `key`。里层的元素写了这些，整片就不收：节点数会变，没法当成固定的蓝图。
 - 文字只写在 `Text` / `Button` 里，里面不再套标签。
 
@@ -179,11 +179,11 @@ kuaw release <应用目录> [--target macos|windows|linux|ios|android|all] [--ar
 src/App.vue:7:65 不认识的样式类 "undrline"
 ```
 
-`kuaw dev`、`build`、`pack` 都会查模板里写死的 `class` 和 `hover-class`，只警告，不拦住编译。写在 `:class` 里的、`.tsx` 里的查不到，要等那块界面真的显示出来，控制台才会警告。
+`kuaw dev`、`build`、`pack` 都会查模板里写死的 `class`、`hover-class` 和 `active-class`，只警告，不拦住编译。写在 `:class` 里的、`.tsx` 里的查不到，要等那块界面真的显示出来，控制台才会警告。
 
 ## 3. 内置原生组件参考（`@kuaw/vue`）
 
-所有组件均从 `@kuaw/vue` 导出（在 `.vue` `<template>` 中无需显式 `import` 也可直接使用），共享基础属性 `BaseProps`（`key`、`ref`、`class`、`style`、`hoverClass`、`hoverStyle`、`ariaLabel` / `aria-label`、`ariaHidden` / `aria-hidden`、`role`、`onClick`、`onContextmenu`、`onMouseenter`、`onMouseleave`、`onKeydown`、`onDrag`），且所有原生节点 `ref`（`NodeHandle`）均支持 `await el.measure()` 查询滚动修正后的视口包围盒。
+所有组件均从 `@kuaw/vue` 导出（在 `.vue` `<template>` 中无需显式 `import` 也可直接使用），共享基础属性 `BaseProps`（`key`、`ref`、`class`、`style`、`hoverClass`、`hoverStyle`、`activeClass`、`activeStyle`、`ariaLabel` / `aria-label`、`ariaHidden` / `aria-hidden`、`role`、`onClick`、`onContextmenu`、`onMouseenter`、`onMouseleave`、`onKeydown`、`onDrag`），且所有原生节点 `ref`（`NodeHandle`）均支持 `await el.measure()` 查询滚动修正后的视口包围盒。
 
 | 组件 | 底层节点类型 | 核心属性与行为说明 |
 | --- | --- | --- |
@@ -408,12 +408,12 @@ async function onMenu() {
 | 分组 | 组件和函数 |
 | --- | --- |
 | **主题、配置和图标** | `registerUiThemes()`（注入浅色/深色语义令牌）、`<UiConfigProvider>` + `useUiConfig()`（作用域尺寸与主题覆盖）、`<UiIcon name="…">`（内置 68+ 工作台图标 `UI_ICONS`）、`registerUiIcons()`（按需注册自定义 SVG 图标，配合 `CustomUiIcons` 模块类型扩展） |
-| **展示与工作台数据** | `<Badge>`、`<Tag>`（可关闭/可选中标签）、`<DynamicTags>`（交互式动态标签组）、`<Avatar>`、`<Alert>`、`<Card>`（配 `<CardHeader>` `<CardTitle>` `<CardDescription>` `<CardContent>` `<CardFooter>`）、`<StatCard>`（KPI 指标卡）、`<Descriptions>` + `<DescriptionsItem>`（多列结构化键值详情，支持一键复制）、`<CodeBlock>`（原生语法高亮与一键复制代码框）、`<Timeline>`、`<Steps>`、`<Empty>`、`<Kbd>`、`<Progress>`、`<Separator>`、`<Skeleton>`、`<Spinner>`、`<Accordion>`、`<Collapsible>` |
+| **展示与工作台数据** | `<Badge>`、`<Tag>`（可关闭/可选中标签）、`<DynamicTags>`（交互式动态标签组）、`<Avatar>`、`<Alert>`、`<Card>`（配 `<CardHeader>` `<CardTitle>` `<CardDescription>` `<CardContent>` `<CardFooter>`）、`<StatCard>`（KPI 指标卡）、`<Descriptions>` + `<DescriptionsItem>`（多列结构化键值详情，支持一键复制）、`<CodeBlock>`（原生语法高亮与一键复制代码框）、`<DiffView>` + `parseUnifiedDiff()`（单栏 Unified / 双栏 Split 代码差异对比、行内词级 LCS 高亮与上下文折叠）、`<Timeline>`、`<Steps>`、`<Empty>`、`<Kbd>`、`<Progress>`、`<Separator>`、`<Skeleton>`、`<Spinner>`、`<Accordion>`、`<Collapsible>` |
 | **表单** | `<UiButton>`、`<ButtonGroup>`、`<UiSelect>`（遵循 UI 尺寸令牌的下拉选择）、`<Checkbox>`、`<Switch>`、`<RadioGroup>`、`<Slider>`、`<NumberInput>`、`<Textarea>`、`<InputGroup>`、`<Combobox>`、`<DatePicker>`、`<Calendar>`、`<Field>`、`<Label>` |
 | **导航** | `<Tabs>`（配 `<TabsList>` `<TabsTrigger>` `<TabsContent>`）、`<SegmentedControl>`、`<Toggle>`、`<ToggleGroup>`、`<Breadcrumb>` |
 | **弹层与编程式反馈** | `<DropdownMenu>`、`<ContextMenu>`、`<Popconfirm>`（行内气泡确认）、`<CommandPalette>`、`<Sheet>`、`<AlertDialog>`、`<DialogHost>` + `useDialog()`（Promise 化模态确认与输入）、`<NotificationHost>` + `useNotification()`（右上角富通知卡片）、`<LoadingBarHost>` + `useLoadingBar()`（顶边异步加载条）、`<ToastHost>` + `useToast()` + `useMessage()` |
 | **数据表与列表** | `<DataTable>`（内置实时过滤与一键 CSV 复制的高阶虚拟表）、`<Tree>`、`<Sortable>`（拖着换顺序） |
-| **窗口** | `<WindowTitlebar>`、`<WindowDragRegion>`、`<KeySequenceHud>`（按了前缀键之后，提示还能按什么） |
+| **停靠分屏与窗口** | `<DockArea>` + `<DockDropOverlay>` + `resolveDockDropZone()` + `dockMovePanel()`（递归分屏多标签面板组与五向拖拽停靠热区）、`<WindowTitlebar>`、`<WindowDragRegion>`、`<KeySequenceHud>`（按了前缀键之后，提示还能按什么） |
 
 ```vue
 <script setup lang="ts">
@@ -499,7 +499,7 @@ const open = (id: number) => console.log('打开', id)
 | **单边边框、单角圆角** | `border-<l/r/t/b/x/y>`（1 像素）、`border-b-2`；`rounded-t-8`（上面两角）、`rounded-tl-8`（左上角） | `borderBottomWidth` 等、`borderTopLeftRadius` 等 |
 | **阴影** | `shadow-sm`、`shadow`、`shadow-md`、`shadow-lg`、`shadow-xl`、`shadow-2xl`、`shadow-none` | `boxShadow: { x, y, blur, color }` |
 | **定位与层级** | `absolute`、`left/right/top/bottom-<n>`、`inset-<n>`，可以是负数：`-top-8`；`z-<n>`、`-z-1` | `position`、`left` 等、`zIndex` |
-| **零延迟悬停** | `hover-class="..."` / `hover-style="{...}"` | 由 C 主线程在鼠标进出时直接切换预驻留 `hsid`，零跨线程延迟 |
+| **UI 线程平滑悬停与按压** | `hover-class="..."` / `hover-style="{...}"` / `active-class="..."` / `active-style="{...}"` | 由 C11 主线程在鼠标进出或按下松开时切换预驻留 `hsid` / `psid`，并以默认 `120 ms` 自动平滑插值色彩、支持半途反向折返（`setMotionProfile('off')` 或系统减弱动态效果时瞬切） |
 
 容易踩的地方：
 

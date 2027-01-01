@@ -91,6 +91,8 @@ void core_anim_start(uint32_t id, uint32_t seq, uint32_t cfg, uint32_t delay_ms,
 void core_anim_sizes(uint32_t id);
 void core_anim_drop(uint32_t id);
 void core_anim_reset(void);
+void core_trans_style_change(uint32_t id, uint16_t prev_asid, uint16_t now_asid);
+void core_trans_drop(uint32_t id);
 
 // input.c 提供的交互状态生命周期钩子
 void core_forget_interaction(uint32_t id);

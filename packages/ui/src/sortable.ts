@@ -17,6 +17,10 @@ export interface SortableProps<T = any> extends Pick<BaseProps, 'class' | 'style
   itemClass?: string;
   /** 松手后顺序变了才触发：把第 from 项挪到第 to 位，用 moveItem 就行。不改 items，它就回到原位 */
   onMove?: (from: number, to: number) => void;
+  /** 拖拽移动或取消时的实时指针通知（可用于把标签拖出栏外投递至分屏停靠热区） */
+  onItemDrag?: (item: T, event: DragEvent) => void;
+  /** 松手时若外部停靠区消费了本次投放，返回 true 将跳过列表内部换序并平滑复位其余项 */
+  onExternalDrop?: (item: T, event: DragEvent) => boolean;
 }
 export interface SortableSlot<T = any> { item: T; index: number; /** 正拖着这一项 */ dragging: boolean }
 
@@ -38,15 +42,26 @@ const SortableImpl = /* @__PURE__ */ defineComponent({
     direction: { type: String as PropType<'row' | 'col'>, default: 'col' },
     disabled: { type: Boolean, default: false },
     itemClass: { type: String, default: '' },
+    onItemDrag: { type: Function as PropType<(item: any, event: DragEvent) => void>, default: undefined },
+    onExternalDrop: { type: Function as PropType<(item: any, event: DragEvent) => boolean>, default: undefined },
     class: { type: null as unknown as PropType<any>, default: undefined },
     style: { type: Object as PropType<StyleProps>, default: undefined },
   },
   emits: { move: (_from: number, _to: number) => true },
-  setup(p, { emit, slots }) {
+  setup(p, { attrs, emit, slots }) {
     const animate = useAnimate(), els = new Map<Key, NodeHandle>();
     const held = shallowRef<Key | null>(null), top = shallowRef<Key | null>(null); // top：画在最上面的那一项，落位动画播完才放下
     let turn = 0, from = -1, to = -1, d = 0, last: DragEvent | null = null;
     let nodes: NodeHandle[] = [], rects: NodeRect[] = [], shifts: Shift[] = [];
+
+    const notifyDrag = (item: any, ev: DragEvent) => {
+      const fn = p.onItemDrag ?? (attrs['on-item-drag'] as ((it: any, e: DragEvent) => void) | undefined);
+      fn?.(item, ev);
+    };
+    const notifyExternalDrop = (item: any, ev: DragEvent): boolean => {
+      const fn = p.onExternalDrop ?? (attrs['on-external-drop'] as ((it: any, e: DragEvent) => boolean) | undefined);
+      return fn ? Boolean(fn(item, ev)) : false;
+    };
 
     const head = (i: number) => { const r = rects[i]!; return p.direction === 'row' ? r.x : r.y; };
     const size = (i: number) => { const r = rects[i]!; return p.direction === 'row' ? r.width : r.height; };
@@ -60,6 +75,8 @@ const SortableImpl = /* @__PURE__ */ defineComponent({
       const n = rects.length - 1;
       d = Math.min(tail(n) - tail(from), Math.max(head(0) - head(from), p.direction === 'row' ? e.dx : e.dy));
       void animate(nodes[from], { from: off(d), to: off(d), duration: 0, hold: true, force: true });
+      const curItem = p.items[from];
+      if (curItem !== undefined) notifyDrag(curItem, e);
       let next = from; // 压过别人的一半就换位
       for (let i = 0; i < from; i++) if (head(from) + d < head(i) + size(i) / 2) { next = i; break; }
       for (let i = n; i > from; i--) if (tail(from) + d > head(i) + size(i) / 2) { next = i; break; }
@@ -76,7 +93,15 @@ const SortableImpl = /* @__PURE__ */ defineComponent({
     function reset() { turn++; held.value = null; last = null; from = to = -1; }
     /** 松手或取消。moved：交给业务的新顺序，它可能不收 */
     function settle(moved: boolean) {
-      const me = turn + 1, key = held.value, was = nodes, a = from, b = moved ? to : from;
+      const curItem = from >= 0 ? p.items[from] : undefined;
+      let externalConsumed = false;
+      if (moved && last && curItem !== undefined) {
+        externalConsumed = notifyExternalDrop(curItem, last);
+      } else if (!moved && last && curItem !== undefined) {
+        notifyDrag(curItem, last);
+      }
+      const effectiveMoved = moved && !externalConsumed;
+      const me = turn + 1, key = held.value, was = nodes, a = from, b = effectiveMoved ? to : from;
       const goal = b > a ? tail(b) - tail(a) : b < a ? head(b) - head(a) : 0, at = shifts.map((s, i) => (i === a ? d : now(s))), rooms = shifts.map((_, i) => room(i));
       reset();
       if (b !== a) emit('move', a, b);
@@ -106,7 +131,12 @@ const SortableImpl = /* @__PURE__ */ defineComponent({
       if (e) onDrag(key, e);
     }
     function onDrag(key: Key, e: DragEvent) {
-      if (e.phase === 0) { void start(key); return; }
+      if (e.phase === 0) {
+        const idx = p.items.findIndex(it => p.itemKey(it) === key);
+        if (idx >= 0 && p.items[idx] !== undefined) notifyDrag(p.items[idx], e);
+        void start(key);
+        return;
+      }
       if (held.value !== key) return;
       last = e;
       if (from < 0) return;

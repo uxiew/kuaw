@@ -904,6 +904,7 @@ static void lx_win_size(int w, int h) {
 }
 static void ax_changed(void);
 static void lx_redraw(void) { // 哪个窗口有要重画的地方就排哪个。鼠标在一个窗口里动，可能要重画另一个：清掉那边选中的文字、取消那边的悬停
+  lx_clock();
   IN_WIN(core_win());
   EACH_WIN(i) {
     KDamage peek;

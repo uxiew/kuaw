@@ -1,6 +1,6 @@
 // @kuaw/ui：零默认体积膨胀的跨平台原生桌面与移动 GUI 组件库（对标 fuckmp-ui / Naive UI 工程化品质与可扩展性）。
 // 所有导出均标记无模块级副作用（package.json "sideEffects": false + /* @__PURE__ */），
-// 支持根入口按需树摇或子路径导入（@kuaw/ui/forms、@kuaw/ui/feedback、@kuaw/ui/data 等）。
+// 支持根入口按需树摇或子路径导入（@kuaw/ui/forms、@kuaw/ui/feedback、@kuaw/ui/data、@kuaw/ui/diff、@kuaw/ui/dock 等）。
 export {
   ensureUiTokens, registerUiThemes, SIZE_METRICS, toneDotClass, toneSurfaceClass,
   UI_DARK_TOKENS, UI_LIGHT_TOKENS, UiConfigProvider, useUiConfig,
@@ -39,6 +39,17 @@ export {
   type TagProps, type TimelineItem, type UiSelectOption, type UiSelectProps,
 } from './data.ts';
 export { Calendar, DatePicker, type DateLabels } from './date.ts';
+export {
+  buildSplitDiffRows, DiffView, parseUnifiedDiff, segmentDiffHunkLines, segmentSplitDiffRows,
+  type DiffFileCard, type DiffHunk, type DiffLine, type DiffLineClickPayload, type DiffRenderChunk,
+  type DiffSplitChunk, type DiffSplitRow, type DiffViewMode, type DiffViewProps, type ParsedDiffDocument,
+} from './diff.ts';
+export {
+  DOCK_ZONE_LABELS, dockActivatePanel, DockArea, dockClosePanel, dockCollectPanelIds, DockDropOverlay,
+  dockFindGroupByPanel, dockMovePanel, dockUpdateRatio, dockZoneOverlayFrame, resolveDockDropZone,
+  type DockAreaProps, type DockDropPayload, type DockNode, type DockPanelItem, type DockSplitNode,
+  type DockTabsNode, type DockZone, type DockZoneFrame,
+} from './dock.ts';
 export { moveItem, Sortable, type SortableProps, type SortableSlot } from './sortable.ts';
 export {
   flattenTreeNodes, Tree,

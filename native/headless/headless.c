@@ -1080,6 +1080,7 @@ static void hl_flush_damage(void) {
 }
 static double elapsed_ms(uint64_t t0) { return (double)(kuaw_now() - t0) / 1e6; }
 static void hl_render(void) {
+  if (core_animating()) core_anim_tick(g_vclock, NULL);
   uint64_t t = kuaw_now();
   g_measured = 0;
   g_fi.laid = false;
@@ -1797,10 +1798,11 @@ static void run_cmd(const char *line) {
     plat_measure_node(n, 0, &tw, &th);
     plat_measure_node(n, n->w, &fw, &fh);
     core_rest_box(i, b, cl);
-    uint32_t pbg = n->parent ? style_of(&g_nodes[n->parent])->bg : 0;
-    fprintf(stdout, "{\"ok\":true,\"id\":%u,\"kind\":%u,\"sid\":%u,\"hsid\":%u,\"hot\":%u,\"align\":%d,\"bold\":%s,\"mono\":%s,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"bx\":%.2f,\"by\":%.2f,\"natural\":%.2f,\"line\":%.2f,\"want\":%.2f,\"fg\":\"%08x\",\"bg\":\"%08x\",\"parentBg\":\"%08x\",\"text\":",
-            i, n->kind, n->sid, n->hsid, n->hot, text_align_of(n, s), (s->flags & S_BOLD) ? "true" : "false", (s->flags & S_MONO) ? "true" : "false",
-            n->x, n->y, n->w, n->h, b[0], b[1], tw, th, fh, s->fg, s->bg, pbg);
+    uint32_t pbg = n->parent ? style_of(&g_nodes[n->parent])->bg : 0, cbg = 0, cfg = 0, cbd = 0;
+    core_paint_colors(n, s, &cbg, &cfg, &cbd);
+    fprintf(stdout, "{\"ok\":true,\"id\":%u,\"kind\":%u,\"sid\":%u,\"hsid\":%u,\"psid\":%u,\"hot\":%u,\"align\":%d,\"bold\":%s,\"mono\":%s,\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f,\"bx\":%.2f,\"by\":%.2f,\"natural\":%.2f,\"line\":%.2f,\"want\":%.2f,\"fg\":\"%08x\",\"bg\":\"%08x\",\"parentBg\":\"%08x\",\"paintFg\":\"%08x\",\"paintBg\":\"%08x\",\"paintBorder\":\"%08x\",\"text\":",
+            i, n->kind, n->sid, n->hsid, n->psid, n->hot, text_align_of(n, s), (s->flags & S_BOLD) ? "true" : "false", (s->flags & S_MONO) ? "true" : "false",
+            n->x, n->y, n->w, n->h, b[0], b[1], tw, th, fh, s->fg, s->bg, pbg, cfg, cbg, cbd);
     jstr_n(n->text ? n->text : "", n->text ? n->len : 0);
     fputs(",\"spans\":[", stdout);
     int scnt = 0;

@@ -40,11 +40,13 @@ await Promise.all([
   const { readFileSync } = await import('node:fs');
   const code = readFileSync(badgeOut, 'utf8');
   note(`@kuaw/ui 按需 Tree-Shaking：仅引入 <Badge> 增量 ${delta} B（裸包 ${b0.bytes} B → ${b1.bytes} B）`);
-  check('@kuaw/ui 按需引入单个 <Badge>：增量 < 2500 B，CommandPalette / Tree / Combobox / Sheet 等未用组件 100% 树摇剥离',
+  check('@kuaw/ui 按需引入单个 <Badge>：增量 < 2500 B，CommandPalette / Tree / DiffView / DockArea 等未用组件 100% 树摇剥离',
     delta > 0 && delta < 2500 &&
     !code.includes('未找到匹配的命令') &&
     !code.includes('关闭抽屉') &&
-    !code.includes('输入关键字筛选'),
+    !code.includes('输入关键字筛选') &&
+    !code.includes('未改动上下文') &&
+    !code.includes('停靠至左侧分屏'),
     { delta, b0: b0.bytes, b1: b1.bytes });
 }
 
@@ -646,6 +648,170 @@ const probeSummary = computed(() => [
     dExt.rejects === 0 &&
     h.err === '',
     { tExt: tExt.slice(0, 16), rejects: dExt.rejects, err: h.err });
+}
+
+// ============================================================================
+// 5. UI 线程 hoverClass/activeClass 120ms 平滑过渡 + @kuaw/ui <DiffView> & <DockArea>（ASan + UBSan）
+// ============================================================================
+{
+  const wbVue = join(W, 'WorkbenchWave3.vue');
+  const wbEntry = join(W, 'wb-wave3-entry.ts');
+  const wbBundle = join(W, 'wb-wave3.mjs');
+  const sampleDiff = [
+    'diff --git a/src/engine.ts b/src/engine.ts',
+    'index 1111111..2222222 100644',
+    '--- a/src/engine.ts',
+    '+++ b/src/engine.ts',
+    '@@ -1,12 +1,12 @@',
+    ' const a1 = 1;',
+    '-const mode = "legacy-poll";',
+    '+const mode = "vsync-spring";',
+    ' const c1 = 1;',
+    ' const c2 = 2;',
+    ' const c3 = 3;',
+    ' const c4 = 4;',
+    ' const c5 = 5;',
+    ' const c6 = 6;',
+    ' const c7 = 7;',
+    ' const c8 = 8;',
+    ' const c9 = 9;',
+  ].join('\n');
+
+  writeFileSync(
+    wbVue,
+    `<script setup lang="ts">
+import { computed, shallowRef } from 'vue';
+import { Button, Text, View } from '@kuaw/vue';
+import {
+  DiffView, DockArea, dockCollectPanelIds, registerUiThemes,
+  type DiffViewMode, type DockNode, type DockPanelItem,
+} from '@kuaw/ui';
+
+registerUiThemes();
+const diffText = ${JSON.stringify(sampleDiff)};
+const diffMode = shallowRef<DiffViewMode>('unified');
+const lastClick = shallowRef('none');
+const dropLog = shallowRef('none');
+
+const panels: DockPanelItem[] = [
+  { id: 'term', title: '终端主窗', icon: 'terminal' },
+  { id: 'diff', title: '变更对比', icon: 'gitBranch', badge: '+1/-1' },
+  { id: 'logs', title: '构建日志', icon: 'activity' },
+];
+
+const layout = shallowRef<DockNode>({
+  kind: 'tabs',
+  id: 'g-main',
+  panelIds: ['term', 'diff', 'logs'],
+  activeId: 'diff',
+});
+
+const statusLine = computed(() => [
+  'MODE:' + diffMode.value,
+  'LINE:' + lastClick.value,
+  'ROOT:' + layout.value.kind,
+  'PANELS:' + dockCollectPanelIds(layout.value).join(','),
+  'DROP:' + dropLog.value,
+].join('|'));
+</script>
+
+<template>
+  <View class="col grow p-10 gap-8 bg-surface">
+    <View class="row items-center justify-between">
+      <Button
+        class="px-12 h-28 rounded-6 bg-#112233 text-12 bold text-#ffffff"
+        hover-class="bg-#336699"
+        active-class="bg-#ee4422"
+      >平滑热态探针</Button>
+      <Text>{{ statusLine }}</Text>
+    </View>
+
+    <DockArea
+      v-model:layout="layout"
+      :panels="panels"
+      class="grow"
+      @dock-drop="p => { dropLog = p.panelId + '->' + p.zone; }"
+    >
+      <template #panel="{ panel }">
+        <DiffView
+          v-if="panel.id === 'diff'"
+          v-model:mode="diffMode"
+          :diff="diffText"
+          :context-radius="1"
+          open-file-label="打开源码"
+          @line-click="ev => { lastClick = ev.file.path + ':' + ev.side + ':' + ev.lineNumber; }"
+        />
+        <View v-else class="col grow items-center justify-center p-16">
+          <Text>{{ '面板内容:' + panel.id }}</Text>
+        </View>
+      </template>
+    </DockArea>
+  </View>
+</template>
+`,
+  );
+  writeFileSync(wbEntry, `import { createApp } from '@kuaw/vue';\nimport App from './WorkbenchWave3.vue';\ncreateApp(App).mount();\n`);
+  await bundleApp({ dir: W, name: 'wb-wave3', entry: wbEntry }, wbBundle);
+
+  const h = launch(hlAsan, ['--size', '1180x820', wbBundle]);
+  await h.cmd('start');
+  await h.cmd('wait 40');
+
+  // 1) 验证 hoverClass 120ms 自动平滑插值与 activeClass 按压过渡
+  const probe0 = await h.cmd('node 平滑热态探针');
+  await h.cmd(`move ${probe0.bx + 12} ${probe0.by + 8}`);
+  await h.cmd('tick 55');
+  const probeMid = await h.cmd('node 平滑热态探针');
+  await h.cmd('tick 90');
+  const probeEnd = await h.cmd('node 平滑热态探针');
+  await h.cmd(`mousedown ${probe0.bx + 12} ${probe0.by + 8}`);
+  await h.cmd('tick 55');
+  const probePressMid = await h.cmd('node 平滑热态探针');
+  await h.cmd('tick 90');
+  const probePressEnd = await h.cmd('node 平滑热态探针');
+  await h.cmd(`mouseup ${probe0.bx + 12} ${probe0.by + 8}`);
+  await h.cmd('leave');
+  await h.cmd('tick 140');
+
+  // 2) 验证 <DiffView> 上下文折叠展开、单双栏切换与行点击回调
+  await h.cmd('click 展开 7 行未改动上下文 (L4–L10)');
+  await h.cmd('wait 30');
+  const tAfterExpand = await h.text();
+  await h.cmd('click 双栏');
+  await h.cmd('wait 30');
+  await h.cmd('click const mode = "vsync-spring";');
+  await h.cmd('wait 30');
+
+  // 3) 验证 <DockArea> 标签拖拽至右侧热区自动拆分为左右双栏分屏
+  const logTab = await h.cmd('node 构建日志');
+  await h.cmd(`drag ${logTab.bx + 16} ${logTab.by + 6} 1080 420 12`);
+  await h.cmd('wait 60');
+
+  const tFinal = await h.text();
+  const d = await h.cmd('dump');
+  await h.quit();
+
+  check('UI 线程 hoverClass/activeClass 120ms 平滑色彩插值 + <DiffView> 单双栏/词级高亮/上下文折叠 + <DockArea> 五向拖拽分屏停靠（ASan + UBSan）',
+    probe0.paintBg === '112233ff' &&
+    probeMid.paintBg !== '112233ff' && probeMid.paintBg !== '336699ff' &&
+    probeEnd.paintBg === '336699ff' &&
+    probePressMid.paintBg !== '336699ff' && probePressMid.paintBg !== 'ee4422ff' &&
+    probePressEnd.paintBg === 'ee4422ff' &&
+    tAfterExpand.includes('const c5 = 5;') &&
+    tFinal.some(s => s.includes('MODE:split|LINE:src/engine.ts:new:2|ROOT:split|PANELS:term,diff,logs|DROP:logs->right')) &&
+    tFinal.includes('面板内容:logs') &&
+    d.rejects === 0 &&
+    h.err === '',
+    {
+      probe0: probe0.paintBg,
+      probeMid: probeMid.paintBg,
+      probeEnd: probeEnd.paintBg,
+      probePressMid: probePressMid.paintBg,
+      probePressEnd: probePressEnd.paintBg,
+      tFinal: tFinal.slice(0, 14),
+      rejects: d.rejects,
+      err: h.err,
+    });
 }
 
 rmSync(W, { recursive: true, force: true });

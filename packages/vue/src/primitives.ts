@@ -50,6 +50,8 @@ export interface BaseProps {
   style?: StyleProps;
   hoverClass?: string;
   hoverStyle?: StyleProps;
+  activeClass?: string;
+  activeStyle?: StyleProps;
   /** 允许鼠标拖选静态文字并支持 Mod+C / Mod+A / 双击选词 / 三击全选（容器开启后子树默认继承） */
   selectable?: boolean;
   /** 读屏语义标签（macOS VoiceOver / Windows UIA / iOS VoiceOver / Android TalkBack 通用） */

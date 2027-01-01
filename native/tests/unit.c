@@ -4238,6 +4238,91 @@ static void m32_webview_sidecar(void) {
   core_reset();
 }
 
+static void hover_active_smooth_transitions(void) {
+  core_reset();
+  core_set_reduce_motion(false);
+  ok("微内核默认悬停/按压色彩过渡时长为 120ms 且 sizeof(Node) 恒为 184B", core_trans_ms() == 120 && sizeof(Node) == 184);
+
+  Fb f = {0};
+  // sid 1: base (bg=0x102030ff, fg=0xa0b0c0ff, border=0x304050ff)
+  FB_OP(&f, OP_DEFSTYLE, 1, 1u << S_BORDER, sc_f(120), sc_f(36), 0, 0, 0, 0, 0, 13 << 16, 0x102030ffu, 0xa0b0c0ffu, 0x304050ffu);
+  // sid 2: hover (bg=0x306090ff, fg=0xffffffff, border=0x60a0e0ff)
+  FB_OP(&f, OP_DEFSTYLE, 2, 1u << S_BORDER, sc_f(120), sc_f(36), 0, 0, 0, 0, 0, 13 << 16, 0x306090ffu, 0xffffffffu, 0x60a0e0ffu);
+  // sid 3: press/active (bg=0x5090d0ff, fg=0xfef08aff, border=0x90d0ffff)
+  FB_OP(&f, OP_DEFSTYLE, 3, 1u << S_BORDER, sc_f(120), sc_f(36), 0, 0, 0, 0, 0, 13 << 16, 0x5090d0ffu, 0xfef08affu, 0x90d0ffffu);
+  sc_node(&f, 10, K_BUTTON, 1 | (NF_CLICK << 16), 1, "丝滑按钮");
+  FB_OP(&f, OP_HOVER, 10, 2u | (3u << 16));
+  const char *e = fb_apply(&f);
+  core_layout(640, 480);
+  ok("OP_HOVER 正确解包 hsid | (psid << 16) 且初始无过渡态", !e && g_nodes[10].hsid == 2 && g_nodes[10].psid == 3 && !core_animating());
+
+  // 非法未定义 psid 拒收校验
+  Fb bad_f = {0};
+  FB_OP(&bad_f, OP_HOVER, 10, 2u | (99u << 16));
+  ok("OP_HOVER 引用未定义的 psid 时安全拒收该帧", fb_apply(&bad_f) != NULL);
+
+  bool nl = false;
+  core_pointer_move(20.f, 10.f, &nl);
+  uint32_t bg0 = 0, fg0 = 0, bd0 = 0;
+  core_paint_colors(&g_nodes[10], style_of(&g_nodes[10]), &bg0, &fg0, &bd0);
+  ok("悬停进入第 0 帧：目标样式已切至 hsid，绘制色锚定在旧底色等待 VSync 插值", active_sid(&g_nodes[10]) == 2 && core_animating() && bg0 == 0x102030ffu && fg0 == 0xa0b0c0ffu && bd0 == 0x304050ffu);
+
+  core_anim_tick(1000 * MS, &nl);
+  core_anim_tick(1060 * MS, &nl);
+  uint32_t bg60 = 0, fg60 = 0, bd60 = 0;
+  core_paint_colors(&g_nodes[10], style_of(&g_nodes[10]), &bg60, &fg60, &bd60);
+  ok("悬停推进 60ms（半程 ease-out）：底色、文字色、边框色同步平滑插值且 0 重排", core_animating() && !nl && bg60 != 0x102030ffu && bg60 != 0x306090ffu && fg60 != 0xa0b0c0ffu && fg60 != 0xffffffffu && bd60 != 0x304050ffu && bd60 != 0x60a0e0ffu);
+
+  // 中途反向折返（60ms 时移出按钮）：起点必须无缝衔接到 bg60，绝不跳变
+  core_pointer_leave();
+  uint32_t bg_rev0 = 0;
+  core_paint_colors(&g_nodes[10], style_of(&g_nodes[10]), &bg_rev0, NULL, NULL);
+  core_anim_tick(1060 * MS, &nl);
+  core_anim_tick(1100 * MS, &nl);
+  uint32_t bg_rev40 = 0;
+  core_paint_colors(&g_nodes[10], style_of(&g_nodes[10]), &bg_rev40, NULL, NULL);
+  core_anim_tick(1180 * MS, &nl);
+  uint32_t bg_end = 0;
+  core_paint_colors(&g_nodes[10], style_of(&g_nodes[10]), &bg_end, NULL, NULL);
+  ok("悬停半途移出折返：从当前插值色无缝反向平滑回落，120ms 落定后自动停表", bg_rev0 == bg60 && bg_rev40 != bg60 && bg_rev40 != 0x102030ffu && bg_end == 0x102030ffu && !core_animating());
+
+  // 按压态 psid（activeClass）平滑切入与松手回落到悬停态 hsid
+  uint32_t down_id = 0;
+  core_pointer_move(20.f, 10.f, &nl);
+  core_anim_tick(2000 * MS, &nl);
+  core_anim_tick(2120 * MS, &nl);
+  core_pointer_down(20.f, 10.f, &down_id, &nl);
+  bool down_psid_ok = active_sid(&g_nodes[10]) == 3 && core_animating();
+  core_anim_tick(2200 * MS, &nl);
+  core_anim_tick(2260 * MS, &nl);
+  uint32_t bg_press_mid = 0;
+  core_paint_colors(&g_nodes[10], style_of(&g_nodes[10]), &bg_press_mid, NULL, NULL);
+  core_anim_tick(2320 * MS, &nl);
+  uint32_t bg_press_end = 0;
+  core_paint_colors(&g_nodes[10], style_of(&g_nodes[10]), &bg_press_end, NULL, NULL);
+  core_pointer_up(20.f, 10.f);
+  bool up_hsid_ok = active_sid(&g_nodes[10]) == 2 && core_animating();
+  core_anim_tick(2400 * MS, &nl);
+  core_anim_tick(2520 * MS, &nl);
+  uint32_t bg_release_end = 0;
+  core_paint_colors(&g_nodes[10], style_of(&g_nodes[10]), &bg_release_end, NULL, NULL);
+  ok("activeClass 按压与松手：按下平滑切入 psid，松手平滑回落至 hsid 并停表", down_psid_ok && bg_press_mid != 0x306090ffu && bg_press_mid != 0x5090d0ffu && bg_press_end == 0x5090d0ffu && up_hsid_ok && bg_release_end == 0x306090ffu && !core_animating());
+
+  // APP_OP_MOTION (setMotionProfile('off')) 与减弱动态效果即刻切换
+  core_pointer_leave();
+  core_anim_tick(3000 * MS, &nl);
+  core_anim_tick(3120 * MS, &nl);
+  Fb mf = {0};
+  FB_OP(&mf, OP_CMD, 0xffffffffu, CMD_APP, APP_OP_MOTION, 0, 0, 0);
+  const char *me = fb_apply(&mf);
+  core_pointer_move(20.f, 10.f, &nl);
+  uint32_t bg_snap = 0;
+  core_paint_colors(&g_nodes[10], style_of(&g_nodes[10]), &bg_snap, NULL, NULL);
+  ok("APP_OP_MOTION 设为 0ms 时悬停立即到位、不启动帧时钟", !me && core_trans_ms() == 0 && !core_animating() && bg_snap == 0x306090ffu);
+
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   numbers();
@@ -4277,6 +4362,7 @@ int main(void) {
   m30_wasm_ext();
   m32_no_reentrant_frames();
   m32_webview_sidecar();
+  hover_active_smooth_transitions();
   shims();
   free(ed_text);
   free(clip_text);

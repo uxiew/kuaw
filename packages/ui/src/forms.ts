@@ -38,6 +38,8 @@ export const UiButton = /* @__PURE__ */ defineComponent({
     ariaLabel: { type: String, default: undefined },
     class: { type: null as unknown as PropType<any>, default: undefined },
     style: { type: Object as PropType<StyleProps>, default: undefined },
+    hoverClass: { type: String, default: undefined },
+    activeClass: { type: String, default: undefined },
   },
   emits: ['click'],
   slots: Object as SlotsType<{ default?: Record<string, never> }>,
@@ -50,22 +52,28 @@ export const UiButton = /* @__PURE__ */ defineComponent({
       const off = p.disabled || p.loading;
       let vCls = 'bg-control border-1 border-line text-text';
       let hCls: string | undefined = 'bg-panel border-accent';
+      let aCls: string | undefined = 'bg-select border-accent';
       if (p.variant === 'primary') {
         vCls = 'bg-accent border-1 border-accent text-accentFg';
         hCls = 'bg-accent border-text';
+        aCls = 'bg-accent border-accentFg';
       } else if (p.variant === 'outline') {
         vCls = 'bg-panel border-1 border-line text-text';
         hCls = 'bg-control border-accent';
+        aCls = 'bg-select border-accent';
       } else if (p.variant === 'ghost') {
         vCls = 'bg-transparent text-text';
         hCls = 'bg-control';
+        aCls = 'bg-select';
       } else if (p.variant === 'destructive') {
         vCls = 'bg-danger border-1 border-danger text-dangerFg';
         hCls = 'bg-danger border-text';
+        aCls = 'bg-danger border-dangerFg';
       }
       if (off) {
         vCls = 'bg-control border-1 border-line text-muted';
         hCls = undefined;
+        aCls = undefined;
       }
       const textCls = p.variant === 'primary' && !off
         ? `text-${m.font} bold text-accentFg`
@@ -95,7 +103,8 @@ export const UiButton = /* @__PURE__ */ defineComponent({
         ariaLabel: p.ariaLabel ?? p.label,
         class: `row items-center justify-center gap-${m.gap} px-${m.px} h-${m.h} rounded-${m.radius} ${vCls} ${p.block ? 'grow' : ''} ${p.class ?? ''}`,
         style: p.style,
-        hoverClass: hCls,
+        hoverClass: off ? undefined : (p.hoverClass ?? hCls),
+        activeClass: off ? undefined : (p.activeClass ?? aCls),
         onClick: (e: ClickEvent) => {
           if (!off) {
             if (getMotionProfile() !== 'off') {

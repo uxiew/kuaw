@@ -126,13 +126,14 @@ static void shadow(Pen *p, const Node *n, const KStyleMore *e, float al) {
 static void words(Pen *p, uint32_t id, const Node *n, const float in[4], float al) {
   const KStyle *s = style_of(n);
   const char *t = n->text;
-  uint32_t len = n->len, fg = s->fg, lo, hi;
+  uint32_t len = n->len, fg = 0, lo, hi;
+  core_paint_colors(n, s, NULL, &fg, NULL);
   int align = text_align_of(n, s);
   char *mask = NULL;
   if (n->kind == K_INPUT) {
     if (id == p->editing && !g_field_veiled) return; // 正在编辑的由系统输入框显示
     align = KTA_LEFT;
-    if (!len) t = n->hint, len = n->hlen, fg = hint_color_of(s);
+    if (!len) t = n->hint, len = n->hlen, fg = (fg & 0xffffff00u) | (((fg & 0xffu) * 115u) / 255u);
     else if (is_pass_input(n)) t = mask = core_mask_alloc(n->text, n->len, "\xE2\x80\xA2", &len);
   }
   fg = fade(fg, al);
@@ -165,13 +166,15 @@ static void paint_in(Pen *p, uint32_t id, const float v[4], float al) {
   bool seen = n->x - o[0] < v[2] + 2.f && n->x + n->w + o[1] > v[0] - 2.f && n->y - o[2] < v[3] + 2.f && n->y + n->h + o[3] > v[1] - 2.f; // 留 2 DIP 抗锯齿余量
   if (!seen && (scroller || clip || !n->first)) return; // 自己看不见，但子元素可能伸出来，得接着往下走
   const KStyle *s = style_of(n);
+  uint32_t pbg = 0, pfg = 0, pbd = 0;
+  core_paint_colors(n, s, &pbg, &pfg, &pbd);
   const float full[4] = {n->x, n->y, n->w, n->h};
   const KStyleMore *e = more_of(n);
   if (seen) {
     if (e && e->mask & KX_SHADOW) shadow(p, n, e, al);
-    shape(p, n, fade(bg_of(n), al), fade(n->kind == K_INPUT && id == p->editing ? 0x0067c0ffu : s->border, al), true);
+    shape(p, n, fade(pbg, al), fade(n->kind == K_INPUT && id == p->editing ? 0x0067c0ffu : pbd, al), true);
     if (n->kind == K_BUTTON) {
-      uint32_t tint = id == g_down_node && (n->hot || p->o->touch) ? 0x00000024u : n->hot && !n->hsid ? 0x00000010u : 0u;
+      uint32_t tint = id == g_down_node && (n->hot || p->o->touch) && !n->psid ? 0x00000024u : n->hot && !n->hsid ? 0x00000010u : 0u;
       if (tint) shape(p, n, fade(tint, al), 0u, false);
     }
   }
@@ -182,9 +185,9 @@ static void paint_in(Pen *p, uint32_t id, const float v[4], float al) {
     if (in[2] > 0.f && in[3] > 0.f) {
       Svg *sv = n->svg;
       if (n->kind == K_TEXT || n->kind == K_BUTTON || n->kind == K_INPUT) words(p, id, n, in, al);
-      else if (n->kind == K_SVG && sv && sv->ncmd && sv->vw > 0.f && sv->vh > 0.f && (s->fg & 255u)) {
+      else if (n->kind == K_SVG && sv && sv->ncmd && sv->vw > 0.f && sv->vh > 0.f && (pfg & 255u)) {
         float k = fminf(in[2] / sv->vw, in[3] / sv->vh); // 等比放进框里、居中
-        p->o->svg(p->g, id, in[0] + (in[2] - sv->vw * k) * .5f - sv->vx * k, in[1] + (in[3] - sv->vh * k) * .5f - sv->vy * k, k, fmaxf(.75f, sv->sw * k), fade(s->fg, al));
+        p->o->svg(p->g, id, in[0] + (in[2] - sv->vw * k) * .5f - sv->vx * k, in[1] + (in[3] - sv->vh * k) * .5f - sv->vy * k, k, fmaxf(.75f, sv->sw * k), fade(pfg, al));
       } else if (n->kind == K_IMAGE && n->img && n->img->data && n->img->size) {
         float r[4];
         p->o->image(p->g, id, in, fminf(fmaxf(0.f, corners(n, r) - bw_of(n, 0)), fminf(in[2], in[3]) * .5f), al); // 四角不一样的图片按直角裁

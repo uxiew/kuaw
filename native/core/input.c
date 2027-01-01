@@ -6,6 +6,7 @@ enum { DRAG_NONE = 0, DRAG_BAR = 1, DRAG_SPLIT = 2, DRAG_NODE = 3, DRAG_SEL = 4,
 enum { TOUCH_IDLE = 0, TOUCH_PENDING = 1, TOUCH_PAN = 2, TOUCH_SPLIT = 3 };
 
 uint32_t g_hot_leaf, g_down_node;
+bool g_touch_press;
 static int drag_kind, touch_mode, touch_hn, hot_depth;
 static uint32_t drag_id, hot_bar, hot_split, touch_deep, touch_click, touch_pan_id, fling_id, g_ptr_mods;
 static uint32_t grab_id, grab_sc; // grab_id：按在一个 NF_LAZY 上，还没移够距离；grab_sc：它在哪个滚动容器里
@@ -29,9 +30,27 @@ bool core_bar_is_active(uint32_t id) {
   return id == hot_bar || (drag_kind == DRAG_BAR && drag_id == id);
 }
 
+static void set_down_node(uint32_t next, bool touch) {
+  uint32_t was = g_down_node;
+  bool next_tp = next ? touch : false;
+  if (was == next && g_touch_press == next_tp) return;
+  uint16_t prev_was = core_alive(was) ? active_sid(&g_nodes[was]) : 0;
+  uint16_t prev_next = core_alive(next) ? active_sid(&g_nodes[next]) : 0;
+  g_down_node = next;
+  g_touch_press = next_tp;
+  if (core_alive(was)) {
+    core_apply_visual_style(was, prev_was);
+    core_notify_damage(was);
+  }
+  if (core_alive(next) && next != was) {
+    core_apply_visual_style(next, prev_next);
+    core_notify_damage(next);
+  }
+}
+
 void core_forget_interaction(uint32_t id) {
   if (id == g_hot_leaf) g_hot_leaf = 0;
-  if (id == g_down_node) g_down_node = 0;
+  if (id == g_down_node) g_down_node = 0, g_touch_press = false;
   if (id == hot_bar) hot_bar = 0;
   if (id == hot_split) hot_split = 0;
   if (id == drag_id) drag_kind = DRAG_NONE, drag_id = 0;
@@ -49,6 +68,7 @@ void core_forget_interaction(uint32_t id) {
 
 void core_reset_interaction(void) {
   g_hot_leaf = g_down_node = hot_bar = hot_split = drag_id = g_ptr_mods = 0;
+  g_touch_press = false;
   touch_deep = touch_click = touch_pan_id = fling_id = 0;
   grab_id = grab_sc = 0;
   drag_kind = DRAG_NONE;
@@ -236,7 +256,7 @@ static bool update_hover_chain(uint32_t leaf, uint32_t extra_hot) {
     uint16_t prev = active_sid(&g_nodes[id]);
     g_nodes[id].hot = 0;
     core_apply_visual_style(id, prev);
-    if (g_nodes[id].kind == K_BUTTON || g_nodes[id].hsid) {
+    if (g_nodes[id].kind == K_BUTTON || g_nodes[id].hsid || g_nodes[id].psid) {
       core_notify_damage(id);
       dirty = true;
     }
@@ -248,7 +268,7 @@ static bool update_hover_chain(uint32_t leaf, uint32_t extra_hot) {
     uint16_t prev = active_sid(&g_nodes[id]);
     g_nodes[id].hot = 1;
     core_apply_visual_style(id, prev);
-    if (g_nodes[id].kind == K_BUTTON || g_nodes[id].hsid) {
+    if (g_nodes[id].kind == K_BUTTON || g_nodes[id].hsid || g_nodes[id].psid) {
       core_notify_damage(id);
       dirty = true;
     }
@@ -496,8 +516,7 @@ bool core_pointer_move(float x, float y, bool *need_layout) {
     drag_kind = DRAG_NODE;
     drag_id = grab_id;
     grab_id = 0;
-    if (core_alive(g_down_node)) core_notify_damage(g_down_node);
-    g_down_node = 0;
+    set_down_node(0, false);
     emit_drag(drag_id, 0, 0.f, 0.f, drag_p0, drag_v0);
   }
   if (drag_kind == DRAG_SURF) return core_surface_pointer(drag_id, SURF_DRAG, 0, x, y); // 拖出边界也照发：选区要能边拖边滚
@@ -632,7 +651,7 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
   }
   if (core_is_surface(deep)) { // 点到表面才换焦点；点按钮、标签这些不会让终端丢焦点
     core_surface_focus(deep);
-    g_down_node = 0;
+    set_down_node(0, false);
     update_hover_chain(deep, 0);
     core_surface_pointer(deep, SURF_DOWN, 0, x, y);
     drag_kind = DRAG_SURF;
@@ -693,15 +712,15 @@ int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout) {
       g_sel.anchor = g_sel.focus = off;
       g_sel.gran = 0;
     }
-    g_down_node = 0;
+    set_down_node(0, false);
     drag_kind = DRAG_SEL;
     drag_id = deep;
     update_hover_chain(deep, 0);
     if (out_id) *out_id = deep;
     return DOWN_SELECT;
   }
-  g_down_node = click;
   update_hover_chain(deep, 0);
+  set_down_node(click, false);
   if (click) {
     uint32_t row_tmp = 0;
     if (core_row(click, &row_tmp)) core_clear_selection();
@@ -730,9 +749,8 @@ void core_pointer_up(float x, float y) {
     return;
   }
   uint32_t was = g_down_node;
-  g_down_node = 0;
+  set_down_node(0, false);
   if (!core_alive(was)) return;
-  core_notify_damage(was);
   uint32_t list, now = core_hit(x, y, &list);
   if (now == was) core_press(was);
 }
@@ -866,8 +884,7 @@ int core_touch_down(float x, float y, uint64_t t_ns, uint32_t *out_id) {
   touch_pan_id = nearest_scrollable(deep);
   touch_mode = TOUCH_PENDING;
   if (!touch_stopped_fling && click && g_nodes[click].kind != K_INPUT) {
-    g_down_node = click;
-    core_notify_damage(click);
+    set_down_node(click, true);
   }
   if (out_id) *out_id = click ? click : touch_pan_id;
   return click && g_nodes[click].kind == K_INPUT ? DOWN_INPUT : click ? DOWN_PRESS : DOWN_NONE;
@@ -882,11 +899,7 @@ bool core_touch_move(float x, float y, uint64_t t_ns, bool *need_layout) {
   float dx = x - touch_x0, dy = y - touch_y0;
   if (touch_mode == TOUCH_PENDING) {
     if (fabsf(dx) < 8.f && fabsf(dy) < 8.f) return false;
-    if (g_down_node) {
-      uint32_t was = g_down_node;
-      g_down_node = 0;
-      if (core_alive(was)) core_notify_damage(was);
-    }
+    if (g_down_node) set_down_node(0, false);
     if (!touch_pan_id) {
       touch_mode = TOUCH_IDLE;
       return false;
@@ -915,9 +928,7 @@ bool core_touch_up(float x, float y, uint64_t t_ns) {
   }
   if (touch_mode == TOUCH_PENDING) {
     touch_mode = TOUCH_IDLE;
-    uint32_t was = g_down_node;
-    g_down_node = 0;
-    if (core_alive(was)) core_notify_damage(was);
+    set_down_node(0, false);
     if (touch_stopped_fling) {
       touch_stopped_fling = false;
       return false;
@@ -961,9 +972,7 @@ void core_touch_cancel(void) {
     drag_kind = DRAG_NONE;
     drag_id = 0;
   }
-  uint32_t was = g_down_node;
-  g_down_node = 0;
-  if (core_alive(was)) core_notify_damage(was);
+  set_down_node(0, false);
   touch_mode = TOUCH_IDLE;
   touch_hn = 0;
   fling_id = 0;

@@ -50,11 +50,14 @@ export interface HostNode {
   tag: string;
   sid: number;
   hsid: number;
+  psid: number;
   flags: number;
   cls: string | null;
   style: StyleProps | null;
   hcls: string | null;
   hstyle: StyleProps | null;
+  acls: string | null;
+  astyle: StyleProps | null;
   /** 文字节点、文字片段、按钮自己的文字 */
   str: string;
   /** 已经发给 C 的文字或输入框内容 */
@@ -114,7 +117,7 @@ const hostProto = {
 };
 const make = (id: number, kind: number, tag = '', str = ''): HostNode => Object.assign(Object.create(hostProto) as HostNode, {
   id, span: 1, kind, tag, str, parent: null, prev: null, next: null, first: null, last: null,
-  sid: 0, hsid: 0, flags: 0, cls: null, style: null, hcls: null, hstyle: null, sent: undefined, hint: undefined, seq: 0, on: null,
+  sid: 0, hsid: 0, psid: 0, flags: 0, cls: null, style: null, hcls: null, hstyle: null, acls: null, astyle: null, sent: undefined, hint: undefined, seq: 0, on: null,
 });
 export const root = make(ROOT, KIND.BOX);
 
@@ -147,6 +150,7 @@ function forget(n: HostNode) { // 原生节点没了：编号、样式引用都�
   byId[n.id] = undefined;
   drop(n.sid);
   if (n.hsid) { drop(n.hsid); n.hsid = 0; }
+  if (n.psid) { drop(n.psid); n.psid = 0; }
   if (n.spanSids) { for (const sid of n.spanSids) drop(sid); n.spanSids = undefined; }
   if (n.bpSids) { for (const sid of n.bpSids) drop(sid); n.bpSids = undefined; }
   n.spanSig = undefined;
@@ -335,14 +339,18 @@ function changed(n: HostNode | null) { for (; n; n = n.parent) if (leaf(n) && n.
 // ---------- 属性 ----------
 const styleOf = (n: HostNode) => sidOf(TAG_STYLE[n.kind] ?? '', n.cls, n.style);
 const hoverStyleOf = (n: HostNode) => (n.hcls || n.hstyle ? sidOf(TAG_STYLE[n.kind] ?? '', `${n.cls ?? ''} ${n.hcls ?? ''}`, n.hstyle ? { ...n.style, ...n.hstyle } : n.style) : 0);
+const pressStyleOf = (n: HostNode) => (n.acls || n.astyle ? sidOf(TAG_STYLE[n.kind] ?? '', `${n.cls ?? ''} ${n.hcls ?? ''} ${n.acls ?? ''}`, (n.hstyle || n.astyle) ? { ...n.style, ...n.hstyle, ...n.astyle } : n.style) : 0);
 function rehover(n: HostNode) {
   if (!n.id) return;
-  const h = hoverStyleOf(n);
-  if (h === n.hsid) return;
+  const h = hoverStyleOf(n), p = pressStyleOf(n);
+  if (h === n.hsid && p === n.psid) return;
   if (h) hold(h);
+  if (p) hold(p);
   if (n.hsid) drop(n.hsid);
+  if (n.psid) drop(n.psid);
   n.hsid = h;
-  batch.op(OP.HOVER, n.id, h);
+  n.psid = p;
+  batch.op(OP.HOVER, n.id, (h | (p << 16)) >>> 0);
 }
 function restyle(n: HostNode) {
   if (!n.id) return;
@@ -353,7 +361,7 @@ function restyle(n: HostNode) {
     n.sid = s;
     batch.op(OP.STYLE, n.id, s | n.flags);
   }
-  if (n.hsid || n.hcls || n.hstyle) rehover(n);
+  if (n.hsid || n.psid || n.hcls || n.hstyle || n.acls || n.astyle) rehover(n);
 }
 function reflag(n: HostNode, bit: number, on: boolean) {
   const fl = on ? n.flags | bit : n.flags & ~bit;
@@ -529,6 +537,8 @@ const options = {
     if (key === 'style') { n.style = next && typeof next === 'object' ? next : null; return restyle(n); }
     if (key === 'hoverClass' || key === 'hover-class') { n.hcls = next || null; return rehover(n); }
     if (key === 'hoverStyle' || key === 'hover-style') { n.hstyle = next && typeof next === 'object' ? next : null; return rehover(n); }
+    if (key === 'activeClass' || key === 'active-class') { n.acls = next || null; return rehover(n); }
+    if (key === 'activeStyle' || key === 'active-style') { n.astyle = next && typeof next === 'object' ? next : null; return rehover(n); }
     if (key === 'floating') return reflag(n, FLAG.FLOAT, boolAttr(next));
     if (key === 'selectable') return reflag(n, FLAG.SELECT, boolAttr(next));
     if (key === 'draggable') return reflag(n, FLAG.LAZY, boolAttr(next));

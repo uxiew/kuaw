@@ -1,6 +1,6 @@
 // 动画：业务只在开始时发一条 OP_ANIM，之后每一帧都由宿主主线程自己算，播完回一条 EV.ANIM_DONE。
 // 业务线程卡住、停在断点上，动画照样播完。
-import { batch, f, KANIM, KEASE, OP } from './protocol.ts';
+import { APP_OP, batch, CMD, f, KANIM, KEASE, OP } from './protocol.ts';
 import { colorOf, type Color } from './style.ts';
 
 export type Easing = 'linear' | 'ease-out' | 'ease-in' | 'ease-in-out' | 'spring';
@@ -12,6 +12,8 @@ let currentMotionProfile: MotionProfile = 'snappy';
 export function setMotionProfile(profile: MotionProfile): void {
   if (profile === 'snappy' || profile === 'natural' || profile === 'off') {
     currentMotionProfile = profile;
+    const transMs = profile === 'off' ? 0 : profile === 'natural' ? 175 : 120;
+    batch.words(OP.CMD, [0xffffffff, CMD.APP, APP_OP.MOTION, transMs, '']);
   }
 }
 export function getMotionProfile(): MotionProfile {

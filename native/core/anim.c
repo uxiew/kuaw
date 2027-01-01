@@ -8,11 +8,32 @@
 #include <yoga/Yoga.h>
 
 enum { C_OPACITY, C_TX, C_TY, C_SCALE, C_BG, C_W, C_H, C_ROTATE };
+typedef struct {
+  uint64_t t0;
+  uint32_t id, from_bg, to_bg, cur_bg, from_fg, to_fg, cur_fg, from_bd, to_bd, cur_bd;
+  uint16_t dur_ms;
+} KTrans;
 // 还在动的节点编号，紧挨着存。每帧只走这一张表：界面上有几万个静止节点时，一个动画的代价也不会变大
 static uint32_t *run, run_n, run_cap;
+static KTrans *trs;
+static uint32_t tr_n, tr_cap;
+static uint16_t g_trans_ms = 120;
 static bool g_reduce;
 
-void core_set_reduce_motion(bool on) { g_reduce = on; }
+static void clear_all_trans(void) {
+  while (tr_n > 0) {
+    uint32_t id = trs[tr_n - 1u].id;
+    core_trans_drop(id);
+    if (core_alive(id)) {
+      core_damage_paint_now(id);
+      plat_damage(id);
+    }
+  }
+}
+void core_set_reduce_motion(bool on) {
+  g_reduce = on;
+  if (on) clear_all_trans();
+}
 bool core_reduce_motion(void) {
   static int env = -1; // KUAW_REDUCE_MOTION=1/0 盖过系统设置，测试和排查用
   if (env < 0) {
@@ -21,7 +42,12 @@ bool core_reduce_motion(void) {
   }
   return env == 2 ? g_reduce : env == 1;
 }
-bool core_animating(void) { return run_n > 0; }
+void core_set_trans_ms(uint16_t ms) {
+  g_trans_ms = ms;
+  if (!ms) clear_all_trans();
+}
+uint16_t core_trans_ms(void) { return g_trans_ms; }
+bool core_animating(void) { return run_n > 0 || tr_n > 0; }
 
 float core_ease(uint32_t kind, float u) {
   if (!(u > 0.f)) return 0.f;
@@ -112,7 +138,64 @@ static void leave_run(KAnim *a) {
     g_nodes[last].anim->at = a->at;
   }
 }
+void core_trans_drop(uint32_t id) {
+  if (!id || id >= g_cap || !g_nodes[id].tr) return;
+  uint32_t slot = (uint32_t)g_nodes[id].tr - 1u;
+  g_nodes[id].tr = 0;
+  if (slot >= tr_n) return;
+  KTrans moved = trs[--tr_n];
+  if (slot < tr_n) {
+    trs[slot] = moved;
+    if (core_alive(moved.id)) g_nodes[moved.id].tr = (uint16_t)(slot + 1u);
+  }
+}
+void core_trans_style_change(uint32_t id, uint16_t prev_asid, uint16_t now_asid) {
+  if (!core_alive(id) || core_reduce_motion() || !g_trans_ms) {
+    core_trans_drop(id);
+    return;
+  }
+  Node *n = &g_nodes[id];
+  const KStyle *from_s = &g_styles[prev_asid], *to_s = &g_styles[now_asid];
+  uint32_t fbg = from_s->bg, ffg = from_s->fg, fbd = from_s->border;
+  if (n->tr && (uint32_t)n->tr <= tr_n) {
+    const KTrans *cur = &trs[n->tr - 1u];
+    fbg = cur->cur_bg;
+    ffg = cur->cur_fg;
+    fbd = cur->cur_bd;
+  }
+  if (fbg == to_s->bg && ffg == to_s->fg && fbd == to_s->border) {
+    core_trans_drop(id);
+    return;
+  }
+  uint32_t slot;
+  if (n->tr && (uint32_t)n->tr <= tr_n) {
+    slot = (uint32_t)n->tr - 1u;
+  } else {
+    if (tr_n >= 0xfffeu) return;
+    if (tr_n == tr_cap) trs = realloc(trs, (tr_cap = tr_cap ? tr_cap * 2u : 16u) * sizeof *trs);
+    slot = tr_n++;
+    n->tr = (uint16_t)(slot + 1u);
+  }
+  trs[slot] = (KTrans){
+    .t0 = 0,
+    .id = id,
+    .from_bg = fbg, .to_bg = to_s->bg, .cur_bg = fbg,
+    .from_fg = ffg, .to_fg = to_s->fg, .cur_fg = ffg,
+    .from_bd = fbd, .to_bd = to_s->border, .cur_bd = fbd,
+    .dur_ms = g_trans_ms,
+  };
+}
+void core_paint_colors(const Node *n, const KStyle *s, uint32_t *bg, uint32_t *fg, uint32_t *bd) {
+  const KTrans *tr = (n && n->tr && (uint32_t)n->tr <= tr_n) ? &trs[n->tr - 1u] : NULL;
+  uint32_t c_bg = (n && n->anim && (n->anim->mask & KANIM_BG)) ? n->anim->cur[C_BG].u : (tr ? tr->cur_bg : s->bg);
+  uint32_t c_fg = tr ? tr->cur_fg : s->fg;
+  uint32_t c_bd = tr ? tr->cur_bd : s->border;
+  if (bg) *bg = c_bg;
+  if (fg) *fg = c_fg;
+  if (bd) *bd = c_bd;
+}
 void core_anim_drop(uint32_t id) {
+  core_trans_drop(id);
   KAnim *a = g_nodes[id].anim;
   if (!a) return;
   leave_run(a);
@@ -123,6 +206,10 @@ void core_anim_reset(void) { // 节点都删完了才调
   free(run);
   run = NULL;
   run_n = run_cap = 0;
+  free(trs);
+  trs = NULL;
+  tr_n = tr_cap = 0;
+  g_trans_ms = 120;
 }
 static void release(uint32_t id) { // 回到样式本来的样子
   bool geo = g_nodes[id].anim->mask & KANIM_GEO;
@@ -256,7 +343,41 @@ bool core_anim_tick(uint64_t now_ns, bool *need_layout) {
     if (ms > 0) step_to(id, core_ease(a->ease, (float)(ms / a->dur_ms)));
     i++;
   }
-  return run_n > 0;
+  for (uint32_t i = 0; i < tr_n;) {
+    KTrans *tr = &trs[i];
+    if (!core_alive(tr->id)) {
+      KTrans moved = trs[--tr_n];
+      if (i < tr_n) {
+        trs[i] = moved;
+        if (core_alive(moved.id)) g_nodes[moved.id].tr = (uint16_t)(i + 1u);
+      }
+      continue;
+    }
+    if (!tr->t0) tr->t0 = now_ns ? now_ns : 1;
+    double ms = now_ns > tr->t0 ? (double)(now_ns - tr->t0) / 1e6 : 0.0;
+    if (ms >= (double)tr->dur_ms || tr->dur_ms == 0) {
+      uint32_t id = tr->id;
+      core_trans_drop(id);
+      core_damage_paint_now(id);
+      plat_damage(id);
+      continue;
+    }
+    if (ms > 0.0) {
+      float t = core_ease(KEASE_EASE_OUT, (float)(ms / (double)tr->dur_ms));
+      uint32_t nbg = mix_rgba(tr->from_bg, tr->to_bg, t);
+      uint32_t nfg = mix_rgba(tr->from_fg, tr->to_fg, t);
+      uint32_t nbd = mix_rgba(tr->from_bd, tr->to_bd, t);
+      if (nbg != tr->cur_bg || nfg != tr->cur_fg || nbd != tr->cur_bd) {
+        tr->cur_bg = nbg;
+        tr->cur_fg = nfg;
+        tr->cur_bd = nbd;
+        core_damage_paint_now(tr->id);
+        plat_damage(tr->id);
+      }
+    }
+    i++;
+  }
+  return run_n > 0 || tr_n > 0;
 }
 
 // ---------- 给绘制、命中、输入框用的查询 ----------

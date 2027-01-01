@@ -2364,6 +2364,7 @@ void mac_render(void) {
   g_fi.measured = g_measured;
   g_fi.layout_ms = lay;
   g_fi.draw_ms = draw;
+  mac_anim_clock();
 }
 // ---------- 动画时钟：有动画才走，播完就停，平时一次都不唤醒 ----------
 static id g_link; // CADisplayLink，macOS 14 起窗口才给

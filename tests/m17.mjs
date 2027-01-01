@@ -1061,7 +1061,7 @@ public final class MainActivity extends Activity {
   const standHost = join(W, 'standalone-host');
   const standNm = join(standHost, 'node_modules');
   mkdirSync(join(standNm, '@kuaw'), { recursive: true });
-  for (const pkgName of ['runtime', 'vue', 'ui', 'charts', 'updater', 'cli']) {
+  for (const pkgName of ['runtime', 'native', 'vue', 'ui', 'charts', 'updater', 'cli']) {
     cpSync(join(BUILD_DIR, 'npm', pkgName), join(standNm, '@kuaw', pkgName), { recursive: true });
   }
   const extModules = modulesDir();
@@ -1080,7 +1080,7 @@ public final class MainActivity extends Activity {
   note(`独立 @kuaw/cli npm 包（${packs.length} 个包已生成并产出 .d.ts）执行无 NDK 回退 eject：状态码=${standRun.status}`);
   check(
     'kuaw npm-pack 类型声明编译 0 错误，且打包后的独立 @kuaw/cli 在无 NDK 环境下平稳导出含 CMakeLists.txt 的 Android 工程',
-    packs.length === 7 &&
+    packs.length === 8 &&
     standRun.status === 0 &&
     existsSync(join(extOut, 'android/app/src/main/cpp/CMakeLists.txt')) &&
     existsSync(join(extOut, 'android/app/src/main/cpp/kuaw_bundle.h')),

@@ -44,7 +44,7 @@ enum {
   OP_ROWS,       // id, 起始行, 行数, 列数, 行数×{行 sid, 列数×{off, len, 单元格 sid}}；sid 为 0 用蓝图里的
   OP_SCROLL,     // id, 滚到的位置 f32（超出会被夹到末尾；支持 K_VLIST 与 K_SCROLL）
   OP_HINT,       // id, off, len（输入框占位提示语 placeholder）
-  OP_HOVER,      // id, hover_sid（0 = 清除；C 主线程零延迟切换悬停样式，天然跟随换主题）
+  OP_HOVER,      // id, hover_sid | (press_sid << 16)（0 = 清除；C 主线程零延迟切换悬停与按压样式，天然跟随换主题）
   OP_SPLIT,      // id, size_f32, min_a_f32, min_b_f32（K_SPLIT 分栏：size=0 默认对半，0~1 之间是占比，其余是像素）
   OP_SVG,        // id, mode_flags, vb_w_f32, vb_h_f32, stroke_w_f32, off, len（SVG 路径或完整 <svg> 片段）
   OP_CMD,        // req_id, cmd_kind, arg_a, arg_b, off, len（剪贴板 / 原生弹出菜单 / 原生文件对话框 / 异步与流式 HTTP / 模态根）
@@ -158,7 +158,7 @@ enum { WS_OPEN = 0, WS_TEXT = 1, WS_BIN = 2, WS_CLOSE = 3, WS_OP_MAX };
 enum { SHELL_OPEN_URL = 0, SHELL_OPEN_PATH = 1, SHELL_REVEAL_PATH = 2 };
 enum { ALERT_MODAL = 0, ALERT_NOTIFY = 1 };
 enum { ALERT_INFO = 0, ALERT_WARN = 1, ALERT_ERROR = 2 };
-enum { APP_OP_BADGE = 0, APP_OP_ATTENTION = 1, APP_OP_ICON = 2, APP_OP_SOUND = 3, APP_OP_MENU = 4, APP_OP_AUTO = 5, APP_OP_MAX };
+enum { APP_OP_BADGE = 0, APP_OP_ATTENTION = 1, APP_OP_ICON = 2, APP_OP_SOUND = 3, APP_OP_MENU = 4, APP_OP_AUTO = 5, APP_OP_MOTION = 6, APP_OP_MAX };
 enum { AUTO_GET = 0, AUTO_ON = 1, AUTO_OFF = 2 }; // APP_OP_AUTO（开机自启）的 arg_b
 enum { AUTO_FAIL = 0, AUTO_IS_OFF = 1, AUTO_IS_ON = 2, AUTO_IS_BLOCKED = 3 }; // 它的回话 seq。BLOCKED：登记了，但用户在系统设置里关着
 #define KSEL_BG 0x3b82f655u
@@ -332,6 +332,7 @@ typedef struct {
   KAnim *anim;  // 没有动画的节点是 NULL，不占内存
   KSpan *spans; // 内联富文本分段表；普通文字是 NULL
   uint32_t nspan;
+  uint16_t psid, tr;
 } Node;
 struct VList {
   uint32_t total;
@@ -436,6 +437,7 @@ extern Node *g_nodes; // 1 号节点是根，永远在
 extern KStyle *g_styles;
 extern KStyleMore **g_mores; // 和 g_styles 同下标，绝大多数是 NULL
 extern uint32_t g_cap, g_live, g_measured, g_nstyle, g_nbp, g_hot_leaf, g_down_node; // g_nstyle、g_nbp：样式、蓝图的最大编号 + 1
+extern bool g_touch_press;
 uint64_t kuaw_now(void), kuaw_cpu(void);
 const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi); // 返回 NULL 表示成功，否则是拒收原因
 #ifdef KUAW_WITH_EXT
@@ -520,6 +522,9 @@ bool core_anim_tick(uint64_t now_ns, bool *need_layout);  // 所有动画走一�
 bool core_animating(void);                                // 有没有还在动的
 void core_set_reduce_motion(bool on);                     // 系统的"减弱动态效果"。开着时动画直接到终点，照样通知播完
 bool core_reduce_motion(void);
+void core_set_trans_ms(uint16_t ms);                      // 悬停/按压色彩平滑过渡时长（毫秒，默认 120；0 = 关闭即刻切换）
+uint16_t core_trans_ms(void);
+void core_paint_colors(const Node *n, const KStyle *s, uint32_t *bg, uint32_t *fg, uint32_t *bd);
 float core_ease(uint32_t kind, float u);                  // 缓动曲线。packages/runtime/src/anim.ts 里有一份同样的，要一起改
 bool core_node_visual_state(uint32_t id, float *alpha, float *tx, float *ty, float *scale); // 自己和祖先的动画叠在一起；false = 都没有动画
 bool core_anim_xform(const Node *n, float m[5]);          // 画这个节点之前要套的变形 {中心x, 中心y, 位移x, 位移y, 缩放}；false = 不用
@@ -586,12 +591,20 @@ char *plat_tls_open(const char *host, int port, int fd);
 void kuaw_ws_cmd(uint32_t id, uint32_t arg, const char *s, uint32_t len); // 执行 CMD_WS。只在主线程上调，马上返回
 bool kuaw_http_abort(uint32_t target_req_id);      // 立即关闭/中断指定 req_id 的底层 HTTP/HTTPS 套接字或会话句柄
 
-static inline uint16_t active_sid(const Node *n) { return n->hot && n->hsid ? n->hsid : n->sid; }
+static inline uint16_t active_sid(const Node *n) {
+  if (n->psid && g_down_node && (uint32_t)(n - g_nodes) == g_down_node && (n->hot || g_touch_press)) return n->psid;
+  return n->hot && n->hsid ? n->hsid : n->sid;
+}
 static inline const KStyle *style_of(const Node *n) { return &g_styles[active_sid(n)]; }
 static inline bool node_inert(const Node *n) { return n->anim && n->anim->inert; }
 static inline bool node_gone(const Node *n) { return (n->flags & NF_HIDE) || node_inert(n); } // 藏起来了，或者正在退场
 static inline float alpha_of(const Node *n) { return n->anim && (n->anim->mask & KANIM_OPACITY) ? n->anim->cur[0].f : 1.f; }
-static inline uint32_t bg_of(const Node *n) { return n->anim && (n->anim->mask & KANIM_BG) ? n->anim->cur[4].u : style_of(n)->bg; }
+static inline uint32_t bg_of(const Node *n) {
+  if (n->anim && (n->anim->mask & KANIM_BG)) return n->anim->cur[4].u;
+  uint32_t bg = 0;
+  core_paint_colors(n, style_of(n), &bg, NULL, NULL);
+  return bg;
+}
 static inline bool anim_clips(const Node *n) { return n->anim && (n->anim->mask & KANIM_GEO); } // 正在收拢的面板比内容小，子节点要裁掉，不然会画到下面的内容上
 static inline uint32_t fade(uint32_t c, float a) { return a >= 1.f ? c : (c & 0xffffff00u) | (uint32_t)((float)(c & 255u) * a + .5f); }
 static inline const KStyleMore *more_of(const Node *n) { return g_mores[active_sid(n)]; }

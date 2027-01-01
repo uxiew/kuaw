@@ -442,18 +442,20 @@ void core_apply_visual_style(uint32_t id, uint16_t prev_asid) {
   uint16_t now_asid = active_sid(n);
   if (prev_asid == now_asid) return;
   if (reaches_out(prev_asid)) {
-    uint16_t sid = n->sid, hsid = n->hsid;
+    uint16_t sid = n->sid, hsid = n->hsid, psid = n->psid;
     n->sid = prev_asid; // 调用方已经换好了，临时换回去量一下
-    n->hsid = 0;
+    n->hsid = n->psid = 0;
     core_dmg_node(id, DMG_SELF);
     n->sid = sid;
     n->hsid = hsid;
+    n->psid = psid;
   }
   if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) {
     n->tw = -1;
     if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
   }
   if (!same_layout(prev_asid, now_asid)) core_restyle(id);
+  core_trans_style_change(id, prev_asid, now_asid);
   core_notify_damage(id);
 }
 void core_set_style(uint32_t id, uint32_t sf) {
@@ -466,6 +468,7 @@ void core_set_style(uint32_t id, uint32_t sf) {
   n->sid = next_sid;
   n->flags = next_flags;
   uint16_t now_asid = active_sid(n);
+  if (old_sid != next_sid && now_asid == next_sid) core_trans_drop(id);
   if (!same_font(&g_styles[prev_asid], &g_styles[now_asid])) {
     n->tw = -1;
     if (YGNodeHasMeasureFunc(n->yg)) YGNodeMarkDirty(n->yg);
@@ -607,12 +610,13 @@ static void flush_redo(void) {
   for (uint32_t i = 1; i < g_cap; i++) {
     if (!g_nodes[i].used) continue;
     Node *n = &g_nodes[i];
-    bool hit = redo[n->sid] || (n->hsid && redo[n->hsid]);
+    bool hit = redo[n->sid] || (n->hsid && redo[n->hsid]) || (n->psid && redo[n->psid]);
     if (!hit) {
       for (uint32_t k = 0; k < n->nspan; k++)
         if (n->spans[k].sid < style_cap && redo[n->spans[k].sid]) { hit = true; break; }
     }
     if (!hit) continue;
+    core_trans_drop(i);
     n->tw = -1;
     core_restyle(i);
     core_notify_damage(i);
@@ -1199,10 +1203,12 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
     }
     case OP_HOVER: {
       NEED(2);
-      if (!core_alive(p[0]) || (p[1] && !defined(p[1])) || p[1] > 0xffff) return "悬停样式编号或节点不对";
+      uint16_t hs = (uint16_t)(p[1] & 0xffffu), ps = (uint16_t)(p[1] >> 16);
+      if (!core_alive(p[0]) || (hs && !defined(hs)) || (ps && !defined(ps))) return "悬停样式编号或节点不对";
       Node *n = &g_nodes[p[0]];
       uint16_t prev = active_sid(n);
-      n->hsid = (uint16_t)p[1];
+      n->hsid = hs;
+      n->psid = ps;
       core_apply_visual_style(p[0], prev);
       p += 2;
       break;
@@ -1270,6 +1276,12 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       if (p[1] == CMD_ALERT && (p[2] > ALERT_NOTIFY || p[3] > ALERT_ERROR)) return "对话框动作不合法";
       if (p[1] == CMD_APP && (p[2] >= APP_OP_MAX || (p[2] == APP_OP_ATTENTION && p[3] > 1) || (p[2] == APP_OP_SOUND && p[3] > 100))) return "应用集成动作不合法";
       STR(p[4], p[5]);
+      if (p[1] == CMD_APP && p[2] == APP_OP_MOTION) {
+        core_set_trans_ms((uint16_t)(p[3] > 60000u ? 60000u : p[3]));
+        if (p[0] != 0xffffffffu) host_emit(EV_REPLY, p[0], 1u, "", 0);
+        p += 6;
+        break;
+      }
       if (p[1] == CMD_SHELL && p[2] == SHELL_OPEN_URL && !kuaw_safe_ext_url(pool + p[4], p[5])) return "外链协议不在安全白名单";
       if (p[1] == CMD_FOCUS) {
         bool ok = false;
@@ -1473,7 +1485,7 @@ const char *core_apply(const uint8_t *b, size_t n, FrameInfo *fi) {
 static float num(float v) { return isfinite(v) ? v : 0; }
 bool core_node_draws_or_clips(const Node *n) {
   if (n->kind != K_BOX && n->kind != K_SPLIT) return true;
-  if (n->vl || n->sc || n->anim || n->hsid) return true;
+  if (n->vl || n->sc || n->anim || n->hsid || n->psid) return true;
   const KStyle *s = style_of(n);
   const KStyleMore *e = more_of(n);
   return (s->bg & 0xffu) != 0 || (has_border(n) && (s->border & 0xffu) != 0) || (e && e->mask & KX_SHADOW);
