@@ -379,6 +379,7 @@ class KuawView(
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
     addView(sharedEdit, LayoutParams(0, 0))
     nativeSetDataDir(context.filesDir.absolutePath)
+    KuawPlugins.attach(context) // 必须早于 nativeInit：JS 一启动就可能调插件
     nativeInit(jsAssetOrPath, density)
     syncReduceMotion()
   }
@@ -397,6 +398,7 @@ class KuawView(
         }
       }.start()
     }
+    KuawPlugins.detach(context)
     nativeDestroy()
     super.onDetachedFromWindow()
   }

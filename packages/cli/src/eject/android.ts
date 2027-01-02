@@ -276,7 +276,7 @@ export async function ejectAndroid(
   const jsBundle = await bundleApp(m.app, join(tmp, 'android-app.mjs'));
   const jsBytes = readFileSync(jsBundle.outfile);
   stageAndroidCppSources(m, join(andDir, 'app/src/main/cpp'), jsBytes);
-  putFile(andDir, 'app/src/main/java/dev/kuaw/KuawView.kt', readFileSync(join(ROOT, 'native/platform/android/KuawView.kt')));
+  for (const f of ['KuawView.kt', 'KuawPlugins.kt']) putFile(andDir, `app/src/main/java/dev/kuaw/${f}`, readFileSync(join(ROOT, 'native/platform/android', f)));
 
   let nativeReady = false;
   const notes: string[] = [];
@@ -456,11 +456,13 @@ android {
 
 import android.app.Activity
 import android.content.ComponentCallbacks2
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import dev.kuaw.KuawPlugins
 import dev.kuaw.KuawView
 
 class MainActivity : Activity() {
@@ -502,6 +504,16 @@ class MainActivity : Activity() {
   override fun onStop() {
     kuawView.notifyLifecycle(KuawView.LIFE_BACKGROUND)
     super.onStop()
+  }
+
+  // 结果先给 Kotlin 插件认领，它们没要的再往下传
+  @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    if (!KuawPlugins.onActivityResult(requestCode, resultCode, data)) super.onActivityResult(requestCode, resultCode, data)
+  }
+
+  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    if (!KuawPlugins.onPermissionsResult(requestCode)) super.onRequestPermissionsResult(requestCode, permissions, grantResults)
   }
 
   override fun onTrimMemory(level: Int) {

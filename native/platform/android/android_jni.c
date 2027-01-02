@@ -848,6 +848,23 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
   return JNI_VERSION_1_6;
 }
 
+static pthread_key_t g_env_key;
+static pthread_once_t g_env_once = PTHREAD_ONCE_INIT;
+static void env_detach(void *unused) { // 挂着的线程没摘就退出，ART 会直接中止进程
+  (void)unused;
+  if (g_jvm) (*g_jvm)->DetachCurrentThread(g_jvm);
+}
+static void env_key_init(void) { pthread_key_create(&g_env_key, env_detach); }
+JNIEnv *kuaw_android_env(void) {
+  JNIEnv *env = NULL;
+  if (!g_jvm) return NULL;
+  if ((*g_jvm)->GetEnv(g_jvm, (void **)&env, JNI_VERSION_1_6) == JNI_OK) return env;
+  if ((*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) != JNI_OK) return NULL;
+  pthread_once(&g_env_once, env_key_init);
+  pthread_setspecific(g_env_key, env);
+  return env;
+}
+
 static void bind_view(JNIEnv *env, jobject thiz) {
   g_ui_env = env;
   if (!thiz) return;

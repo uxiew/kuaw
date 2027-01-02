@@ -391,7 +391,7 @@ export async function resolveAndroidSo(m: Meta, tmp: string, prebuilt: string | 
 
 async function android(m: Meta, out: string, tmp: string, prebuilt: string | undefined, log: Log): Promise<string[]> {
   const so = await resolveAndroidSo(m, tmp, prebuilt);
-  log('  KuawView.kt 以源码形式放在 .aar 里（没有内置 Kotlin 编译器）：把它拷进自己的 App 工程一起编译');
+  log('  KuawView.kt、KuawPlugins.kt 以源码形式放在 .aar 里：把它们拷进自己的 App 工程一起编译');
   const file = join(out, `${m.bin}-${m.version}.aar`), pkg = m.appId.replaceAll('-', '_'); // Android 的包名不许有 -
   writeFileSync(file, zip([
     { name: 'AndroidManifest.xml', data: Buffer.from(`<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}" android:versionName="${m.version}">\n  <uses-sdk android:minSdkVersion="24" />\n  <application>\n    <provider android:name="dev.kuaw.KuawFileProvider" android:authorities="\${applicationId}.kuaw.fileprovider" android:exported="false" android:grantUriPermissions="true" />\n  </application>\n</manifest>\n`) },
@@ -400,6 +400,7 @@ async function android(m: Meta, out: string, tmp: string, prebuilt: string | und
     { name: 'NOTICE.txt', data: notice() },
     { name: 'proguard.txt', data: Buffer.from('# JNI 与 WebView @JavascriptInterface 按名字反射回调，混淆改名或剥离注解会导致崩溃或消息桥失效\n-keepattributes JavascriptInterface,*Annotation*\n-keep class dev.kuaw.** { *; }\n-keepclassmembers class dev.kuaw.** { @android.webkit.JavascriptInterface <methods>; }\n') },
     { name: 'KuawView.kt', data: readFileSync(join(ROOT, 'native/platform/android/KuawView.kt')) },
+    { name: 'KuawPlugins.kt', data: readFileSync(join(ROOT, 'native/platform/android/KuawPlugins.kt')) },
     { name: 'jni/arm64-v8a/libkuaw.so', data: so, mode: 0o755, store: true, align: 16384 },
   ]));
   return [file];

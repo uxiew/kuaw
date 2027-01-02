@@ -6,6 +6,7 @@ export * from './os.ts';
 export * from './window.ts';
 export * from './net.ts';
 export * from './ext.ts';
+export * from './kotlin.ts';
 export * from './pty.ts';
 export * from './sqlite.ts';
 export * from './keychain.ts';

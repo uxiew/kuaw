@@ -168,6 +168,13 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
       }
       continue;
     }
+    if (low === 'kotlin' || low === 'ext-kotlin') {
+      if (!seen.has('kotlin')) {
+        seen.add('kotlin');
+        out.push({ id: 'kotlin', builtin: true, entrySym: 'kuaw_ext_kotlin', file: join(NATIVE, 'ext/kotlin/ext_kotlin.c'), own: 1 });
+      }
+      continue;
+    }
     if (low === 'pty' || low === 'ext-pty') {
       if (!seen.has('pty')) {
         seen.add('pty');
@@ -189,7 +196,7 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
       }
       continue;
     }
-    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain、webview、wasm、pty，或传入自定义 .c/.cpp 插件源文件路径）`);
+    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain、webview、wasm、pty、kotlin，或传入自定义 .c/.cpp 插件源文件路径）`);
   }
   return out;
 }
@@ -600,7 +607,7 @@ export async function buildNative(o) {
     jobs.push(['ext_init', initFile, ['-std=gnu11', ...warn], 2]);
     for (const e of resolvedExts) {
       const isCxx = /\.(cc|cpp)$/i.test(e.file);
-      const eFlags = [...(isCxx ? CXX : ['-std=gnu11']), ...warn, ...mobDefs, ...extDefs, ...(e.id === 'pty' ? vtFlags : []), ...(e.id === 'wasm' ? wamrExtFlags : [])];
+      const eFlags = [...(isCxx ? CXX : ['-std=gnu11']), ...warn, ...mobDefs, ...extDefs, ...(e.id === 'pty' ? vtFlags : []), ...(e.id === 'wasm' ? wamrExtFlags : []), ...(e.id === 'kotlin' ? [`-I${join(NATIVE, 'platform/android')}`] : [])];
       jobs.push([`ext_${e.id}`, e.own === 1 ? relative(NATIVE, e.file) : e.file, eFlags, e.own]);
     }
   }

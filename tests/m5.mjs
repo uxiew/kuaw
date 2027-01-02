@@ -147,11 +147,13 @@ const rAndroidWvAsan = buildAndRunAsanHost('android-jni-webview', [
   '-DKUAW_WITH_EXT',
   `-I${join(ROOT, 'native/platform/android')}`,
   join(ROOT, 'native/core/ext.c'),
+  '-DKUAW_ANDROID_JNI_TEST',
   join(ROOT, 'native/ext/webview/ext_webview.c'),
+  join(ROOT, 'native/ext/kotlin/ext_kotlin.c'),
   join(ROOT, 'native/platform/android/android_jni.c'),
   join(ROOT, 'native/tests/m5_android_smoke.c'),
 ]);
-check('Android --ext webview（WV_ANDROID_OPS 多线程主从调度 / Emoji MUTF-8 双向消息桥 / JSON 代理对求值 / 模态遮挡）通过 ASan + UBSan 检验',
+check('Android --ext webview（WV_ANDROID_OPS 多线程主从调度 / Emoji MUTF-8 双向消息桥 / JSON 代理对求值 / 模态遮挡）与 Kotlin 插件桥（异常清理 / 线程摘除 / 事件）通过 ASan + UBSan 检验',
   rAndroidWvAsan.ok, rAndroidWvAsan.out);
 
 // 静态校验 Android 15–17 16KB 页大小对齐配置与 Kotlin external JNI 方法 1:1 对齐
