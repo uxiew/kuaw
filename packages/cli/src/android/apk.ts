@@ -106,7 +106,7 @@ function compile(m: ReleaseMeta, andDir: string, t: AndroidToolchain, libs: Andr
     ...files(join(main, 'jniLibs/arm64-v8a'), /\.so$/).map(f => ({ name: `lib/arm64-v8a/${f.split(/[/\\]/).at(-1)!}`, data: readFileSync(f), mode: 0o755, store: true, align: 16384 })),
   ]));
   mkdirSync(dirname(out), { recursive: true });
-  run('签名', t.java, ['-jar', t.apksignerJar, 'sign', ...signing(t, log), '--min-sdk-version', `${minSdk}`, '--v1-signing-enabled', `${minSdk < 24}`, '--v2-signing-enabled', 'true', '--v3-signing-enabled', 'true', '--v4-signing-enabled', 'false', '--out', out, aligned]);
+  run('签名', t.java, ['-jar', t.apksignerJar, 'sign', ...signing(t, log), '--min-sdk-version', `${minSdk}`, '--v1-signing-enabled', 'false', '--v2-signing-enabled', 'true', '--v3-signing-enabled', 'true', '--v4-signing-enabled', 'false', '--out', out, aligned]);
 }
 
 /** 只看成品 APK，不信中间产物。每一条都对应一种“装得上但用不了”的情况 */
@@ -142,7 +142,7 @@ function auditApk(file: string, m: ReleaseMeta, t: AndroidToolchain, main: strin
   const za = spawnSync(t.zipalign, ['-c', '-p', '4', file], { encoding: 'utf8' });
   check('zipalign 官方校验', za.status === 0, za.status === 0 ? '通过' : `${za.stdout}${za.stderr}`.trim());
   // 按 Android 7 校验：按 11 以上校验时它只看 v3，v2 有没有签对不说
-  const sig = run('校验签名', t.java, ['-jar', t.apksignerJar, 'verify', '--verbose', '--print-certs', '--min-sdk-version', `${Math.max(24, m.app.android.minSdk > 27 ? 24 : m.app.android.minSdk)}`, file]);
+  const sig = run('校验签名', t.java, ['-jar', t.apksignerJar, 'verify', '--verbose', '--print-certs', '--min-sdk-version', '24', file]);
   check('v2 和 v3 签名有效', ['v2', 'v3'].every(v => new RegExp(`Verified using ${v} scheme[^\\n]*: true`).test(sig)), `证书 ${/certificate SHA-256 digest: (\S{16})/.exec(sig)?.[1] ?? '读不到'}`);
 
   const dex = Buffer.concat(entries.filter(e => /^classes\d*\.dex$/.test(e.name)).map(e => e.data));

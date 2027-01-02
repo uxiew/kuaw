@@ -43,13 +43,13 @@ class KuawPluginHost internal constructor(private val plugin: String, val contex
   /** 界面所在的 Activity。要弹系统界面就得用它：从后台 Context 启动会被系统静默拦掉 */
   val activity: Activity? get() = (context as? Activity)?.takeIf { !it.isFinishing && !it.isDestroyed }
 
-  /** 主动给 JS 发事件，JS 用 plugin.on(event, …) 接。任意线程都能调 */
+  /** 主动给 JS 发事件，JS 用 plugin.on(event, …) 接。任意线程都能调。在 onAttach 里发的收不到，那时 JS 还没启动 */
   fun emit(event: String, data: Any? = null) = KuawPlugins.emit("$plugin.$event", data)
 
-  /** 打开一个界面并等它返回结果。只能在 call() 所在的后台线程上用 */
+  /** 打开一个界面并等它返回结果。打不开时抛 CANNOT_OPEN。只能在 call() 所在的后台线程上用 */
   @Suppress("DEPRECATION")
   fun startForResult(intent: Intent, timeoutSeconds: Long = 600): Result =
-    KuawPlugins.await(timeoutSeconds, { a, code -> a.startActivityForResult(intent, code) }, need()) as Result
+    KuawPlugins.await(timeoutSeconds, { a, code -> a.startActivityForResult(intent, code) }, need())
 
   /** 申请运行时权限并等用户选完，返回是否全部给了。已经有的不会再弹。只能在后台线程上用 */
   fun requestPermissions(vararg names: String): Boolean {
@@ -68,7 +68,7 @@ object KuawPlugins {
   private val main = Handler(Looper.getMainLooper())
   private val plugins = LinkedHashMap<String, KuawPlugin>()
   private val nextCode = AtomicInteger(0x4b00) // 避开应用自己常用的小编号
-  private class Waiting { val done = CountDownLatch(1); @Volatile var result: KuawPluginHost.Result? = null }
+  private class Waiting { val done = CountDownLatch(1); @Volatile var result: KuawPluginHost.Result? = null; @Volatile var error: Exception? = null }
   private val waiting = ConcurrentHashMap<Int, Waiting>()
   private var owner: Context? = null
 
@@ -124,14 +124,15 @@ object KuawPlugins {
 
   internal fun emit(event: String, data: Any?) = nativeEmit(event, encode(data))
 
-  internal fun await(seconds: Long, start: (Activity, Int) -> Unit, activity: Activity): KuawPluginHost.Result? {
+  internal fun await(seconds: Long, start: (Activity, Int) -> Unit, activity: Activity): KuawPluginHost.Result {
     check(Looper.myLooper() != Looper.getMainLooper()) { "这个方法会一直等到用户操作完，不能在主线程上调" }
     val code = nextCode.updateAndGet { if (it >= 0xfff0) 0x4b00 else it + 1 }
     val w = Waiting()
     waiting[code] = w
     try {
-      main.post { try { start(activity, code) } catch (e: Exception) { Log.e(TAG, "打开系统界面失败", e); w.done.countDown() } }
+      main.post { try { start(activity, code) } catch (e: Exception) { w.error = e; w.done.countDown() } }
       if (!w.done.await(seconds, TimeUnit.SECONDS)) throw KuawPluginException("TIMEOUT", "等了 $seconds 秒没有结果")
+      w.error?.let { throw KuawPluginException("CANNOT_OPEN", it.message ?: it.javaClass.simpleName) } // 手机上没有能处理的应用时多半走到这里，不能和“用户取消”混在一起
       return w.result ?: KuawPluginHost.Result(Activity.RESULT_CANCELED, null)
     } finally { waiting.remove(code) }
   }
