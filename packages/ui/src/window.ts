@@ -22,6 +22,7 @@ export const WindowDragRegion = /* @__PURE__ */ defineComponent({
   slots: Object as SlotsType<{ default?: Record<string, never> }>,
   setup(p, { slots }) {
     const win = useWindow();
+    const isMac = os.platform() === 'macos';
     let lastTapAt = 0;
     let maxTravel = 0;
     let dragTriggered = false;
@@ -59,7 +60,8 @@ export const WindowDragRegion = /* @__PURE__ */ defineComponent({
       h('view', {
         class: `row items-center ${p.class ?? 'grow h-28'}`,
         style: p.style,
-        onDrag,
+        // macOS 沉浸顶栏在 -[KView mouseDown:] 同帧同步直调 performWindowDragWithEvent / 双击 zoom，免除跨线程往返并保持箭头光标
+        onDrag: isMac ? undefined : onDrag,
       }, slots.default?.());
   },
 });
@@ -98,8 +100,8 @@ export const WindowTitlebar = /* @__PURE__ */ defineComponent({
     watch(
       () => [p.titlebarStyle, p.height, p.trafficLightX] as const,
       ([st, h, x]) => {
-        if (isMac && st === 'hiddenInset') {
-          void win.setTitlebar('hiddenInset', { height: h, trafficLightX: x });
+        if (isMac && (st === 'hiddenInset' || st === 'frameless')) {
+          void win.setTitlebar(st, { height: h, trafficLightX: x });
         }
       },
       { immediate: true },

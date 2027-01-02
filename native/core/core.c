@@ -1274,10 +1274,16 @@ static const char *run_ops(const uint32_t *p, const uint32_t *end, uint32_t ops,
       if (p[1] == CMD_WINDOW || p[1] == CMD_TITLE || p[1] == CMD_RECT || p[1] == CMD_FOCUS || p[1] == CMD_MODAL) g_kw = target;
       if (p[1] == CMD_SHELL && p[2] > SHELL_REVEAL_PATH) return "系统打开动作不合法";
       if (p[1] == CMD_ALERT && (p[2] > ALERT_NOTIFY || p[3] > ALERT_ERROR)) return "对话框动作不合法";
-      if (p[1] == CMD_APP && (p[2] >= APP_OP_MAX || (p[2] == APP_OP_ATTENTION && p[3] > 1) || (p[2] == APP_OP_SOUND && p[3] > 100))) return "应用集成动作不合法";
+      if (p[1] == CMD_APP && (p[2] >= APP_OP_MAX || (p[2] == APP_OP_ATTENTION && p[3] > 1) || (p[2] == APP_OP_SOUND && p[3] > 100) || (p[2] == APP_OP_INTERACT && (p[3] & ~INTERACT_ALL)))) return "应用集成动作不合法";
       STR(p[4], p[5]);
       if (p[1] == CMD_APP && p[2] == APP_OP_MOTION) {
         core_set_trans_ms((uint16_t)(p[3] > 60000u ? 60000u : p[3]));
+        if (p[0] != 0xffffffffu) host_emit(EV_REPLY, p[0], 1u, "", 0);
+        p += 6;
+        break;
+      }
+      if (p[1] == CMD_APP && p[2] == APP_OP_INTERACT) {
+        core_set_interact(p[3] & INTERACT_ALL);
         if (p[0] != 0xffffffffu) host_emit(EV_REPLY, p[0], 1u, "", 0);
         p += 6;
         break;

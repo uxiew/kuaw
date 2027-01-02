@@ -119,7 +119,7 @@ enum {
   KMOD_PRIMARY = 16 // 跨平台主快捷键修饰符：macOS/iOS 为 Command(⌘)，Windows/Linux/Android 为 Ctrl
 };
 #endif
-enum { CUR_ARROW = 0, CUR_IBEAM = 1, CUR_COL_RESIZE = 2, CUR_ROW_RESIZE = 3 };
+enum { CUR_ARROW = 0, CUR_IBEAM = 1, CUR_COL_RESIZE = 2, CUR_ROW_RESIZE = 3, CUR_POINTER = 4, CUR_GRAB = 5, CUR_GRABBING = 6, CUR_MAX };
 enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3, DOWN_SELECT = 4, DOWN_SURFACE = 5 };
 enum { SVG_STROKE = 1, SVG_FILL = 2, SVG_EVENODD = 4 };
 enum { SVG_M = 0, SVG_L = 1, SVG_C = 2, SVG_Z = 3 };
@@ -158,7 +158,8 @@ enum { WS_OPEN = 0, WS_TEXT = 1, WS_BIN = 2, WS_CLOSE = 3, WS_OP_MAX };
 enum { SHELL_OPEN_URL = 0, SHELL_OPEN_PATH = 1, SHELL_REVEAL_PATH = 2 };
 enum { ALERT_MODAL = 0, ALERT_NOTIFY = 1 };
 enum { ALERT_INFO = 0, ALERT_WARN = 1, ALERT_ERROR = 2 };
-enum { APP_OP_BADGE = 0, APP_OP_ATTENTION = 1, APP_OP_ICON = 2, APP_OP_SOUND = 3, APP_OP_MENU = 4, APP_OP_AUTO = 5, APP_OP_MOTION = 6, APP_OP_MAX };
+enum { APP_OP_BADGE = 0, APP_OP_ATTENTION = 1, APP_OP_ICON = 2, APP_OP_SOUND = 3, APP_OP_MENU = 4, APP_OP_AUTO = 5, APP_OP_MOTION = 6, APP_OP_INTERACT = 7, APP_OP_MAX };
+enum { INTERACT_CURSOR = 1, INTERACT_HOVER = 2, INTERACT_ALL = 3 };
 enum { AUTO_GET = 0, AUTO_ON = 1, AUTO_OFF = 2 }; // APP_OP_AUTO（开机自启）的 arg_b
 enum { AUTO_FAIL = 0, AUTO_IS_OFF = 1, AUTO_IS_ON = 2, AUTO_IS_BLOCKED = 3 }; // 它的回话 seq。BLOCKED：登记了，但用户在系统设置里关着
 #define KSEL_BG 0x3b82f655u
@@ -452,6 +453,9 @@ bool core_scroll(uint32_t list, float to);                                    //
 float core_scroll_pos(uint32_t id);                                           // 当前滚动偏移
 bool core_bar_geom(uint32_t id, float *total_h, float *view_h, float *scroll_y, float thumb[4], bool *active);
 int core_cursor(float x, float y);                                            // 当前位置应显示的系统鼠标指针
+void core_set_interact(uint32_t mask);                                        // 设定默认交互反馈掩码（INTERACT_*，默认 INTERACT_ALL）
+uint32_t core_interact(void);                                                 // 读取当前默认交互反馈掩码
+bool core_can_window_drag(float x, float y);                                  // 顶栏命中点是否为空白可拖拽窗口背景（排除一切按钮/标签/输入/拖拽手柄）
 bool core_pointer_move(float x, float y, bool *need_layout);                  // 处理拖拽（滚动条/分栏）与悬停链；返回是否需重画
 int core_pointer_down(float x, float y, uint32_t *out_id, bool *need_layout); // 处理按下（滚动条/分栏/输入框/按钮）
 void core_pointer_up(float x, float y);                                       // 处理松开

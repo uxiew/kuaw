@@ -67,7 +67,7 @@ bool core_surface_bind(uint32_t id, const KSurfaceOps *ops, void *ud) {
 }
 void core_surface_set_cursor(uint32_t id, uint32_t cursor) {
   Bound *b = find(id);
-  if (b && cursor <= CUR_ROW_RESIZE) b->cursor = cursor;
+  if (b && cursor < CUR_MAX) b->cursor = cursor;
 }
 int core_surface_cursor(uint32_t id) {
   Bound *b = find(id);

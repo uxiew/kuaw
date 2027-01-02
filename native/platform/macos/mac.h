@@ -5,7 +5,7 @@
 #endif
 #import <IOSurface/IOSurfaceObjC.h>
 // 每个窗口一份：系统窗口、画布、输入框控件，挂在 KWin.plat 上。下面的 g_win、g_doc 这些名字说的都是当前窗口（g_kw）的
-#define CANVAS_MAX 1 // 严格单张前台 IOSurface 原地增量/整窗绘制（零双缓冲 16~31 MB 峰值膨胀）
+#define CANVAS_MAX 2 // 常驻单张前台 IOSurface（小脏区原地微秒修补）；仅调窗/开关大弹窗时按需启用瞬态后备缓冲并在静止 0.25s 后立即回收
 #define CANVAS_STALE 8
 typedef struct {
   uint32_t batches, full_batches;

@@ -4323,6 +4323,74 @@ static void hover_active_smooth_transitions(void) {
   core_reset();
 }
 
+static void default_interaction_and_window_drag(void) {
+  core_reset();
+  Fb f = {0};
+  sc_style(&f, 1, 0, 400, 300, 0, 0, 0x0b101bffu, 0xe2e8f0ffu);
+  sc_style(&f, 2, S_ROW, 400, 42, 0, 0, 0x111827ffu, 0xe2e8f0ffu);
+  sc_style(&f, 3, S_ROW, 110, 30, 0, 0, 0x1f2937ffu, 0xe2e8f0ffu);
+  sc_style(&f, 4, S_ROW, 160, 20, 0, 0, 0x00000000u, 0xe2e8f0ffu);
+  sc_style(&f, 5, 0, 6, 120, 0, 0, 0x00000000u, 0xe2e8f0ffu);
+  sc_style(&f, 6, 0, 120, 6, 0, 0, 0x00000000u, 0xe2e8f0ffu);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  sc_node(&f, 11, K_BOX, 2, 10, NULL); // 沉浸顶栏空白背景
+  FB_OP(&f, OP_CREATE, 12, K_BUTTON, 3 | (NF_CLICK << 16));
+  FB_OP(&f, OP_INSERT, 11, 12, 0);
+  sc_text(&f, 12, "标签按钮");
+  // 纯 draggable 窗格标题胶囊（外层容器带 onClick 聚焦，内层胶囊仅 NF_DRAG | NF_LAZY）
+  FB_OP(&f, OP_CREATE, 20, K_BOX, 2 | (NF_CLICK << 16));
+  FB_OP(&f, OP_INSERT, 10, 20, 0);
+  FB_OP(&f, OP_CREATE, 21, K_BOX, 4 | ((NF_DRAG | NF_LAZY) << 16));
+  FB_OP(&f, OP_INSERT, 20, 21, 0);
+  sc_node(&f, 22, K_TEXT, 4, 21, "bing@mbp:~/kex");
+  // 显式 AX_SPLITTER 纵横分栏器
+  FB_OP(&f, OP_CREATE, 30, K_BOX, 5 | (NF_DRAG << 16));
+  FB_OP(&f, OP_INSERT, 10, 30, 0);
+  FB_OP(&f, OP_ARIA, 30, AX_SPLITTER, 0, 0);
+  FB_OP(&f, OP_CREATE, 31, K_BOX, 6 | (NF_DRAG << 16));
+  FB_OP(&f, OP_INSERT, 10, 31, 0);
+  FB_OP(&f, OP_ARIA, 31, AX_SPLITTER, 0, 0);
+  ok("默认交互与顶栏拖拽判定：场景建成", !fb_apply(&f));
+  core_layout(400, 300);
+
+  // 1. 顶栏空白区允许原生窗口拖拽，按钮/标签与拖拽胶囊上严禁误判为窗口拖拽
+  float empty_x = g_nodes[11].x + 300.f, empty_y = g_nodes[11].y + 16.f;
+  float btn_x = g_nodes[12].x + 12.f, btn_y = g_nodes[12].y + 12.f;
+  float cap_x = g_nodes[21].x + 16.f, cap_y = g_nodes[21].y + 8.f;
+  ok("core_can_window_drag：顶栏空白区返回 true，按钮与拖拽胶囊返回 false",
+     core_can_window_drag(empty_x, empty_y) && !core_can_window_drag(btn_x, btn_y) && !core_can_window_drag(cap_x, cap_y));
+
+  // 2. 纯 draggable 标题胶囊悬停 CUR_GRAB、按下即 CUR_GRABBING（小抓手）、拖移全程 CUR_GRABBING、松手恢复 CUR_GRAB
+  bool hover_grab = core_cursor(cap_x, cap_y) == CUR_GRAB;
+  uint32_t down_id = 0;
+  bool nl = false;
+  core_pointer_down(cap_x, cap_y, &down_id, &nl);
+  bool press_grabbing = core_cursor(cap_x, cap_y) == CUR_GRABBING;
+  core_pointer_move(cap_x + 12.f, cap_y, &nl);
+  bool move_grabbing = core_cursor(cap_x + 12.f, cap_y) == CUR_GRABBING;
+  core_pointer_up(cap_x + 12.f, cap_y);
+  bool up_grab = core_cursor(cap_x, cap_y) == CUR_GRAB;
+  ok("窗格标题胶囊光标：悬停张开手 CUR_GRAB，按下与拖动即刻切换小抓手 CUR_GRABBING",
+     hover_grab && press_grabbing && move_grabbing && up_grab);
+
+  // 3. AX_SPLITTER 纵横分栏器方向光标精准区分
+  bool split_cur_ok = core_cursor(g_nodes[30].x + 2.f, g_nodes[30].y + 10.f) == CUR_COL_RESIZE &&
+                      core_cursor(g_nodes[31].x + 10.f, g_nodes[31].y + 2.f) == CUR_ROW_RESIZE;
+  ok("AX_SPLITTER 分栏器按几何朝向自动显示左右/上下调整光标", split_cur_ok);
+
+  // 4. 暗色主题下按钮默认悬停采用浅白半透叠色 (#ffffff12)，关闭 APP_OP_INTERACT 后光标与默认叠色同步退回极简态
+  g_nodes[12].hot = 1;
+  bool dark_hover_ok = strstr(paint_log(false, 0, 0, 400, 60, 0), "#ffffff12") != NULL;
+  Fb off = {0};
+  FB_OP(&off, OP_CMD, 0xffffffffu, CMD_APP, APP_OP_INTERACT, 0, 0, 0);
+  const char *oe = fb_apply(&off);
+  bool off_ok = !oe && core_interact() == 0 && core_cursor(cap_x, cap_y) == CUR_ARROW &&
+                strstr(paint_log(false, 0, 0, 400, 60, 0), "#ffffff12") == NULL;
+  g_nodes[12].hot = 0;
+  ok("暗色按钮默认浅白悬停反馈与 APP_OP_INTERACT 用户一键关闭开关生效", dark_hover_ok && off_ok);
+  core_reset();
+}
+
 int main(void) {
   setlocale(LC_ALL, "en_US.UTF-8");
   numbers();
@@ -4363,6 +4431,7 @@ int main(void) {
   m32_no_reentrant_frames();
   m32_webview_sidecar();
   hover_active_smooth_transitions();
+  default_interaction_and_window_drag();
   shims();
   free(ed_text);
   free(clip_text);

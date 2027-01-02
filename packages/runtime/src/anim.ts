@@ -1,12 +1,36 @@
 // 动画：业务只在开始时发一条 OP_ANIM，之后每一帧都由宿主主线程自己算，播完回一条 EV.ANIM_DONE。
 // 业务线程卡住、停在断点上，动画照样播完。
-import { APP_OP, batch, CMD, f, KANIM, KEASE, OP } from './protocol.ts';
+import { APP_OP, batch, CMD, f, INTERACT, KANIM, KEASE, OP } from './protocol.ts';
 import { colorOf, type Color } from './style.ts';
 
 export type Easing = 'linear' | 'ease-out' | 'ease-in' | 'ease-in-out' | 'spring';
 export type MotionProfile = 'snappy' | 'natural' | 'off';
+export interface InteractionFeedbackOptions {
+  /** 拖拽胶囊悬停张开手（grab）与按下/拖动小抓手（grabbing）等增强语义指针（默认 true） */
+  cursor?: boolean;
+  /** 按钮与可点击控件的默认暗浅自适应悬停/按压视觉反馈（默认 true） */
+  hover?: boolean;
+}
 
 let currentMotionProfile: MotionProfile = 'snappy';
+let currentInteractMask: number = INTERACT.ALL;
+
+/** 设定 kuaw 默认交互反馈体验（默认开启，用户可按需一键关闭） */
+export function setInteractionFeedback(enabled: boolean | InteractionFeedbackOptions): void {
+  const mask = typeof enabled === 'boolean'
+    ? (enabled ? INTERACT.ALL : 0)
+    : ((enabled.cursor !== false ? INTERACT.CURSOR : 0) | (enabled.hover !== false ? INTERACT.HOVER : 0));
+  currentInteractMask = mask;
+  batch.words(OP.CMD, [0xffffffff, CMD.APP, APP_OP.INTERACT, mask, '']);
+}
+export function getInteractionFeedback(): { enabled: boolean; cursor: boolean; hover: boolean; mask: number } {
+  return {
+    enabled: currentInteractMask !== 0,
+    cursor: (currentInteractMask & INTERACT.CURSOR) !== 0,
+    hover: (currentInteractMask & INTERACT.HOVER) !== 0,
+    mask: currentInteractMask,
+  };
+}
 
 /** 设定全局动效风格档位（对标 Rex / Nex AnimationStyle：'snappy' = 1.0x 干脆 | 'natural' = 1.45x 弹性 | 'off' = 0ms 零延迟） */
 export function setMotionProfile(profile: MotionProfile): void {

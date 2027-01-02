@@ -2055,6 +2055,9 @@ static void sync_cursor(float x, float y) {
   case CUR_IBEAM: id = IDC_IBEAM; break;
   case CUR_COL_RESIZE: id = IDC_SIZEWE; break;
   case CUR_ROW_RESIZE: id = IDC_SIZENS; break;
+  case CUR_POINTER:
+  case CUR_GRAB:
+  case CUR_GRABBING: id = IDC_HAND; break;
   }
   SetCursor(LoadCursorW(nullptr, id));
 }

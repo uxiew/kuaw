@@ -98,6 +98,7 @@ void core_trans_drop(uint32_t id);
 void core_forget_interaction(uint32_t id);
 void core_reset_interaction(void);
 bool core_bar_is_active(uint32_t id);
+bool core_auto_tint_node(const Node *n);
 void core_validate_selection(void);
 void core_clear_selection_on(uint32_t id);
 bool core_node_local(uint32_t id, float wx, float wy, float *lx_out, float *ly_out); // 窗口坐标 → 节点内容区坐标

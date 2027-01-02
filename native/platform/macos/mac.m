@@ -410,6 +410,20 @@ static bool canvas_make(int i) {
   cv_stale[i][0] = NSMakeRect(0, 0, cv_w / cv_scale, cv_h / cv_scale);
   return true;
 }
+static void canvas_mark(int i, NSRect r) {
+  uint32_t n = cv_nstale[i];
+  if (n < CANVAS_STALE) cv_stale[i][cv_nstale[i]++] = r;
+  else cv_stale[i][n - 1] = NSUnionRect(cv_stale[i][n - 1], r);
+}
+static void canvas_copy(int from, int to, NSRect r) {
+  size_t x0 = (size_t)MAX(0., floor(NSMinX(r) * cv_scale)), y0 = (size_t)MAX(0., floor(NSMinY(r) * cv_scale));
+  size_t x1 = MIN(cv_w, (size_t)MAX(0., ceil(NSMaxX(r) * cv_scale))), y1 = MIN(cv_h, (size_t)MAX(0., ceil(NSMaxY(r) * cv_scale)));
+  if (x1 <= x0) return;
+  size_t sb = (size_t)cv_surf[from].bytesPerRow, db = (size_t)cv_surf[to].bytesPerRow;
+  const uint8_t *s = cv_surf[from].baseAddress;
+  uint8_t *d = cv_surf[to].baseAddress;
+  for (size_t y = y0; y < y1; y++) memcpy(d + y * db + x0 * 4, s + y * sb + x0 * 4, (x1 - x0) * 4);
+}
 static NSPoint canvas_origin(void) { return [g_canvas convertPoint:NSZeroPoint fromView:g_doc]; }
 static bool canvas_outdated(void) { // 窗口大小、缩放、整页滚动位置变了，旧画面不能再局部修补
   NSSize z = g_canvas.bounds.size;
@@ -422,24 +436,54 @@ static void canvas_present(const KDamage *dmg) {
   size_t pw = (size_t)llround(z.width * k), ph = (size_t)llround(z.height * k);
   if (!pw || !ph) return;
   bool full = dmg->full || canvas_outdated();
-  if (pw != cv_w || ph != cv_h || k != cv_scale) {
-    if (g_canvas) g_canvas.layer.contents = nil;
-    for (int i = 0; i < CANVAS_MAX; i++) canvas_drop(mw(), i);
+  bool resized = (pw != cv_w || ph != cv_h || k != cv_scale);
+  int old_front = (cv_front >= 0 && cv_surf[cv_front]) ? cv_front : -1;
+  if (resized) {
+    // 绝不提前将 layer.contents 置 nil（避免调窗时 WindowServer 扫出空白帧闪烁）：
+    // 保留 old_front 在图层上贴左上角显示，在另一槽位离屏画完新尺寸后原子替换并立即释放 old_front
+    for (int i = 0; i < CANVAS_MAX; i++)
+      if (i != old_front) canvas_drop(mw(), i);
     cv_front = -1;
     cv_w = pw;
     cv_h = ph;
     cv_scale = k;
+    full = true;
     mw()->need_relief = true;
   }
   cv_org = canvas_origin();
-  int to = (cv_front >= 0 && cv_surf[cv_front]) ? cv_front : -1;
-  for (int i = 0; i < CANVAS_MAX && to < 0; i++)
-    if (!cv_surf[i] && canvas_make(i)) to = i;
+  double dmg_area = 0.0, win_area = MAX(1.0, (double)z.width * (double)z.height);
+  if (!full) {
+    for (uint32_t i = 0; i < dmg->count; i++)
+      dmg_area += (double)MAX(0.f, dmg->rects[i][2]) * (double)MAX(0.f, dmg->rects[i][3]);
+  }
+  int to = -1;
+  if (resized) {
+    int pick = (old_front == 0) ? 1 : 0;
+    if (cv_surf[pick]) canvas_drop(mw(), pick);
+    if (canvas_make(pick)) to = pick;
+  } else if (!full && cv_front >= 0 && cv_surf[cv_front] && dmg_area <= win_area * 0.15) {
+    // 光标闪烁、打字、标签/标题胶囊悬停等小脏区（<= 15%）：单张前台 IOSurface 原地微秒修补，零双缓冲分配
+    to = cv_front;
+  } else if (cv_front < 0) {
+    if (!cv_surf[0] && canvas_make(0)) to = 0;
+    else if (cv_surf[0]) to = 0;
+  } else {
+    // 开关大弹窗、切换标签/会话等大面积重绘（> 15% 或整窗）：走瞬态后备缓冲离屏画完原子换帧，彻底杜绝前台擦底闪烁
+    int back = (cv_front == 0) ? 1 : 0;
+    if (cv_surf[back] || canvas_make(back)) to = back;
+    else to = cv_front;
+  }
   if (to < 0 || !cv_surf[to]) return;
   IOSurface *s = cv_surf[to];
   CGContextRef c = cv_ctx[to];
   bool inplace = (to == cv_front);
   [s lockWithOptions:0 seed:nil];
+  if (!inplace && !full && cv_front >= 0 && cv_surf[cv_front] && cv_nstale[to]) {
+    IOSurface *was = cv_surf[cv_front];
+    [was lockWithOptions:kIOSurfaceLockReadOnly seed:nil];
+    for (uint32_t i = 0; i < cv_nstale[to]; i++) canvas_copy(cv_front, to, cv_stale[to][i]);
+    [was unlockWithOptions:kIOSurfaceLockReadOnly seed:nil];
+  }
   cv_nstale[to] = 0;
   NSRect whole = NSMakeRect(0, 0, z.width, z.height);
   for (uint32_t i = 0; i < (full ? 1u : dmg->count); i++) {
@@ -451,6 +495,10 @@ static void canvas_present(const KDamage *dmg) {
     CGContextTranslateCTM(c, cv_org.x, cv_org.y);
     if (g_cap) paint(c, NSOffsetRect(r, -cv_org.x, -cv_org.y));
     CGContextRestoreGState(c);
+    if (!resized) {
+      for (int j = 0; j < CANVAS_MAX; j++)
+        if (j != to && cv_surf[j]) canvas_mark(j, r);
+    }
   }
   [s unlockWithOptions:0 seed:nil];
   cv_front = to;
@@ -460,14 +508,20 @@ static void canvas_present(const KDamage *dmg) {
   if (inplace) g_canvas.layer.contents = nil;
   g_canvas.layer.contents = s;
   [CATransaction commit];
+  if (resized && old_front >= 0 && old_front != to) {
+    canvas_drop(mw(), old_front);
+  }
   g_draws++;
-  if (mw()->need_relief) {
+  bool has_back = false;
+  for (int j = 0; j < CANVAS_MAX; j++)
+    if (j != cv_front && cv_surf[j]) has_back = true;
+  if (has_back || mw()->need_relief) {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (!cv_idle) {
-      cv_idle = CFRunLoopTimerCreate(NULL, now + .5, 1e9, 0, 0, on_canvas_idle, &(CFRunLoopTimerContext){.info = mw()});
+      cv_idle = CFRunLoopTimerCreate(NULL, now + .25, 1e9, 0, 0, on_canvas_idle, &(CFRunLoopTimerContext){.info = mw()});
       CFRunLoopAddTimer(CFRunLoopGetMain(), cv_idle, kCFRunLoopCommonModes);
-    } else if (CFRunLoopTimerGetNextFireDate(cv_idle) > now + 5.0 || CFRunLoopTimerGetNextFireDate(cv_idle) <= now) {
-      CFRunLoopTimerSetNextFireDate(cv_idle, now + .5);
+    } else if (has_back || CFRunLoopTimerGetNextFireDate(cv_idle) > now + 5.0 || CFRunLoopTimerGetNextFireDate(cv_idle) <= now) {
+      CFRunLoopTimerSetNextFireDate(cv_idle, now + .25);
     }
   }
 }
@@ -572,6 +626,9 @@ static void canvas_present(const KDamage *dmg) {
   case CUR_IBEAM: [NSCursor.IBeamCursor set]; break;
   case CUR_COL_RESIZE: [NSCursor.resizeLeftRightCursor set]; break;
   case CUR_ROW_RESIZE: [NSCursor.resizeUpDownCursor set]; break;
+  case CUR_POINTER: [NSCursor.pointingHandCursor set]; break;
+  case CUR_GRAB: [NSCursor.openHandCursor set]; break;
+  case CUR_GRABBING: [NSCursor.closedHandCursor set]; break;
   default: [NSCursor.arrowCursor set]; break;
   }
 }
@@ -622,6 +679,18 @@ static uint32_t mac_mods(NSEventModifierFlags f) {
   }
   core_set_mods(mac_mods(e.modifierFlags));
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+  if (!headless_mode() && mw()->titlebar != WIN_TITLEBAR_DEFAULT && !mw()->logical_full &&
+      p.y >= 0 && p.y < fmaxf(28.f, mw()->tb_h) && core_can_window_drag((float)p.x, (float)p.y)) {
+    if (e.clickCount == 2) {
+      NSWindow *win = g_win;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [win zoom:nil];
+      });
+    } else {
+      [g_win performWindowDragWithEvent:e];
+    }
+    return;
+  }
   uint32_t id = 0;
   bool nl = false;
   int act = core_pointer_down(p.x, p.y, &id, &nl);
@@ -850,7 +919,13 @@ static const char *mac_key_name(NSEvent *e, char buf[16]) {
 }
 - (void)windowDidEndLiveResize:(NSNotification *)n {
   HERE;
-  mac_sync_traffic_lights(mw());
+  MacWin *m = mw();
+  bool dropped = m->need_relief;
+  m->need_relief = false;
+  for (int i = 0; i < CANVAS_MAX; i++)
+    if (i != m->front && m->surf[i]) { canvas_drop(m, i); dropped = true; }
+  if (dropped) mac_malloc_relief();
+  mac_sync_traffic_lights(m);
 }
 - (void)windowWillEnterFullScreen:(NSNotification *)n {
   HERE;

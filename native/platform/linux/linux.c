@@ -1483,6 +1483,9 @@ static void sync_cursor_gtk(float x, float y) {
   case CUR_IBEAM: name = "text"; break;
   case CUR_COL_RESIZE: name = "col-resize"; break;
   case CUR_ROW_RESIZE: name = "row-resize"; break;
+  case CUR_POINTER: name = "pointer"; break;
+  case CUR_GRAB: name = "grab"; break;
+  case CUR_GRABBING: name = "grabbing"; break;
   }
   G.gtk_widget_set_cursor_from_name(g_area, name);
 }

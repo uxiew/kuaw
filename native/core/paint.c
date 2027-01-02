@@ -14,6 +14,15 @@ static void box(Pen *p, float x, float y, float w, float h, float rad, uint32_t 
   if (w > 0.f && h > 0.f && ((bg & 255u) || (bw > 0.f && (line & 255u)))) p->o->box(p->g, &b);
 }
 
+bool core_auto_tint_node(const Node *n) {
+  if (!(core_interact() & INTERACT_HOVER)) return false;
+  if (n->kind == K_BUTTON) return true;
+  const KStyle *s = style_of(n);
+  return n->kind == K_BOX && (n->flags & NF_CLICK) && n->role == AX_BUTTON &&
+         ((s->bg & 255u) >= 24u || has_border(n)) &&
+         n->w > 0.f && n->h > 0.f && n->w <= 480.f && n->h <= 64.f;
+}
+
 // ---------- 不常见的框：阴影、四角圆角、单边边框 ----------
 void core_shadow_out(const Node *n, float o[4]) {
   const KStyleMore *e = more_of(n);
@@ -173,8 +182,12 @@ static void paint_in(Pen *p, uint32_t id, const float v[4], float al) {
   if (seen) {
     if (e && e->mask & KX_SHADOW) shadow(p, n, e, al);
     shape(p, n, fade(pbg, al), fade(n->kind == K_INPUT && id == p->editing ? 0x0067c0ffu : pbd, al), true);
-    if (n->kind == K_BUTTON) {
-      uint32_t tint = id == g_down_node && (n->hot || p->o->touch) && !n->psid ? 0x00000024u : n->hot && !n->hsid ? 0x00000010u : 0u;
+    if (core_auto_tint_node(n)) {
+      uint32_t eff_bg = (pbg & 255u) >= 64u ? pbg : core_page_bg();
+      bool dark_bg = ((eff_bg >> 24) * 3u + ((eff_bg >> 16) & 255u) * 6u + ((eff_bg >> 8) & 255u)) < 1280u;
+      uint32_t press_tint = dark_bg ? 0xffffff22u : 0x00000024u;
+      uint32_t hover_tint = dark_bg ? 0xffffff12u : 0x00000010u;
+      uint32_t tint = id == g_down_node && (n->hot || p->o->touch) && !n->psid ? press_tint : n->hot && !n->hsid ? hover_tint : 0u;
       if (tint) shape(p, n, fade(tint, al), 0u, false);
     }
   }

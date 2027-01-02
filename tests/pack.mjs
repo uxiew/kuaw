@@ -136,7 +136,7 @@ const rGui = runPackCli([miniDir, '--target', 'macos', '--stub', macStub, '--out
 if (rGui.ok) {
   const child = spawn(guiProofBin, [], { env: { ...process.env, KUAW_HIDDEN: '1' }, stdio: 'ignore' });
   const deadline = Date.now() + 8000;
-  while (!existsSync(proofFile) && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
+  while ((!existsSync(proofFile) || !readFileSync(proofFile, 'utf8').trim().endsWith('}')) && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
   child.kill('SIGTERM');
   await new Promise(r => child.once('exit', r));
 }
