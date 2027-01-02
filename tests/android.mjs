@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { join } from 'node:path';
 import { buildApk } from '../packages/cli/src/android/apk.ts';
 import { parseFragment } from '../packages/cli/src/android/overlay.ts';
-import { detectAndroidNdkDir, fetchLibs, findJdk, findKotlin } from '../packages/cli/src/android/toolchain.ts';
+import { ANDROID_CACHE, detectAndroidNdkDir, fetchLibs, findJdk, findKotlin } from '../packages/cli/src/android/toolchain.ts';
 import { unzip, zip } from '../packages/cli/src/archive.ts';
 import { readApp } from '../packages/cli/src/compiler.ts';
 import { applyAndroidConfig } from '../packages/cli/src/android/overlay.ts';
@@ -54,7 +54,7 @@ check('类名、坐标、版本、目录写错时当场说清楚', !wrong.length
 check('没写 kuaw.android 的应用不受影响', (a => a.minSdk === 24 && a.targetSdk === 35 && !a.overlay && !a.plugins.length)(readApp(join(ROOT, 'examples/hello')).android));
 
 // 依赖的校验值：内容不对要删掉重来，不能留着下次误用。坐标是编的，文件先放好，所以不会联网
-const coord = `dev.kuaw.test:lib${process.pid}:1.0.0`, cache = join(BUILD_DIR, 'android/libs', coord.replaceAll(':', '/')), jar = join(cache, `lib${process.pid}.jar`);
+const coord = `dev.kuaw.test:lib${process.pid}:1.0.0`, cache = join(ANDROID_CACHE, 'libs', coord.replaceAll(':', '/')), jar = join(cache, `lib${process.pid}.jar`);
 const plant = () => { mkdirSync(cache, { recursive: true }); writeFileSync(jar, 'not really a jar'); };
 plant();
 const noHash = await fails(() => fetchLibs({ [coord]: '' })), goneA = !existsSync(jar), sha = /写成：(\w{64})/.exec(noHash)?.[1];
@@ -63,7 +63,7 @@ const bad = await fails(() => fetchLibs({ [coord]: '0'.repeat(64) })), goneB = !
 plant();
 const good = await fetchLibs({ [coord]: sha });
 check('依赖没写校验值时给出算好的值，写错时删掉文件，写对才用', goneA && goneB && !!sha && bad.includes('校验不符') && good[0].jar === jar, { noHash, bad });
-rmSync(join(BUILD_DIR, 'android/libs/dev.kuaw.test'), { recursive: true, force: true });
+rmSync(join(ANDROID_CACHE, 'libs/dev.kuaw.test'), { recursive: true, force: true });
 check('unzip 读回 zip 写的内容和对齐', (b => b[0].data.toString() === 'aaaa' && b[1].data.equals(Buffer.alloc(9000, 7)) && b[1].method === 0 && b[1].dataOffset % 16384 === 0)(unzip(zip([{ name: 'a', data: Buffer.from('aaaa') }, { name: 'b.so', data: Buffer.alloc(9000, 7), store: true, align: 16384 }]))));
 
 // ---------- 2. JS 这头 ----------

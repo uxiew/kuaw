@@ -1,8 +1,9 @@
 // 找齐编安卓安装包要的工具：SDK、JDK、Kotlin 编译器、NDK、第三方库。
-// 本机有就用本机的；缺的下载到 BUILD_DIR/android，不动全局 SDK，也不装 Gradle。
+// 本机有就用本机的；缺的下载到 ANDROID_CACHE，不动全局 SDK，也不装 Gradle。
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { crc32, inflateRawSync } from 'node:zlib';
 import { unzip } from '../archive.ts';
@@ -10,7 +11,8 @@ import { detectAndroidSdkDir, findAndroidBuildToolsDir } from '../eject/sdk.ts';
 import { BUILD_DIR } from '../workspace.ts';
 
 type Log = (s: string) => void;
-const CACHE = join(BUILD_DIR, 'android');
+/** 别放进默认的 /tmp/kuaw-build：系统重启或几天没用就会清掉，130 MB 又得重下。自己指定了 KUAW_BUILD_DIR 的就听你的 */
+export const ANDROID_CACHE = process.env.KUAW_BUILD_DIR ? join(BUILD_DIR, 'android') : join(homedir(), process.platform === 'darwin' ? 'Library/Caches/kuaw/android' : '.cache/kuaw/android');
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const subdirs = (d: string) => (existsSync(d) ? readdirSync(d).filter(n => !n.startsWith('.')).sort((a, b) => b.localeCompare(a, undefined, { numeric: true })) : []);
 
@@ -75,8 +77,8 @@ function parseIndex(cd: Buffer): Omit<NdkFile, 'end'>[] {
 
 async function fetchNdk(log: Log): Promise<string> {
   if (process.platform !== 'darwin') throw Error('自动下载 NDK 只支持 macOS，其他系统请装好 NDK r27 以上并设置 ANDROID_NDK_HOME');
-  const home = join(CACHE, NDK.name), tmp = `${home}.partial`;
-  log(`下载官方 ${NDK.name} 里编 arm64 要用的部分（约 130 MB，只下一次）到 ${CACHE}`);
+  const home = join(ANDROID_CACHE, NDK.name), tmp = `${home}.partial`;
+  log(`下载官方 ${NDK.name} 里编 arm64 要用的部分（约 130 MB，只下一次）到 ${ANDROID_CACHE}`);
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });
   const cd = await range(...NDK.index, tmp), got = sha256(cd);
@@ -124,7 +126,7 @@ export function detectAndroidNdkDir(sdk = detectAndroidSdkDir()): string {
   const env = process.env.ANDROID_NDK_HOME?.trim() || process.env.ANDROID_NDK_ROOT?.trim();
   if (env) return existsSync(env) ? env : '';
   const inSdk = sdk ? subdirs(join(sdk, 'ndk')).map(v => join(sdk, 'ndk', v)).find(d => existsSync(join(d, 'toolchains/llvm/prebuilt'))) : undefined;
-  return inSdk ?? (existsSync(join(CACHE, NDK.name, '.ok')) ? join(CACHE, NDK.name) : '');
+  return inSdk ?? (existsSync(join(ANDROID_CACHE, NDK.name, '.ok')) ? join(ANDROID_CACHE, NDK.name) : '');
 }
 
 // ---------- 第三方库 ----------
@@ -133,7 +135,7 @@ export interface AndroidLib { coord: string; jar: string; rules: string }
 export async function fetchLibs(deps: Readonly<Record<string, string>>): Promise<AndroidLib[]> {
   return Promise.all(Object.entries(deps).map(async ([coord, want]) => {
     const [group, name, version] = coord.split(':') as [string, string, string];
-    const dir = join(CACHE, 'libs', coord.replaceAll(':', '/')), path = `${group.replaceAll('.', '/')}/${name}/${version}/${name}-${version}`;
+    const dir = join(ANDROID_CACHE, 'libs', coord.replaceAll(':', '/')), path = `${group.replaceAll('.', '/')}/${name}/${version}/${name}-${version}`;
     mkdirSync(dir, { recursive: true });
     let file = ['aar', 'jar'].map(x => join(dir, `${name}.${x}`)).find(existsSync);
     const errors: string[] = [];
