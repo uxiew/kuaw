@@ -169,8 +169,9 @@ interface Entry {
 }
 const listeners: Entry[] = [];
 
-/** win：按键发生在哪个窗口，null = 主窗口 */
-export function dispatchGlobalKey(e: KeyEvent, isStopped: () => boolean, win: HostNode | null) {
+/** win：按键发生在哪个窗口，null = 主窗口。返回有没有人接这个键 */
+export function dispatchGlobalKey(e: KeyEvent, isStopped: () => boolean, win: HostNode | null): boolean {
+  let used = false;
   const top = topHotkeyModalEntry(win);
   for (let i = listeners.length - 1; i >= 0 && !isStopped(); i--) {
     const it = listeners[i]!;
@@ -185,11 +186,13 @@ export function dispatchGlobalKey(e: KeyEvent, isStopped: () => boolean, win: Ho
       const ch = it.chords[k]!;
       if (e.inputFocused && !ch.hasCommandMod && !it.opts?.allowInInput) continue;
       if (matchChord(ch, e)) {
+        used = true;
         it.handler(e);
         break;
       }
     }
   }
+  return used;
 }
 
 /** 注册组件作用域快捷键（如 useHotkey(['Mod+K', '/'], () => inputRef.value?.focus())），返回手动注销函数 */

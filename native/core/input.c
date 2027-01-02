@@ -1084,7 +1084,7 @@ bool core_key(const char *key, uint32_t mods) {
   if (!key || !key[0]) return false;
   uint32_t klen = (uint32_t)strlen(key);
   if (!strcmp(key, "Escape") && core_drag_cancel()) return true;
-  if (g_surface) return core_surface_key(&(KKey){.name = key, .text = "", .mods = mods}) != SURF_KEY_TEXT; // Tab、回车、方向键都归它，不做焦点跳转
+  if (g_surface && !(mods & KMOD_BACK)) return core_surface_key(&(KKey){.name = key, .text = "", .mods = mods}) != SURF_KEY_TEXT; // Tab、回车、方向键都归它，不做焦点跳转
   if (g_field && plat_edit_composing()) return false;
   if (!strcmp(key, "Tab") && !(mods & (KMOD_CTRL | KMOD_META | KMOD_ALT))) {
     uint32_t n = core_next_field(g_field, (mods & KMOD_SHIFT) != 0);

@@ -119,6 +119,8 @@ enum {
   KMOD_PRIMARY = 16 // 跨平台主快捷键修饰符：macOS/iOS 为 Command(⌘)，Windows/Linux/Android 为 Ctrl
 };
 #endif
+// 不放进上面那组：那组和 kuaw_ext.h 是同一份，谁先被引入就用谁的，而插件用不着这个
+enum { KMOD_BACK = 32 }; // 这个 Escape 是安卓返回键变来的。界面上没人要，JS 得回 APP_OP_BACK，否则用户按返回退不出去
 enum { CUR_ARROW = 0, CUR_IBEAM = 1, CUR_COL_RESIZE = 2, CUR_ROW_RESIZE = 3, CUR_POINTER = 4, CUR_GRAB = 5, CUR_GRABBING = 6, CUR_MAX };
 enum { DOWN_NONE = 0, DOWN_DRAG = 1, DOWN_INPUT = 2, DOWN_PRESS = 3, DOWN_SELECT = 4, DOWN_SURFACE = 5 };
 enum { SVG_STROKE = 1, SVG_FILL = 2, SVG_EVENODD = 4 };
@@ -158,7 +160,7 @@ enum { WS_OPEN = 0, WS_TEXT = 1, WS_BIN = 2, WS_CLOSE = 3, WS_OP_MAX };
 enum { SHELL_OPEN_URL = 0, SHELL_OPEN_PATH = 1, SHELL_REVEAL_PATH = 2 };
 enum { ALERT_MODAL = 0, ALERT_NOTIFY = 1 };
 enum { ALERT_INFO = 0, ALERT_WARN = 1, ALERT_ERROR = 2 };
-enum { APP_OP_BADGE = 0, APP_OP_ATTENTION = 1, APP_OP_ICON = 2, APP_OP_SOUND = 3, APP_OP_MENU = 4, APP_OP_AUTO = 5, APP_OP_MOTION = 6, APP_OP_INTERACT = 7, APP_OP_MAX };
+enum { APP_OP_BADGE = 0, APP_OP_ATTENTION = 1, APP_OP_ICON = 2, APP_OP_SOUND = 3, APP_OP_MENU = 4, APP_OP_AUTO = 5, APP_OP_MOTION = 6, APP_OP_INTERACT = 7, APP_OP_BACK = 8, APP_OP_MAX };
 enum { INTERACT_CURSOR = 1, INTERACT_HOVER = 2, INTERACT_ALL = 3 };
 enum { AUTO_GET = 0, AUTO_ON = 1, AUTO_OFF = 2 }; // APP_OP_AUTO（开机自启）的 arg_b
 enum { AUTO_FAIL = 0, AUTO_IS_OFF = 1, AUTO_IS_ON = 2, AUTO_IS_BLOCKED = 3 }; // 它的回话 seq。BLOCKED：登记了，但用户在系统设置里关着

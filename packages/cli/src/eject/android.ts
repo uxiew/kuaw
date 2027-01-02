@@ -459,7 +459,6 @@ import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.view.KeyEvent
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import dev.kuaw.KuawPlugins
@@ -478,16 +477,9 @@ class MainActivity : Activity() {
     setContentView(kuawView)
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val cb = OnBackInvokedCallback { handleBackNavigation() }
+      val cb = OnBackInvokedCallback { kuawView.goBack() }
       onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
       backCallback = cb
-    }
-  }
-
-  private fun handleBackNavigation() {
-    val ev = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE)
-    if (!kuawView.onKeyDown(KeyEvent.KEYCODE_ESCAPE, ev)) {
-      finish()
     }
   }
 
@@ -523,14 +515,9 @@ class MainActivity : Activity() {
     }
   }
 
-  @Suppress("DEPRECATION")
-  override fun onBackPressed() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-      handleBackNavigation()
-    } else {
-      super.onBackPressed()
-    }
-  }
+  // 清单没开 enableOnBackInvokedCallback 又没按 Android 16 打包时，新系统也走这里，上面登记的回调不会被叫到
+  @Suppress("OVERRIDE_DEPRECATION")
+  override fun onBackPressed() = kuawView.goBack()
 
   override fun onDestroy() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

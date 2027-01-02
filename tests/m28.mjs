@@ -73,8 +73,25 @@ useHotkey('F2', () => { a.value = '1999-12-31'; });
 </template>
 `);
 writeFileSync(join(W, 'date.ts'), `import { createApp } from '@kuaw/vue';\nimport App from './Date.vue';\ncreateApp(App).mount();\n`);
-const js = join(W, 'app.mjs'), js2 = join(W, 'date.mjs');
-const [bin] = await Promise.all([host('headless'), bundleApp({ dir: W, name: 'm28', entry: join(W, 'main.ts') }, js), bundleApp({ dir: W, name: 'm28d', entry: join(W, 'date.ts') }, js2)]);
+writeFileSync(join(W, 'Back.vue'), `<script setup lang="ts">
+import { ref } from 'vue';
+import { Input, Text, View } from '@kuaw/vue';
+import { AlertDialog, Sheet } from '@kuaw/ui';
+const a = ref(true), b = ref(false), t = ref('');
+</script>
+<template>
+  <View class="col p-10 gap-8 grow">
+    <Text>{{ 'SHEET=' + a + ' ASK=' + b }}</Text>
+    <Input v-model="t" class="h-30" />
+    <View @click="b = true"><Text>再问一句</Text></View>
+    <Sheet side="bottom" title="面板" :open="a" @update:open="a = $event" />
+    <AlertDialog title="确认" :open="b" @update:open="b = $event" />
+  </View>
+</template>
+`);
+writeFileSync(join(W, 'back.ts'), `import { createApp } from '@kuaw/vue';\nimport App from './Back.vue';\ncreateApp(App).mount();\n`);
+const js = join(W, 'app.mjs'), js2 = join(W, 'date.mjs'), js3 = join(W, 'back.mjs');
+const [bin] = await Promise.all([host('headless'), bundleApp({ dir: W, name: 'm28', entry: join(W, 'main.ts') }, js), bundleApp({ dir: W, name: 'm28d', entry: join(W, 'date.ts') }, js2), bundleApp({ dir: W, name: 'm28b', entry: join(W, 'back.ts') }, js3)]);
 
 const h = launch(bin, ['--size', '600x400', js]);
 await h.cmd('start'); await h.cmd('wait 60');
@@ -210,4 +227,18 @@ await Promise.all(['Asia/Shanghai', 'America/Los_Angeles', 'Pacific/Kiritimati',
   }
   await d.quit();
 }));
+
+// 安卓返回键：有弹层时一次关一层，都关完了才交还给系统退到后台。以前不管开没开弹层，按返回都直接退出应用
+{
+  const k = launch(bin, ['--size', '420x600', js3]), at = async () => (await k.text()).find(x => x.startsWith('SHEET='));
+  await k.cmd('start'); await k.cmd('wait 260');
+  const seen = [];
+  const back = async () => { const r = await k.cmd('key back+Escape'); await k.cmd('wait 260'); seen.push(`${await at()} 还给系统=${r.backs}`); };
+  await back(); await back();
+  await k.cmd('axpress 再问一句'); await k.cmd('wait 260'); seen.push(await at()); await back();
+  await k.cmd('focus 0'); const typing = (await k.cmd('key F9')).field > 0; await back();
+  const esc = (await k.cmd('key Escape')).backs; // 接了键盘时按 Esc 不该退出应用
+  check('安卓返回键：弹层开着先关弹层，没有弹层才退到后台；普通 Esc 不受影响',
+    seen.join() === ['SHEET=false ASK=false 还给系统=0', 'SHEET=false ASK=false 还给系统=1', 'SHEET=false ASK=true', 'SHEET=false ASK=false 还给系统=1', 'SHEET=false ASK=false 还给系统=2'].join() && typing && esc === 2, { seen, typing, esc });
+}
 finish();

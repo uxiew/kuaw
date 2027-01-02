@@ -17,7 +17,7 @@ export const WS_EV = { OPEN: 1, TEXT: 2, BIN: 3, SENT: 4, CLOSE: 5 } as const;
 export const WIN_EV = { CLOSE: 1, FOCUS: 2, BLUR: 3 } as const;
 export const DROP_PHASE = { OVER: 1, LEAVE: 2, DROP: 3 } as const;
 export const LIFE_STATE = { ACTIVE: 1, INACTIVE: 2, BACKGROUND: 3, MEMORY_WARNING: 4 } as const;
-export const KMOD = { CTRL: 1, META: 2, ALT: 4, SHIFT: 8, PRIMARY: 16 } as const;
+export const KMOD = { CTRL: 1, META: 2, ALT: 4, SHIFT: 8, PRIMARY: 16, BACK: 32 } as const;
 export const FLAG = {
   CLICK: 1 << 16, HIDE: 2 << 16, HOVER: 4 << 16, CTX: 8 << 16, PASS: 16 << 16, MULTI: 32 << 16,
   FLOAT: 64 << 16, DRAG: 128 << 16, SELECT: 256 << 16, LAZY: 512 << 16,
@@ -33,7 +33,7 @@ export const CMD = {
 export const SHELL_OP = { OPEN_URL: 0, OPEN_PATH: 1, REVEAL_PATH: 2 } as const;
 export const ALERT_OP = { MODAL: 0, NOTIFY: 1 } as const;
 export const ALERT_KIND = { INFO: 0, WARN: 1, ERROR: 2 } as const;
-export const APP_OP = { BADGE: 0, ATTENTION: 1, ICON: 2, SOUND: 3, MENU: 4, AUTO: 5, MOTION: 6, INTERACT: 7 } as const;
+export const APP_OP = { BADGE: 0, ATTENTION: 1, ICON: 2, SOUND: 3, MENU: 4, AUTO: 5, MOTION: 6, INTERACT: 7, BACK: 8 } as const;
 export const INTERACT = { CURSOR: 1, HOVER: 2, ALL: 3 } as const;
 export const LAUNCH = { FIRST: 1, LOGIN: 2 } as const;
 export const AUTO = { GET: 0, ON: 1, OFF: 2 } as const;

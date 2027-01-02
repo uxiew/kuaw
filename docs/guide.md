@@ -565,6 +565,8 @@ useHotkey('ArrowDown', () => { tableRef.value?.scrollTo(nextIndex); });
 useHotkey('Escape', () => { clearSelection(); }, { allowInInput: true });
 ```
 
+**安卓返回键**就是一次 `Escape`：`<Overlay>`、`<Dialog>`、`<Sheet>` 这些弹层会自己关掉，一次关一层；没有人接时应用退到后台，不销毁。自己写的页面要支持“返回上一页”，就用 `useHotkey('Escape', goBack, { enabled: () => stack.length > 0 })`。**`enabled` 不能省**：只要有人接了，系统就不会再退出，少了它用户在首页按返回会毫无反应。已经用 `kuaw eject` 导出过的工程，要把 `MainActivity.kt` 里的 `onBackPressed()` 改成 `kuawView.goBack()` 才生效。
+
 ### 5.2 多窗口（`<Window>`）
 
 macOS、Windows、Linux 上，挂载一个 `<Window>` 就打开一个系统窗口，卸载就关掉。它写在模板哪里都行，不占位置；里面还是同一棵 Vue 组件树，`ref`、`Pinia`、`provide` 都直接能用。

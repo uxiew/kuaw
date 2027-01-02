@@ -227,6 +227,8 @@ class KuawView(
     const val CMD_SHELL = 19
     const val CMD_ALERT = 20
     const val CMD_APP = 21
+    private const val APP_OP_BACK = 8L
+    private const val KMOD_BACK = 32
 
     const val WV_OP_PROBE = 0
     const val WV_OP_CREATE = 1
@@ -742,6 +744,12 @@ class KuawView(
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
     super.onWindowFocusChanged(hasWindowFocus)
     if (hasWindowFocus) syncReduceMotion()
+  }
+
+  /** 返回键。界面上有弹层就由它关掉；没有的话 JS 回一条 APP_OP_BACK，应用退到后台（不销毁，回来还在原处） */
+  fun goBack() {
+    nativeKey("Escape", KMOD_BACK)
+    postInvalidateOnAnimation()
   }
 
   /** 由宿主 Activity（onResume / onPause / onStop / onTrimMemory）同步应用前后台与内存告警生命周期 */
@@ -1521,6 +1529,7 @@ class KuawView(
           }
         }
         CMD_APP -> {
+          if (argA.toLong() == APP_OP_BACK) (context as? android.app.Activity)?.let { if (!it.moveTaskToBack(false)) it.finish() }
           nativeReplyCmd(reqId, 0, "")
           postInvalidateOnAnimation()
         }

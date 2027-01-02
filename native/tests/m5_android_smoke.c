@@ -32,6 +32,7 @@ void Java_dev_kuaw_KuawView_nativeOnInput(JNIEnv *env, jobject thiz, jstring tex
 void Java_dev_kuaw_KuawView_nativeBlurInput(JNIEnv *env, jobject thiz);
 jint Java_dev_kuaw_KuawView_nativeCollectAx(JNIEnv *env, jobject thiz, jobject directBuf);
 jboolean Java_dev_kuaw_KuawView_nativeAxPress(JNIEnv *env, jobject thiz, jint id);
+jboolean Java_dev_kuaw_KuawView_nativeKey(JNIEnv *env, jobject thiz, jstring key, jint mods);
 jstring Java_dev_kuaw_KuawView_nativeTakePendingCmd(JNIEnv *env, jobject thiz);
 void Java_dev_kuaw_KuawView_nativeReplyCmd(JNIEnv *env, jobject thiz, jint reqId, jint ok, jstring payload);
 void Java_dev_kuaw_KuawView_nativeHttpStream(JNIEnv *env, jobject thiz, jint reqId, jint seq, jstring payload);
@@ -706,6 +707,11 @@ int main(void) {
   Java_dev_kuaw_KuawView_nativeKeyboard(&env, &dummy_view, 0.f);
   (void)Java_dev_kuaw_KuawView_nativeStep(&env, &dummy_view, 9300000000ll, &db);
   if (core_keyboard_height() != 0.f || g_and_ev[0] != EV_VIEWPORT || strstr(g_and_payload, ",310.0") != NULL) return 34;
+
+  // 返回键要带着记号交给业务层，少了它业务不知道没人要时该还给系统，用户按返回就退不出去
+  (void)Java_dev_kuaw_KuawView_nativeKey(&env, &dummy_view, (jstring)"Escape", KMOD_BACK); // 第一下先清掉上面留着的文字选区
+  (void)Java_dev_kuaw_KuawView_nativeKey(&env, &dummy_view, (jstring)"Escape", KMOD_BACK);
+  if (g_and_ev[0] != EV_KEY || g_and_ev[2] != KMOD_BACK || strcmp(g_and_payload, "Escape") != 0) return 108;
 
   Java_dev_kuaw_KuawView_nativeLifecycle(&env, &dummy_view, LIFE_BACKGROUND);
   if (g_and_ev[0] != EV_LIFECYCLE || g_and_ev[2] != LIFE_BACKGROUND || strcmp(g_and_payload, "background") != 0) return 35;

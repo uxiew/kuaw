@@ -121,6 +121,7 @@ static HlWin *hw(void) { return &g_hw[core_win()]; }
 #define ed_caret (hw()->caret)
 static uint32_t g_anim_done; // 播完了几段动画
 static char g_app_badge[64];
+static uint32_t g_app_backs; // 返回键没人要、交还给系统的次数
 static uint32_t g_app_attentions, g_app_icon_bytes, g_app_sounds, g_last_sound_vol;
 static char *g_app_menu_spec;
 static uint64_t g_vclock = 1; // 动画用的虚拟时钟（纳秒）。只有 tick、wait 这类命令会推进它，机器忙不忙都不影响动画走到哪
@@ -922,6 +923,10 @@ void plat_cmd(uint32_t req_id, uint32_t cmd, uint32_t a, uint32_t b, const char 
     return;
   }
   if (cmd == CMD_APP) {
+    if (a == APP_OP_BACK) {
+      g_app_backs++;
+      return;
+    }
     if (a == APP_OP_BADGE) {
       snprintf(g_app_badge, sizeof g_app_badge, "%.*s", (int)len, s ? s : "");
       host_emit(EV_REPLY, req_id, 1, "", 0);
@@ -1699,6 +1704,8 @@ static void run_cmd(const char *line) {
         mods |= KMOD_ALT;
       } else if (!strcmp(mbuf, "shift")) {
         mods |= KMOD_SHIFT;
+      } else if (!strcmp(mbuf, "back")) {
+        mods |= KMOD_BACK; // back+Escape：安卓的返回键
       } else break;
       p = plus + 1;
     }
@@ -1708,7 +1715,7 @@ static void run_cmd(const char *line) {
     bool handled = core_key(kname, mods);
     hl_render();
     hl_pump(25);
-    fprintf(stdout, "{\"ok\":true,\"handled\":%s,\"field\":%u}\n", handled ? "true" : "false", g_field);
+    fprintf(stdout, "{\"ok\":true,\"handled\":%s,\"field\":%u,\"backs\":%u}\n", handled ? "true" : "false", g_field, g_app_backs);
     goto done;
   }
   if (!strcmp(cmd, "type") || !strcmp(cmd, "newline") || !strcmp(cmd, "mark") || !strcmp(cmd, "clear")) {
