@@ -1305,7 +1305,7 @@ class KuawView(
       if (nl <= 0) continue
       val hdr = raw.substring(0, nl).split('\t')
       if (hdr.size < 4) continue
-      val reqId = hdr[0].toIntOrNull() ?: continue
+      val reqId = hdr[0].toUIntOrNull()?.toInt() ?: continue // 不要回复的命令编号是 4294967295，按 Int 读会得到空，整条命令就悄悄丢了
       val cmd = hdr[1].toIntOrNull() ?: continue
       val argA = hdr[2].toUIntOrNull() ?: 0u
       val argB = hdr[3].toUIntOrNull() ?: 0u

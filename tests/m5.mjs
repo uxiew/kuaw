@@ -167,6 +167,7 @@ const allJniMatched = ktExternals.length >= 11 && ktExternals.every(fn => jniTxt
 check('Android CMake 强制 16KB 页对齐（max-page-size=16384）且 KuawView.kt 全部 external 方法与 C JNI 1:1 对齐',
   cmakeTxt.includes('max-page-size=16384') && allJniMatched,
   { ktExternals });
+check('Kotlin 按无符号数读命令编号：不要回复的命令（编号 4294967295，返回键退到后台就是）不会被丢掉', /val reqId = hdr\[0\]\.toUIntOrNull\(\)/.test(ktTxt));
 // 这台机器上没有 Kotlin 编译器，签名和版本号两头对不上的话，编译、冒烟都发现不了，要到手机上才崩
 const JTYPE = {
   String: 'Ljava/lang/String;',
