@@ -18,6 +18,7 @@ const groups = [
   [['init', '零样板项目脚手架端到端门禁', [[N, t('init.mjs')]]]],
   [['pack', '零编译器秒级单文件封包', [[N, t('pack.mjs')]]]],
   [['m5', 'Linux 双架构与 iOS/Android 移动端门禁', [[N, t('m5.mjs')]]]],
+  [['android', 'kuaw apk、安卓定制与 Kotlin 插件', [[N, t('android.mjs')]]]],
   [['linux-desktop', 'Linux 桌面实测（Docker 里的真 GTK4、真键鼠、拼音输入法）', [[N, t('linux-desktop.mjs')]]]],
   [['asan-func', '功能回归（ASan + UBSan）', [[N, t('func.mjs'), 'inspector', 'mix', 'table']], san], ['asan-features', 'Vue 特性矩阵（ASan + UBSan）', [[N, t('features.mjs')]], san], ['asan-headless', '无头测试器（ASan + UBSan）', [[N, t('headless.mjs')]], san]],
   [['input', '受控输入防吞字', [[N, t('func.mjs'), 'input']]]],

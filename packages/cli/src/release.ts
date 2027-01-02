@@ -12,6 +12,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { buildNative } from '../../../native/scripts/build-native.mjs';
 import { ar, tgz, zip, type Entry } from './archive.ts';
+import { detectAndroidNdkDir } from './android/toolchain.ts';
 import { auditElf } from './binary-audit.ts';
 import { bundleApp, checkAppId, normalizeJsEngine, readApp, type AppConfig, type JsEngine } from './compiler.ts';
 import { icns, icoImages, loadIcon, type IconSet } from './icon.ts';
@@ -56,6 +57,7 @@ function normalizeExts(raw: readonly string[]): string[] {
       : low === 'ext-keychain' || low === 'keychain' ? 'keychain'
       : low === 'ext-webview' || low === 'webview' ? 'webview'
       : low === 'ext-wasm' || low === 'wasm' ? 'wasm'
+      : low === 'ext-kotlin' || low === 'kotlin' ? 'kotlin'
       : item;
     if (!seen.has(norm)) {
       seen.add(norm);
@@ -316,11 +318,13 @@ Description: ${m.description}
 }
 
 // ---------- iOS / Android ----------
+/** 用了 Kotlin 插件就自动带上把它们接到 JS 的那个扩展，不用应用自己再写一遍 */
+export const androidExts = (m: Meta): string[] => (m.app.android.plugins.length && !m.exts.includes('kotlin') ? [...m.exts, 'kotlin'] : m.exts);
 export class NoToolchain extends Error {}
 async function mobileLib(m: Meta, target: 'ios' | 'android', tmp: string, simulator = false): Promise<Buffer> {
   const js = await bundleApp(m.app, join(tmp, `${target}.mjs`)), out = join(tmp, `${target}${simulator ? '-sim' : ''}.lib`);
   const drv = target === 'ios' && m.js === 'jsc' ? 'jsc' : 'qjs';
-  await buildNative({ target, arch: 'arm64', kind: 'app', bundle: js.outfile, js: drv, exts: m.exts, extBaseDir: m.app.dir, simulator, out, window: m.app });
+  await buildNative({ target, arch: 'arm64', kind: 'app', bundle: js.outfile, js: drv, exts: target === 'android' ? androidExts(m) : m.exts, extBaseDir: m.app.dir, simulator, out, window: m.app, ndk: target === 'android' ? detectAndroidNdkDir() : undefined });
   return readFileSync(out);
 }
 /** 某个平台的 SDK 在不在 */
@@ -377,7 +381,7 @@ export async function resolveAndroidSo(m: Meta, tmp: string, prebuilt: string | 
   let so: Buffer;
   if (prebuilt) so = readFileSync(resolve(prebuilt));
   else {
-    if (!process.env.ANDROID_NDK_HOME && !process.env.ANDROID_NDK_ROOT) throw new NoToolchain('Android 要设置 ANDROID_NDK_HOME，或者用 --prebuilt-android 给一个编好的 arm64 libkuaw.so。没有它，.aar 装上也启动不了');
+    if (!detectAndroidNdkDir()) throw new NoToolchain('Android 要设置 ANDROID_NDK_HOME，或者用 --prebuilt-android 给一个编好的 arm64 libkuaw.so。没有它，.aar 装上也启动不了');
     so = await mobileLib(m, 'android', tmp);
   }
   const probe = join(tmp, 'libkuaw.so');

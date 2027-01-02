@@ -46,6 +46,9 @@ node packages/cli/bin/kuaw.mjs build ./my-app [--target macos|windows|linux|ios|
 node packages/cli/bin/kuaw.mjs release ./my-app --target macos --arch universal [--slim]
 node packages/cli/bin/kuaw.mjs eject ./my-app --target all [--ext sqlite,webview] [--sync] [--force]
 
+# 安卓：一条命令出能直接装的签名 .apk，--run 装到手机上并打开（见 6.10）
+node packages/cli/bin/kuaw.mjs apk ./my-app [--install] [--run] [--device <序列号>]
+
 # 7. 生成 Ed25519 自更新密钥对，并对多平台单文件产物签名生成 latest.json（见 6.5）
 node packages/cli/bin/kuaw.mjs update-keygen [--out ./keys]
 node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/kuaw-update.key --base-url <静态发布目录URL> /tmp/kuaw-build/dist/
@@ -53,9 +56,9 @@ node packages/cli/bin/kuaw.mjs update-sign --update-version 1.2.0 --key ./keys/k
 # 8. 把 @kuaw/*（含 @kuaw/native、@kuaw/ui 与 @kuaw/updater 共 8 个包）和 create-kuaw 打成可发布的 npm 包（默认放在 /tmp/kuaw-build/npm）
 node packages/cli/bin/kuaw.mjs npm-pack [--out <目录>]
 
-# 9. 运行全套或单项自动化验收门禁（全量 44 步 1,340 项）
+# 9. 运行全套或单项自动化验收门禁（不写名字就全跑）
 node packages/cli/bin/kuaw.mjs test
-node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m21 m22 m24 hygiene
+node packages/cli/bin/kuaw.mjs test unit types headless m5 android init m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m21 m22 m24 hygiene
 ```
 
 `kuaw init` 默认生成放在本仓库里跑的项目；加 `--standalone` 就和 `npm create kuaw` 生成的一样，用 npm 装依赖。
@@ -87,7 +90,9 @@ node packages/cli/bin/kuaw.mjs test unit types headless m5 init m8 m9 m10 m11 m1
 | `KUAW_STUB_SHA256` | 未设置 | 配合 `KUAW_STUB_URL` 对拉取的预编译基底执行严格 SHA-256 摘要校验（篡改立即拒收不落盘） |
 | `KUAW_SQLITE_ZIP` | 未设置 | 可选离线镜像路径，指向官方 `sqlite-amalgamation-3550000.zip`（内置 SHA-256 锁死校验） |
 | `KUAW_KEYCHAIN_DIR` | 未设置 | 显式启用 `ext-keychain` 独立目录 `KVLT` v1（256-bit CSPRNG + HMAC-SHA256）认证加密凭据保险库 |
-| `ANDROID_NDK_HOME` | 未设置 | 执行 `kuaw build --target android` 时定位 Android NDK Clang 工具链 |
+| `ANDROID_NDK_HOME` | 自动找 | 指定用哪份 Android NDK。不设就用 SDK 里装的最新一份，再没有就用 `kuaw apk` 下载过的 |
+| `KUAW_ANDROID_KEYSTORE` | `~/.android/debug.keystore` | `kuaw apk` 签名用的密钥文件。不设就用调试密钥，签出来的包能自己装，上不了商店 |
+| `KUAW_ANDROID_KEYSTORE_PASS` / `KUAW_ANDROID_KEY_ALIAS` | 未设置 | 上面那个密钥文件的密码，和里面用哪一把（只有一把时不用写） |
 | `KUAW_DATA_DIR` | 系统标准应用配置根目录 | 显式覆盖 `fs.dataDir(appName)` 根路径（便携绿色版或自动化跨重启测试隔离） |
 | `KUAW_REDUCE_MOTION` | 跟随系统 | 设为 `1` 时动画全部直接到终点，设为 `0` 时不管系统设置照常播。Linux 上跟随的是 GTK 的 `gtk-enable-animations` |
 | `KUAW_NO_BP` | 未设置 | 设为 `1` 关掉静态子树下沉（见 2.1），怀疑它出错时用来对照 |
@@ -1115,6 +1120,113 @@ await autoLaunch.set(true);                      // 开机自启。返回 'on' |
 - **`blocked`** 是登记了、但用户在系统设置（Windows 是任务管理器）里关着，程序改不了，只能请他自己去打开。
 - **`kuaw dev` 里这三样都不生效**，要用 `kuaw build` 或 `kuaw release` 出来的程序试。
 - 各平台什么时候认得自定义链接：macOS 要打成 `.app`；Linux 要装 `.deb`；Windows 没有安装步骤，程序第一次运行时自己登记。开机自启在 macOS 上也要打成 `.app`。
+
+### 6.10 安卓应用：一条命令出包，加自己的清单和 Kotlin 代码（`kuaw apk`）
+
+```bash
+kuaw apk ./my-app          # 出签名 .apk，打印文件在哪
+kuaw apk ./my-app --run    # 再装到插着的手机上并打开
+```
+
+电脑上要有 Android Studio（自带 Java 和 Kotlin 编译器）和 Android SDK 34 以上，**不用 Gradle**。没有 NDK（编 C 代码的工具）的话，macOS 上会自动下载要用的约 130 MB，只下一次；其他系统要自己装好。首次出包十几秒，之后只改界面的话约 2 秒。
+
+出完会检查成品，有一条不对就报错，不给你文件。查的都是“装得上、一打开就闪退”的问题，比如依赖了手机上没有的库、没按 16 KB 对齐、Kotlin 里声明的方法在 C 里没有。
+
+**换了签名密钥就不能覆盖安装**，只能先卸载，应用数据也跟着没了。所以正式发布前先用 `KUAW_ANDROID_KEYSTORE` 定好密钥，并备份。
+
+#### 加权限、组件、图标和第三方库
+
+在 `package.json` 旁边建一个 `android-overlay/` 目录，要什么放什么，都不是必需的：
+
+| 放什么 | 作用 |
+| --- | --- |
+| `AndroidManifest.xml` | 普通的安卓清单，只写你要加的。`<application>` 外面的（权限等）和里面的（组件等）各归各位，写在 `<application>` 标签上的属性会覆盖默认值 |
+| `java/` | Kotlin 或 Java 代码，按包名分目录 |
+| `res/`、`assets/` | 资源，同名的会盖掉默认的，比如图标 |
+| `proguard-rules.pro` | 只被反射或 C 代码按名字用到的类要写进来，不然会被当成没用的删掉 |
+
+```json
+{
+  "kuaw": {
+    "android": {
+      "minSdk": 30,
+      "plugins": ["com.example.app.Vibrate"],
+      "dependencies": { "dev.rikka.shizuku:api:13.1.5": "4def9bde498ef8626614c2fc5db9af4749c86f16f6c33e3f5658d35e70bab59b" }
+    }
+  }
+}
+```
+
+- `dependencies` 的值是文件的 SHA-256。第一次可以写成 `""`，报错里会给出算好的值，确认来源可信再填进去。它依赖的别的库也要一个个写上；自带界面资源的库用不了，那种要导出工程交给 Gradle 编。
+- 代码里用资源类 `R` 时，它在 `appId` 那个包里：`import com.example.app.R`。
+- 用过 `kuaw eject android` 的项目，`kuaw apk` 会直接用项目里的 `android/`，你在里面手改的都算数。
+
+#### 用 Kotlin 写原生能力，给 JS 调
+
+不用写 C，也不用写 JNI。`android-overlay/java/com/example/app/Vibrate.kt`：
+
+```kotlin
+package com.example.app
+
+import android.os.VibrationEffect
+import android.os.Vibrator
+import dev.kuaw.KuawPlugin
+import dev.kuaw.KuawPluginException
+import dev.kuaw.KuawPluginHost
+import org.json.JSONObject
+
+class Vibrate : KuawPlugin {
+  override val name = "vibrate"
+  private lateinit var host: KuawPluginHost
+  override fun onAttach(host: KuawPluginHost) { this.host = host }
+
+  override fun call(method: String, args: JSONObject): Any? = when (method) {
+    "buzz" -> {
+      val v = host.context.getSystemService(Vibrator::class.java)
+      if (!v.hasVibrator()) throw KuawPluginException("NO_MOTOR", "这台设备没有振动马达")
+      v.vibrate(VibrationEffect.createOneShot(args.getLong("ms"), VibrationEffect.DEFAULT_AMPLITUDE))
+      host.emit("buzzed", args)
+    }
+    else -> throw KuawPluginException("NO_METHOD", "没有 $method")
+  }
+}
+```
+
+界面里这样用。`mock` 是不在安卓上时的替身，有了它，`kuaw dev` 在电脑上也能把流程走完：
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue'
+import { Button, defineKotlinPlugin, KotlinPluginError, Text, View } from '@kuaw/vue'
+
+const vibrate = defineKotlinPlugin<{
+  methods: { buzz(req: { ms: number }): null }
+  events: { buzzed: { ms: number } }
+}>('vibrate', {
+  mock: { buzz: req => { vibrate.emitMock('buzzed', req); return null } },
+})
+const said = ref('')
+vibrate.on('buzzed', e => { said.value = `振了 ${e.ms} 毫秒` })
+
+async function go() {
+  try { await vibrate.call('buzz', { ms: 30 }) } catch (e) {
+    said.value = e instanceof KotlinPluginError && e.code === 'NO_MOTOR' ? '这台设备不会振动' : String(e)
+  }
+}
+</script>
+
+<template>
+  <View class="col gap-8 p-16">
+    <Button @click="go">振一下</Button>
+    <Text>{{ said }}</Text>
+  </View>
+</template>
+```
+
+- **`call` 在后台线程上跑**，可以慢慢做。但同时最多两个，都占着时后面的调用全得等，别在里面死等。
+- 会改动系统状态的方法写进 `serial: ['方法名']`，就会一个做完再做下一个。
+- 要用户授权用 `host.requestPermissions(…)`，要打开别的界面拿结果用 `host.startForResult(intent)`，两个都会等用户操作完再返回，等的时候也占着一个名额。
+- 状态栏和手势条的图标颜色不用管，会按界面顶部、底部的底色自动换深浅。
 
 ## 7. 无障碍语义与 `kuaw-headless` 无头自动化测试
 
