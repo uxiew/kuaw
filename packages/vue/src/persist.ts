@@ -3,7 +3,7 @@
 // - 提供 readPersistedValue / writePersistedValue / flushPersistedState / usePersistedState / useWindowPersist。
 import { getCurrentScope, onScopeDispose, ref, watch, type Ref } from '@vue/runtime-core';
 import {
-  fs, getWindowBounds, maximizeWindow, onAppLifecycle, onTrayEvent, setWindowBounds,
+  bindLifecycleDispatcher, fs, getWindowBounds, LIFE_STATE, maximizeWindow, onTrayEvent, setWindowBounds,
   type WindowBounds,
 } from '@kuaw/runtime';
 import { useViewport } from './viewport.ts';
@@ -22,8 +22,8 @@ let lifeHooked = false;
 function ensureLifecycleFlushHook(): void {
   if (lifeHooked) return;
   lifeHooked = true;
-  onAppLifecycle(ev => {
-    if (ev.state === 'inactive' || ev.state === 'background') {
+  bindLifecycleDispatcher((seq, raw) => {
+    if (seq === LIFE_STATE.INACTIVE || seq === LIFE_STATE.BACKGROUND || raw === 'inactive' || raw === 'background') {
       flushPersistedState();
     }
   });

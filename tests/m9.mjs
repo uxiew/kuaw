@@ -387,7 +387,7 @@ async function mobilePart() {
   const has = f => existsSync(join(d, f)), xml = has('AndroidManifest.xml') ? readFileSync(join(d, 'AndroidManifest.xml'), 'utf8') : '';
   check('Android .aar：清单、R.txt、proguard.txt、classes.jar、KuawView.kt、arm64 的 .so 齐全，段对齐 16384', r.code === 0 && xml.includes('package="com.example.proof"') && ['R.txt', 'proguard.txt', 'KuawView.kt'].every(has) && spawnSync('unzip', ['-tq', join(d, 'classes.jar')]).status === 0 && audit(join(d, 'jni/arm64-v8a/libkuaw.so')).pageAlign === 16384 && checkSums(out).ok, r.out);
   noticed.aar = inZip(aar);
-  const thin = await kuaw(['release', proof, '--target', 'android', '--prebuilt-android', join(so, 'p4096.so'), '--out', out]), { ANDROID_NDK_HOME: _, ANDROID_NDK_ROOT: __, ...noNdk } = process.env, none = await kuaw(['release', proof, '--target', 'android', '--out', out], { env: noNdk });
+  const thin = await kuaw(['release', proof, '--target', 'android', '--prebuilt-android', join(so, 'p4096.so'), '--out', out]), noNdk = { ...process.env, ANDROID_NDK_HOME: join(W, 'no-ndk'), ANDROID_NDK_ROOT: '' }, none = await kuaw(['release', proof, '--target', 'android', '--out', out], { env: noNdk });
   check('4 KB 对齐的 .so 拒收；没有 NDK 又没给现成的库时明确报错，不出一个装上跑不起来的包', thin.code !== 0 && thin.out.includes('16384') && none.code !== 0 && none.out.includes('--prebuilt-android'), [thin.out, none.out]);
 
   const sdk = spawnSync('xcrun', ['--sdk', 'iphoneos', '--show-sdk-path']).status === 0, io = join(REL, 'ios'), pre = join(W, 'ios-pre');

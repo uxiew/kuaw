@@ -1074,7 +1074,7 @@ public final class MainActivity extends Activity {
   const extOut = join(W, 'standalone-eject');
   const standRun = spawnSync(process.execPath, [stagedCliBin, 'eject', 'android', ejApp, '--out', extOut], {
     cwd: standHost,
-    env: { ...process.env, ANDROID_NDK_HOME: '', ANDROID_NDK_ROOT: '' },
+    env: { ...process.env, ANDROID_NDK_HOME: join(W, 'no-ndk'), ANDROID_NDK_ROOT: '' },
     encoding: 'utf8',
   });
   note(`独立 @kuaw/cli npm 包（${packs.length} 个包已生成并产出 .d.ts）执行无 NDK 回退 eject：状态码=${standRun.status}`);

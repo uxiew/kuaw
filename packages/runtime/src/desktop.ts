@@ -38,9 +38,9 @@ let extEventHook: ((raw: string) => void) | null = null;
 export function bindExtEventDispatcher(fn: (raw: string) => void) { extEventHook = fn; }
 export function dispatchExtEventFromNative(raw: string) { extEventHook?.(raw); }
 
-let lifecycleHook: ((seq: number, raw: string) => void) | null = null;
-export function bindLifecycleDispatcher(fn: (seq: number, raw: string) => void) { lifecycleHook = fn; }
-export function dispatchLifecycleFromNative(seq: number, raw: string) { lifecycleHook?.(seq, raw); }
+const lifecycleHooks = new Set<(seq: number, raw: string) => void>();
+export function bindLifecycleDispatcher(fn: (seq: number, raw: string) => void) { lifecycleHooks.add(fn); ensureFallbackEventHook(); }
+export function dispatchLifecycleFromNative(seq: number, raw: string) { for (const fn of lifecycleHooks) fn(seq, raw); }
 
 let appMenuHook: ((itemId: string) => void) | null = null;
 export function bindAppMenuDispatcher(fn: (itemId: string) => void) { appMenuHook = fn; }
@@ -57,7 +57,7 @@ function ensureFallbackEventHook() {
       else if (kind === EV.GLOBAL_KEY) dispatchSystemGlobalKey(id, seq, text);
       else if (kind === EV.EXT) extEventHook?.(text);
       else if (kind === EV.ANIM_DONE) dispatchAnimDone(id, seq);
-      else if (kind === EV.LIFECYCLE) lifecycleHook?.(seq, text);
+      else if (kind === EV.LIFECYCLE) dispatchLifecycleFromNative(seq, text);
       else if (kind === EV.APP_MENU) appMenuHook?.(text);
     };
   }
