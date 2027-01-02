@@ -7,7 +7,7 @@ import {
 import { animateNode, cancelAnimation, os, type AnimSpec, type StyleProps } from '@kuaw/runtime';
 import { KuawTransition, type BaseProps, type ClickEvent } from '@kuaw/vue';
 import { UiIcon, type UiIconName } from './icons.ts';
-import { ensureUiTokens, toneDotClass, toneSurfaceClass, type UiTone } from './tokens.ts';
+import { shareOf, ensureUiTokens, toneDotClass, toneSurfaceClass, type UiTone } from './tokens.ts';
 
 function syncLoopAnim(target: { value: { id?: number } | null }, active: boolean, spec: AnimSpec): void {
   const id = target.value?.id;
@@ -341,8 +341,8 @@ export const Progress: FunctionalComponent<ProgressProps> = /* @__PURE__ */ Obje
         ariaLabel: p.ariaLabel ?? `${p.label ?? '进度'} ${pct}%`,
         class: `row h-${barH} rounded-${rad} bg-control border-1 border-line`,
       }, [
-        fillGrow > 0 ? h('view', { class: `rounded-${rad} ${fillCls}`, style: { flexGrow: fillGrow } }) : null,
-        restGrow > 0 ? h('view', { style: { flexGrow: restGrow } }) : null,
+        fillGrow > 0 ? h('view', { class: `rounded-${rad} ${fillCls}`, style: shareOf(fillGrow) }) : null,
+        restGrow > 0 ? h('view', { style: shareOf(restGrow) }) : null,
       ]),
     ]);
   }) as FunctionalComponent<ProgressProps>,

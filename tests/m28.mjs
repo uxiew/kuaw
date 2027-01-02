@@ -90,8 +90,14 @@ const a = ref(true), b = ref(false), t = ref('');
 </template>
 `);
 writeFileSync(join(W, 'back.ts'), `import { createApp } from '@kuaw/vue';\nimport App from './Back.vue';\ncreateApp(App).mount();\n`);
-const js = join(W, 'app.mjs'), js2 = join(W, 'date.mjs'), js3 = join(W, 'back.mjs');
-const [bin] = await Promise.all([host('headless'), bundleApp({ dir: W, name: 'm28', entry: join(W, 'main.ts') }, js), bundleApp({ dir: W, name: 'm28d', entry: join(W, 'date.ts') }, js2), bundleApp({ dir: W, name: 'm28b', entry: join(W, 'back.ts') }, js3)]);
+writeFileSync(join(W, 'bar.ts'), `import { createApp, useHotkey, View } from '@kuaw/vue';
+import { Progress, Slider } from '@kuaw/ui';
+import { h, ref } from 'vue';
+const v = ref(0);
+createApp({ setup() { useHotkey('F1', () => { v.value += 20; }); return () => h(View, { class: 'col p-10 gap-10' }, () => [h(Progress, { value: v.value }), h(Slider, { modelValue: v.value, label: '音量' })]); } }).mount();
+`);
+const js = join(W, 'app.mjs'), js2 = join(W, 'date.mjs'), js3 = join(W, 'back.mjs'), js4 = join(W, 'bar.mjs');
+const [bin] = await Promise.all([host('headless'), bundleApp({ dir: W, name: 'm28', entry: join(W, 'main.ts') }, js), bundleApp({ dir: W, name: 'm28d', entry: join(W, 'date.ts') }, js2), bundleApp({ dir: W, name: 'm28b', entry: join(W, 'back.ts') }, js3), bundleApp({ dir: W, name: 'm28p', entry: join(W, 'bar.ts') }, js4)]);
 
 const h = launch(bin, ['--size', '600x400', js]);
 await h.cmd('start'); await h.cmd('wait 60');
@@ -240,5 +246,18 @@ await Promise.all(['Asia/Shanghai', 'America/Los_Angeles', 'Pacific/Kiritimati',
   const esc = (await k.cmd('key Escape')).backs; // 接了键盘时按 Esc 不该退出应用
   check('安卓返回键：弹层开着先关弹层，没有弹层才退到后台；普通 Esc 不受影响',
     seen.join() === ['SHEET=false ASK=false 还给系统=0', 'SHEET=false ASK=false 还给系统=1', 'SHEET=false ASK=true', 'SHEET=false ASK=false 还给系统=1', 'SHEET=false ASK=false 还给系统=2'].join() && typing && esc === 2, { seen, typing, esc });
+}
+
+// 进度条和滑块的填充要按比例。以前不管多少都画成一半
+{
+  const k = launch(bin, ['--size', '420x200', js4]), seen = [];
+  await k.cmd('start'); await k.cmd('wait 40');
+  for (let v = 0; v <= 100; v += 20) {
+    const fills = (await k.cmd('tree')).nodes.filter(n => n[8] === '2563ebff').map(n => Math.round(n[5])); // 两条填充都是主色
+    seen.push(fills);
+    await k.cmd('key F1'); await k.cmd('wait 30');
+  }
+  const full = seen.at(-1);
+  check('进度条和滑块的填充宽度跟着数值走', seen[0].length === 0 && full.length === 2 && seen.slice(1).every((f, i) => f.every((w, n) => Math.abs(w / full[n] - (i + 1) / 5) < 0.01)), seen);
 }
 finish();

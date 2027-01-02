@@ -76,6 +76,10 @@ export function registerUiThemes(extra?: Record<string, { dark?: boolean; tokens
   }
 }
 
+/** 一排里按比例分宽度，n 是千分之几。内核的 grow 只有“长不长”，不认倍数：写 flexGrow: 800 和 1 一样，进度条会永远停在一半。
+ *  所以给一个远超实际的宽度，让几块按宽度的比例一起缩 */
+export const shareOf = (n: number): { flexGrow: number; width: number } => ({ flexGrow: 1, width: n * 10 });
+
 export interface SizeMetric {
   readonly h: number;
   readonly px: number;

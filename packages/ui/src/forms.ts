@@ -11,7 +11,7 @@ import {
 } from '@kuaw/vue';
 import { Spinner } from './display.ts';
 import { UiIcon, type UiIconName } from './icons.ts';
-import { ensureUiTokens, SIZE_METRICS, type UiButtonVariant, type UiSize } from './tokens.ts';
+import { shareOf, ensureUiTokens, SIZE_METRICS, type UiButtonVariant, type UiSize } from './tokens.ts';
 
 export interface UiButtonProps extends BaseProps {
   variant?: UiButtonVariant;
@@ -419,13 +419,13 @@ export const Slider = /* @__PURE__ */ defineComponent({
             fillGrow > 0
               ? h('view', {
                   class: `h-6 rounded-3 ${p.disabled ? 'bg-muted' : 'bg-accent'}`,
-                  style: { flexGrow: fillGrow },
+                  style: shareOf(fillGrow),
                 })
               : null,
             h('view', {
               class: `w-14 h-14 rounded-7 bg-panel border-2 ${p.disabled ? 'border-line' : 'border-accent'}`,
             }),
-            restGrow > 0 ? h('view', { style: { flexGrow: restGrow } }) : null,
+            restGrow > 0 ? h('view', { style: shareOf(restGrow) }) : null,
           ]),
         ]),
         h('view', { class: 'row items-center justify-between' }, [
