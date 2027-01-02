@@ -180,6 +180,7 @@ kuaw/
 │   │       ├── renderer.ts, primitives.ts, icons.ts, split.ts, transition.ts, webview.ts, components.ts, tray.ts, persist.ts, viewport.ts, window.ts(<Window> 与 useWindow), scope.ts, lifecycle.ts, hotkeys.ts, hmr.ts, jsx-runtime.ts, vue.ts, env.d.ts
 │   │       ├── overlay/         # position.ts(纯视口翻转夹紧几何)、modal.ts(LIFO 模态栈与 CMD_MODAL)、{Overlay,Popover,Tooltip,Dialog,Select}.ts + barrel overlay.ts
 │   │       └── virtual/         # delimited.ts(RFC 4180 CSV/TSV 纯格式化)、pool.ts(跨挂载蓝图与可变 sid 复用池)、{VirtualList,VirtualTable}.ts + barrel virtual.ts
+│   ├── ui/                      # @kuaw/ui：零默认膨胀（sideEffects:false）跨平台基础组件库（src/{tokens,icons,display,forms,navigation,overlays,tree,index}.ts）
 │   ├── charts/                  # @kuaw/charts：零 C 微内核膨胀的 LTTB 保峰降采样矢量微图表包（Sparkline / BarChart）
 │   │   └── src/index.ts
 │   ├── updater/                 # @kuaw/updater：零微内核指令膨胀的单文件安全自更新包（RFC 8032 Ed25519、SemVer 2.0.0、流式 SHA-256 与 useUpdater）
@@ -509,7 +510,7 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
    - **JS 与 C 微内核协议层双重外链白名单**：`shell.openExternal(url)` 不仅在 JS 运行时校验 `isSafeExternalUrl`，`core.c` 在 `OP_CMD(CMD_SHELL, SHELL_OPEN_URL)` 解码入口亦强制执行 `kuaw_safe_ext_url(pool + off, len)`，仅放行不含空白/引号/反引号控制字符的 `https://`、`http://` 与 `mailto:`，从协议根源阻断伪造帧触发 `javascript:` / `file:` / `data:` 注入。
    - **Linux GTK4 `GtkFixed` 最小尺寸隔离**：Linux 宿主窗口使用 `GtkFixed` 承载 `g_area` 与原生输入/WebView 叠层，因此 `WIN_OP_MIN_SIZE` 必须将 `(g_min_w, g_min_h)` 设在顶层 `g_win` 上，而 `g_area` 的 `size_request` 始终跟随当前 `(g_win_w, g_win_h)`，严禁将最小尺寸写入 `g_area` 导致画布塌缩。
    - **同卷原子写盘（`fs.writeAtomic`）**：先写入同目录带进程号与计数器的临时文件落盘关闭后再 `rename`（Windows 走 `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`），杜绝断电或崩溃产生半截 JSON 配置文件。
-2. **M22 零默认膨胀基础组件库 `@kuaw/ui`（现为并排的 `kuaw-ui` 仓库）**：
+2. **M22 零默认膨胀基础组件库 `@kuaw/ui`（`packages/ui/`）**：
    - 全包严格声明 `"sideEffects": false`，所有 `defineComponent` 导出均标注 `/* @__PURE__ */` 且模块顶层零全局副作用；实测业务仅 `import { Badge } from '@kuaw/ui'` 时生产包体积仅增长 **`+2,307 B`**（`< 2,500 B` 门禁，其余 37+ 组件与未用图标 100% 摇树消除），`kuaw npm-pack` 1 对 1 产出带 `.d.ts` 的第 7 个标准发布包。
 3. **M23 纯 C11 `--ext pty` 终端引擎、`kex` 控制面、macOS XNU 非阻塞退场契约与轻量示例/独立产品仓分层（`native/ext/pty/` + `examples/pty-mini/` + 独立仓库 [`uxiew/kex`](https://github.com/uxiew/kex)）**：
    - **默认零膨胀与零外部库**：不传 `--ext pty` 时四端 `kuaw-stub-*` 严格 **`+0 B`**；POSIX 端使用标准 `posix_openpt`（不链接 `-lutil`），Windows 端运行时从 `kernel32.dll` 动态获取 `CreatePseudoConsole`（不增加编译期 DLL 依赖）。

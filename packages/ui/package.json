@@ -1,0 +1,29 @@
+{
+  "name": "@kuaw/ui",
+  "version": "0.8.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./tokens": "./src/tokens.ts",
+    "./icons": "./src/icons.ts",
+    "./display": "./src/display.ts",
+    "./forms": "./src/forms.ts",
+    "./navigation": "./src/navigation.ts",
+    "./overlays": "./src/overlays.ts",
+    "./feedback": "./src/feedback.ts",
+    "./data": "./src/data.ts",
+    "./date": "./src/date.ts",
+    "./diff": "./src/diff.ts",
+    "./dock": "./src/dock.ts",
+    "./sortable": "./src/sortable.ts",
+    "./tree": "./src/tree.ts",
+    "./window": "./src/window.ts"
+  },
+  "dependencies": {
+    "@kuaw/runtime": "workspace:*",
+    "@kuaw/vue": "workspace:*",
+    "@vue/runtime-core": "3.5.48"
+  }
+}

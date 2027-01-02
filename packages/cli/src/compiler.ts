@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import type * as Esbuild from 'esbuild';
 import type * as Sfc from '@vue/compiler-sfc';
 import { staticBlueprints, type LowerStats } from './blueprint.ts';
-import { depFile, IN_REPO, load, modulesDir, pkgDir, ROOT } from './workspace.ts';
+import { depFile, IN_REPO, load, modulesDir, ROOT } from './workspace.ts';
 
 export const esbuild = async (): Promise<typeof Esbuild> => { const m = await load<any>('esbuild/lib/main.js'); return m.default ?? m; };
 let sfc: typeof Sfc | undefined;
@@ -14,7 +14,7 @@ async function compilerSfc(): Promise<typeof Sfc> {
   if (!sfc) { const m = await load<any>('@vue/compiler-sfc/dist/compiler-sfc.cjs.js'); sfc = (m.default ?? m) as typeof Sfc; }
   return sfc;
 }
-/** 框架模块 → 仓库里的源码位置（第一段是包名，目录由 pkgDir 定）。装成 npm 包时按同样的名字去 node_modules 里找编译好的 .mjs */
+/** 框架模块 → 仓库里的源码位置（packages/ 下）。装成 npm 包时按同样的名字去 node_modules 里找编译好的 .mjs */
 const SOURCES: Record<string, string> = {
   '@kuaw/vue': 'vue/src/index.ts', '@kuaw/vue/vue': 'vue/src/vue.ts', '@kuaw/vue/jsx-runtime': 'vue/src/jsx-runtime.ts', '@kuaw/vue/jsx-dev-runtime': 'vue/src/jsx-runtime.ts', '@kuaw/vue/hmr': 'vue/src/hmr.ts',
   '@kuaw/native': 'native/src/index.ts', '@kuaw/native/fs': 'native/src/fs.ts', '@kuaw/native/os': 'native/src/os.ts', '@kuaw/native/window': 'native/src/window.ts', '@kuaw/native/net': 'native/src/net.ts', '@kuaw/native/ext': 'native/src/ext.ts', '@kuaw/native/pty': 'native/src/pty.ts', '@kuaw/native/sqlite': 'native/src/sqlite.ts', '@kuaw/native/keychain': 'native/src/keychain.ts', '@kuaw/native/wasm': 'native/src/wasm.ts', '@kuaw/native/webview': 'native/src/webview.ts',
@@ -38,7 +38,7 @@ export const ALIAS = (): Record<string, string> => {
   if (alias) return alias;
   const A: Record<string, string> = {};
   for (const [id, src] of Object.entries(SOURCES)) {
-    if (IN_REPO) { const cut = src.indexOf('/'), f = join(pkgDir(src.slice(0, cut)), src.slice(cut + 1)); if (!id.startsWith('@kuaw/ui') || existsSync(f)) A[id] = f; } // 没有 kuaw-ui 仓库时，不用它的应用照样能编
+    if (IN_REPO) A[id] = join(ROOT, 'packages', src);
     else { try { A[id] = depFile(id); } catch {} }
   }
   return (alias = { ...A, vue: A['@kuaw/vue/vue']!, '@vue/runtime-core': depFile('@vue/runtime-core/dist/runtime-core.esm-bundler.js') });

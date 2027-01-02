@@ -20,13 +20,12 @@
     "jsxImportSource": "@kuaw/vue",
     "paths": {
       "@kuaw/vue": ["./packages/vue/src/index.ts"],
-      "@kuaw/vue/vue": ["./packages/vue/src/vue.ts"],
       "@kuaw/vue/jsx-runtime": ["./packages/vue/src/jsx-runtime.ts"],
       "@kuaw/vue/hmr": ["./packages/vue/src/hmr.ts"],
       "@kuaw/native": ["./packages/native/src/index.ts"],
       "@kuaw/native/*": ["./packages/native/src/*.ts"],
-      "@kuaw/ui": ["../kuaw-ui/src/index.ts"],
-      "@kuaw/ui/*": ["../kuaw-ui/src/*.ts"],
+      "@kuaw/ui": ["./packages/ui/src/index.ts"],
+      "@kuaw/ui/*": ["./packages/ui/src/*.ts"],
       "@kuaw/charts": ["./packages/charts/src/index.ts"],
       "@kuaw/updater": ["./packages/updater/src/index.ts"],
       "@kuaw/runtime": ["./packages/runtime/src/index.ts"],
@@ -44,7 +43,7 @@
       "@kuaw-ext/webview-servo": ["./packages/ext-webview-servo/src/index.ts"]
     }
   },
-  "include": ["packages/*/src", "examples/*/src", "../kuaw-ui/src"],
+  "include": ["packages/*/src", "examples/*/src"],
   "vueCompilerOptions": {
     "target": 3.5,
     "strictTemplates": true
