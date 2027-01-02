@@ -49,7 +49,8 @@ static char g_meas_sig[64], g_wv_op_sig[96];
 static int g_meas_mono, g_meas_nspan; // 最近一次 measureText 收到的等宽标志、分段数组长度（-1 = null）
 static jint g_meas_spans[12];
 
-void js_start(const char *path) { (void)path; }
+static int g_js_starts;
+void js_start(const char *path) { (void)path; g_js_starts++; }
 void js_event(uint32_t kind, uint32_t node, uint32_t seq, const char *s, uint32_t n) {
   pthread_mutex_lock(&g_ev_mu);
   if (kind == EV_ANIM_DONE) g_anim_done[0] = node, g_anim_done[1] = seq;
@@ -87,6 +88,7 @@ static jmethodID jni_get_mid(JNIEnv *e, jclass c, const char *n, const char *s) 
 static int g_tls_mode, g_local_views; // tlsOpen 演哪种：0 连好了，1 说出错原因，2 抛异常，3 半路上界面被销毁
 static bool g_exc;
 static jobject jni_new_local(JNIEnv *e, jobject o) { (void)e; (void)o; g_local_views++; return calloc(1, 4); }
+static jboolean jni_same(JNIEnv *e, jobject a, jobject b) { (void)e; return a == b; }
 static jboolean jni_exc_check(JNIEnv *e) { (void)e; return g_exc; }
 static void jni_exc_clear(JNIEnv *e) { (void)e; g_exc = false; }
 static jobject mock_tls_open(JNIEnv *e) {
@@ -183,7 +185,6 @@ typedef struct {
 } MockAndWv;
 static MockAndWv g_mock_wvs[8];
 static int g_mock_wv_live;
-static int g_mock_dummy_view_anchor = 1;
 
 static MockAndWv *mock_wv_find(int id) {
   for (int i = 0; i < 8; i++) if (g_mock_wvs[i].used && g_mock_wvs[i].id == id) return &g_mock_wvs[i];
@@ -207,7 +208,6 @@ static jobject mock_dispatch(JNIEnv *e, const char *wire) {
 }
 
 static jobject jni_call_obj(JNIEnv *e, jobject obj, jmethodID mid, ...) {
-  (void)obj;
   if (mid == (jmethodID)(uintptr_t)0x7715) return mock_tls_open(e);
   if (mid == (jmethodID)(uintptr_t)0xca11) {
     va_list one;
@@ -264,7 +264,7 @@ static jobject jni_call_obj(JNIEnv *e, jobject obj, jmethodID mid, ...) {
     w->can_fwd = false;
     jstring ju = jni_new_str(e, w->url);
     jstring jt = jni_new_str(e, w->title);
-    Java_dev_kuaw_KuawView_nativeWebViewEvent(e, &g_mock_dummy_view_anchor, wv_id, WV_EV_LOAD, ju, jt,
+    Java_dev_kuaw_KuawView_nativeWebViewEvent(e, obj, wv_id, WV_EV_LOAD, ju, jt,
                                               w->can_back ? JNI_TRUE : JNI_FALSE, JNI_FALSE);
     jni_del_local(e, jt);
     jni_del_local(e, ju);
@@ -277,7 +277,7 @@ static jobject jni_call_obj(JNIEnv *e, jobject obj, jmethodID mid, ...) {
     snprintf(w->title, sizeof w->title, "Android OAuth");
     jstring ju = jni_new_str(e, w->url);
     jstring jt = jni_new_str(e, w->title);
-    Java_dev_kuaw_KuawView_nativeWebViewEvent(e, &g_mock_dummy_view_anchor, wv_id, WV_EV_LOAD, ju, jt,
+    Java_dev_kuaw_KuawView_nativeWebViewEvent(e, obj, wv_id, WV_EV_LOAD, ju, jt,
                                               w->can_back ? JNI_TRUE : JNI_FALSE, JNI_TRUE);
     jni_del_local(e, jt);
     jni_del_local(e, ju);
@@ -290,7 +290,7 @@ static jobject jni_call_obj(JNIEnv *e, jobject obj, jmethodID mid, ...) {
     snprintf(w->title, sizeof w->title, "Android 富文本");
     jstring ju = jni_new_str(e, w->url);
     jstring jt = jni_new_str(e, w->title);
-    Java_dev_kuaw_KuawView_nativeWebViewEvent(e, &g_mock_dummy_view_anchor, wv_id, WV_EV_LOAD, ju, jt,
+    Java_dev_kuaw_KuawView_nativeWebViewEvent(e, obj, wv_id, WV_EV_LOAD, ju, jt,
                                               JNI_TRUE, w->can_fwd ? JNI_TRUE : JNI_FALSE);
     jni_del_local(e, jt);
     jni_del_local(e, ju);
@@ -307,7 +307,7 @@ static jobject jni_call_obj(JNIEnv *e, jobject obj, jmethodID mid, ...) {
       ? "\"__KUAW_WV_ERR__:boom_err\""
       : "\"{\\\"sum\\\":42,\\\"rocket\\\":\\\"\\uD83D\\uDE80\\\"}\"";
     jstring jr = jni_new_str(e, raw_json);
-    Java_dev_kuaw_KuawView_nativeWebViewEvalDone(e, &g_mock_dummy_view_anchor, aux_id, 1, jr);
+    Java_dev_kuaw_KuawView_nativeWebViewEvalDone(e, obj, aux_id, 1, jr);
     jni_del_local(e, jr);
     return jni_new_str(e, "1");
   }
@@ -395,6 +395,7 @@ int main(void) {
     .DeleteGlobalRef = jni_del_ref,
     .DeleteLocalRef = jni_del_local,
     .NewLocalRef = jni_new_local,
+    .IsSameObject = jni_same,
     .ExceptionCheck = jni_exc_check,
     .ExceptionClear = jni_exc_clear,
     .NewStringUTF = jni_new_str,
@@ -885,6 +886,25 @@ int main(void) {
   jni_del_local(&env, ej);
   if (g_and_ev[0] != EV_EXT || strcmp(g_and_payload, "kotlin\tprobe.tick\n{\"f\":\"😀\"}")) return 79;
 
+  // 11. 换窗后网页组件要在新窗里重建，并回到当时的网址。换过去再换回来，各验一遍
+  int other_view = 3;
+  jobject to[] = {&other_view, &dummy_view};
+  char was[160];
+  snprintf(was, sizeof was, "%s", mock_wv_find(wv1)->url);
+  for (int k = 0; k < 2; k++) {
+    memset(g_mock_wvs, 0, sizeof g_mock_wvs); // 旧窗里的组件跟着旧窗一起没了
+    g_mock_wv_live = 0;
+    Java_dev_kuaw_KuawView_nativeInit(&env, to[k], NULL, 3.0f);
+    const int both[] = {wv1, wv2};
+    for (int w = 0; w < 2; w++) {
+      snprintf(arg_buf, sizeof arg_buf, "%d", both[w]);
+      if (!call_wv_pumping_ui(&env, to[k], "inspect", arg_buf, NULL, wv_out, sizeof wv_out)) return 93;
+      if (!mock_wv_find(both[w])) return 94;
+    }
+    if (!was[0] || strcmp(mock_wv_find(wv1)->url, was)) return 95;
+    if (g_mock_wv_live != 2) return 96;
+  }
+
   kuaw_ext_shutdown();
   Java_dev_kuaw_KuawView_nativeDrainMainTasks(&env, &dummy_view);
   if (g_mock_wv_live != 0) return 71;
@@ -904,9 +924,44 @@ int main(void) {
   }
   if (g_local_views != 4) return 91;
   Java_dev_kuaw_KuawView_nativeDestroy(&env, &dummy_view);
+
+  // 界面重建：按返回退出再打开、装完新版系统自动重开，都是同一个进程里换一个 KuawView。新的先建好，旧的才收到 onStop 和销毁
+  int old_view = 1, new_view = 2;
+  uint32_t hits = kuaw_android_measure_cache_hits();
+  core_reset();
+  Java_dev_kuaw_KuawView_nativeInit(&env, &old_view, NULL, 3.0f);
+  sc_style(&f, 1, 0, 412, 915, 0, 0, SC_WHITE, SC_INK);
+  sc_style(&f, 4, 0, 20, 20, 0, 0, 0, SC_INK);
+  sc_node(&f, 10, K_BOX, 1, 1, NULL);
+  FB_OP(&f, OP_CREATE, 15, K_IMAGE, 4);
+  FB_OP(&f, OP_INSERT, 10, 15, 0);
+  sc_img(&f, 15, IMG_FIT_CONTAIN, 0.f, 0.f, SC_TINY_PNG_URI);
+  if (fb_apply(&f)) return 100;
+  Java_dev_kuaw_KuawView_nativeResize(&env, &old_view, 412.f, 915.f, 3.0f, 48.f, 0.f, 24.f, 0.f);
+  jint with_png = Java_dev_kuaw_KuawView_nativeStep(&env, &old_view, 20000000000ll, &db);
+  jint id_only = Java_dev_kuaw_KuawView_nativeStep(&env, &old_view, 20010000000ll, &db);
+  if (id_only >= with_png) return 101;
+  Java_dev_kuaw_KuawView_nativeInit(&env, &new_view, NULL, 3.0f);
+  if (g_js_starts != 1) return 102; // 起第二个 JS 引擎的话，两个抢同一棵界面树，屏幕就白了
+  if (!g_nodes[10].used || !g_nodes[15].used) return 103;
+  Java_dev_kuaw_KuawView_nativeResize(&env, &new_view, 412.f, 915.f, 3.0f, 48.f, 0.f, 24.f, 0.f);
+  if (Java_dev_kuaw_KuawView_nativeStep(&env, &new_view, 20020000000ll, &db) != with_png) return 104; // 新界面手里没有图片，要重新送
+  int evs = g_and_ev_n;
+  Java_dev_kuaw_KuawView_nativeLifecycle(&env, &new_view, LIFE_ACTIVE);
+  evs = g_and_ev_n;
+  Java_dev_kuaw_KuawView_nativeLifecycle(&env, &old_view, LIFE_BACKGROUND);
+  if (g_and_ev_n != evs) return 105; // 旧界面迟到的“进后台”不能算到新界面头上
+  jint stale = Java_dev_kuaw_KuawView_nativeStep(&env, &old_view, 20030000000ll, &db);
+  if (stale <= 0 || stale >= 12) return 106; // 0 会让 Kotlin 那头以为缓冲区不够，一路加大到 8 MB
+  Java_dev_kuaw_KuawView_nativeDestroy(&env, &old_view);
+  int reqs = atomic_load(&g_frame_reqs);
+  plat_frame();
+  if (atomic_load(&g_frame_reqs) != reqs + 1) return 107; // 旧界面销毁不能把新界面的绑定也拆掉
+  (void)Java_dev_kuaw_KuawView_nativeStep(&env, &new_view, 20040000000ll, &db);
+  Java_dev_kuaw_KuawView_nativeDestroy(&env, &new_view);
   free(dl_mem);
   core_reset();
   printf("Android JNI 单缓冲宿主 ASan+UBSan 全路径自检通过（DisplayList=%d B, 缓存命中=%u, TalkBack 节点=%u, CheckJNI MUTF-8 与流式 HTTP 通过）\n",
-         bytes1, kuaw_android_measure_cache_hits(), ax_cnt);
+         bytes1, hits, ax_cnt);
   return 0;
 }

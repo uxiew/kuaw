@@ -40,6 +40,25 @@ static void and_deliver_queued_on_main(const KuawAndroidWvHostApi *api, uint32_t
 
 static void and_wv_on_host_event(
     uint32_t wv_id, int ev_kind, const char *s1, const char *s2, bool can_back, bool can_fwd) {
+  if (ev_kind == WV_HOST_REPLACED) { // 标成没创建过，下一帧同步时会在新窗里重建，回到当时的网址。网页里没提交的内容保不住
+    WvWaitTask *waiting[KUAW_AND_EVAL_MAX];
+    int n = 0;
+    wv_mu_lock(&g_wv_mu);
+    for (int i = 0; i < KUAW_WV_MAX; i++) {
+      WvSlot *s = &g_wvs[i];
+      if (!s->used || !s->realized || s->sc) continue;
+      s->realized = s->loaded = s->can_back = s->can_fwd = false;
+      s->native_wv = NULL;
+      s->pending_nav = (s->url && s->url[0]) || s->pending_is_html;
+    }
+    for (int i = 0; i < KUAW_AND_EVAL_MAX; i++) {
+      if (g_and_evals[i].task) waiting[n++] = g_and_evals[i].task;
+      memset(&g_and_evals[i], 0, sizeof g_and_evals[i]);
+    }
+    wv_mu_unlock(&g_wv_mu);
+    for (int i = 0; i < n; i++) wv_wait_complete(waiting[i], false, "界面重建了，网页组件也重新加载了");
+    return;
+  }
   if (!wv_id || g_wv_shutting_down) return;
   if (ev_kind == WV_EV_MESSAGE) {
     uint32_t node_id = 0;

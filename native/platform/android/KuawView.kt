@@ -205,6 +205,10 @@ class KuawView(
       System.loadLibrary("kuaw")
     }
 
+    // 请求是 JS 发的，JS 跟着进程走。放在视图里的话，界面一重建请求就断了，新界面也没法取消旧界面发的
+    private val activeHttp = ConcurrentHashMap<Int, HttpURLConnection>()
+    private val abortedHttp = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
+
     const val LIFE_ACTIVE = 1
     const val LIFE_INACTIVE = 2
     const val LIFE_BACKGROUND = 3
@@ -323,8 +327,6 @@ class KuawView(
   private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
   private val tmpRect = RectF()
   private val svgPath = Path()
-  private val activeHttp = ConcurrentHashMap<Int, HttpURLConnection>()
-  private val abortedHttp = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
   private val bitmapCache = object : LinkedHashMap<Long, Bitmap>(64, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Bitmap>?): Boolean = size > 128
   }
@@ -388,16 +390,6 @@ class KuawView(
     mainHandler.removeCallbacks(mainTaskRunner)
     destroyAllWebViews()
     bitmapCache.clear()
-    val pendingConns = ArrayList(activeHttp.values)
-    activeHttp.clear()
-    abortedHttp.clear()
-    if (pendingConns.isNotEmpty()) {
-      Thread {
-        for (c in pendingConns) {
-          try { c.disconnect() } catch (_: Throwable) {}
-        }
-      }.start()
-    }
     KuawPlugins.detach(context)
     nativeDestroy()
     super.onDetachedFromWindow()

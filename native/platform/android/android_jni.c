@@ -848,6 +848,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
   return JNI_VERSION_1_6;
 }
 
+#ifdef KUAW_WITH_EXT
+static KuawAndroidWvEventFn g_and_wv_ev_cb;
+static KuawAndroidWvEvalCbFn g_and_wv_eval_cb;
+#endif
 static pthread_key_t g_env_key;
 static pthread_once_t g_env_once = PTHREAD_ONCE_INIT;
 static void env_detach(void *unused) { // 挂着的线程没摘就退出，ART 会直接中止进程
@@ -865,25 +869,29 @@ JNIEnv *kuaw_android_env(void) {
   return env;
 }
 
-static void bind_view(JNIEnv *env, jobject thiz) {
+// JS 引擎和界面树跟着进程走，KuawView 只是一扇窗，随时会换：按返回退出再打开、装完新版系统自动重开，都在同一个进程里。
+// 而且新窗先建好，旧窗才收到 onStop 和销毁。所以同一时刻只认一个，别的窗调进来一律不算数
+static void take_view(JNIEnv *env, jobject thiz) {
+  pthread_mutex_lock(&q_mu);
+  if (g_view_ref) (*env)->DeleteGlobalRef(env, g_view_ref);
+  g_ui_tid = pthread_self();
+  atomic_store_explicit(&g_ui_tid_set, true, memory_order_release);
+  g_view_ref = (*env)->NewGlobalRef(env, thiz);
+  jclass cls = (*env)->GetObjectClass(env, thiz);
+  g_mid_measure = cls ? (*env)->GetMethodID(env, cls, "measureText", "(Ljava/lang/String;FZZF[I[F)V") : NULL;
+  g_mid_frame = cls ? (*env)->GetMethodID(env, cls, "requestFrame", "()V") : NULL;
+  g_mid_tls = cls ? (*env)->GetMethodID(env, cls, "tlsOpen", "(Ljava/lang/String;II)Ljava/lang/String;") : NULL;
+  g_mid_sched_main = cls ? (*env)->GetMethodID(env, cls, "scheduleMainTasks", "()V") : NULL;
+  g_mid_wv_op = cls ? (*env)->GetMethodID(env, cls, "webViewOp", "(IIILjava/lang/String;Ljava/lang/String;[F)Ljava/lang/String;") : NULL;
+  if (cls) (*env)->DeleteLocalRef(env, cls);
+  pthread_mutex_unlock(&q_mu);
+}
+/** 返回 false：这是已经被换下来的旧窗，调用方什么都别做 */
+static bool bind_view(JNIEnv *env, jobject thiz) {
   g_ui_env = env;
-  if (!thiz) return;
-  if (!g_view_ref) {
-    pthread_mutex_lock(&q_mu);
-    if (!g_view_ref) {
-      g_ui_tid = pthread_self();
-      atomic_store_explicit(&g_ui_tid_set, true, memory_order_release);
-      g_view_ref = (*env)->NewGlobalRef(env, thiz);
-      jclass cls = (*env)->GetObjectClass(env, thiz);
-      g_mid_measure = cls ? (*env)->GetMethodID(env, cls, "measureText", "(Ljava/lang/String;FZZF[I[F)V") : NULL;
-      g_mid_frame = cls ? (*env)->GetMethodID(env, cls, "requestFrame", "()V") : NULL;
-      g_mid_tls = cls ? (*env)->GetMethodID(env, cls, "tlsOpen", "(Ljava/lang/String;II)Ljava/lang/String;") : NULL;
-      g_mid_sched_main = cls ? (*env)->GetMethodID(env, cls, "scheduleMainTasks", "()V") : NULL;
-      g_mid_wv_op = cls ? (*env)->GetMethodID(env, cls, "webViewOp", "(IIILjava/lang/String;Ljava/lang/String;[F)Ljava/lang/String;") : NULL;
-      if (cls) (*env)->DeleteLocalRef(env, cls);
-    }
-    pthread_mutex_unlock(&q_mu);
-  }
+  if (!thiz) return true;
+  if (!g_view_ref) take_view(env, thiz); // 同一个视图从窗口上摘下来又装回去
+  return (*env)->IsSameObject(env, g_view_ref, thiz);
 }
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeSetDataDir(JNIEnv *env, jobject thiz, jstring dirPath) {
@@ -895,11 +903,23 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeSetDataDir(JNIEnv *env, jobj
 }
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeInit(JNIEnv *env, jobject thiz, jstring jsPath, jfloat scale) {
-  bind_view(env, thiz);
+  static bool started;
+  g_ui_env = env;
+  if (thiz) take_view(env, thiz);
   memset(g_mcache, 0, sizeof g_mcache);
   g_mcache_hits = 0;
-  core_reset();
   g_scale = scale > 0.f ? scale : 3.f;
+  if (started) { // 换窗。再起一个引擎的话，两个会抢同一棵界面树，屏幕就白了
+    if (g_field) field_leave(true);
+    core_scale(g_scale);
+    for (uint32_t i = 1; i < g_cap; i++) if (g_nodes[i].used) g_nodes[i].view = NULL; // 图片存在旧窗里，要重新送
+#ifdef KUAW_WITH_EXT
+    if (g_and_wv_ev_cb) g_and_wv_ev_cb(0u, WV_HOST_REPLACED, NULL, NULL, false, false);
+#endif
+    return;
+  }
+  started = true;
+  core_reset();
   core_scale(g_scale);
   const char *path = jsPath ? (*env)->GetStringUTFChars(env, jsPath, NULL) : NULL;
 #ifdef KUAW_BUNDLE
@@ -911,12 +931,13 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeInit(JNIEnv *env, jobject th
 }
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeReduceMotion(JNIEnv *env, jobject thiz, jboolean on) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return;
   core_set_reduce_motion(on != JNI_FALSE);
 }
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject thiz) {
-  (void)thiz;
+  if (thiz && g_view_ref && !(*env)->IsSameObject(env, g_view_ref, thiz)) return; // 新窗已经接手
+  if (g_field) field_leave(true);
   pthread_mutex_lock(&q_mu);
   if (g_view_ref && env) {
     (*env)->DeleteGlobalRef(env, g_view_ref);
@@ -936,7 +957,7 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeDestroy(JNIEnv *env, jobject
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeResize(
     JNIEnv *env, jobject thiz, jfloat w, jfloat h, jfloat scale, jfloat top, jfloat right, jfloat bottom, jfloat left) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return;
   if (w > 0.f) g_win_w = w;
   if (h > 0.f) g_win_h = h;
   if (scale > 0.f && fabsf(scale - g_scale) > 0.01f) {
@@ -948,17 +969,17 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeResize(
 }
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeKeyboard(JNIEnv *env, jobject thiz, jfloat heightDip) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return;
   core_keyboard_inset(heightDip);
 }
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeLifecycle(JNIEnv *env, jobject thiz, jint state) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return;
   core_lifecycle((uint32_t)state);
 }
 
 JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject thiz, jlong nowNs, jobject directBuf) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return 1; // 没东西可画。不能回 0，那是“缓冲区不够大”的意思
   drain_frames_android();
   uint64_t ts = nowNs > 0 ? (uint64_t)nowNs : kuaw_now();
   bool moving = core_flinging() ? core_fling_tick(ts) : false;
@@ -984,7 +1005,7 @@ JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeStep(JNIEnv *env, jobject th
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeTouch(JNIEnv *env, jobject thiz, jint action, jfloat x, jfloat y, jlong timeNs) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return JNI_FALSE;
   uint64_t ts = timeNs > 0 ? (uint64_t)timeNs : kuaw_now();
   if (action == 0) {
     uint32_t id = 0;
@@ -1006,13 +1027,13 @@ JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeTouch(JNIEnv *env, jobje
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeLongPress(JNIEnv *env, jobject thiz, jfloat x, jfloat y) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return JNI_FALSE;
   core_touch_cancel();
   return core_context(x, y) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeOnInput(JNIEnv *env, jobject thiz, jstring text, jboolean composing) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return;
   uint32_t ulen = 0;
   char *u = jni_get_utf8_alloc(env, text, &ulen);
   ed_store(u, ulen);
@@ -1022,12 +1043,12 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeOnInput(JNIEnv *env, jobject
 }
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeBlurInput(JNIEnv *env, jobject thiz) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return;
   if (g_field) field_leave(true);
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeKey(JNIEnv *env, jobject thiz, jstring key, jint mods) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return JNI_FALSE;
   char *u = jni_get_utf8_alloc(env, key, NULL);
   bool handled = u[0] ? core_key(u, (uint32_t)mods) : false;
   free(u);
@@ -1035,7 +1056,7 @@ JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeKey(JNIEnv *env, jobject
 }
 
 JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeCollectAx(JNIEnv *env, jobject thiz, jobject directBuf) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return 0;
   uint8_t *ptr = (uint8_t *)(*env)->GetDirectBufferAddress(env, directBuf);
   jlong cap = (*env)->GetDirectBufferCapacity(env, directBuf);
   if (!ptr || cap <= 0) return 0;
@@ -1043,12 +1064,12 @@ JNIEXPORT jint JNICALL Java_dev_kuaw_KuawView_nativeCollectAx(JNIEnv *env, jobje
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_kuaw_KuawView_nativeAxPress(JNIEnv *env, jobject thiz, jint id) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return JNI_FALSE;
   return core_ax_press((uint32_t)id) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL Java_dev_kuaw_KuawView_nativeTakePendingCmd(JNIEnv *env, jobject thiz) {
-  (void)thiz;
+  if (!bind_view(env, thiz)) return NULL; // 弹窗、选文件这些要在看得见的那扇窗里做
   pthread_mutex_lock(&q_mu);
   CmdItem *ci = ch;
   if (ci && !(ch = ci->next)) ct = &ch;
@@ -1091,8 +1112,6 @@ typedef struct MainTask {
   void *ud;
 } MainTask;
 static MainTask *g_main_h, **g_main_t = &g_main_h;
-static KuawAndroidWvEventFn g_and_wv_ev_cb;
-static KuawAndroidWvEvalCbFn g_and_wv_eval_cb;
 
 static JNIEnv *ui_thread_env(void) {
   if (g_ui_env) return g_ui_env;
@@ -1209,7 +1228,7 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeDrainMainTasks(JNIEnv *env, 
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeWebViewEvent(
     JNIEnv *env, jobject thiz, jint wvId, jint kind, jstring s1, jstring s2, jboolean canBack, jboolean canFwd) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return;
   if (!g_and_wv_ev_cb || wvId <= 0) return;
   char *u1 = jni_get_utf8_alloc(env, s1, NULL);
   char *u2 = jni_get_utf8_alloc(env, s2, NULL);
@@ -1220,7 +1239,7 @@ JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeWebViewEvent(
 
 JNIEXPORT void JNICALL Java_dev_kuaw_KuawView_nativeWebViewEvalDone(
     JNIEnv *env, jobject thiz, jint evalId, jint ok, jstring result) {
-  bind_view(env, thiz);
+  if (!bind_view(env, thiz)) return;
   if (!g_and_wv_eval_cb || evalId <= 0) return;
   char *u = jni_get_utf8_alloc(env, result, NULL);
   g_and_wv_eval_cb((uint32_t)evalId, ok != 0, u);

@@ -581,6 +581,7 @@ enum {
   WV_EV_TITLE = 3,
   WV_EV_ERROR = 4
 };
+enum { WV_HOST_REPLACED = 100 }; // 只在 C 里用：装网页组件的那扇窗换了，原来的都没了，要重建
 typedef void (*KuawAndroidWvEventFn)(
   uint32_t wv_id, int ev_kind, const char *s1, const char *s2, bool can_back, bool can_fwd);
 typedef void (*KuawAndroidWvEvalCbFn)(
