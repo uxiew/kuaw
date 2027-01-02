@@ -305,6 +305,11 @@ export function setTheme(name: string) {
   retheme();
 }
 export const currentTheme = () => current;
+/** 当前主题里一个 token 的颜色。给不走这里的样式用（kuav 组件的样式是提前编好的），没有这个 token 就返回 undefined */
+export const themeColor = (token: string): string | undefined => themes[current]?.[token];
+const themeWatchers = new Set<() => void>();
+/** 换主题、改 token 之后都会叫。返回取消函数 */
+export function onThemeChange(fn: () => void): () => void { themeWatchers.add(fn); return () => { themeWatchers.delete(fn); }; }
 /** 对已有编号重发颜色，C 端会找出用到它们的节点重画 */
 function retheme() {
   for (const e of bySid) {
@@ -317,6 +322,7 @@ function retheme() {
     }
     define(e.sid, w, x);
   }
+  for (const fn of themeWatchers) fn();
 }
 export const styleStats = () => ({ total: bySid.length, idle: free.size });
 
