@@ -408,7 +408,7 @@ async function onMenu() {
 
 ### 3.6 零默认膨胀跨平台基础组件库（`@kuaw/ui`）
 
-`@kuaw/ui`（`packages/ui/`）在 `@kuaw/vue` 原语之上提供一套开箱即用、键盘可导航、读屏友好、支持子路径导入（`@kuaw/ui/forms`、`@kuaw/ui/feedback`、`@kuaw/ui/data` 等）且**默认零体积膨胀**（`"sideEffects": false` + 全量 `/* @__PURE__ */` 标记，仅引入 `<Badge>` 时打包增量 `< 2.5 KB`，未引用组件 100% 摇树剥离）的跨端组件与编程式反馈体系：
+`@kuaw/ui`（源码在单独的 [`kuaw-ui`](https://github.com/uxiew/kuaw-ui) 仓库，开发时和 `kuaw` 并排放）在 `@kuaw/vue` 原语之上提供一套开箱即用、键盘可导航、读屏友好、支持子路径导入（`@kuaw/ui/forms`、`@kuaw/ui/feedback`、`@kuaw/ui/data` 等）且**默认零体积膨胀**（`"sideEffects": false` + 全量 `/* @__PURE__ */` 标记，仅引入 `<Badge>` 时打包增量 `< 2.5 KB`，未引用组件 100% 摇树剥离）的跨端组件与编程式反馈体系：
 
 | 分组 | 组件和函数 |
 | --- | --- |

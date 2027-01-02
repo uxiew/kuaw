@@ -194,11 +194,20 @@ importers:
         specifier: 3.4.4
         version: 3.4.4(typescript@5.9.3)
 
+  ../kuaw-ui:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: link:../kuaw/packages/runtime
+        version: link:../kuaw/packages/runtime
+      '@kuaw/vue':
+        specifier: link:../kuaw/packages/vue
+        version: link:../kuaw/packages/vue
+
   examples/hello:
     dependencies:
       '@kuaw/ui':
         specifier: workspace:*
-        version: link:../../packages/ui
+        version: link:../../../kuaw-ui
       '@kuaw/vue':
         specifier: workspace:*
         version: link:../../packages/vue
@@ -219,7 +228,7 @@ importers:
     dependencies:
       '@kuaw/ui':
         specifier: workspace:*
-        version: link:../../packages/ui
+        version: link:../../../kuaw-ui
       '@kuaw/vue':
         specifier: workspace:*
         version: link:../../packages/vue
@@ -249,7 +258,7 @@ importers:
         version: link:../runtime
       '@kuaw/ui':
         specifier: workspace:*
-        version: link:../ui
+        version: link:../../../kuaw-ui
       '@kuaw/vue':
         specifier: workspace:*
         version: link:../vue
@@ -362,18 +371,6 @@ importers:
         version: link:../runtime
 
   packages/runtime: {}
-
-  packages/ui:
-    dependencies:
-      '@kuaw/runtime':
-        specifier: workspace:*
-        version: link:../runtime
-      '@kuaw/vue':
-        specifier: workspace:*
-        version: link:../vue
-      '@vue/runtime-core':
-        specifier: 3.5.48
-        version: 3.5.48
 
   packages/updater:
     dependencies:

@@ -11,7 +11,7 @@ import { audit } from './binary-audit.ts';
 import { esbuild } from './compiler.ts';
 import type { PackTarget, TargetArch } from './packer.ts';
 import { validatePluginBinary, type KuawPluginManifest, type PluginPlatformKey } from './plugins.ts';
-import { BUILD_DIR, CLI_VERSION, load, modulesDir, ROOT } from './workspace.ts';
+import { BUILD_DIR, CLI_VERSION, load, modulesDir, pkgDir, ROOT } from './workspace.ts';
 
 /** 发布顺序：被依赖的在前 */
 const PACKAGES = ['runtime', 'native', 'vue', 'ui', 'charts', 'updater', 'cli', 'create-kuaw'];
@@ -58,7 +58,7 @@ export interface NpmPackOptions {
   platforms?: string;
 }
 
-const P = join(ROOT, 'packages'), NATIVE = join(ROOT, 'native');
+const P = join(ROOT, 'packages'), UI = pkgDir('ui'), NATIVE = join(ROOT, 'native');
 const posix = (p: string) => p.replaceAll('\\', '/');
 /** 只在仓库里用的模块，不发布 */
 const REPO_ONLY = /\/cli\/src\/npm-pack\.ts$/;
@@ -68,7 +68,7 @@ const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).fi
 function staged(file: string, ext: string): string {
   const n = posix(relative(NATIVE, file));
   if (!n.startsWith('..')) return `native/${n}`;
-  const [, pkg, rest] = /^([^/]+)\/(.+)$/.exec(posix(relative(P, file)))!;
+  const ui = posix(relative(UI, file)), [, pkg, rest] = /^([^/]+)\/(.+)$/.exec(ui.startsWith('..') ? posix(relative(P, file)) : `ui/${ui}`)!;
   const s = /^src\/(.+?)(?:\.d)?\.ts$/.exec(rest!);
   return s ? `dist/${s[1]}${ext}` : pkg! && rest!;
 }
@@ -80,7 +80,7 @@ function respell(spec: string, from: string, ext: string): string {
 const rewrite = (code: string, from: string, ext: string) => code.replace(/(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])(\.\.?\/[^'"]+)\2/g, (_, head, q, spec) => `${head}${q}${respell(spec, from, ext)}${q}`);
 
 async function transpile(pkg: string): Promise<Entry[]> {
-  const src = join(P, pkg, 'src'), files = walk(src).filter(f => f.endsWith('.ts') && !f.endsWith('.d.ts') && !REPO_ONLY.test(posix(f)));
+  const src = join(pkgDir(pkg), 'src'), files = walk(src).filter(f => f.endsWith('.ts') && !f.endsWith('.d.ts') && !REPO_ONLY.test(posix(f)));
   const r = await (await esbuild()).build({
     entryPoints: files, outbase: src, outdir: 'dist', outExtension: { '.js': '.mjs' }, write: false, bundle: true, format: 'esm', platform: 'neutral', target: 'es2023', charset: 'utf8', logLevel: 'silent',
     plugins: [{ name: 'one-to-one', setup(b) {
@@ -94,16 +94,18 @@ async function transpile(pkg: string): Promise<Entry[]> {
   return r.outputFiles!.map(f => ({ name: posix(relative(resolve('.'), f.path)), data: Buffer.from(f.contents) }));
 }
 
+/** 两个目录共同的上级。tsc 要求所有源文件都在 rootDir 下面，而 @kuaw/ui 在仓库外面 */
+const common = (a: string, b: string): string => (posix(relative(a, b)).startsWith('..') ? common(dirname(a), b) : a);
 /** 全仓一次生成类型声明。返回 源文件 → .d.ts 内容 */
 async function declarations(pkgs: readonly string[]): Promise<Map<string, string>> {
   const m = await load<any>('typescript/lib/typescript.js'), ts = (m.default ?? m) as typeof Ts, N = modulesDir();
   const base = JSON.parse(readFileSync(join(ROOT, 'tsconfig.json'), 'utf8')).compilerOptions;
   const { options, errors } = ts.convertCompilerOptionsFromJson({
-    ...base, noEmit: false, declaration: true, emitDeclarationOnly: true, rootDir: ROOT, outDir: join(ROOT, '__virtual__'), typeRoots: [join(N, '@types')], // outDir 只是个名字，文件全被下面接走，不落盘
+    ...base, noEmit: false, declaration: true, emitDeclarationOnly: true, rootDir: common(ROOT, UI), outDir: join(ROOT, '__virtual__'), typeRoots: [join(N, '@types')], // outDir 只是个名字，文件全被下面接走，不落盘
     paths: { ...Object.fromEntries(Object.entries<string[]>(base.paths).map(([k, v]) => [k, v.map(x => join(ROOT, x))])), '*': [join(N, '*'), join(N, '@types/*')] },
   }, ROOT);
   const roots = [...new Set([...PACKAGES, ...pkgs])];
-  const program = ts.createProgram(roots.flatMap(p => walk(join(P, p, 'src')).filter(f => f.endsWith('.ts') && !REPO_ONLY.test(posix(f)))), options), out = new Map<string, string>();
+  const program = ts.createProgram(roots.flatMap(p => walk(join(pkgDir(p), 'src')).filter(f => f.endsWith('.ts') && !REPO_ONLY.test(posix(f)))), options), out = new Map<string, string>();
   const emit = program.emit(undefined, (_, text, __, ___, sources) => { if (sources?.length) out.set(resolve(sources[0]!.fileName), text); });
   const bad = [...errors, ...ts.getPreEmitDiagnostics(program), ...emit.diagnostics];
   if (bad.length) throw Error(`生成类型声明失败：\n${ts.formatDiagnostics(bad.slice(0, 20), { getCanonicalFileName: f => f, getCurrentDirectory: () => ROOT, getNewLine: () => '\n' })}`);
@@ -111,11 +113,12 @@ async function declarations(pkgs: readonly string[]): Promise<Map<string, string
 }
 
 function manifest(pkg: string): Buffer {
-  const { private: _, ...m } = JSON.parse(readFileSync(join(P, pkg, 'package.json'), 'utf8'));
+  const { private: _, ...m } = JSON.parse(readFileSync(join(pkgDir(pkg), 'package.json'), 'utf8'));
+  if (pkg === 'ui') delete m.scripts; // 它的脚本要靠旁边的 kuaw 仓库，装成 npm 包用不了
   if (m.version !== CLI_VERSION) throw Error(`${m.name} 的版本是 ${m.version}，和 @kuaw/cli 的 ${CLI_VERSION} 不一致：几个包必须同版本发布`);
   const path = (v: string, ext: string) => v.replace(/^\.\/src\/(.+?)(?:\.d)?\.ts$/, `./dist/$1${ext}`);
   if (m.exports) m.exports = Object.fromEntries(Object.entries<string>(m.exports).map(([k, v]) => [k, { types: path(v, '.d.ts'), ...(!v.endsWith('.d.ts') && { default: path(v, '.mjs') }) }]));
-  for (const k in m.dependencies) if (m.dependencies[k] === 'workspace:*') m.dependencies[k] = CLI_VERSION;
+  for (const k in m.dependencies) if (/^(workspace|link):/.test(m.dependencies[k])) m.dependencies[k] = CLI_VERSION; // kuaw-ui 在工作区外面也要能单独装，用的是 link:
   const kp = m.kuawPlugin as KuawPluginManifest | undefined;
   if (kp?.platforms && typeof kp.platforms === 'object') {
     const platDeps = Object.fromEntries(
@@ -127,7 +130,7 @@ function manifest(pkg: string): Buffer {
       m.optionalDependencies = { ...(m.optionalDependencies ?? {}), ...platDeps };
     }
   }
-  return Buffer.from(`${JSON.stringify({ ...m, license: 'MIT', engines: { node: '>=24' }, repository: { type: 'git', url: 'git+https://github.com/uxiew/kuaw.git', directory: `packages/${pkg}` }, publishConfig: { access: 'public' } }, null, 2)}\n`);
+  return Buffer.from(`${JSON.stringify({ ...m, license: 'MIT', engines: { node: '>=24' }, repository: pkg === 'ui' ? { type: 'git', url: 'git+https://github.com/uxiew/kuaw-ui.git' } : { type: 'git', url: 'git+https://github.com/uxiew/kuaw.git', directory: `packages/${pkg}` }, publishConfig: { access: 'public' } }, null, 2)}\n`);
 }
 
 function writeTarball(stageDir: string, outDir: string, stageKey: string, pkgName: string, files: Entry[]): NpmPackItem {
@@ -145,7 +148,7 @@ function writeTarball(stageDir: string, outDir: string, stageKey: string, pkgNam
 }
 
 async function packJsPackage(pkg: string, dts: Map<string, string>, stage: string, out: string): Promise<NpmPackItem> {
-  const dir = join(P, pkg), files = await transpile(pkg), isExt = pkg.startsWith('ext-');
+  const dir = pkgDir(pkg), files = await transpile(pkg), isExt = pkg.startsWith('ext-');
   const own = (f: string) => (f.startsWith(dir + '/') && !REPO_ONLY.test(posix(f))) || (pkg === 'cli' && f.startsWith(NATIVE + '/'));
   for (const [src, text] of dts) if (own(src)) files.push({ name: staged(src, '.d.ts').replace(/\.mjs$/, '.d.mts'), data: Buffer.from(rewrite(text, src, '.js')) });
   for (const f of walk(join(dir, 'src'))) if (f.endsWith('.d.ts')) files.push({ name: staged(f, '.d.ts'), data: Buffer.from(rewrite(readFileSync(f, 'utf8'), f, '.js')) }); // 手写的声明 tsc 不会输出

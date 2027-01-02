@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { modulesDir } from '../packages/cli/src/workspace.ts';
+import { modulesDir, pkgDir } from '../packages/cli/src/workspace.ts';
 import { check, finish, note, ROOT, TMP } from './lib.mjs';
 const N = modulesDir();
 // typesRoot 要写明：解析不到模板辅助类型时 vue-tsc 不报错，只是把整个模板当 any 放过。下面"故意写错"那组就是防这个的
@@ -19,13 +19,14 @@ const samples = join(TMP, `types-docs-${process.pid}`); mkdirSync(samples, { rec
 const blocks = ['README.md', 'docs/guide.md'].flatMap(f => [...readFileSync(join(ROOT, f), 'utf8').matchAll(/^```vue\n([\s\S]*?)^```/gm)].map(m => m[1])).filter(b => b.includes('<script setup'));
 blocks.forEach((b, i) => writeFileSync(join(samples, `Sample${i}.vue`), b));
 {
-  const g = readFileSync(join(ROOT, 'docs/guide.md'), 'utf8'), sec = g.slice(g.indexOf('### 3.6 '), g.indexOf('\n## ', g.indexOf('### 3.6 '))), has = readFileSync(join(ROOT, 'packages/ui/src/index.ts'), 'utf8');
+  const g = readFileSync(join(ROOT, 'docs/guide.md'), 'utf8'), sec = g.slice(g.indexOf('### 3.6 '), g.indexOf('\n## ', g.indexOf('### 3.6 '))), has = readFileSync(join(pkgDir('ui'), 'src/index.ts'), 'utf8');
   const named = [...sec.split('\n').filter(l => l.startsWith('| **')).join('\n').matchAll(/`<(\w+)|`(\w+)\(\)`/g)].map(m => m[1] ?? m[2]), lost = named.filter(n => !new RegExp(`\\b${n}\\b`).test(has));
   check(`docs/guide.md 组件表里的 ${named.length} 个名字都真的有`, named.length > 30 && !lost.length, lost);
 }
 const good = run('all', [
   samples,
   `${ROOT}/packages/*/src`,
+  `${pkgDir('ui')}/src`,
   `${ROOT}/examples/*/src`,
   `${ROOT}/tests/fixtures/m10`,
   `${ROOT}/tests/fixtures/m11`,
@@ -42,7 +43,7 @@ const errsIn = tag => good.errors.filter(l => l.includes(tag));
 const docErrs = errsIn('types-docs-'), coreErrs = good.errors.filter(l => !l.includes('tests/fixtures/') && !l.includes('types-docs-'));
 rmSync(samples, { recursive: true, force: true });
 check(`README.md 与 docs/guide.md 里 ${blocks.length} 段完整的 .vue 示例：0 错误`, blocks.length >= 3 && docErrs.length === 0, docErrs.map(l => l.slice(l.indexOf('Sample'))));
-check('vue-tsc 严格检查 packages/* 和 examples/*：0 错误', good.ok && coreErrs.length === 0, `${coreErrs.length} 个错误\n${good.out.slice(0, 6000)}`);
+check('vue-tsc 严格检查 packages/*、kuaw-ui 和 examples/*：0 错误', good.ok && coreErrs.length === 0, `${coreErrs.length} 个错误\n${good.out.slice(0, 6000)}`);
 for (const [tag, title] of [
   ['fixtures/m10/', '<Transition> / <KuawTransition>、useAnimate、setWindowBackdrop 的正常写法：0 错误'],
   ['fixtures/m11/', '<RichText> / <Span>、highlightMatches、highlightCode 的正常写法：0 错误'],

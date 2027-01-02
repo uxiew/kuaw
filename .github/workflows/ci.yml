@@ -29,6 +29,12 @@ jobs:
       KUAW_BUILD_DIR: /tmp/kuaw-build
     steps:
       - uses: actions/checkout@v4
+      # @kuaw/ui 是单独的仓库，要和本仓库并排放。发版取同名标签，平时取 main
+      - name: Check out kuaw-ui next to this repository
+        shell: bash
+        env:
+          UI_REF: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'main' }}
+        run: git clone --quiet --depth 1 --branch "$UI_REF" https://github.com/uxiew/kuaw-ui.git ../kuaw-ui
 
       # 打标签发版时最先校验版本号，免得漏改版本白跑半小时门禁
       - name: Check that the tag matches all workspace package versions
@@ -36,7 +42,7 @@ jobs:
         run: |
           VERSION="$(jq -r .version packages/cli/package.json)"
           test "$GITHUB_REF_NAME" = "v$VERSION" || { echo "tag $GITHUB_REF_NAME != package version $VERSION"; exit 1; }
-          for f in packages/*/package.json examples/*/package.json; do
+          for f in packages/*/package.json examples/*/package.json ../kuaw-ui/package.json; do
             PV="$(jq -r .version "$f")"
             test "$PV" = "$VERSION" || { echo "$f version $PV != $VERSION"; exit 1; }
           done
@@ -144,6 +150,12 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # @kuaw/ui 是单独的仓库，要和本仓库并排放。发版取同名标签，平时取 main
+      - name: Check out kuaw-ui next to this repository
+        shell: bash
+        env:
+          UI_REF: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'main' }}
+        run: git clone --quiet --depth 1 --branch "$UI_REF" https://github.com/uxiew/kuaw-ui.git ../kuaw-ui
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -181,6 +193,12 @@ jobs:
       KUAW_BUILD_DIR: /tmp/kuaw-build
     steps:
       - uses: actions/checkout@v4
+      # @kuaw/ui 是单独的仓库，要和本仓库并排放。发版取同名标签，平时取 main
+      - name: Check out kuaw-ui next to this repository
+        shell: bash
+        env:
+          UI_REF: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'main' }}
+        run: git clone --quiet --depth 1 --branch "$UI_REF" https://github.com/uxiew/kuaw-ui.git ../kuaw-ui
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:

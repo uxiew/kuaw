@@ -1,6 +1,8 @@
 packages:
   - packages/*
   - examples/*
+  # @kuaw/ui 是单独的仓库，要和本仓库并排放。没有它的话 pnpm install 会报 ERR_PNPM_WORKSPACE_PKG_NOT_FOUND
+  - ../kuaw-ui
 # 平铺安装：构建脚本要能从一个目录里找到全部依赖
 nodeLinker: hoisted
 # esbuild 的安装脚本只是个优化，不跑也能用

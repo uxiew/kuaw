@@ -15,6 +15,8 @@ export const CLI_VERSION: string = JSON.parse(readFileSync(join(CLI_DIR, 'packag
 export const IN_REPO = existsSync(join(CLI_DIR, '../../packages/vue/src/index.ts'));
 /** 仓库里是仓库根，装成 npm 包时是 @kuaw/cli 的目录。两种情况下 native/ 都在它下面 */
 export const ROOT = IN_REPO ? resolve(CLI_DIR, '../..') : CLI_DIR;
+/** 仓库里一个包的目录。@kuaw/ui 是单独的仓库，和 kuaw 并排放；放在别处就用 KUAW_UI_DIR 指过去 */
+export const pkgDir = (pkg: string): string => (pkg === 'ui' ? resolve(process.env.KUAW_UI_DIR || join(ROOT, '../kuaw-ui')) : join(ROOT, 'packages', pkg));
 export const BUILD_DIR = resolve(process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'));
 export const DIST = join(BUILD_DIR, 'dist');
 
@@ -31,7 +33,9 @@ export function ensureDeps(log: (s: string) => void = console.error): string {
   const key = createHash('sha256').update(manifests.map(f => readFileSync(join(ROOT, f), 'utf8')).join('\0')).digest('hex'), stamp = join(external, '.installed');
   if (existsSync(stamp) && readFileSync(stamp, 'utf8') === key) return modulesDir();
   log(`安装依赖到 ${external}`);
+  if (!existsSync(join(pkgDir('ui'), 'package.json'))) throw Error(`找不到 @kuaw/ui：它是单独的仓库，要和 kuaw 并排放在 ${pkgDir('ui')}，或者用环境变量 KUAW_UI_DIR 指到它`);
   for (const f of manifests) { mkdirSync(dirname(join(external, f)), { recursive: true }); cpSync(join(ROOT, f), join(external, f)); }
+  mkdirSync(join(external, '../kuaw-ui'), { recursive: true }); cpSync(join(pkgDir('ui'), 'package.json'), join(external, '../kuaw-ui/package.json'));
   const locked = existsSync(join(external, 'pnpm-lock.yaml'));
   const r = spawnSync('pnpm', ['install', locked ? '--frozen-lockfile' : '--no-frozen-lockfile', '--store-dir', join(BUILD_DIR, 'pnpm-store'), '--reporter', 'append-only'], { cwd: external, stdio: ['ignore', 2, 2], shell: process.platform === 'win32', env: { ...process.env, CI: '1' } });
   if (r.status !== 0) throw Error(`依赖安装失败（pnpm 退出码 ${r.status ?? r.error?.message}）`);

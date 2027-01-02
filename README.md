@@ -16,6 +16,7 @@
 
 ```bash
 git clone https://github.com/uxiew/kuaw.git
+git clone https://github.com/uxiew/kuaw-ui.git              # 组件库 @kuaw/ui，必须和 kuaw 并排放
 cd kuaw
 
 # 1. 运行内置示例（修改代码 < 60 ms 热更新，保留界面状态）
