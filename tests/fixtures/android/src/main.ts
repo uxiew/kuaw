@@ -1,6 +1,7 @@
 // 手机上自检：界面上列出每一项，同时写进 logcat（adb logcat -s KuawProbe）。电脑上跑的是 mock。
 import { h, ref } from 'vue';
-import { createApp, defineKotlinPlugin, KotlinPluginError, Text, View } from '@kuaw/vue';
+import { Button, createApp, defineKotlinPlugin, KotlinPluginError, setTheme, Text, View } from '@kuaw/vue';
+import { registerUiThemes } from '@kuaw/ui';
 
 interface Big { text: string; n: number; list: number[] }
 interface Probe {
@@ -25,6 +26,9 @@ const probe = defineKotlinPlugin<Probe>('probe', {
   },
 });
 
+registerUiThemes();
+const dark = ref(false);
+function flip() { dark.value = !dark.value; setTheme(dark.value ? 'dark' : 'light'); } // 状态栏图标要跟着换深浅，只能用眼睛看
 const rows = ref<{ name: string; ok: boolean }[]>([]), done = ref(false);
 const check = (name: string, ok: boolean) => { rows.value = [...rows.value, { name, ok }]; };
 const codeOf = (p: Promise<unknown>) => p.then(() => '没有报错', e => (e instanceof KotlinPluginError ? `${e.code}|${e.message}` : String(e)));
@@ -52,7 +56,8 @@ async function run() {
 }
 
 createApp({
-  render: () => h(View, { class: 'col grow p-16 gap-8 bg-white' }, () => [
+  render: () => h(View, { class: 'col grow p-16 gap-8 bg-surface' }, () => [
+    h(Button, { class: 'p-12 rounded-6 bg-control', onClick: flip }, () => '换深浅，看状态栏图标'),
     h(Text, { class: 'text-20 bold' }, () => (done.value ? `自检完成：${rows.value.filter(r => r.ok).length}/${rows.value.length}` : '自检中…')),
     ...rows.value.map(r => h(Text, { key: r.name, class: 'text-14' }, () => `${r.ok ? '通过' : '失败'} ${r.name}`)),
   ]),
