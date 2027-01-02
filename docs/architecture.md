@@ -181,6 +181,7 @@ kuaw/
 │   │       ├── overlay/         # position.ts(纯视口翻转夹紧几何)、modal.ts(LIFO 模态栈与 CMD_MODAL)、{Overlay,Popover,Tooltip,Dialog,Select}.ts + barrel overlay.ts
 │   │       └── virtual/         # delimited.ts(RFC 4180 CSV/TSV 纯格式化)、pool.ts(跨挂载蓝图与可变 sid 复用池)、{VirtualList,VirtualTable}.ts + barrel virtual.ts
 │   ├── ui/                      # @kuaw/ui：零默认膨胀（sideEffects:false）跨平台基础组件库（src/{tokens,icons,display,forms,navigation,overlays,tree,index}.ts）
+│   ├── kuav-target/             # @kuaw/kuav-target：把 kuav 的 .vue 编成内核指令，应用提交编译产物；整块长列表用，写法见它的 README
 │   ├── charts/                  # @kuaw/charts：零 C 微内核膨胀的 LTTB 保峰降采样矢量微图表包（Sparkline / BarChart）
 │   │   └── src/index.ts
 │   ├── updater/                 # @kuaw/updater：零微内核指令膨胀的单文件安全自更新包（RFC 8032 Ed25519、SemVer 2.0.0、流式 SHA-256 与 useUpdater）

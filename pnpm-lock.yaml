@@ -355,6 +355,18 @@ importers:
         specifier: workspace:*
         version: link:../runtime
 
+  packages/kuav-target:
+    dependencies:
+      '@kuaw/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@kuaw/vue':
+        specifier: workspace:*
+        version: link:../vue
+      alien-signals:
+        specifier: 3.2.1
+        version: 3.2.1
+
   packages/native:
     dependencies:
       '@kuaw/runtime':

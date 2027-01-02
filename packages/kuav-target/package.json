@@ -1,0 +1,20 @@
+{
+  "name": "@kuaw/kuav-target",
+  "version": "0.8.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.mjs",
+    "./sync": "./src/sync.mjs",
+    "./vue": "./src/vue.ts"
+  },
+  "scripts": {
+    "bench": "node bench/run.mjs"
+  },
+  "dependencies": {
+    "@kuaw/runtime": "workspace:*",
+    "@kuaw/vue": "workspace:*",
+    "alien-signals": "3.2.1"
+  }
+}
