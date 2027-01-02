@@ -408,7 +408,7 @@ async function onMenu() {
 
 ### 3.6 零默认膨胀跨平台基础组件库（`@kuaw/ui`）
 
-> 长列表、表格这类整块内容还可以用 kuav 提前编译，首次显示约快 3 倍，见 [`packages/kuav-target`](../packages/kuav-target/README.md)。
+> 长列表、表格这类整块内容还可以用 kuav 提前编译，首次显示快好几倍，见 [`packages/kuav-target`](../packages/kuav-target/README.md)。
 
 `@kuaw/ui`（`packages/ui/`）在 `@kuaw/vue` 原语之上提供一套开箱即用、键盘可导航、读屏友好、支持子路径导入（`@kuaw/ui/forms`、`@kuaw/ui/feedback`、`@kuaw/ui/data` 等）且**默认零体积膨胀**（`"sideEffects": false` + 全量 `/* @__PURE__ */` 标记，仅引入 `<Badge>` 时打包增量 `< 2.5 KB`，未引用组件 100% 摇树剥离）的跨端组件与编程式反馈体系：
 

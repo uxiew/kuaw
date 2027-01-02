@@ -3,7 +3,7 @@
 
 import { encodeStyleTableForKuaw } from './kstyle-encoder.mjs';
 
-const KOP = { CREATE: 1, INSERT: 3, REMOVE: 5, HOVER: 16, IMAGE: 21 };
+const KOP = { CREATE: 1, STYLE: 2, INSERT: 3, REMOVE: 5, HOVER: 16, IMAGE: 21 };
 const KKIND = { BOX: 0, TEXT: 1, INPUT: 3, VLIST: 4, SCROLL: 5, IMAGE: 8 };
 const KFLAG = {
   CLICK: 1 << 16, HIDE: 2 << 16, CTX: 8 << 16, PASS: 16 << 16,
@@ -202,6 +202,15 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
       /** 会重算的表达式：内联组件的 props 换成实参，用到循环变量的跟着那一行更新。事件处理函数不用，它执行时读到的本来就是当前值 */
       const read = (expr, ctx) => trackRowReads(substituteInlineProps(expr, ctx.propSubst), ctx.rows);
 
+      /** 组件最外层有作用域，里面的监听跟着它一起停。v-if、v-for 的内容没有：一行套一层的话，拆一两百行光停作用域就要十毫秒，所以各自记下来自己停 */
+      const own = (ctx, call) => (ctx.scoped ? `  ${call};` : `  __disposers.push(${call});`);
+      /**
+       * 一个会变的值：变了才发 send。列表的行里一块共用一个监听，别处各用各的。
+       * 一行的东西都跟着同一条数据变，分开监听没有好处，反而一两百行就是几千个互相引用的小对象，QuickJS 回收时要整堆扫，拆列表比建还慢。
+       */
+      const bind = (ctx, stmts, value, send) => {
+        if (ctx.binds) { const at = `__l[${ctx.binds.length}]`; ctx.binds.push(`    if ((__t = ${value}) !== ${at}) { ${at} = __t; ${send('__t')}; }`); } else stmts.push(own(ctx, `bindValue(() => ${value}, __t => { ${send('__t')}; })`));
+      };
       const emitNodeInitAndEffects = (n, nodeIdExpr, staticFlags, iOps, rOps, ctx, stmts) => {
         const attrs = n.staticAttrs ?? {};
         const maskOp = rOps.find(o => o.type === 'setStyleMask');
@@ -209,7 +218,8 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
         const hover = n.hoverStyleId !== undefined ? `${ctx.styleVar}.sid(${n.hoverStyleId})` : '0';
         if (pressGroup?.states?.active) {
           const both = mask => `((${hover} | ${ctx.styleVar}.variantSid(${pressGroup.groupId}, ${mask}, true) << 16) >>> 0)`;
-          stmts.push(maskOp ? `  bindStates(${nodeIdExpr}, () => ${both(`(${read(maskOp.maskExpr, ctx)}) | 0`)});` : `  kBatch.op(${KOP.HOVER}, ${nodeIdExpr}, ${both(0)});`);
+          if (maskOp) bind(ctx, stmts, both(`(${read(maskOp.maskExpr, ctx)}) | 0`), v => `kBatch.op(${KOP.HOVER}, ${nodeIdExpr}, ${v})`);
+          else stmts.push(`  kBatch.op(${KOP.HOVER}, ${nodeIdExpr}, ${both(0)});`);
         } else if (hover !== '0') {
           stmts.push(`  kBatch.op(${KOP.HOVER}, ${nodeIdExpr}, ${hover});`);
         }
@@ -221,7 +231,8 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
         const aria = [val('role'), val('ariaLabel') ?? (n.kind === 'Image' ? val('alt') : undefined), val('ariaHidden')];
         if (aria.some(v => v !== undefined)) {
           const live = ['role', 'ariaLabel', 'ariaHidden', 'alt'].some(bound);
-          stmts.push(live ? `  bindAria(${nodeIdExpr}, ${aria.map(v => `() => (${v})`).join(', ')});` : `  setAria(${nodeIdExpr}, ${aria.map(String).join(', ')});`);
+          if (live) bind(ctx, stmts, `axKey(${aria.map(v => `(${v})`).join(', ')})`, v => `sendAria(${nodeIdExpr}, ${v})`);
+          else stmts.push(`  sendAria(${nodeIdExpr}, axKey(${aria.map(String).join(', ')}));`);
         }
         if (n.kind === 'Input') {
           if (attrs.placeholder !== undefined) stmts.push(`  kBatch.hint(${nodeIdExpr}, ${JSON.stringify(String(attrs.placeholder))});`);
@@ -244,6 +255,7 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
           stmts.push(`  __disposers.push(() => { syncKuawOverlay(${nodeIdExpr}, false); });`);
         }
 
+        if (iOps.some(o => o.type === 'listen')) stmts.push(`  __disposers.push(() => { unlisten(${nodeIdExpr}); });`);
         for (const iop of iOps) {
           if (iop.type !== 'listen') continue;
           if (!['press', 'contextMenu', 'input', 'submit', 'scroll'].includes(iop.event)) continue;
@@ -255,24 +267,22 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
         let hasDynamicOverlayOpen = false;
         for (const rop of rOps) {
           if (rop.type === 'setText') {
-            stmts.push(`  bindText(${nodeIdExpr}, () => [${read(rop.expr, ctx)}].join(''));`);
+            bind(ctx, stmts, `[${read(rop.expr, ctx)}].join('')`, v => `kBatch.text(${nodeIdExpr}, ${v})`);
           } else if (rop.type === 'setStyleMask') {
-            stmts.push(
-              `  bindStyle(${nodeIdExpr}, () => ${ctx.styleVar}.variantSid(${rop.variantGroupId}, (${read(rop.maskExpr, ctx)}) | 0) | ${staticFlags});`,
-            );
+            bind(ctx, stmts, `${ctx.styleVar}.variantSid(${rop.variantGroupId}, (${read(rop.maskExpr, ctx)}) | 0) | ${staticFlags}`, v => `kBatch.op(${KOP.STYLE}, ${nodeIdExpr}, ${v})`);
           } else if (rop.type === 'setProp') {
             const expr = read(rop.expr, ctx);
             if (n.kind === 'Input' && (rop.key === 'value' || rop.key === 'modelValue')) {
-              stmts.push(`  effect(() => { setKuawInputValue(${nodeIdExpr}, [${expr}].join('')); });`);
+              stmts.push(own(ctx, `effect(() => { setKuawInputValue(${nodeIdExpr}, [${expr}].join('')); })`));
             } else if (n.kind === 'Input' && rop.key === 'placeholder') {
-              stmts.push(`  effect(() => { kBatch.hint(${nodeIdExpr}, [${expr}].join('')); });`);
+              stmts.push(own(ctx, `effect(() => { kBatch.hint(${nodeIdExpr}, [${expr}].join('')); })`));
             } else if (n.kind === 'Image' && rop.key === 'src') {
               const fitNum = attrs.fit === 'cover' ? 1 : attrs.fit === 'fill' ? 2 : 0;
-              stmts.push(`  effect(() => { kBatch.words(${KOP.IMAGE}, [${nodeIdExpr}, ${fitNum}, 0, 0, [${expr}].join('')]); });`);
+              bind(ctx, stmts, `[${expr}].join('')`, v => `kBatch.words(${KOP.IMAGE}, [${nodeIdExpr}, ${fitNum}, 0, 0, ${v}])`);
             } else if (n.kind === 'Overlay' && rop.key === 'open') {
               hasDynamicOverlayOpen = true;
               const modalTrap = String(attrs.mode ?? 'modal') !== 'popover';
-              stmts.push(`  effect(() => { syncKuawOverlay(${nodeIdExpr}, Boolean(${expr}), ${ctx.styleVar}.sid(${n.baseStyleId}) | ${staticFlags}, ${modalTrap}${overlayEscArg}); });`);
+              stmts.push(own(ctx, `effect(() => { syncKuawOverlay(${nodeIdExpr}, Boolean(${expr}), ${ctx.styleVar}.sid(${n.baseStyleId}) | ${staticFlags}, ${modalTrap}${overlayEscArg}); })`));
             } else if (!['role', 'ariaLabel', 'ariaHidden', 'alt', 'key'].includes(rop.key)) {
               onWarn(`${ctx.compIr.name}：<${n.kind}> 上动态的 ${rop.key} 还不支持，不会生效`);
             }
@@ -286,16 +296,15 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
         }
       };
 
-      const emitBlockFnBody = (block, parentVar, anchorVar, ctx, preambleCode) => {
+      const emitBlockFnBody = (block, parentVar, anchorVar, outer, preambleCode) => {
+        const ctx = { ...outer, binds: outer.rows.length ? [] : null, scoped: preambleCode !== undefined };
         const bpMap = new Map(ctx.compIr.blueprints.map(b => [b.id, b]));
         const { initByTarget, reactiveByTarget } = indexBlockOperations(block);
         const nodeExprByRef = new Map();
         const stmts = [
           'const __roots = [];',
           'const __disposers = [];',
-          'const __scope = createEffectScope();',
-          '__scope.run(() => {',
-          ...(preambleCode ? [preambleCode] : []),
+          ...(ctx.scoped ? ['const __scope = createEffectScope();', '__scope.run(() => {', preambleCode] : []),
         ];
 
         for (const entry of block.roots) {
@@ -326,7 +335,7 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
                 `  if (!${bpHandleVar}) ${bpHandleVar} = createBlueprintHandle([${nodeSpecs.join(', ')}]);`,
                 `  const ${baseVar} = mountBlueprint(${bpHandleVar}, ${parentVar}, ${anchorVar});`,
                 `  __roots.push(${baseVar});`,
-                `  __disposers.push(() => { kBatch.op(${KOP.REMOVE}, ${baseVar}); releaseNodeSpan(${baseVar}, ${bp.nodes.length}); });`,
+                `  __disposers.push(__q => { __q || kBatch.op(${KOP.REMOVE}, ${baseVar}); releaseNodeSpan(${baseVar}, ${bp.nodes.length}); });`,
               );
               for (let idx = 0; idx < bp.nodes.length; idx++) {
                 const n = bp.nodes[idx];
@@ -372,7 +381,7 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
                   `  kBatch.op(${KOP.INSERT}, ${idx === 0 ? parentVar : idVarByIdx.get(n.parentId)}, ${nVar}, ${idx === 0 ? anchorVar : '0'});`,
                 );
                 if (idx === 0) {
-                  stmts.push(`  __roots.push(${nVar});`, `  __disposers.push(() => { kBatch.op(${KOP.REMOVE}, ${nVar}); releaseNodeSpan(${nVar}, 1); });`);
+                  stmts.push(`  __roots.push(${nVar});`, `  __disposers.push(__q => { __q || kBatch.op(${KOP.REMOVE}, ${nVar}); releaseNodeSpan(${nVar}, 1); });`);
                 } else {
                   stmts.push(`  __disposers.push(() => { releaseNodeSpan(${nVar}, 1); });`);
                 }
@@ -397,9 +406,8 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
               for (const [hostIdx, parts] of textPartsByHost.entries()) {
                 if (parts.length === 0) continue;
                 const hostVar = idVarByIdx.get(hostIdx);
-                stmts.push(parts.every(p => p.startsWith('"'))
-                  ? `  kBatch.text(${hostVar}, ${parts.join(' + ')});`
-                  : `  bindText(${hostVar}, () => ${parts.join(' + ')});`);
+                if (parts.every(p => p.startsWith('"'))) stmts.push(`  kBatch.text(${hostVar}, ${parts.join(' + ')});`);
+                else bind(ctx, stmts, parts.join(' + '), v => `kBatch.text(${hostVar}, ${v})`);
               }
             }
           } else {
@@ -415,7 +423,7 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
               const ifVar = `__if${localVarSeq++}`;
               stmts.push(`  const ${ifVar} = mountConditionalBlock(${targetParent}, ${targetAnchor}, () => Boolean(${condExpr}), ${posFn}${negFn});`);
               if (isTopRoot) stmts.push(`  __roots.push(${ifVar});`);
-              stmts.push(`  __disposers.push(() => ${ifVar}.dispose());`);
+              stmts.push(`  __disposers.push(${isTopRoot ? '__q' : '()'} => ${ifVar}.dispose(${isTopRoot ? '__q' : 'true'}));`);
             } else if (entry.kind === 'for') {
               const srcExpr = read(entry.sourceExpr, ctx);
               const idxParam = entry.indexVar ?? '__idx';
@@ -429,14 +437,14 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
                 `  const ${forVar} = mountForBlock(${targetParent}, ${targetAnchor}, ${listGetter}, (${entry.itemVar}, ${idxParam}) => (${entry.keyExpr}), (${entry.itemVar}, ${idxParam}, __p, __a) => {${live ? ` const ${row.version} = shallowRef(0);` : ''}\n${live ? `const __blk = (() => {\n${body}\n})();\nreturn Object.assign(__blk, { update(...__row) { [${entry.itemVar}, ${idxParam}] = __row; ${row.version}.value = __row; } });` : body}\n  });`,
               );
               if (isTopRoot) stmts.push(`  __roots.push(${forVar});`);
-              stmts.push(`  __disposers.push(() => ${forVar}.dispose());`);
+              stmts.push(`  __disposers.push(${isTopRoot ? '__q' : '()'} => ${forVar}.dispose(${isTopRoot ? '__q' : 'true'}));`);
             } else if (entry.kind === 'slotOutlet') {
               const inlineFnExpr = ctx.inlineSlots.get(entry.slotName);
               if (inlineFnExpr) {
                 const sVar = `__sl${localVarSeq++}`;
                 stmts.push(`  const ${sVar} = (${inlineFnExpr})(${targetParent}, ${targetAnchor}, ${entry.slotPropsExpr ? read(entry.slotPropsExpr, ctx) : '{}'});`);
                 if (isTopRoot) stmts.push(`  __roots.push(${sVar});`);
-                stmts.push(`  __disposers.push(() => ${sVar}.dispose());`);
+                stmts.push(`  __disposers.push(${isTopRoot ? '__q' : '()'} => ${sVar}.dispose(${isTopRoot ? '__q' : 'true'}));`);
               } else {
                 const fbExpr = entry.fallback
                   ? `(() => {\n${emitBlockFnBody(entry.fallback, targetParent, targetAnchor, ctx)}\n  })()`
@@ -444,7 +452,7 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
                 const outVar = `__out${localVarSeq++}`;
                 stmts.push(`  const ${outVar} = __slots[${JSON.stringify(entry.slotName)}] ? __slots[${JSON.stringify(entry.slotName)}](${targetParent}, ${targetAnchor}, ${entry.slotPropsExpr ? read(entry.slotPropsExpr, ctx) : '{}'}) : ${fbExpr};`);
                 if (isTopRoot) stmts.push(`  __roots.push(${outVar});`);
-                stmts.push(`  __disposers.push(() => ${outVar}.dispose());`);
+                stmts.push(`  __disposers.push(${isTopRoot ? '__q' : '()'} => ${outVar}.dispose(${isTopRoot ? '__q' : 'true'}));`);
               }
             } else if (entry.kind === 'component') {
               const inlineTarget = targetCtx.inlineRegistry.get(entry.tag);
@@ -460,7 +468,7 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
                 const inlinedVar = `__inl${localVarSeq++}`;
                 stmts.push(`  const ${inlinedVar} = (() => {\n${emitBlockFnBody(inlineTarget.rootBlock, targetParent, targetAnchor, { compIr: inlineTarget, styleVar: childStyleVar, propSubst: childSubst, inlineSlots: childInlineSlots, rows: ctx.rows })}\n  })();`);
                 if (isTopRoot) stmts.push(`  __roots.push(${inlinedVar});`);
-                stmts.push(`  __disposers.push(() => ${inlinedVar}.dispose());`);
+                stmts.push(`  __disposers.push(${isTopRoot ? '__q' : '()'} => ${inlinedVar}.dispose(${isTopRoot ? '__q' : 'true'}));`);
               } else {
                 const childMountFn = `mount${toPascalIdent(entry.tag)}`;
                 externalChildImports.set(childMountFn, targetCtx.componentImports[entry.tag] ?? entry.importSource);
@@ -478,12 +486,14 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
                 const cVar = `__cmp${localVarSeq++}`;
                 stmts.push(`  const ${cVar} = ${childMountFn}({ ${propGetters.join(', ')} }, ${targetParent}, ${targetAnchor}, { ${slotFns.join(', ')} });`);
                 if (isTopRoot) stmts.push(`  __roots.push(${cVar});`);
-                stmts.push(`  __disposers.push(() => ${cVar}.dispose());`);
+                stmts.push(`  __disposers.push(${isTopRoot ? '__q' : '()'} => ${cVar}.dispose(${isTopRoot ? '__q' : 'true'}));`);
               }
             }
           }
         }
-        stmts.push('});', 'return { get rootIds() { return liveRoots(__roots); }, dispose() { __scope.stop(); for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](); } };');
+        if (ctx.binds?.length) stmts.push(`  const __l = [];\n${own(ctx, `effect(() => {\n    let __t;\n${ctx.binds.join('\n')}\n  })`)}`);
+        if (ctx.scoped) stmts.push('});');
+        stmts.push(`return { get rootIds() { return liveRoots(__roots); }, dispose(__q) { ${ctx.scoped ? '__scope.stop(); ' : ''}for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](__q); } };`);
         return stmts.join('\n');
       };
 
@@ -504,7 +514,7 @@ export function createKuawTargetAdapter({ defineKuavTarget, extractSetupAstBindi
         'import {',
         '  allocNodeSpan, computed, createBlueprintHandle, createEffectScope, createStyleTableRuntime,',
         '  effect, f32Bits, inject, kBatch, KUAW_ROOT, listenKuawNode, mountBlueprint,',
-        '  bindAria, bindStates, bindStyle, bindText, liveRoots, mountConditionalBlock, mountForBlock, provide, releaseNodeSpan, setAria, setKuawInputValue,',
+        '  axKey, bindValue, liveRoots, mountConditionalBlock, mountForBlock, provide, releaseNodeSpan, sendAria, setKuawInputValue, unlisten,',
         '  shallowRef, syncKuawOverlay, withPropDefaults,',
         `} from ${JSON.stringify(runtimeImport)};`,
         ...childImportLines,

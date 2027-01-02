@@ -34,11 +34,13 @@ export const AppList = kuavWrapper(rt)<{ rows: readonly Row[]; onPick?: (r: Row)
 
 | 写法 | 首次显示 | 全部换数据 | 改一行 |
 | --- | --- | --- | --- |
-| 手写 `h()`（`@kuaw/ui` 现在的写法） | 29.9 ms | 17.2 ms | 1.7 ms |
-| 普通 `.vue` | 13.9 ms | 7.5 ms | 1.5 ms |
-| 在 Vue 的 `v-for` 里逐行包 kuav 组件 | 25.7 ms | 10.6 ms | 1.6 ms |
-| 整块 kuav，每行是一个 kuav 子组件 | 6.5 ms | 3.1 ms | 0.8 ms |
-| 整块 kuav，行直接写在列表里 | **4.8 ms** | **2.3 ms** | **0.6 ms** |
+| 手写 `h()`（`@kuaw/ui` 现在的写法） | 27.7 ms | 16.2 ms | 1.6 ms |
+| 普通 `.vue` | 14.0 ms | 7.3 ms | 1.5 ms |
+| 在 Vue 的 `v-for` 里逐行包 kuav 组件 | 23.5 ms | 10.4 ms | 1.6 ms |
+| 整块 kuav，每行是一个 kuav 子组件 | 5.6 ms | 2.9 ms | 0.7 ms |
+| 整块 kuav，行直接写在列表里 | **2.4 ms** | **1.6 ms** | **0.5 ms** |
+
+行里有 `v-if`、嵌套的 `v-for` 时差距会小一些。实例：Duxe 的应用列表，每行有图标、几个标签，180 行，切到这个分类的脚本耗时从 90 ms 降到 24 ms，其中 36 ms 是顺手把排序挪出了筛选。
 
 - **整块的东西用**：长列表、表格、频繁刷新的面板。
 - **别在 Vue 的 `v-for` 里逐行包 kuav 组件**：慢在每行都要跨一次 Vue 和 kuav，比直接写 `.vue` 还慢。整块放进 kuav，里面再拆 kuav 子组件就没有这份开销。

@@ -65,7 +65,6 @@ let eb: ExternalKuawBridge['batch'] | undefined;
 let nextId = 100;
 const pools: number[][] = [];
 let nextBp = 0;
-const owned = new Set<number>();
 const ls = new Map<number, Record<string, any>>();
 
 function grow(min: number): void {
@@ -125,16 +124,10 @@ export const kBatch = {
   commit: (): void => (eb ? eb.commit() : flush()),
 };
 
-export const allocNodeSpan = (s = 1): number => {
-  const id = ext ? ext.alloc(s) : (pools[s]?.pop() ?? (nextId += s) - s);
-  for (let i = 0; i < s; i++) owned.add(id + i);
-  return id;
-};
-
-export const releaseNodeSpan = (id: number, s = 1): void => {
-  for (let i = 0; i < s; i++) (owned.delete(id + i), ls.delete(id + i));
-  ext ? ext.release(id, s) : (pools[s] ??= []).push(id);
-};
+export const allocNodeSpan = (s = 1): number => (ext ? ext.alloc(s) : (pools[s]?.pop() ?? (nextId += s) - s));
+export const releaseNodeSpan = (id: number, s = 1): void => { ext ? ext.release(id, s) : (pools[s] ??= []).push(id); };
+/** 节点没了就要取消。编号会再分给别的节点，不取消的话点新节点会触发旧的 */
+export const unlisten = (id: number): void => { ls.delete(id); };
 
 export const withPropDefaults = <T extends Record<string, unknown>>(
   raw: T,
@@ -159,34 +152,17 @@ export const computed = <T>(g: () => T): ReadonlyKuawRef<T> => {
   return { get value() { return c(); } };
 };
 
-/** 记住上次的值，没变就不发。列表刷新时多半是换了一批内容相同的新对象，不挡的话每行每个字都要重发一遍 */
-export const bindText = (id: number, get: () => string): void => {
-  let last: string | undefined;
-  effect(() => { const s = get(); if (s !== last) kBatch.text(id, (last = s)); });
-};
-export const bindStyle = (id: number, get: () => number): void => {
-  let last: number | undefined;
-  effect(() => { const s = get(); if (s !== last) kBatch.op(2, id, (last = s)); });
-};
-
-/** 悬停样式和按下样式，各占 16 位 */
-export const bindStates = (id: number, get: () => number): void => {
-  let last: number | undefined;
-  effect(() => { const s = get(); if (s !== last) kBatch.op(16, id, (last = s)); });
+/** 记住上次的值，没变就不发。列表刷新时多半是换了一批内容相同的新对象，不挡的话每个字都要重发一遍 */
+export const bindValue = <T>(get: () => T, send: (v: T) => void): (() => void) => {
+  let last: T | undefined;
+  return effect(() => { const v = get(); if (v !== last) send((last = v)); });
 };
 
 const AX: Record<string, number> = { none: 1, presentation: 1, text: 2, button: 3, input: 4, textbox: 4, image: 5, img: 5, splitter: 6, separator: 6 };
-const truthy = (v: unknown) => v === true || v === '' || v === 'true';
-/** 读屏用的角色和名称。和 @kuaw/vue 的 role、aria-label、aria-hidden 是同一套 */
-export const setAria = (id: number, role: unknown, label: unknown, hidden: unknown): void =>
-  kBatch.words(20, [id, truthy(hidden) ? 1 : (AX[String(role ?? '')] ?? 0), label == null ? '' : String(label)]);
-export const bindAria = (id: number, role: () => unknown, label: () => unknown, hidden: () => unknown): void => {
-  let last: string | undefined;
-  effect(() => {
-    const r = role(), l = label(), h = hidden(), key = `${r}|${h}|${l}`;
-    if (key !== last) ((last = key), setAria(id, r, l, h));
-  });
-};
+/** 读屏用的角色和名称，和 @kuaw/vue 的 role、aria-label、aria-hidden 是同一套。拼成一个串好比较：第一位是角色，后面是名称 */
+export const axKey = (role: unknown, label: unknown, hidden: unknown): string =>
+  `${hidden === true || hidden === '' || hidden === 'true' ? 1 : (AX[String(role ?? '')] ?? 0)}${label == null ? '' : String(label)}`;
+export const sendAria = (id: number, key: string): void => kBatch.words(20, [id, +key[0]!, key.slice(1)]);
 
 let ctx: Record<PropertyKey, any> = { __proto__: null } as any;
 const inCtx = <T>(c: Record<PropertyKey, any>, f: () => T): T => {
@@ -199,9 +175,9 @@ const detached = <T>(f: () => T): T => {
   const sub = setActiveSub(undefined);
   try { return f(); } finally { setActiveSub(sub); }
 };
-const fx = (f: () => void) => {
+const fx = (f: () => void): (() => void) => {
   const s = ctx;
-  effect(() => inCtx(s, f));
+  return effect(() => inCtx(s, f));
 };
 export const provide = <T>(k: PropertyKey, v: T): void => { ctx[k] = v; };
 export const inject = <T>(k: PropertyKey, d?: T): T => (k in ctx ? ctx[k] : (d as T));
@@ -381,8 +357,7 @@ function hookHost(): void {
     if (k === 13 && txt === 'Escape' && ovs.length) return ovs.at(-1)![1]?.();
     const r = ls.get(id);
     if (k === 1) {
-      for (let p = id, fn; p > 0 && id - p < 256 && (!ext || owned.has(p)); p--)
-        if ((fn = ls.get(p)?.press)) return fn({ type: 'press' });
+      if (r?.press) return r.press({ type: 'press' }); // 内核报的就是能点的那个节点
     } else if (k === 2 && r) return ((r.q = q), (r.t = txt), r.input?.({ value: txt }));
     else if (k === 13 && r && txt === 'Enter') return r.submit?.({ value: r.t });
     else if (k === 7 && r?.contextMenu) {
@@ -430,20 +405,21 @@ export interface MountedBlock {
   update?(item: unknown, index: number): void;
   /** 现在挂在父节点下面的顶层节点，按先后排。v-if、v-for 会变，所以每次现算：挪一行时漏掉一个，它就留在原地 */
   readonly rootIds: number[];
-  dispose(): void;
+  /** inside：外层节点马上会被删掉，里面的跟着就没了，只用把编号还回去 */
+  dispose(inside?: boolean): void;
 }
 export const liveRoots = (roots: readonly (number | MountedBlock)[]): number[] =>
   roots.flatMap(r => (typeof r === 'number' ? r : r.rootIds));
 
-function mkBlk(p: number, a: number, run: (mk: number) => { roots(): number[]; clean(): void }): MountedBlock {
+interface Inner { roots(): number[]; clean(inside?: boolean): void; stop(): void }
+function mkBlk(p: number, a: number, run: (mk: number) => Inner): MountedBlock {
   const mk = allocNodeSpan();
   kBatch.op(1, mk, 0, HIDE);
   kBatch.op(3, p, mk, a);
-  let inner!: { roots(): number[]; clean(): void };
-  const stop = rawEffectScope(() => (inner = run(mk)));
+  const inner = detached(() => run(mk));
   return {
     get rootIds() { return [...inner.roots(), mk]; },
-    dispose: () => (stop(), inner.clean(), kBatch.op(5, mk), releaseNodeSpan(mk)),
+    dispose: inside => (inner.stop(), inner.clean(inside), inside || kBatch.op(5, mk), releaseNodeSpan(mk)),
   };
 }
 
@@ -457,11 +433,11 @@ export const mountConditionalBlock = (
   mkBlk(p, a, mk => {
     let br: boolean | null = null;
     let cur: MountedBlock | null = null;
-    fx(() => {
+    const stop = fx(() => {
       const v = !!cond();
       if (v !== br) detached(() => ((br = v), cur?.dispose(), (cur = v ? pos(p, mk) : neg ? neg(p, mk) : null)));
     });
-    return { roots: () => cur?.rootIds ?? [], clean: () => cur?.dispose() };
+    return { stop, roots: () => cur?.rootIds ?? [], clean: inside => cur?.dispose(inside) };
   });
 
 interface ForRow { blk: MountedBlock; item: unknown; at: number }
@@ -475,7 +451,7 @@ export const mountForBlock = <T>(
 ): MountedBlock =>
   mkBlk(p, a, mk => {
     let map = new Map<string | number, ForRow>(), order: ForRow[] = [];
-    fx(() => {
+    const stop = fx(() => {
       const arr = list() ?? [];
       detached(() => {
         const n = arr.length, next = new Map<string | number, ForRow | undefined>(), keys = new Array(n), rows = new Array<ForRow>(n);
@@ -499,7 +475,7 @@ export const mountForBlock = <T>(
         order = rows;
       });
     });
-    return { roots: () => order.flatMap(r => r.blk.rootIds), clean: () => order.forEach(r => r.blk.dispose()) };
+    return { stop, roots: () => order.flatMap(r => r.blk.rootIds), clean: inside => order.forEach(r => r.blk.dispose(inside)) };
   });
 
 export function connectKuawRuntimeBridge(b: ExternalKuawBridge | null): void {
