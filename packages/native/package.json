@@ -11,6 +11,7 @@
     "./window": "./src/window.ts",
     "./net": "./src/net.ts",
     "./ext": "./src/ext.ts",
+    "./kotlin": "./src/kotlin.ts",
     "./pty": "./src/pty.ts",
     "./sqlite": "./src/sqlite.ts",
     "./keychain": "./src/keychain.ts",

@@ -488,6 +488,8 @@ M8 在严守**默认预编译基底 `kuaw-stub-*` 零字节膨胀（`+0 B`）**�
 
 用法见 [`guide.md` 6.7](./guide.md#67-移动端独立上架壳工程kuaw-eject与软键盘避让--生命周期--系统分享)，这里只记改微内核滚动避让、移动端宿主或 `packages/cli/src/eject/{sdk,ios,android}.ts` 时不能破坏的约定。
 
+`packages/cli/src/android/` 是 `kuaw apk` 和应用自己的安卓部分，用法见 [`guide.md` 6.10](./guide.md#610-安卓应用一条命令出包加自己的清单和-kotlin-代码kuaw-apk)。改它要守两条：首次导出和 `--sync` 走同一个 `applyAndroidConfig`，重复执行结果不能变；Kotlin 插件调 C 只有 `KuawPlugins.dispatch` 一个入口，改它的名字或签名要同时改 `native/ext/kotlin/ext_kotlin.c`，不然所有插件一起失效。
+
 1. **`KUAW_MOBILE_CAP` 桌面零膨胀隔离门控（`native/include/kuaw.h`、`native/core/{core,field}.c`）**：
    - 桌面正式构建与四端 `kuaw-stub-*` 编译 `core.c` / `field.c` 时 `KUAW_MOBILE_CAP == 0`，预处理产物与 M16 完全一致，保证桌面预编译基底逐字节 **`+0 B`**；仅在 iOS（`TARGET_OS_IPHONE` / `KUAW_IOS_STUB_HEADER`）、Android（`__ANDROID__`）、无头测试宿主与单测/Fuzz（`-DKUAW_MOBILE_HOST` / `KUAW_TEST`）下开启 `KUAW_MOBILE_CAP == 1`。
    - `EV_VIEWPORT = 12` 保持 100% 向后兼容：软键盘收起（`kb_pad <= 0.05f`）时维持原有 7 字段 CSV，仅在软键盘展开时追加第 8 字段 `kb_pad`，且从展开回收起时必重发一次 7 字段事件将 `useViewport().keyboardHeight` 归零。

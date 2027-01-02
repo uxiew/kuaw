@@ -120,9 +120,9 @@ const dark = ref(false);
 | **Windows 11 (`x64`)** | **物理真机已实测** | Win11 25H2 真机（150% / 100% 双缩放）Direct2D、云母材质、微软拼音、`ConPTY` 与 `WebView2` 跨屏多窗口搬家、自更新、CI 真窗口自检 | 商业 Authenticode 代码签名证书与 Windows 真 CEF 验收包复核 |
 | **Linux (`x64` / `arm64`)** | **Docker 真桌面已实测（待物理机）** | Docker 内真实 GTK4 桌面（X11 + Wayland）走通键鼠、fcitx5 拼音、托盘、全局热键、Orca 读屏、纯 Wayland EGL 3D 插件审计与 `.deb` 安装 | Ubuntu 24.04+ 物理机桌面与 `WebKitGTK` / 真 CEF 复核 |
 | **iOS (`arm64`)** | **真 Xcode 工具链已编（待真机）** | `kuaw eject ios` 产出双切片 `.xcframework`，经真实 Xcode SDK 完整编译链接出真机与模拟器可执行程序 | Apple 开发者签名与 iPhone / iPad 物理真机实测 |
-| **Android (`arm64-v8a`)** | **真 SDK 签名 APK 已编（待真机）** | `kuaw eject android` 经真实 CMake、`aapt2`、`d8` 与 `apksigner` 产出符合 Google Play `16 KB` 页对齐要求的签名 `.apk` | Android 物理真机安装与触控、输入法、WebView 实测 |
+| **Android (`arm64-v8a`)** | **真 SDK 签名 APK 已编（待真机）** | `kuaw apk` 用官方 NDK 和 Kotlin 编译器直接出签名 `.apk`，并逐项审计成品；`kuaw eject android` 导出可用 Android Studio 打开的工程 | Android 物理真机安装与触控、输入法、WebView 实测 |
 
-运行本机全套自动化验收门禁（48 步，含微内核单测、40 万帧 `ASan + UBSan` 模糊测试、严格类型检查、多语言插件/WAMR/重场景包/外挂浏览器内核与三端真窗口回归）：
+运行本机全套自动化验收门禁（49 步，含微内核单测、40 万帧 `ASan + UBSan` 模糊测试、严格类型检查、多语言插件/WAMR/重场景包/外挂浏览器内核与三端真窗口回归）：
 
 ```bash
 pnpm test

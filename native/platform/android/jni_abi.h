@@ -124,6 +124,8 @@ size_t kuaw_android_encode_ax(uint8_t *buf, size_t cap);
 uint32_t kuaw_android_measure_cache_hits(void);
 char *kuaw_android_utf8_to_mutf8(const char *s, size_t n);
 char *kuaw_android_mutf8_to_utf8(const char *s, uint32_t *out_len);
+/** 当前线程的 JNIEnv，没挂到 ART 上就先挂上，线程退出时自动摘掉。拿不到返回 NULL */
+JNIEnv *kuaw_android_env(void);
 #ifdef __cplusplus
 }
 #endif

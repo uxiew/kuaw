@@ -104,10 +104,9 @@ export const sdkOf = cc => (cc.startsWith('/Library/Developer/CommandLineTools')
 const walk = d => readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
 const headers = () => sha(walk(NATIVE).filter(f => f.endsWith('.h')).sort().map(f => readFileSync(f, 'utf8')).join('\0'));
 
-function findAndroidClang(arch) {
-  const ndk = process.env.ANDROID_NDK_HOME || process.env.ANDROID_NDK_ROOT;
+function findAndroidClang(arch, ndk = process.env.ANDROID_NDK_HOME || process.env.ANDROID_NDK_ROOT) {
   if (!ndk || !existsSync(ndk)) {
-    throw Error('未设置 ANDROID_NDK_HOME（或使用 native/platform/android/CMakeLists.txt 接入 Android Gradle 构建）');
+    throw Error('找不到 Android NDK：设置 ANDROID_NDK_HOME，或直接用 kuaw apk（会自动下载编译要用的那部分）');
   }
   const prebuilt = join(ndk, 'toolchains/llvm/prebuilt');
   const hostDir = existsSync(prebuilt) ? readdirSync(prebuilt).find(d => existsSync(join(prebuilt, d, 'bin'))) : null;
@@ -169,6 +168,13 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
       }
       continue;
     }
+    if (low === 'kotlin' || low === 'ext-kotlin') {
+      if (!seen.has('kotlin')) {
+        seen.add('kotlin');
+        out.push({ id: 'kotlin', builtin: true, entrySym: 'kuaw_ext_kotlin', file: join(NATIVE, 'ext/kotlin/ext_kotlin.c'), own: 1 });
+      }
+      continue;
+    }
     if (low === 'pty' || low === 'ext-pty') {
       if (!seen.has('pty')) {
         seen.add('pty');
@@ -190,7 +196,7 @@ export function resolveExtensions(rawExts, baseDir = process.cwd()) {
       }
       continue;
     }
-    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain、webview、wasm、pty，或传入自定义 .c/.cpp 插件源文件路径）`);
+    throw Error(`未知的原生扩展 "${item}"（官方内置可选扩展为 sqlite、keychain、webview、wasm、pty、kotlin，或传入自定义 .c/.cpp 插件源文件路径）`);
   }
   return out;
 }
@@ -349,7 +355,7 @@ export function pruneBuildCache(maxAgeMs = 10 * 60_000, includeZigCache = false)
 /**
  * @param {{ target?: 'macos'|'windows'|'linux'|'ios'|'android', arch?: 'x64'|'arm64', kind: 'host'|'app'|'stub'|'headless'|'unit'|'fuzz',
  *           bundle?: string, js?: 'qjs'|'jsc'|'node'|string, exts?: string | readonly string[], dynamicExt?: boolean, extBaseDir?: string, out: string, test?: boolean, sanitize?: boolean, simulator?: boolean,
- *           window?: { title: string, width: number, height: number }, opt?: string, log?: (s: string) => void }} o
+ *           window?: { title: string, width: number, height: number }, opt?: string, ndk?: string, log?: (s: string) => void }} o
  */
 export async function buildNative(o) {
   if (!prunedOnce) {
@@ -407,7 +413,7 @@ export async function buildNative(o) {
     : ['-DWASM_ENABLE_AOT=1', '-DWASM_ENABLE_QUICK_AOT_ENTRY=1', '-DWASM_ENABLE_AOT_INTRINSICS=1'];
   const wamrExtFlags = needWamr ? [`-I${W('iwasm/include')}`, ...wamrAotDefs] : [];
   const zigTriple = win ? 'x86_64-windows-gnu' : `${arch === 'arm64' ? 'aarch64' : 'x86_64'}-linux-gnu.2.28`;
-  const ndk = android ? findAndroidClang(arch) : null;
+  const ndk = android ? findAndroidClang(arch, o.ndk) : null;
   const iosSdk = ios ? findIosSdk(!!o.simulator) : '';
   const cc = (win || linux) ? 'zig' : android ? ndk.cc : sanitize ? sanitizerClang() : 'clang';
 
@@ -601,7 +607,7 @@ export async function buildNative(o) {
     jobs.push(['ext_init', initFile, ['-std=gnu11', ...warn], 2]);
     for (const e of resolvedExts) {
       const isCxx = /\.(cc|cpp)$/i.test(e.file);
-      const eFlags = [...(isCxx ? CXX : ['-std=gnu11']), ...warn, ...mobDefs, ...extDefs, ...(e.id === 'pty' ? vtFlags : []), ...(e.id === 'wasm' ? wamrExtFlags : [])];
+      const eFlags = [...(isCxx ? CXX : ['-std=gnu11']), ...warn, ...mobDefs, ...extDefs, ...(e.id === 'pty' ? vtFlags : []), ...(e.id === 'wasm' ? wamrExtFlags : []), ...(e.id === 'kotlin' ? [`-I${join(NATIVE, 'platform/android')}`] : [])];
       jobs.push([`ext_${e.id}`, e.own === 1 ? relative(NATIVE, e.file) : e.file, eFlags, e.own]);
     }
   }
@@ -660,7 +666,8 @@ export async function buildNative(o) {
   } else if (linux) {
     await exec('zig', ['c++', '-target', zigTriple, opt, '-s', '-Wl,--gc-sections', ...files, '-ldl', '-lpthread', '-lm', '-o', out]);
   } else if (android) {
-    await exec(ndk.cxx, ['-shared', '-fPIC', opt, '-Wl,--gc-sections', '-Wl,-z,max-page-size=16384', '-Wl,-s', ...files, '-llog', '-lm', '-ldl', '-o', out]);
+    // 不静态带上 C++ 运行时的话会依赖 libc++_shared.so，系统里没有它，装得上但一打开就闪退
+    await exec(ndk.cxx, ['-shared', '-fPIC', '-static-libstdc++', opt, '-Wl,--gc-sections', '-Wl,-z,max-page-size=16384', '-Wl,-s', ...files, '-llog', '-lm', '-ldl', '-o', out]);
   } else if (ios) {
     rmSync(out, { force: true });
     await exec('ar', ['rcs', out, ...files]);

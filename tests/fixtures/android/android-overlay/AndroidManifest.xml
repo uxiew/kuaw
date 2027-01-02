@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.VIBRATE" />
+  <application android:allowBackup="false">
+    <meta-data android:name="dev.kuaw.probe.note" android:value="@string/probe_note" />
+  </application>
+</manifest>

@@ -1,7 +1,7 @@
 // 纯 Node 写归档：tar.gz（npm 包、Linux 便携包）、ar（.deb 外壳）、zip（Windows、.aar、.xcframework.zip）。
 // 不调系统的 tar / zip / dpkg-deb：macOS 和 Windows 上没有 dpkg-deb，各家 tar 又会往包里塞自己的扩展头。
 // 时间一律写死，同样的输入在同一台机器上打出来逐字节相同。
-import { crc32, deflateRawSync, gzipSync } from 'node:zlib';
+import { crc32, deflateRawSync, gzipSync, inflateRawSync } from 'node:zlib';
 
 export interface Entry {
   name: string;
@@ -116,4 +116,20 @@ export function zip(entries: Entry[]): Buffer {
   end.writeUInt32LE(size, 12);
   end.writeUInt32LE(at, 16);
   return Buffer.concat([...out, ...dir, end]);
+}
+
+export interface ZipItem { name: string; method: number; dataOffset: number; size: number; readonly data: Buffer }
+/** 只读解析 zip（.aar、.apk）。dataOffset 是内容在整个文件里的位置，查对齐用 */
+export function unzip(b: Buffer): ZipItem[] {
+  let e = b.length - 22;
+  while (e >= 0 && b.readUInt32LE(e) !== 0x06054b50) e--;
+  if (e < 0) throw Error('不是 zip 文件');
+  const out: ZipItem[] = [];
+  for (let i = 0, p = b.readUInt32LE(e + 16); i < b.readUInt16LE(e + 10); i++) {
+    const nl = b.readUInt16LE(p + 28), el = b.readUInt16LE(p + 30), cl = b.readUInt16LE(p + 32), csize = b.readUInt32LE(p + 20), at = b.readUInt32LE(p + 42);
+    const method = b.readUInt16LE(p + 10), dataOffset = at + 30 + b.readUInt16LE(at + 26) + b.readUInt16LE(at + 28), raw = b.subarray(dataOffset, dataOffset + csize);
+    out.push({ name: b.toString('utf8', p + 46, p + 46 + nl), method, dataOffset, size: b.readUInt32LE(p + 24), get data() { return method === 0 ? raw : inflateRawSync(raw); } });
+    p += 46 + nl + el + cl;
+  }
+  return out;
 }

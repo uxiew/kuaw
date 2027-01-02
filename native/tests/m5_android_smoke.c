@@ -81,6 +81,7 @@ static jmethodID jni_get_mid(JNIEnv *e, jclass c, const char *n, const char *s) 
   if (!strcmp(n, "scheduleMainTasks")) return (jmethodID)(uintptr_t)0x9abc;
   if (!strcmp(n, "webViewOp")) return (jmethodID)(uintptr_t)0xdef0;
   if (!strcmp(n, "tlsOpen")) return (jmethodID)(uintptr_t)0x7715;
+  if (!strcmp(n, "dispatch") && !strcmp(s, "(Ljava/lang/String;)Ljava/lang/String;")) return (jmethodID)(uintptr_t)0xca11;
   return NULL;
 }
 static int g_tls_mode, g_local_views; // tlsOpen 演哪种：0 连好了，1 说出错原因，2 抛异常，3 半路上界面被销毁
@@ -159,7 +160,8 @@ static void jni_call_void(JNIEnv *e, jobject obj, jmethodID mid, ...) {
 static JNIEnv *g_mock_env;
 static jint jvm_get_env(JavaVM *vm, void **env, jint ver) { (void)vm; (void)env; (void)ver; return -2; } // 业务线程还没挂到虚拟机上
 static jint jvm_attach(JavaVM *vm, JNIEnv **env, void *args) { (void)vm; (void)args; *env = g_mock_env; return JNI_OK; }
-static jint jvm_detach(JavaVM *vm) { (void)vm; return JNI_OK; }
+static atomic_int g_detached;
+static jint jvm_detach(JavaVM *vm) { (void)vm; atomic_fetch_add(&g_detached, 1); return JNI_OK; }
 static void *jni_buf_addr(JNIEnv *e, jobject b) { (void)e; return ((MockDirectBuf *)b)->data; }
 static jlong jni_buf_cap(JNIEnv *e, jobject b) { (void)e; return ((MockDirectBuf *)b)->cap; }
 
@@ -188,9 +190,32 @@ static MockAndWv *mock_wv_find(int id) {
   return NULL;
 }
 
+void Java_dev_kuaw_KuawPlugins_nativeBind(JNIEnv *env, jobject thiz);
+void Java_dev_kuaw_KuawPlugins_nativeEmit(JNIEnv *env, jobject thiz, jstring event, jstring json);
+const KuawExtensionV1 *kuaw_ext_kotlin(void);
+/** 演 KuawPlugins.dispatch：正常回显、业务错误、抛异常、什么都不返回 */
+static jobject mock_dispatch(JNIEnv *e, const char *wire) {
+  if (strstr(wire, "\nthrow\n")) {
+    g_exc = true;
+    return NULL;
+  }
+  if (strstr(wire, "\nsilent\n")) return NULL;
+  if (strstr(wire, "\nrefuse\n")) return jni_new_str(e, "ETOO_LOUD\n太吵");
+  char buf[256];
+  snprintf(buf, sizeof buf, "O%s", strrchr(wire, '\n') + 1);
+  return jni_new_str(e, buf);
+}
+
 static jobject jni_call_obj(JNIEnv *e, jobject obj, jmethodID mid, ...) {
   (void)obj;
   if (mid == (jmethodID)(uintptr_t)0x7715) return mock_tls_open(e);
+  if (mid == (jmethodID)(uintptr_t)0xca11) {
+    va_list one;
+    va_start(one, mid);
+    const char *wire = (const char *)va_arg(one, jstring);
+    va_end(one);
+    return mock_dispatch(e, wire);
+  }
   if (mid != (jmethodID)(uintptr_t)0xdef0) return NULL;
   va_list ap;
   va_start(ap, mid);
@@ -314,6 +339,21 @@ static void on_ext_async_done(uint32_t req_id, KuawExtResult *res, void *ud) {
   pthread_cond_broadcast(&b->cv);
   pthread_mutex_unlock(&b->mu);
   kuaw_ext_result_dispose(res);
+}
+
+static bool call_kotlin(const char *method, const char *wire, char *out, size_t cap) {
+  AsyncWaitBox box;
+  memset(&box, 0, sizeof box);
+  pthread_mutex_init(&box.mu, NULL);
+  pthread_cond_init(&box.cv, NULL);
+  if (!kuaw_ext_call_async(2u, "kotlin", method, wire, strlen(wire), NULL, 0, on_ext_async_done, &box)) return false;
+  pthread_mutex_lock(&box.mu);
+  while (!box.done) pthread_cond_wait(&box.cv, &box.mu);
+  pthread_mutex_unlock(&box.mu);
+  pthread_cond_destroy(&box.cv);
+  pthread_mutex_destroy(&box.mu);
+  snprintf(out, cap, "%s", box.text);
+  return box.ok;
 }
 
 static bool call_wv_pumping_ui(JNIEnv *env, jobject view, const char *method, const char *text,
@@ -828,9 +868,27 @@ int main(void) {
       !strstr(wv_out, "\"occludedByModal\":false") || !strstr(wv_out, "\"visible\":true")) {
     return 70;
   }
+  // 10. Kotlin 插件：没接上、正常、业务错误、抛异常、不返回、主动发事件，都不能崩也不能漏
+  if (!kuaw_ext_register(kuaw_ext_kotlin())) return 72;
+  char kt[256];
+  if (call_kotlin("call", "probe\necho\n{}", kt, sizeof kt) || strncmp(kt, "NOT_READY\n", 10)) return 73;
+  Java_dev_kuaw_KuawPlugins_nativeBind(&env, &dummy_view);
+  Java_dev_kuaw_KuawPlugins_nativeBind(&env, &dummy_view); // 界面重建会再调一次
+  if (!call_kotlin("call", "probe\necho\n{\"t\":\"😀\"}", kt, sizeof kt) || strcmp(kt, "{\"t\":\"😀\"}")) return 74;
+  if (!call_kotlin("callSerial", "probe\necho\n7", kt, sizeof kt) || strcmp(kt, "7")) return 75;
+  if (call_kotlin("call", "probe\nrefuse\n", kt, sizeof kt) || strcmp(kt, "TOO_LOUD\n太吵")) return 76;
+  if (call_kotlin("call", "probe\nthrow\n", kt, sizeof kt) || strncmp(kt, "FAILED\n", 7) || g_exc) return 77;
+  if (call_kotlin("call", "probe\nsilent\n", kt, sizeof kt) || strncmp(kt, "FAILED\n", 7)) return 78;
+  jstring ev = jni_new_str(&env, "probe.tick"), ej = jni_new_str(&env, "{\"f\":\"\xED\xA0\xBD\xED\xB8\x80\"}"); // Java 给的表情是两个三字节的半截
+  Java_dev_kuaw_KuawPlugins_nativeEmit(&env, &dummy_view, ev, ej);
+  jni_del_local(&env, ev);
+  jni_del_local(&env, ej);
+  if (g_and_ev[0] != EV_EXT || strcmp(g_and_payload, "kotlin\tprobe.tick\n{\"f\":\"😀\"}")) return 79;
+
   kuaw_ext_shutdown();
   Java_dev_kuaw_KuawView_nativeDrainMainTasks(&env, &dummy_view);
   if (g_mock_wv_live != 0) return 71;
+  if (!atomic_load(&g_detached)) return 92; // 工作线程退出前没从虚拟机上摘下来，真机上系统会直接中止进程
 #endif
 
   // wss:// 的 Java 桥：四种结局都要说得清楚，不能崩、不能卡

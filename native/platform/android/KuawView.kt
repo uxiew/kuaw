@@ -7,6 +7,7 @@
 package dev.kuaw
 
 import android.animation.ValueAnimator
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentProvider
@@ -49,6 +50,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
@@ -377,6 +379,7 @@ class KuawView(
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
     addView(sharedEdit, LayoutParams(0, 0))
     nativeSetDataDir(context.filesDir.absolutePath)
+    KuawPlugins.attach(context) // 必须早于 nativeInit：JS 一启动就可能调插件
     nativeInit(jsAssetOrPath, density)
     syncReduceMotion()
   }
@@ -395,6 +398,7 @@ class KuawView(
         }
       }.start()
     }
+    KuawPlugins.detach(context)
     nativeDestroy()
     super.onDetachedFromWindow()
   }
@@ -837,17 +841,57 @@ class KuawView(
     if (moving) postInvalidateOnAnimation()
   }
 
+  // 状态栏和手势条是透明的，图标画在应用内容上面，系统不知道底下是深是浅。不说的话浅色界面上是白图标，看不见
+  private var topColor = 0
+  private var bottomColor = 0
+  private var barsLight = -1
+
+  private fun over(below: Int, rgba: Int): Int {
+    val a = rgba and 0xff
+    fun mix(shift: Int) = ((rgba ushr shift and 0xff) * a + (below ushr shift and 0xff) * (255 - a)) / 255
+    return (mix(24) shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or 0xff
+  }
+  private fun isLight(c: Int) = (c ushr 24 and 0xff) * 299 + (c ushr 16 and 0xff) * 587 + (c ushr 8 and 0xff) * 114 > 150_000
+
+  private fun syncBarIcons() {
+    val light = (if (isLight(topColor)) 1 else 0) or (if (isLight(bottomColor)) 2 else 0)
+    val window = (context as? Activity)?.window
+    if (light == barsLight || window == null) return
+    barsLight = light
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val st = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+      val nav = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+      window.insetsController?.setSystemBarsAppearance((if (light and 1 != 0) st else 0) or (if (light and 2 != 0) nav else 0), st or nav)
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      @Suppress("DEPRECATION")
+      window.decorView.systemUiVisibility = (window.decorView.systemUiVisibility and (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR).inv()) or
+        (if (light and 1 != 0) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0) or (if (light and 2 != 0) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+    }
+  }
+
   private fun renderDisplayList(canvas: Canvas, b: ByteBuffer) {
     canvas.save()
     canvas.scale(density, density)
+    val base = canvas.saveCount // 在滚动区或动画里面的不算，它们的坐标不是屏幕坐标
+    val midX = width / density / 2f
+    val lastY = height / density - 1f
     loop@ while (b.hasRemaining()) {
       when (b.int) {
         KDL_END -> break@loop
-        KDL_CLEAR -> canvas.drawColor(rgbaToArgb(b.int))
+        KDL_CLEAR -> {
+          val c = b.int
+          topColor = c
+          bottomColor = c
+          canvas.drawColor(rgbaToArgb(c))
+        }
         KDL_RRECT -> {
           val x = b.float; val y = b.float; val w = b.float; val h = b.float
           val rad = b.float; val bw = b.float
           val bg = b.int; val border = b.int
+          if (canvas.saveCount == base && x <= midX && x + w >= midX) {
+            if (y <= 1f && y + h > 1f) topColor = over(topColor, bg)
+            if (y <= lastY && y + h > lastY) bottomColor = over(bottomColor, bg)
+          }
           val inset = if (bw > 0f) bw * 0.5f else 0f
           tmpRect.set(x + inset, y + inset, x + w - inset, y + h - inset)
           if (tmpRect.width() > 0f && tmpRect.height() > 0f) {
@@ -1038,6 +1082,7 @@ class KuawView(
       }
     }
     canvas.restore()
+    syncBarIcons()
   }
 
   private fun syncSharedEdit(

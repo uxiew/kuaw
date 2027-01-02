@@ -5,8 +5,9 @@ import { extname, join, relative } from 'node:path';
 import { CORE_SOURCES, LOCK, resolveExtensions, SQLITE_LOCK, WAMR_LOCK } from '../../../../native/scripts/build-native.mjs';
 import { bundleApp } from '../compiler.ts';
 import { packJs } from '../payload.ts';
-import { NoToolchain, resolveAndroidSo, type ReleaseMeta } from '../release.ts';
+import { androidExts, NoToolchain, resolveAndroidSo, type ReleaseMeta } from '../release.ts';
 import { ROOT } from '../workspace.ts';
+import { applyAndroidConfig } from '../android/overlay.ts';
 import {
   androidPackageOf, collectRelFiles, cStr, detectAndroidSdkDir, escapeJavaPropertiesPath, generateSyncScript,
   guardOverwrite, H, HS, parseSemverNumbers, pascalProjectName, putFile, xml,
@@ -31,7 +32,7 @@ export function stageAndroidCppSources(m: ReleaseMeta, cppDir: string, jsBytes: 
     putFile(cppDir, rel, readFileSync(join(nativeRoot, rel)));
   }
 
-  const resolvedExts = resolveExtensions(m.exts, m.app.dir) as Array<{
+  const resolvedExts = resolveExtensions(androidExts(m), m.app.dir) as Array<{
     id: string;
     builtin: boolean;
     entrySym: string;
@@ -276,7 +277,7 @@ export async function ejectAndroid(
   const jsBundle = await bundleApp(m.app, join(tmp, 'android-app.mjs'));
   const jsBytes = readFileSync(jsBundle.outfile);
   stageAndroidCppSources(m, join(andDir, 'app/src/main/cpp'), jsBytes);
-  putFile(andDir, 'app/src/main/java/dev/kuaw/KuawView.kt', readFileSync(join(ROOT, 'native/platform/android/KuawView.kt')));
+  for (const f of ['KuawView.kt', 'KuawPlugins.kt']) putFile(andDir, `app/src/main/java/dev/kuaw/${f}`, readFileSync(join(ROOT, 'native/platform/android', f)));
 
   let nativeReady = false;
   const notes: string[] = [];
@@ -286,9 +287,8 @@ export async function ejectAndroid(
     nativeReady = true;
   } catch (e) {
     if (!(e instanceof NoToolchain)) throw e;
-    notes.push('当前机器未设置 ANDROID_NDK_HOME：已同步内置 app/src/main/cpp/CMakeLists.txt（16KB 页对齐），用 Android Studio 打开或由 Gradle 自动拉起 NDK 即可直接编译。');
+    notes.push('这台机器上没找到 Android NDK：已同步内置 app/src/main/cpp/CMakeLists.txt（16KB 页对齐），用 Android Studio 打开或由 Gradle 自动拉起 NDK 即可直接编译。');
   }
-  const note = notes.length > 0 ? notes.join(' ') : undefined;
 
   if (!opts.syncOnly) {
     putFile(
@@ -456,11 +456,13 @@ android {
 
 import android.app.Activity
 import android.content.ComponentCallbacks2
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import dev.kuaw.KuawPlugins
 import dev.kuaw.KuawView
 
 class MainActivity : Activity() {
@@ -502,6 +504,16 @@ class MainActivity : Activity() {
   override fun onStop() {
     kuawView.notifyLifecycle(KuawView.LIFE_BACKGROUND)
     super.onStop()
+  }
+
+  // 结果先给 Kotlin 插件认领，它们没要的再往下传
+  @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    if (!KuawPlugins.onActivityResult(requestCode, resultCode, data)) super.onActivityResult(requestCode, resultCode, data)
+  }
+
+  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    if (!KuawPlugins.onPermissionsResult(requestCode)) super.onRequestPermissionsResult(requestCode, permissions, grantResults)
   }
 
   override fun onTrimMemory(level: Int) {
@@ -582,6 +594,9 @@ class MainActivity : Activity() {
     const appRel = relative(andDir, m.app.dir).replaceAll('\\', '/') || '..';
     putFile(andDir, 'scripts/sync-bundle.mjs', generateSyncScript('android', appRel, m.exts), 0o755);
   }
+
+  notes.push(...applyAndroidConfig(m, andDir, versionCode));
+  const note = notes.length > 0 ? notes.join(' ') : undefined;
 
   return {
     target: 'android',

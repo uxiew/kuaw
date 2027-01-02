@@ -2,6 +2,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { buildNative, resolveExtensions } from '../../../native/scripts/build-native.mjs';
+import { detectAndroidNdkDir } from './android/toolchain.ts';
 import { audit } from './binary-audit.ts';
 import { bundleApp, loweredNote, normalizeJsEngine, readApp } from './compiler.ts';
 import type { PackTarget, TargetArch } from './packer.ts';
@@ -27,7 +28,7 @@ export async function build(
 ): Promise<string> {
   const app = readApp(dir), t = performance.now();
   const jsEngine = jsOpt ? normalizeJsEngine(jsOpt) : app.js;
-  const mergedExts = [...app.extensions, ...cliExts];
+  const mergedExts = [...app.extensions, ...cliExts, ...(target === 'android' && app.android.plugins.length ? ['kotlin'] : [])];
   const resolvedExts = resolveExtensions(mergedExts, app.dir);
   const arch: TargetArch = target === 'windows' ? 'x64' : (archOpt ?? ((target === 'ios' || target === 'android') ? 'arm64' : process.arch === 'arm64' ? 'arm64' : 'x64'));
   mkdirSync(DIST, { recursive: true });
@@ -38,7 +39,7 @@ export async function build(
   console.log(`JS 包 ${js.bytes} 字节（${Object.entries(js.by).map(([k, v]) => `${k} ${v}`).join('，')}）${loweredNote(js.lowered)}，${Math.round(t1 - t)} ms`);
   if (jsEngine !== 'qjs') console.log(`JS 引擎驱动：${jsEngine === 'jsc' ? 'JavaScriptCore（系统零体积 + macOS FTL JIT）' : 'Node-API（外部 libnode Sidecar）'}`);
   if (resolvedExts.length) console.log(`静态编入原生 C 扩展（${resolvedExts.length} 个）：${resolvedExts.map(e => e.id).join(', ')}`);
-  const r = await buildNative({ target, arch, kind: 'app', bundle: js.outfile, js: jsEngine, exts: mergedExts, extBaseDir: app.dir, out, window: app, log: console.log });
+  const r = await buildNative({ target, arch, kind: 'app', bundle: js.outfile, js: jsEngine, exts: mergedExts, extBaseDir: app.dir, out, window: app, ndk: target === 'android' ? detectAndroidNdkDir() : undefined, log: console.log });
   console.log(`原生部分编译 ${r.compiled} 个文件（复用 ${r.reused}）${r.compileMs} ms，链接 ${r.linkMs} ms，中间文件 ${r.objBytes} 字节`);
   if (target === 'ios') {
     console.log(`${out}\n${r.bytes} 字节（iOS 静态库），总共 ${((performance.now() - t) / 1000).toFixed(1)} 秒`);

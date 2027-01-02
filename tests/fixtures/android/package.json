@@ -1,0 +1,16 @@
+{
+  "name": "kuaw-android-probe",
+  "version": "1.2.3",
+  "private": true,
+  "type": "module",
+  "kuaw": {
+    "title": "kuaw 安卓探针",
+    "appId": "dev.kuaw.probe",
+    "width": 390,
+    "height": 844,
+    "android": {
+      "minSdk": 26,
+      "plugins": ["dev.kuaw.probe.ProbePlugin"]
+    }
+  }
+}

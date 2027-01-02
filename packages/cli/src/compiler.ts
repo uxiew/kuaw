@@ -177,6 +177,30 @@ export interface AppConfig {
   appId: string; protocols: string[];
   /** 编进程序里给 native/core/launch.c 用的：应用编号、要不要单实例、自定义链接。都没配就是空串 */
   meta: string;
+  android: AndroidConfig;
+}
+/** package.json 里的 kuaw.android。导出的安卓工程每次 --sync 都按它刷新，不用手改工程 */
+export interface AndroidConfig {
+  minSdk: number; targetSdk: number;
+  /** 应用自己的安卓代码目录（绝对路径），没有就是空串。里面可以放 AndroidManifest.xml 片段、java/、res/、proguard-rules.pro */
+  overlay: string;
+  /** Kotlin 插件类的全名，见 native/platform/android/KuawPlugins.kt */
+  plugins: string[];
+  /** Maven 坐标 → 文件的 SHA-256 */
+  dependencies: Record<string, string>;
+}
+function readAndroid(dir: string, k: any): AndroidConfig {
+  const sdk = (name: string, v: unknown, def: number) => {
+    if (v === undefined) return def;
+    if (!Number.isInteger(v) || (v as number) < 24 || (v as number) > 99) throw Error(`kuaw.android.${name} 要写成 24 以上的整数，现在是 ${JSON.stringify(v)}`);
+    return v as number;
+  };
+  const named = k.overlay !== undefined, overlay = resolve(dir, named ? String(k.overlay) : 'android-overlay');
+  if (named && !existsSync(overlay)) throw Error(`kuaw.android.overlay 指的目录不存在：${overlay}`);
+  const plugins = (Array.isArray(k.plugins) ? k.plugins : []).map(String), dependencies = (k.dependencies ?? {}) as Record<string, string>;
+  for (const c of plugins) if (!/^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$/.test(c)) throw Error(`kuaw.android.plugins 要写类的全名，如 com.example.app.SensorPlugin，现在是 "${c}"`);
+  for (const c of Object.keys(dependencies)) if (!/^[\w.-]+:[\w.-]+:[\w.-]+$/.test(c)) throw Error(`kuaw.android.dependencies 要写 Maven 坐标，如 com.example:lib:1.0.0，现在是 "${c}"`);
+  return { minSdk: sdk('minSdk', k.minSdk, 24), targetSdk: sdk('targetSdk', k.targetSdk, 35), overlay: existsSync(overlay) ? overlay : '', plugins, dependencies };
 }
 export function checkAppId(id: string): string {
   if (!/^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$/.test(id) || id.length > 120) throw Error(`kuaw.appId 要写成倒过来的域名，如 com.example.app，现在是 "${id}"`);
@@ -198,7 +222,7 @@ export function readApp(dir: string): AppConfig {
   if (protocols.join().length > 250) throw Error('kuaw.protocols 太多了，加起来不能超过 250 个字符');
   const appId = String(k.appId ?? `dev.kuaw.${bin}`), single = k.singleInstance ?? protocols.length > 0; // 有自定义链接就默认单实例：不然点一次链接多开一个
   const meta = single || protocols.length || k.appId ? `${checkAppId(appId)}\n${single ? 1 : 0}\n${protocols.join()}` : '';
-  return { dir, name: basename(dir), entry, title: k.title ?? basename(dir), width: k.width ?? 960, height: k.height ?? 640, extensions, plugins, js, bin, appId, protocols, meta };
+  return { dir, name: basename(dir), entry, title: k.title ?? basename(dir), width: k.width ?? 960, height: k.height ?? 640, extensions, plugins, js, bin, appId, protocols, meta, android: readAndroid(dir, k.android ?? {}) };
 }
 export const loweredNote = (l: LowerStats) => (l.blueprints ? `，${l.nodes} 个静态节点收成 ${l.blueprints} 份蓝图` : '');
 /** 生产态打包。返回 JS 文件路径、体积构成和静态蓝图下沉的统计。KUAW_NO_BP=1 关掉下沉，用来对照 */

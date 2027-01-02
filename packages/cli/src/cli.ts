@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { detectAndroidNdkDir } from './android/toolchain.ts';
 import { build } from './build.ts';
 import { explain } from './compiler.ts';
 import { detectAndroidSdkDir, findAndroidBuildToolsDir } from './eject.ts';
@@ -23,6 +24,7 @@ const HELP = `用法：
                                                                                       （iOS / Android 没有工具链时用 --prebuilt-ios、--prebuilt-android 给现成的库）
   kuaw eject [ios|android|all] <应用目录> [--target ios|android|all] [--js qjs|jsc] [--ext …] [--out <目录>] [--force] [--sync]
                                                                                       导出可独立上架的 Xcode（ios/）与 Android Studio/Gradle（android/）原生宿主壳工程
+  kuaw apk <应用目录> [--install] [--run] [--device 序列号] [--ext …] [--out 文件]       出能直接装到手机上的签名 .apk（不用 Gradle；--run 装好并打开）
   kuaw update-keygen [--out <目录>]                                                    生成 @kuaw/updater 用的 Ed25519 私钥种子与客户端公钥
   kuaw update-sign --update-version <x.y.z> [--key <私钥>] [--base-url <URL>] [--app-id <id>] [--notes <说明>] [--out latest.json] <平台=文件|目录…>
                                                                                       为单文件程序生成带 Ed25519 域隔离签名的 latest.json 自更新清单
@@ -52,15 +54,14 @@ function doctor() {
       iosSdk ? `${iosSdk}${simSdk ? '（含模拟器 SDK）' : ''}` : '未检测到完整 Xcode.app（kuaw eject ios 仍可导出壳工程）',
     ]);
   }
-  const ndk = process.env.ANDROID_NDK_HOME?.trim() || process.env.ANDROID_NDK_ROOT?.trim();
-  const sdk = detectAndroidSdkDir();
+  const sdk = detectAndroidSdkDir(), ndk = detectAndroidNdkDir(sdk);
   const bt = findAndroidBuildToolsDir(sdk);
   rows.push([
     'Android SDK / build-tools / NDK',
     Boolean(sdk || (ndk && existsSync(ndk))),
     ndk && existsSync(ndk)
       ? `NDK=${ndk}${sdk ? `，SDK=${sdk}` : ''}${bt ? `，build-tools=${bt.split(/[/\\]/).at(-1)}` : ''}`
-      : `${sdk ? `SDK=${sdk}${bt ? `（build-tools ${bt.split(/[/\\]/).at(-1)}）` : ''}，` : ''}未设置 ANDROID_NDK_HOME（kuaw eject android 自动写入 local.properties 并回退内置 CMakeLists.txt）`,
+      : `${sdk ? `SDK=${sdk}${bt ? `（build-tools ${bt.split(/[/\\]/).at(-1)}）` : ''}，` : ''}没有 NDK（kuaw apk 会自动下载要用的部分；kuaw eject android 回退到内置 CMakeLists.txt）`,
   ]);
   const stubDir = stubCacheDir();
   const cachedStubs = existsSync(stubDir) ? readdirSync(stubDir).filter(f => f.startsWith('kuaw-stub-')).sort() : [];
@@ -97,6 +98,9 @@ export async function main(argv: string[]) {
       standalone: { type: 'boolean' },
       force: { type: 'boolean' },
       sync: { type: 'boolean' },
+      install: { type: 'boolean' },
+      run: { type: 'boolean' },
+      device: { type: 'string' },
       'prebuilt-ios': { type: 'string' },
       'prebuilt-android': { type: 'string' },
       'update-version': { type: 'string' },
@@ -206,6 +210,11 @@ export async function main(argv: string[]) {
   if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) throw Error(`要给一个应用目录。\n${HELP}`);
   ensureDeps();
   if (cmd === 'dev') return (await import('./dev-server.ts')).dev(dir, { port: v.port === undefined ? undefined : +v.port, host: v.host, exts: v.ext, plugins: v.plugin });
+  if (cmd === 'apk') {
+    try {
+      return void await (await import('./android/apk.ts')).buildApk({ dir, out: v.out, exts: v.ext, install: Boolean(v.install), run: Boolean(v.run), device: v.device });
+    } catch (e) { throw Error(explain(e)); }
+  }
   if (cmd === 'release') {
     try {
       return void await (await import('./release.ts')).release({
