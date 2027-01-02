@@ -77,8 +77,8 @@ function compile(m: ReleaseMeta, andDir: string, t: AndroidToolchain, libs: Andr
 
   const kt = files(join(main, 'java'), /\.(kt|java)$/), jars = libs.map(l => l.jar);
   const gens = files(gen, /\.java$/), rules = join(work, 'keep.pro');
-  // 不混淆：崩溃日志能直接看懂。没用到的代码照样会删
-  writeFileSync(rules, [readFileSync(join(andDir, 'app/proguard-rules.pro'), 'utf8'), readFileSync(join(work, 'aapt.pro'), 'utf8').replace(/^#.*$/gm, ''), ...libs.map(l => l.rules), '-dontobfuscate', '-dontwarn androidx.annotation.**', '-dontwarn org.jetbrains.annotations.**', ''].join('\n'));
+  // 不混淆，并留下真实行号（不写的话 R8 会重排，日志里的行号对不上源码）。没用到的代码照样会删
+  writeFileSync(rules, [readFileSync(join(andDir, 'app/proguard-rules.pro'), 'utf8'), readFileSync(join(work, 'aapt.pro'), 'utf8').replace(/^#.*$/gm, ''), ...libs.map(l => l.rules), '-dontobfuscate', '-keepattributes LineNumberTable', '-dontwarn androidx.annotation.**', '-dontwarn org.jetbrains.annotations.**', ''].join('\n'));
   // 编的是拷进工程的副本，报错里要换成应用自己那份的路径，不然会改错文件，下次出包又被盖掉
   const own = m.app.android.overlay, runSrc = (...a: Parameters<typeof run>) => {
     try { run(...a); } catch (e) {

@@ -1,5 +1,6 @@
 // kuaw apk 与应用自己的安卓部分（kuaw.android、overlay、Kotlin 插件）。
 // 前两段不需要安卓工具，哪都能跑；第三段要 Android SDK 和 Kotlin 编译器，没有就跳过并说明。真机自检见 tests/fixtures/android/src/main.ts。
+import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildApk } from '../packages/cli/src/android/apk.ts';
@@ -93,6 +94,9 @@ else {
   const one = await build(), names = unzip(readFileSync(file)).map(e => e.name);
   note(`第一次 ${(one.ms / 1000).toFixed(1)} 秒，${(one.r.bytes / 1024 / 1024).toFixed(2)} MB`);
   check('真 NDK、真 Kotlin 编译器出的签名安装包通过全部成品审计', one.r.checks.length >= 12 && one.kotlin && names.includes('classes.dex') && names.includes('lib/arm64-v8a/libkuaw.so'), one.r.checks);
+  const dump = spawnSync(join(findAndroidBuildToolsDir(sdk), 'dexdump'), ['-d', file], { encoding: 'utf8', maxBuffer: 256 << 20 }).stdout, from = dump.indexOf("'Ldev/kuaw/probe/ProbePlugin;'"), to = dump.indexOf('Class descriptor', from + 40);
+  const crash = code.split('\n').findIndex(l => l.includes('没接住的异常')) + 1;
+  check('崩溃日志里的行号就是源码的行号', from > 0 && dump.slice(from, to > 0 ? to : undefined).includes(`line=${crash}\n`), { crash });
   writeFileSync(join(app, 'src/main.ts'), readFileSync(join(app, 'src/main.ts'), 'utf8').replace('自检中…', '只改了界面'));
   const two = await build();
   note(`只改界面再出一次 ${(two.ms / 1000).toFixed(1)} 秒`);
