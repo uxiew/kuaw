@@ -384,6 +384,7 @@ export async function resolveAndroidSo(m: Meta, tmp: string, prebuilt: string | 
   writeFileSync(probe, so);
   const a = auditElf(probe);
   if (!a.arm64) throw Error(`libkuaw.so 要是 arm64 的，现在是 ${a.arch}`);
+  if (a.bad.length) throw Error(`libkuaw.so 依赖了安卓系统里没有的库 ${a.bad.join('、')}，装得上但一打开就闪退。C++ 运行时要静态链接（-static-libstdc++）`);
   if ((a.pageAlign ?? 0) < 16384) throw Error(`libkuaw.so 的段对齐是 ${a.pageAlign}，要 16384：Android 15 起有 16 KB 内存页的设备，对齐不够加载不了。链接时加 -Wl,-z,max-page-size=16384`);
   return so;
 }

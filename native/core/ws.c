@@ -397,6 +397,7 @@ void kuaw_ws_end(KuawWs *w, const char *why) {
 // ---------- 网络部分 ----------
 #include <errno.h>
 #include <netdb.h>
+#include <netinet/in.h> // IPPROTO_TCP。glibc 和苹果会间接带进来，安卓的 Bionic 不会
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
